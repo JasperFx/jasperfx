@@ -645,6 +645,34 @@ public class EventModelSliceBuilder
         => LinksToSpecification(SpecificationIdentity.For(typeof(TSpecification), scenarioMethod));
 
     /// <summary>
+    /// Link a specification by identity and carry the example it states (jasperfx#1300): the givens, the act
+    /// and the outcomes, as a <see cref="SpecificationBody"/>. This is how an import puts a board's examples on
+    /// the model before any spec file exists, so a console can draw them. The body sits on the
+    /// <see cref="EventModelProvenance.Declared"/> rung with the rest of the definition; a spec manifest's body
+    /// for the same identity replaces it, and the two are never a disagreement.
+    /// </summary>
+    /// <param name="specificationIdentity">The <c>{Feature}/{Scenario}</c> identity.</param>
+    /// <param name="body">The example as the specification states it.</param>
+    /// <returns>This builder for chaining.</returns>
+    public EventModelSliceBuilder LinksToSpecification(string specificationIdentity, SpecificationBody body)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        _specifications.Add(new SpecificationDescriptor(specificationIdentity) { Body = body });
+        return this;
+    }
+
+    /// <summary>
+    /// Link a specification by its class and scenario method and carry the example it states (jasperfx#1300).
+    /// The typed form of <see cref="LinksToSpecification(string, SpecificationBody)"/>.
+    /// </summary>
+    /// <param name="scenarioMethod">The scenario method's name — write it with <c>nameof</c>.</param>
+    /// <param name="body">The example as the specification states it.</param>
+    /// <typeparam name="TSpecification">The specification class.</typeparam>
+    /// <returns>This builder for chaining.</returns>
+    public EventModelSliceBuilder LinksToSpecification<TSpecification>(string scenarioMethod, SpecificationBody body)
+        => LinksToSpecification(SpecificationIdentity.For(typeof(TSpecification), scenarioMethod), body);
+
+    /// <summary>
     /// Mark an open question on this slice in plain prose — the modelling conversation's
     /// "we haven't decided this yet", carried into the model so it renders as a hotspot in the
     /// slice's wireframe lane instead of dying in a whiteboard photo.

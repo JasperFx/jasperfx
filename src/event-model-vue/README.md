@@ -59,6 +59,34 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
+## A slice shows its examples (0.19.0, jasperfx#1300)
+
+A bound specification used to be an identity and a verdict: the canvas could say a slice *had* three specs
+and whether they passed, and nothing about what they stated. JasperFx 3.18 puts the example on the
+descriptor as `SpecificationDescriptor.body` — Bobcat's scenario model, member for member: givens (events
+with stream, tags and values; context read models; clock, tenant, actor), the one act by kind (a message
+received or published, an HTTP request with its route, a query, a clock move, a foreign event, a scheduled
+run), and the outcomes by kind (events with ignored members, a read model as single / partial / rows / none
+with an exact or subset match, a refusal with its reason, kind and mentions, caused and scheduled messages,
+a boundary expectation, nothing emitted).
+
+**The column shows its examples under the lanes.** When any drawn, expanded slice carries a body, the
+layout adds an `examplesHeight` strip (`EXAMPLES_HEIGHT`) under the last lane and every such slice fills
+its part of it: one block per specification with a body (`data-testid="slice-examples"`), the scenario
+name over its `given` / `when` / `then` lines with the field values inline. The strip scrolls rather than
+grows, so a slice with twelve examples is as tall as one with one, and it hides at the compact and
+overview levels with the rest of the card text. A pending or informational example is written muted with
+its status after the name. The whole example is on the tooltip.
+
+**The verdict badge is untouched.** A body says what the example states, never how it ran; `sliceOutcomes`
+still colours the header and the `n specs` badge exactly as before, and a spec bound by identity alone
+still counts there while drawing no lines.
+
+`stepsOf(body)` is the pure function behind the lines (`examplesOf`, `hasExamples`, `scenarioOf`,
+`actText`, `outcomeText`, `valuesText` and `exampleText` beside it), so a host can print the same example
+in a drawer or a tooltip and agree with the canvas. A kind this package has no words for renders by its
+name rather than as a failure. A model with no bodies is coordinate-identical to 0.18.
+
 ## DCB, structure and fields (0.18.0, jasperfx#1297–#1299)
 
 The second Event Modeling wave put three things on the descriptor, and the canvas draws each on a channel

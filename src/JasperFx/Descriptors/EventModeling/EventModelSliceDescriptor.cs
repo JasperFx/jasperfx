@@ -1003,6 +1003,11 @@ public sealed record EventModelSliceDescriptor(
             x => $"{x.Direction}:{x.Name}", x => x.Name);
         var specifications = mergeList(EventModelRole.Specifications, Specifications, other.Specifications,
             x => x.Identity, x => x.Identity);
+
+        // jasperfx#1300. A body is an example, not a claim about the system, so it is never disagreed about:
+        // the winning list's entries keep their bodies (a Specified body replaces a Declared one by winning the
+        // list), and an entry with no body takes the other side's for the same identity rather than losing it.
+        specifications = carrySpecificationBodies(specifications, Specifications, other.Specifications);
         var domain = mergeScalar(EventModelRole.Domain, Domain, other.Domain, x => x);
 
         // jasperfx#824. The two new lists merge as every other type list does; Chapter merges as
@@ -1391,6 +1396,44 @@ public sealed record EventModelSliceDescriptor(
             (not null, null) => first,
             _ => second!.Value.Outranks(first!.Value) ? second : first,
         };
+
+    // jasperfx#1300. After the identity-keyed list merge, fill each body-less entry from whichever side carries a
+    // body for the same identity. The merged list came whole from one side (or is a same-rung union keeping the
+    // first entry per identity), so the only bodies to carry are the loser's, or a duplicate's.
+    private static IReadOnlyList<SpecificationDescriptor> carrySpecificationBodies(
+        IReadOnlyList<SpecificationDescriptor> merged,
+        IReadOnlyList<SpecificationDescriptor> mine,
+        IReadOnlyList<SpecificationDescriptor> theirs)
+    {
+        if (merged.Count == 0) return merged;
+        if (mine.All(x => x.Body is null) && theirs.All(x => x.Body is null)) return merged;
+
+        var changed = false;
+        var result = new List<SpecificationDescriptor>(merged.Count);
+        foreach (var specification in merged)
+        {
+            if (specification.Body is not null)
+            {
+                result.Add(specification);
+                continue;
+            }
+
+            var donor = mine.Concat(theirs).FirstOrDefault(x =>
+                x.Body is not null && string.Equals(x.Identity, specification.Identity, StringComparison.Ordinal));
+
+            if (donor is null)
+            {
+                result.Add(specification);
+            }
+            else
+            {
+                result.Add(specification with { Body = donor.Body });
+                changed = true;
+            }
+        }
+
+        return changed ? result : merged;
+    }
 
     private static IReadOnlyList<T> union<T>(IReadOnlyList<T> first, IReadOnlyList<T> second, Func<T, string> key)
     {

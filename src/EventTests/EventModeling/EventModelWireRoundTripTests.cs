@@ -65,7 +65,8 @@ public class EventModelWireRoundTripTests
             Specifications = new[]
             {
                 new SpecificationDescriptor("Place Order/Place an order", new[] { T<PlaceOrder>(), T<OrderPlaced>() }),
-                new SpecificationDescriptor("Place Order/Rejects empty cart"),
+                // jasperfx#1300: the example the specification states, with every kind of given, act and outcome
+                new SpecificationDescriptor("Place Order/Rejects empty cart") { Body = SpecificationBodyTests.fullBody() },
             },
             Domain = "Orders",
         },
@@ -182,6 +183,9 @@ public class EventModelWireRoundTripTests
             {
                 actual.Specifications[j].Identity.ShouldBe(expected.Specifications[j].Identity);
                 actual.Specifications[j].ResolvedTypes.ShouldBe(expected.Specifications[j].ResolvedTypes);
+                // jasperfx#1300: the body's records compare collections by reference, so compare its wire form
+                JsonSerializer.Serialize(actual.Specifications[j].Body, options)
+                    .ShouldBe(JsonSerializer.Serialize(expected.Specifications[j].Body, options));
             }
             actual.Domain.ShouldBe(expected.Domain);
             actual.ConsumedEvents.ShouldBe(expected.ConsumedEvents);

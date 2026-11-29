@@ -246,6 +246,125 @@ export interface SpecificationDescriptor {
   feature?: string | null
   scenario?: string | null
   resolvedTypes?: TypeDescriptor[]
+  /**
+   * The example as the specification states it (jasperfx#1300), when the source carries one: givens, the act
+   * and the outcomes. Lets the canvas draw a declared slice's examples before any spec file exists. Absent
+   * from any producer below the JasperFx release that added it, and from a spec bound by identity alone.
+   */
+  body?: SpecificationBody | null
+}
+
+/** Normal, or what makes a generated specification pending (jasperfx#1300). */
+export type SpecificationStatus = 'Normal' | 'Pending' | 'Informational'
+
+/** Field name → value, as text — the board's own values, never typed. */
+export type ExampleValues = Record<string, string>
+
+/** A prior event in a specification body (jasperfx#1300). */
+export interface GivenEventDescriptor {
+  event: string
+  values?: ExampleValues | null
+  /** The aggregate whose stream the event is on, when the model says. */
+  stream?: string | null
+  /** Tag name → value, for the event's consistency tags. */
+  tags?: ExampleValues | null
+}
+
+/** A read model the act decides against (jasperfx#1300): one document's values, or the rows of a list. */
+export interface ContextReadModelDescriptor {
+  readModel: string
+  values?: ExampleValues | null
+  rows?: ExampleValues[] | null
+}
+
+/** What kind of thing the one act is (jasperfx#1300). A kind this package has no words for renders as its name. */
+export type SpecificationActKind =
+  | 'MessageReceived'
+  | 'MessagePublished'
+  | 'HttpRequest'
+  | 'ReadModelQueried'
+  | 'TimeAdvances'
+  | 'ForeignEventReceived'
+  | 'ScheduledMessagesExecute'
+
+/**
+ * The one act of a specification body (jasperfx#1300): a kind and the payload it fills. `subject` is the
+ * message, the HTTP body type, the read model queried or the foreign event; `method` / `route` /
+ * `routeValues` belong to an HTTP request; `by` to a clock move.
+ */
+export interface SpecificationActDescriptor {
+  kind: SpecificationActKind | string
+  subject?: string | null
+  values?: ExampleValues | null
+  method?: string | null
+  route?: string | null
+  routeValues?: ExampleValues | null
+  by?: string | null
+}
+
+/** What kind of thing an outcome is (jasperfx#1300). */
+export type SpecificationOutcomeKind =
+  | 'EventEmitted'
+  | 'ReadModel'
+  | 'Refusal'
+  | 'MessageCaused'
+  | 'BoundaryExpectation'
+  | 'NothingEmitted'
+
+/** What shape a read-model outcome takes (jasperfx#1300). */
+export type SpecificationReadModelShape = 'Single' | 'Partial' | 'Rows' | 'None'
+
+/** How rows or members are matched (jasperfx#1300): the whole answer, or these among others. */
+export type SpecificationMatchMode = 'Exact' | 'Subset'
+
+/** Why a refusal was refused, as far as the source says (jasperfx#1300). */
+export type SpecificationRefusalKind = 'Validation' | 'Refused' | 'ProblemDetails' | 'NotFound'
+
+/**
+ * One expected outcome of a specification body (jasperfx#1300): a kind and the payload it fills. `subject` is
+ * the event emitted, the read model asserted on or the message caused; the rest belong to one kind each.
+ */
+export interface SpecificationOutcomeDescriptor {
+  kind: SpecificationOutcomeKind | string
+  subject?: string | null
+  values?: ExampleValues | null
+  // EventEmitted
+  stream?: string | null
+  tags?: ExampleValues | null
+  ignoredMembers?: string[] | null
+  // ReadModel
+  shape?: SpecificationReadModelShape | null
+  match?: SpecificationMatchMode | null
+  rows?: ExampleValues[] | null
+  id?: string | null
+  // Refusal
+  reason?: string | null
+  refusalKind?: SpecificationRefusalKind | null
+  mentioned?: string[] | null
+  // MessageCaused
+  scheduled?: boolean | null
+  // BoundaryExpectation
+  query?: string | null
+  conflicting?: string[] | null
+  notConflicting?: string[] | null
+}
+
+/**
+ * The example a specification states (jasperfx#1300), as the descriptor carries it: what is given, the one
+ * act, and the outcomes. A projection of Bobcat's scenario model, member for member; values are text as the
+ * board gives them, and nothing here reads them.
+ */
+export interface SpecificationBody {
+  status?: SpecificationStatus | null
+  rule?: string | null
+  note?: string | null
+  givenEvents?: GivenEventDescriptor[] | null
+  context?: ContextReadModelDescriptor[] | null
+  clock?: string | null
+  tenant?: string | null
+  actor?: string | null
+  act?: SpecificationActDescriptor | null
+  outcomes?: SpecificationOutcomeDescriptor[] | null
 }
 
 /** An open question, a conflict, or (primarily) a specification that is still pending. */

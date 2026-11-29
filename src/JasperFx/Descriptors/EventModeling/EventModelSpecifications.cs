@@ -55,7 +55,7 @@ public static class EventModelSpecifications
 
                 if (links.All(x => x.Identity != binding.Identity))
                 {
-                    links.Add(new SpecificationDescriptor(binding.Identity, binding.ResolvedTypes));
+                    links.Add(new SpecificationDescriptor(binding.Identity, binding.ResolvedTypes) { Body = binding.Body });
                 }
             }
             else if (resolution.Problem is { } problem)

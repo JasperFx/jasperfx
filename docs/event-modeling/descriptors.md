@@ -29,7 +29,7 @@ One slice. The positional constructor is the original 2.x shape and is kept sour
 | `ConsumedEvents` | Derived | Events the slice's projection / read model / automation **applies** |
 | `ReadsFrom` | Derived | Read models the slice **reads before deciding**, or what a `Query` slice reads and returns |
 | `ExternalSystems` | Derived | Systems on either end of a translation |
-| `Specifications` | Derived (mostly) | Bound specs by `{Feature}/{Scenario}` plus resolved types |
+| `Specifications` | Derived (mostly) | Bound specs by `{Feature}/{Scenario}` plus resolved types, and optionally the example each states as a `Body`. See [Specification bodies](#specification-bodies) |
 | `Hotspots` | Both | Pending specs (derived) and prose (overlay) |
 | `Domain` | **Declared** | Bounded context -- in a modular monolith, the module |
 | `Chapter` | **Declared** | A named span of slices — the navigation unit above `Domain` |
@@ -341,7 +341,7 @@ Merging two slices with different names throws — slices merge by name, and a m
 
 ### Links from the specifications
 
-A specification already says which command it exercises, so it can say which slice it specifies without anyone typing a link. A spec manifest is a list of `SpecificationBindingDescriptor`s: the spec's `{Feature}/{Scenario}` identity, the `CommandType` it sends, and optionally a `Domain`, a `Namespace` or an explicit `SliceName`. Bobcat emits it. The contract lives in JasperFx, so neither Bobcat nor Wolverine depends on the other.
+A specification already says which command it exercises, so it can say which slice it specifies without anyone typing a link. A spec manifest is a list of `SpecificationBindingDescriptor`s: the spec's `{Feature}/{Scenario}` identity, the `CommandType` it sends, optionally a `Domain`, a `Namespace` or an explicit `SliceName`, and optionally the example it states as a [`Body`](#specification-bodies). Bobcat emits it. The contract lives in JasperFx, so neither Bobcat nor Wolverine depends on the other.
 
 `EventModelSpecifications.Link(model, manifest)` joins it onto an assembled model:
 
@@ -370,6 +370,43 @@ var linked = EventModelSpecifications.Link(model, manifest);
 ```
 
 It also reads `Bobcat.SpecificationManifestAttribute`, which Bobcat versions from before the attribute moved into JasperFx write.
+
+### Specification bodies
+
+A `SpecificationDescriptor` is an identity plus the types the spec resolved, which is enough for a verdict dot and nothing else. `Body` is the rest: the example as the specification states it, so a console can draw a declared slice's examples before any spec file exists, and an export of the model loses nothing a board said. It is optional, and null on a spec bound by identity alone.
+
+The body is a projection of Bobcat's scenario model (`CuratedScenario.Model`, bobcat#846), member for member, so the mapping between the two is a lookup and not a redesign:
+
+| Member | Holds |
+|--------|-------|
+| `Status` | `Normal`, or what makes a generated spec pending: `Pending` (a board's *Blocked* slice) or `Informational` |
+| `Rule`, `Note` | The rule the example illustrates, and background the source could not say with steps |
+| `GivenEvents` | Prior events, oldest first: `GivenEventDescriptor` with the `Event`, its `Values`, the `Stream` when the model says, and its consistency `Tags` |
+| `Context` | Read models the act decides against: `ContextReadModelDescriptor` with the `ReadModel`, one document's `Values` or the `Rows` of a list |
+| `Clock`, `Tenant`, `Actor` | The clock the act runs under, the tenant, and who acts, each as text when the source says |
+| `Act` | The one act, or null for an example that only says how events project |
+| `Outcomes` | What the example expects, in order |
+
+Acts and outcomes are each one flat record with a `Kind` and the payload that kind fills, rather than a type per kind, so they serialize with no discriminator and an older viewer reads a kind it does not know as a line it cannot draw rather than as a failed payload.
+
+`SpecificationActDescriptor.Kind` is `MessageReceived`, `MessagePublished`, `HttpRequest`, `ReadModelQueried`, `TimeAdvances`, `ForeignEventReceived` or `ScheduledMessagesExecute`. `Subject` is the message, the HTTP body type, the read model queried or the foreign event; `Values` its fields or a query's parameters; `Method`, `Route` and `RouteValues` belong to an HTTP request; `By` to a clock move. Each kind has a factory: `SpecificationActDescriptor.HttpRequest("POST", "/courses/{courseId}/enrol", "EnrolStudent", values, routeValues)`.
+
+`SpecificationOutcomeDescriptor.Kind` is `EventEmitted`, `ReadModel`, `Refusal`, `MessageCaused`, `BoundaryExpectation` or `NothingEmitted`:
+
+| Kind | Fills |
+|------|-------|
+| `EventEmitted` | `Subject` (the event), `Values`, `Stream`, `Tags`, and `IgnoredMembers` -- the generated fields a comparison leaves out |
+| `ReadModel` | `Subject`, `Shape` (`Single`, `Partial`, `Rows`, `None`), `Match` (`Exact` or `Subset`), `Values`, `Rows`, `Id` |
+| `Refusal` | `Reason`, `RefusalKind` (`Validation`, `Refused`, `ProblemDetails`, `NotFound`), `Mentioned` |
+| `MessageCaused` | `Subject` (the message), `Values`, `Scheduled` |
+| `BoundaryExpectation` | `Query`, `Conflicting`, `NotConflicting` |
+| `NothingEmitted` | Nothing else |
+
+Values are text, as the board gives them. Nothing in JasperFx reads them: `NULL`, `EMPTY` and relative times mean what they mean when Bobcat runs the specification. Every collection member is never null, whatever a payload omitted.
+
+**Where a body comes from, and what a merge does with it.** The body follows the ladder like the link it rides on. An import writes it with the link, `LinksToSpecification(identity, body)`, on the `Declared` rung ([declaring](/event-modeling/declaring#when-the-code-shows-up)); a spec manifest carries it on `SpecificationBindingDescriptor.Body`, and `EventModelSpecifications.Link` stamps it onto the `Specified` rung. In a merge a body on the Specified rung replaces one on the Declared rung, and an entry with no body takes the other side's for the same identity. Bodies never produce a disagreement: a body is an example, not a claim about the system. The identities themselves still merge as before, so two rungs naming different specs still disagree about `Specifications`.
+
+The renderer shows a slice's examples as given / when / then lines under its column when a bound specification carries a body. The verdict badge is unchanged, because a body says what the example states and never how it ran.
 
 ## Serialization
 

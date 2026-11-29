@@ -573,3 +573,47 @@ export function enrolmentModel(): EventModelDescriptor {
     ]
   }
 }
+
+/**
+ * jasperfx#1300 — the enrolment model with the examples its specifications state: one spec with a body per
+ * kind of act and outcome worth drawing, one bound by identity alone, and a view slice with none.
+ */
+export function examplesModel(): EventModelDescriptor {
+  const model = enrolmentModel()
+  model.slices![0].specifications = [
+    {
+      identity: 'Enrol Student/Enrols a student with a seat left',
+      resolvedTypes: [{ name: 'EnrolStudent', fullName: 'School.EnrolStudent', assemblyName: 'School' }],
+      body: {
+        actor: 'Student',
+        rule: 'A course has a fixed number of seats',
+        givenEvents: [
+          { event: 'CourseOpened', values: { CourseId: 'c-1', Seats: '2' }, stream: 'CourseEnrolment', tags: { courseId: 'c-1' } },
+          { event: 'StudentEnrolled', values: { CourseId: 'c-1', StudentId: 's-1' } }
+        ],
+        context: [{ readModel: 'StudentSchedule', values: { Id: 's-2' } }],
+        act: { kind: 'HttpRequest', method: 'POST', route: '/courses/{courseId}/enrol', subject: 'EnrolStudent', values: { StudentId: 's-2' }, routeValues: { courseId: 'c-1' } },
+        outcomes: [
+          { kind: 'EventEmitted', subject: 'StudentEnrolled', values: { CourseId: 'c-1', StudentId: 's-2' }, stream: 'CourseEnrolment', ignoredMembers: ['EnrolledAt'] },
+          { kind: 'ReadModel', subject: 'StudentSchedule', shape: 'Rows', match: 'Exact', rows: [{ CourseId: 'c-1' }] },
+          { kind: 'MessageCaused', subject: 'SendWelcome', values: { StudentId: 's-2' }, scheduled: true }
+        ]
+      }
+    },
+    {
+      identity: 'Enrol Student/Refuses a full course',
+      body: {
+        status: 'Pending',
+        givenEvents: [{ event: 'CourseOpened', values: { CourseId: 'c-1', Seats: '0' } }],
+        act: { kind: 'MessageReceived', subject: 'EnrolStudent', values: { CourseId: 'c-1', StudentId: 's-2' } },
+        outcomes: [
+          { kind: 'Refusal', reason: 'Course is full', refusalKind: 'Refused', mentioned: ['c-1'] },
+          { kind: 'NothingEmitted' }
+        ]
+      }
+    },
+    { identity: 'Enrol Student/Bound by identity alone' }
+  ]
+  model.slices![1].specifications = [{ identity: 'Student Schedule/Lists the courses' }]
+  return model
+}
