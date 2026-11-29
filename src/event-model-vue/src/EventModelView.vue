@@ -47,6 +47,7 @@ import { colorFor, inkFor, DASHED_KINDS, OUTLINED_KINDS } from './palette'
 import { actorsOf, chaptersOf, domainsOf, hiddenSliceNames, hotspotsOf, isEmptyFilter, type SliceFilter } from './filters'
 import { consistencyBoundaryFor, isDcbSlice, queryTermText, tagsOf } from './boundary'
 import { fieldLabel, fieldTrail, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
+import { examplesOf, exampleText, scenarioOf, stepsOf } from './specifications'
 import {
   disagreementLines,
   placeDisagreements,
@@ -1060,6 +1061,24 @@ function specTitleFor(slice: EventModelSliceDescriptor): string {
   return specs.map((spec) => spec.identity).join('\n')
 }
 
+// ------------------------------------------------------------------- jasperfx#1300: examples
+
+/**
+ * The bound specifications of a slice that carry a body, each lowered to its given / when / then lines
+ * for the strip under the column. A declared slice imported from a board has these before any spec file
+ * exists, which is the whole point: the canvas can show what a slice is FOR, not only that it has specs.
+ * The verdict badge above is untouched — a body says what the example states, never how it ran.
+ */
+function examplesFor(slice: EventModelSliceDescriptor) {
+  return examplesOf(slice).map((specification) => ({
+    specification,
+    name: scenarioOf(specification),
+    status: specification.body.status ?? 'Normal',
+    steps: stepsOf(specification.body),
+    title: exampleText(specification)
+  }))
+}
+
 /** The slice's outcome, if run evidence named any of its specifications. */
 function outcomeFor(sliceName: string): string | null {
   const outcomes = props.sliceOutcomes
@@ -1484,6 +1503,37 @@ function outcomeFor(sliceName: string): string | null {
                   :aria-label="questionsTitle(slice.name)"
                   >?{{ questionCount(slice.name) > 1 ? questionCount(slice.name) : '' }}</span
                 >
+              </div>
+              <!-- jasperfx#1300 — the examples a slice's specifications state, as given / when / then lines,
+                   under the lanes. Only where a bound specification carries a body, which the layout made
+                   room for (`examplesHeight`); the verdict badge in the header is unchanged. Scrolls inside
+                   its strip rather than growing the column, so a slice with twelve examples is as tall as
+                   one with one. -->
+              <div
+                v-if="!slice.collapsed && graph.examplesHeight > 0 && examplesFor(slice.descriptor).length > 0"
+                class="em-slice-examples"
+                data-testid="slice-examples"
+                :data-count="examplesFor(slice.descriptor).length"
+                :style="{ height: `${graph.examplesHeight}px`, width: `${slice.width}px` }"
+              >
+                <div
+                  v-for="example in examplesFor(slice.descriptor)"
+                  :key="example.specification.identity"
+                  class="em-example"
+                  :data-spec="example.specification.identity"
+                  :data-status="example.status"
+                  :title="example.title"
+                >
+                  <span class="em-example-name">{{ example.name }}</span>
+                  <span
+                    v-for="(step, index) in example.steps"
+                    :key="index"
+                    class="em-step"
+                    :data-keyword="step.keyword"
+                    :data-kind="step.kind"
+                    ><span class="em-step-keyword">{{ step.keyword }}</span>{{ step.text }}</span
+                  >
+                </div>
               </div>
             </div>
 
@@ -2409,6 +2459,64 @@ function outcomeFor(sliceName: string): string | null {
 .em-slice[data-selected='true'] {
   border-left-style: solid;
   opacity: 1;
+}
+
+/* jasperfx#1300 — the examples strip under a column's lanes: one block per bound specification with a
+   body, each a scenario name over its given / when / then lines. Text, not cards: an example is prose
+   about the slice, and giving it stickies would put a second element vocabulary on the canvas. It
+   scrolls inside its fixed strip, and hides at the compact and overview levels along with the other
+   text the cards lose there. */
+.em-slice-examples {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  box-sizing: border-box;
+  padding: 4px 4px 2px 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-top: 1px dotted currentColor;
+  font-size: 10px;
+  line-height: 14px;
+  text-align: left;
+  pointer-events: auto;
+  cursor: help;
+}
+.em-example {
+  margin-bottom: 5px;
+}
+.em-example-name {
+  display: block;
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* A pending or informational example is written skipped, and reads muted for it. */
+.em-example[data-status='Pending'] .em-example-name::after,
+.em-example[data-status='Informational'] .em-example-name::after {
+  content: ' · ' attr(data-status);
+  font-weight: 400;
+  opacity: 0.6;
+}
+.em-example[data-status='Pending'],
+.em-example[data-status='Informational'] {
+  opacity: 0.7;
+}
+.em-step {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.em-step-keyword {
+  display: inline-block;
+  width: 34px;
+  font-style: italic;
+  opacity: 0.65;
+}
+.em-viewport[data-lod='compact'] .em-slice-examples,
+.em-viewport[data-lod='overview'] .em-slice-examples {
+  display: none;
 }
 
 /* The pattern, said once per column. Invisible until `overview`, where the cards have no text. */

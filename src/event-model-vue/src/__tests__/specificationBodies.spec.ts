@@ -1,0 +1,153 @@
+import { mount } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+import EventModelView from '../EventModelView.vue'
+import { EXAMPLES_HEIGHT, layoutEventModel } from '../layout'
+import { actText, exampleText, examplesOf, hasExamples, outcomeText, scenarioOf, stepsOf, valuesText } from '../specifications'
+import { enrolmentModel, examplesModel } from './fixtures'
+
+/**
+ * jasperfx#1300 — a specification's body on the descriptor: the given / when / then lines a slice column
+ * shows for its examples, with the verdict badge left exactly as it was.
+ */
+describe('specification bodies (jasperfx#1300)', () => {
+  it('finds the specifications of a slice that carry a body, and none where there is none', () => {
+    const model = examplesModel()
+    expect(examplesOf(model.slices![0]).map((s) => s.identity)).toEqual([
+      'Enrol Student/Enrols a student with a seat left',
+      'Enrol Student/Refuses a full course'
+    ])
+    expect(hasExamples(model.slices![1])).toBe(false)
+    expect(hasExamples(enrolmentModel().slices![0])).toBe(false)
+    expect(hasExamples(null)).toBe(false)
+  })
+
+  it('lowers a body to given / when / then lines in order', () => {
+    const body = examplesOf(examplesModel().slices![0])[0].body
+    expect(stepsOf(body).map((s) => `${s.keyword} ${s.text}`)).toEqual([
+      'given actor Student',
+      'given CourseOpened { CourseId: c-1, Seats: 2 } on CourseEnrolment tagged { courseId: c-1 }',
+      'given StudentEnrolled { CourseId: c-1, StudentId: s-1 }',
+      'given StudentSchedule { Id: s-2 }',
+      'when POST /courses/{courseId}/enrol EnrolStudent { StudentId: s-2 }',
+      'then StudentEnrolled { CourseId: c-1, StudentId: s-2 } on CourseEnrolment ignoring EnrolledAt',
+      'then StudentSchedule exactly 1 row',
+      'then SendWelcome { StudentId: s-2 } scheduled'
+    ])
+    expect(stepsOf(body).map((s) => s.kind)).toEqual([
+      'Actor', 'GivenEvent', 'GivenEvent', 'Context', 'HttpRequest', 'EventEmitted', 'ReadModel', 'MessageCaused'
+    ])
+    expect(stepsOf(null)).toEqual([])
+    expect(stepsOf({})).toEqual([])
+  })
+
+  it('has words for every act and outcome kind, and a name for one it does not know', () => {
+    expect(actText({ kind: 'MessageReceived', subject: 'EnrolStudent', values: { CourseId: 'c-1' } })).toBe('EnrolStudent { CourseId: c-1 } received')
+    expect(actText({ kind: 'MessagePublished', subject: 'SeatReleased' })).toBe('SeatReleased published')
+    expect(actText({ kind: 'HttpRequest', method: 'DELETE', route: '/courses/c-1' })).toBe('DELETE /courses/c-1')
+    expect(actText({ kind: 'ReadModelQueried', subject: 'CourseList', values: { term: 'spring' } })).toBe('CourseList queried { term: spring }')
+    expect(actText({ kind: 'TimeAdvances', by: '2 days' })).toBe('time advances by 2 days')
+    expect(actText({ kind: 'ForeignEventReceived', subject: 'PaymentCaptured' })).toBe('PaymentCaptured arrives from outside')
+    expect(actText({ kind: 'ScheduledMessagesExecute' })).toBe('scheduled messages execute')
+    expect(actText({ kind: 'SomethingNewer', subject: 'X' })).toBe('SomethingNewer X')
+
+    expect(outcomeText({ kind: 'EventEmitted', subject: 'StudentEnrolled' })).toBe('StudentEnrolled')
+    expect(outcomeText({ kind: 'ReadModel', subject: 'StudentSchedule', shape: 'Single' })).toBe('StudentSchedule exists')
+    expect(outcomeText({ kind: 'ReadModel', subject: 'StudentSchedule', shape: 'Partial', values: { Courses: '1' } })).toBe('StudentSchedule { Courses: 1 }')
+    expect(outcomeText({ kind: 'ReadModel', subject: 'CourseList', shape: 'Rows', match: 'Subset', rows: [{}, {}] })).toBe('CourseList containing 2 rows')
+    expect(outcomeText({ kind: 'ReadModel', subject: 'CourseList', shape: 'None' })).toBe('no CourseList')
+    expect(outcomeText({ kind: 'Refusal', reason: 'Course is full', refusalKind: 'Refused', mentioned: ['c-1'] })).toBe('refused: Course is full mentioning c-1')
+    expect(outcomeText({ kind: 'Refusal', reason: 'No such course', refusalKind: 'NotFound' })).toBe('refused: No such course (NotFound)')
+    expect(outcomeText({ kind: 'MessageCaused', subject: 'SendWelcome' })).toBe('SendWelcome sent')
+    expect(outcomeText({ kind: 'BoundaryExpectation', query: '{ tags: [courseId:c-1] }', conflicting: ['StudentEnrolled'], notConflicting: ['StudentWithdrew'] }))
+      .toBe('boundary { tags: [courseId:c-1] }; conflicts with StudentEnrolled; not with StudentWithdrew')
+    expect(outcomeText({ kind: 'NothingEmitted' })).toBe('nothing emitted')
+    expect(outcomeText({ kind: 'SomethingNewer' })).toBe('SomethingNewer')
+
+    expect(valuesText({})).toBe('')
+    expect(valuesText(null)).toBe('')
+  })
+
+  it('reads the scenario off the identity, and writes the whole example as text', () => {
+    const [enrols, refuses] = examplesOf(examplesModel().slices![0])
+    expect(scenarioOf(enrols)).toBe('Enrols a student with a seat left')
+    expect(scenarioOf({ identity: 'NoSlash' })).toBe('NoSlash')
+    expect(scenarioOf({ identity: 'a/b', scenario: 'Given' })).toBe('Given')
+
+    const text = exampleText(refuses)
+    expect(text.split('\n')[0]).toBe('Refuses a full course (pending)')
+    expect(text).toContain('then refused: Course is full mentioning c-1')
+    expect(exampleText(enrols)).toContain('Rule: A course has a fixed number of seats')
+  })
+
+  it('makes room under the lanes only when a drawn, expanded slice has an example', () => {
+    const plain = layoutEventModel(enrolmentModel())
+    const withExamples = layoutEventModel(examplesModel())
+    expect(plain.examplesHeight).toBe(0)
+    expect(withExamples.examplesHeight).toBe(EXAMPLES_HEIGHT)
+    expect(withExamples.height).toBe(plain.height + EXAMPLES_HEIGHT)
+    // the lanes themselves do not move
+    expect(withExamples.lanes.map((l) => l.y)).toEqual(plain.lanes.map((l) => l.y))
+
+    expect(layoutEventModel(examplesModel(), { collapsedSlices: new Set(['EnrolStudent']) }).examplesHeight).toBe(0)
+    expect(layoutEventModel(examplesModel(), { hiddenSlices: new Set(['EnrolStudent']) }).examplesHeight).toBe(0)
+  })
+
+  it('shows the steps on the slice column, and nothing on a slice bound by identity alone', () => {
+    const wrapper = mount(EventModelView, { props: { descriptor: examplesModel() } })
+
+    const strip = wrapper.find('.em-slice[data-slice="EnrolStudent"] [data-testid="slice-examples"]')
+    expect(strip.exists()).toBe(true)
+    expect(strip.attributes('data-count')).toBe('2')
+    expect(strip.attributes('style')).toContain(`height: ${EXAMPLES_HEIGHT}px`)
+
+    const examples = strip.findAll('.em-example')
+    expect(examples.map((e) => e.find('.em-example-name').text())).toEqual([
+      'Enrols a student with a seat left',
+      'Refuses a full course'
+    ])
+    expect(examples[0].attributes('data-status')).toBe('Normal')
+    expect(examples[1].attributes('data-status')).toBe('Pending')
+    expect(examples[1].attributes('title')).toContain('when EnrolStudent { CourseId: c-1, StudentId: s-2 } received')
+
+    const steps = examples[1].findAll('.em-step')
+    expect(steps.map((s) => s.attributes('data-keyword'))).toEqual(['given', 'when', 'then', 'then'])
+    expect(steps.map((s) => s.text())).toEqual([
+      'givenCourseOpened { CourseId: c-1, Seats: 0 }',
+      'whenEnrolStudent { CourseId: c-1, StudentId: s-2 } received',
+      'thenrefused: Course is full mentioning c-1',
+      'thennothing emitted'
+    ])
+    expect(steps[2].attributes('data-kind')).toBe('Refusal')
+
+    expect(wrapper.find('.em-slice[data-slice="StudentSchedule"] [data-testid="slice-examples"]').exists()).toBe(false)
+    expect(wrapper.find('.em-slice[data-slice="RecordPayment"] [data-testid="slice-examples"]').exists()).toBe(false)
+  })
+
+  it('leaves the verdict badge as it was: the count, and the host’s run evidence', () => {
+    const quiet = mount(EventModelView, { props: { descriptor: examplesModel() } })
+    const badge = quiet.find('.em-slice[data-slice="EnrolStudent"] .em-slice-specs')
+    expect(badge.text()).toBe('3 specs')
+    expect(badge.attributes('data-outcome')).toBeUndefined()
+    expect(quiet.find('.em-slice[data-slice="EnrolStudent"]').attributes('data-outcome')).toBeUndefined()
+
+    const judged = mount(EventModelView, {
+      props: {
+        descriptor: examplesModel(),
+        sliceOutcomes: {
+          'Enrol Student/Enrols a student with a seat left': 'passed',
+          'Enrol Student/Refuses a full course': 'failed',
+          'Enrol Student/Bound by identity alone': 'passed'
+        }
+      }
+    })
+    expect(judged.find('.em-slice[data-slice="EnrolStudent"]').attributes('data-outcome')).toBe('failed')
+    expect(judged.find('.em-slice[data-slice="EnrolStudent"] .em-slice-specs').attributes('data-outcome')).toBe('failed')
+    // the examples strip is the same whatever the verdict
+    expect(judged.find('.em-slice[data-slice="EnrolStudent"] [data-testid="slice-examples"]').attributes('data-count')).toBe('2')
+  })
+
+  it('renders a model with no bodies exactly as before', () => {
+    const wrapper = mount(EventModelView, { props: { descriptor: enrolmentModel() } })
+    expect(wrapper.find('[data-testid="slice-examples"]').exists()).toBe(false)
+  })
+})

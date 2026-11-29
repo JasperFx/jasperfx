@@ -287,9 +287,7 @@ Three rules, and the first is the one borrowed from [dcb.events](https://dcb.eve
 
 The typed `By<TCommand, TTag>(x => x.AgentId)` says which command member supplies the tag value, so a rename keeps the model in step; `By<TTag>("AgentId")` and `By("agentId", "AgentId")` are the string forms, and `By<TTag>()` alone binds by convention. `UntaggedProjection<T>()` is the one that says "this projection is fed by the event but no decision depends on it", which is how a canvas tells a projection the boundary deliberately leaves out from one nobody has thought about.
 
-Once the code exists, Wolverine's derived model fills tags and reads from the store's tag registry and the decider's tag rules; a tag the declaration puts on an event that the code does not is a disagreement on `EventTags`, rendered like an [aggregate identity](#identity-types) disagreement, naming the event.
-
-<!-- JEREMY: whether "the decider's tag rules and Load() calls" is the right description of what wolverine#6005 will read -->
+Once the code exists, Wolverine's derived model fills tags and reads from the store's registered tag types and tag rules, and the `EventTagQuery` a handler's `Load()` or `Before()` returns; a tag the declaration puts on an event that the code does not is a disagreement on `EventTags`, rendered like an [aggregate identity](#identity-types) disagreement, naming the event.
 
 ## Actors, Screens, Schedules and External Events
 
@@ -422,7 +420,7 @@ Two rules decide what happens when the code shows up:
 - **A declared field the code lacks is a disagreement; a derived field the declaration lacks is not.** The merge keeps the code's fields per type and records every declared field with no counterpart as a model-level `SourceDisagreement` on `Fields`. Code may carry more than the board knew, so the other direction is silent. A declared field's mapping, tag and description travel onto the derived field, as a stream lane travels onto a derived event.
 - **A field from nowhere is a question.** Once the slices and shapes are merged, the model asks where each view field and each emitted-event field comes from -- see [A field from nowhere is a question](/event-modeling/hotspots#a-field-from-nowhere-is-a-question). Only for a slice with a declared or specified rung: a purely derived model gets none.
 
-<!-- JEREMY: the "once the type exists" reading -- an empty stub record IS a type with no fields, so every declared field on it is a disagreement until bobcat#851 writes typed stubs. Is that the to-do list you want, or should an empty derived shape stay silent? -->
+An empty stub record is a type. Its derived shape has no fields, so every field the board declares on it is a disagreement until the stub is typed -- which is the to-do list, on purpose. `bobcat import-event-model` writes typed stubs from the board's fields, so an imported model starts with none of these; a stub you wrote by hand picks them up as you fill it in.
 
 ## A Default Aggregate
 
@@ -599,6 +597,20 @@ That's the workflow in a nutshell:
 4. Build the handlers until the specifications pass and the disagreements go away
 
 Some things never come from code. Slice names, trigger labels like "Agent clicks Escalate", domains and chapters only ever come from declarations, so those stay yours. Specification links can come from the specifications themselves -- see [Links from the specifications](/event-modeling/descriptors#links-from-the-specifications).
+
+A link can carry the example the specification states, so a console draws a slice's examples before any spec file exists. `LinksToSpecification(identity, body)` takes a `SpecificationBody` beside the identity: the givens, the one act and the outcomes, in the same kinds Bobcat's scenario model uses. This is what an import writes for a board's examples; you would rarely type one by hand.
+
+```cs
+model.Command<EnrolStudent>()
+    .LinksToSpecification("Enrol Student/Refuses a full course", new SpecificationBody
+    {
+        GivenEvents = [new GivenEventDescriptor("CourseOpened") { Values = new Dictionary<string, string> { ["CourseId"] = "c-1", ["Seats"] = "0" } }],
+        Act = SpecificationActDescriptor.MessageReceived("EnrolStudent", new Dictionary<string, string> { ["CourseId"] = "c-1", ["StudentId"] = "s-2" }),
+        Outcomes = [SpecificationOutcomeDescriptor.Refusal("Course is full")],
+    });
+```
+
+The body sits on the `Declared` rung with the rest of the definition. When the spec is written and its manifest carries a body for the same identity, that one replaces yours, and the two are never a disagreement -- see [Specification bodies](/event-modeling/descriptors#specification-bodies).
 
 ::: tip
 For a while, this builder could only name, group and annotate slices -- the [overlay](/event-modeling/overlay). The provenance ladder is what made it safe to declare roles again: a declaration can no longer overwrite what the code actually does.

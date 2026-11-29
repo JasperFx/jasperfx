@@ -37,6 +37,15 @@ public sealed record SpecificationDescriptor(
     /// </summary>
     public IReadOnlyList<TypeDescriptor> ResolvedTypes { get; init; } = ResolvedTypes ?? Array.Empty<TypeDescriptor>();
 
+    /// <summary>
+    /// The example as the specification states it — givens, the act and the outcomes — when the source
+    /// carries one (jasperfx#1300). Null when the binding source knows only the identity. A console draws a
+    /// declared slice's examples from it before any spec file exists; an import puts it on the
+    /// <see cref="EventModelProvenance.Declared"/> rung, a spec manifest on <see cref="EventModelProvenance.Specified"/>,
+    /// and a merge lets the higher rung's body replace the lower's without ever raising a disagreement.
+    /// </summary>
+    public SpecificationBody? Body { get; init; }
+
     /// <summary>The <c>{Feature}</c> half of <see cref="Identity"/>, or the whole identity when it has no separator.</summary>
     [JsonIgnore]
     public string Feature

@@ -52,4 +52,11 @@ public sealed record SpecificationBindingDescriptor(string Identity)
     /// <see cref="SpecificationDescriptor"/> the join stamps. Never null.
     /// </summary>
     public IReadOnlyList<TypeDescriptor> ResolvedTypes { get; init; } = Array.Empty<TypeDescriptor>();
+
+    /// <summary>
+    /// The example as the specification states it (jasperfx#1300), carried onto the
+    /// <see cref="SpecificationDescriptor.Body"/> the join stamps. Bobcat's generated manifest fills it from the
+    /// scenario model the spec was written from; null when the source knows only the identity.
+    /// </summary>
+    public SpecificationBody? Body { get; init; }
 }

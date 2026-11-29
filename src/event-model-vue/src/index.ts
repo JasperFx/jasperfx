@@ -4,6 +4,7 @@ export {
   streamRowPlan,
   canvasSize,
   CHAPTER_BAND_HEIGHT,
+  EXAMPLES_HEIGHT,
   COLLAPSED_WIDTH,
   CANVAS_PADDING,
   GUTTER_GAP,
@@ -30,6 +31,9 @@ export type { ConsistencyBoundary, ResolvedBoundaryRead, ResolvedBoundaryTerm } 
 // jasperfx#1299 — field shapes and the trail a field leaves across a slice.
 export { fieldTrail, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
 export type { FieldTrail } from './fields'
+// jasperfx#1300 — the example a bound specification states, as given / when / then lines.
+export { actText, exampleText, examplesOf, hasExamples, outcomeText, scenarioOf, stepsOf, valuesText } from './specifications'
+export type { SpecificationStep } from './specifications'
 export type { SliceFilter } from './filters'
 // jasperfx#1084 — a source disagreement as a badge on the disputed card. Exported so a host's legend
 // and selection detail key what the canvas actually draws, not the raw hotspot list.
@@ -129,6 +133,19 @@ export type {
   PublisherOrigin,
   SlicePattern,
   SpecificationDescriptor,
+  // jasperfx#1300
+  ContextReadModelDescriptor,
+  ExampleValues,
+  GivenEventDescriptor,
+  SpecificationActDescriptor,
+  SpecificationActKind,
+  SpecificationBody,
+  SpecificationMatchMode,
+  SpecificationOutcomeDescriptor,
+  SpecificationOutcomeKind,
+  SpecificationReadModelShape,
+  SpecificationRefusalKind,
+  SpecificationStatus,
   TriggerKind,
   TypeDescriptor
 } from './types'

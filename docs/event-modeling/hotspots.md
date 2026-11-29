@@ -203,8 +203,6 @@ A command slice declares the ways it can refuse with `Refuses("Course is full")`
 
 It is raised only against a non-empty declared list: a model that declares no reasons has not said anything the specs could contradict, and takes theirs silently. The derived rung never claims a reason, because that would mean reading method bodies, so there are no false disagreements against the code. A spec source that knows which specification refused sets `SpecificationIdentity` on the hotspot.
 
-<!-- JEREMY: the "non-empty declared list" rule is my reading of "a spec refusal naming an undeclared reason is a hotspot"; the stricter reading would raise it for every spec refusal on a slice that declares no Refuses at all -->
-
 ## A field from nowhere is a question
 
 With [shapes](/event-modeling/declaring#fields) on the model, the merge can ask where each field's value comes from. An `IncompleteInformation` hotspot is a view field that matches no consumed event's field by name or mapping, or an emitted-event field that comes from neither the command, the aggregate nor a `[Generated]` value:

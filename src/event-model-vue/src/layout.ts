@@ -1,5 +1,6 @@
 import { requiredContentWidth } from './text'
 import { disagreementElementIds, type DisagreementPresentation } from './disagreements'
+import { hasExamples } from './specifications'
 import {
   LANE_ORDER,
   type EventModelDescriptor,
@@ -192,6 +193,12 @@ export interface EventModelGraph {
    * drawn slice has a chapter, else 0 — so an unchaptered model is coordinate-identical to before.
    */
   chapterBandHeight: number
+  /**
+   * Vertical room under the last lane for the examples strip (jasperfx#1300): {@link EXAMPLES_HEIGHT}
+   * when any drawn, expanded slice has a specification with a body, else 0 — so a model with no bodies
+   * is coordinate-identical to before.
+   */
+  examplesHeight: number
   width: number
   height: number
 }
@@ -238,6 +245,13 @@ export const CANVAS_PADDING = 12
  * is the one thing still legible when the cards are colour blocks.
  */
 export const CHAPTER_BAND_HEIGHT = 28
+
+/**
+ * Height of the examples strip under the lanes (jasperfx#1300): a slice's given / when / then lines, shown
+ * when a bound specification carries a body. Fixed rather than measured, like the chapter band, so the
+ * layout stays a pure function of the descriptor; what does not fit scrolls inside the strip.
+ */
+export const EXAMPLES_HEIGHT = 112
 
 /** Overall size of the drawn canvas, chrome included — what a zoom wrapper scales. */
 export function canvasSize(graph: EventModelGraph): { width: number; height: number } {
@@ -707,6 +721,9 @@ export function layoutEventModel(
     cursorX += sliceWidth + sliceGap
   }
 
+  // jasperfx#1300 — room for the examples strip, only when a drawn, expanded slice has one to show.
+  const examplesHeight = slices.some((s) => !s.collapsed && hasExamples(s.descriptor)) ? EXAMPLES_HEIGHT : 0
+
   return {
     nodes,
     edges,
@@ -715,8 +732,9 @@ export function layoutEventModel(
     slices,
     chapters: chapterBands(slices, chapterBandHeight),
     chapterBandHeight,
+    examplesHeight,
     width: Math.max(0, cursorX - sliceGap),
-    height: laneY
+    height: laneY + examplesHeight
   }
 }
 
