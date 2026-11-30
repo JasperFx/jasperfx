@@ -4,6 +4,7 @@ using JasperFx.Events.Daemon.HighWater;
 using JasperFx.Events.Descriptors;
 using JasperFx.Events.Projections;
 using Shouldly;
+using Spectre.Console;
 
 namespace EventTests.CommandLine;
 
@@ -18,10 +19,11 @@ public class ProjectionRebuildSelectionTests
 {
     private readonly ProjectionController theController;
     private readonly RecordingProjectionHost theHost = new();
+    private readonly NulloConsoleView theView = new();
 
     public ProjectionRebuildSelectionTests()
     {
-        theController = new ProjectionController(theHost, new NulloConsoleView());
+        theController = new ProjectionController(theHost, theView);
     }
 
     private static SubscriptionDescriptor descriptor(string name, ProjectionLifecycle lifecycle, SubscriptionType type)
@@ -183,6 +185,79 @@ public class ProjectionRebuildSelectionTests
         ]);
     }
 
+    // jasperfx#1310: a failed rebuild printed "Errors detected" and dropped the exception
+
+    [Fact]
+    public async Task a_failed_rebuild_hands_its_exception_to_the_view()
+    {
+        theHost.Usages =
+        [
+            usageWith(descriptor("AsyncProjection", ProjectionLifecycle.Async, SubscriptionType.SingleStreamProjection))
+        ];
+
+        var failure = new InvalidOperationException("Unknown tenant id 'Polecat_red'");
+        theHost.RebuildFailure = failure;
+
+        (await theController.Execute(new ProjectionInput { Action = ProjectionAction.rebuild })).ShouldBeFalse();
+
+        var (database, exception) = theView.RebuildFailures.ShouldHaveSingleItem();
+        database.SubjectUri.ShouldBe(new Uri("marten://main"));
+        database.DatabaseIdentifier.ShouldBe("*Default*");
+        exception.ShouldBeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task a_successful_rebuild_reports_no_failure()
+    {
+        theHost.Usages =
+        [
+            usageWith(descriptor("AsyncProjection", ProjectionLifecycle.Async, SubscriptionType.SingleStreamProjection))
+        ];
+
+        (await theController.Execute(new ProjectionInput { Action = ProjectionAction.rebuild })).ShouldBeTrue();
+
+        theView.RebuildFailures.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void the_console_writes_out_the_exception_that_failed_the_rebuild()
+    {
+        var output = writeRebuildFailure(new InvalidOperationException("Unknown tenant id 'Polecat_red'"));
+
+        output.ShouldContain("Errors detected while rebuilding projections in database 'Polecat_red' of marten://main/");
+        output.ShouldContain("InvalidOperationException");
+        output.ShouldContain("Unknown tenant id 'Polecat_red'");
+    }
+
+    [Fact]
+    public void the_console_does_not_repeat_projection_failures_the_host_already_wrote_out()
+    {
+        var output = writeRebuildFailure(new AggregateException(
+            new InvalidOperationException("first projection blew up"),
+            new InvalidOperationException("second projection blew up")));
+
+        output.ShouldContain("Errors detected while rebuilding projections in database 'Polecat_red'");
+        output.ShouldContain("2 projection rebuild(s) failed, each written out above");
+        output.ShouldNotContain("first projection blew up");
+    }
+
+    private static string writeRebuildFailure(Exception exception)
+    {
+        var writer = new StringWriter();
+        var console = AnsiConsole.Create(new AnsiConsoleSettings
+        {
+            Ansi = AnsiSupport.No,
+            ColorSystem = ColorSystemSupport.NoColors,
+            Out = new AnsiConsoleOutput(writer)
+        });
+        console.Profile.Width = 300;
+
+        ConsoleView.WriteRebuildFailure(console,
+            new EventStoreDatabaseIdentifier(new Uri("marten://main"), "Polecat_red"), exception);
+
+        return writer.ToString();
+    }
+
     [Fact]
     public void the_advance_report_names_the_mark_and_what_was_skipped()
     {
@@ -211,6 +286,8 @@ internal class RecordingProjectionHost : IProjectionHost
 
     public Exception? AdvanceFailure { get; set; }
 
+    public Exception? RebuildFailure { get; set; }
+
     public Task<IReadOnlyList<EventStoreUsage>> AllStoresAsync() => Task.FromResult(Usages);
 
     public void ListenForUserTriggeredExit() { }
@@ -220,7 +297,9 @@ internal class RecordingProjectionHost : IProjectionHost
     {
         RebuiltNames = names;
         Calls.Add($"rebuild {databaseIdentifier.SubjectUri.Host}");
-        return Task.FromResult(RebuildStatus.Complete);
+        return RebuildFailure == null
+            ? Task.FromResult(RebuildStatus.Complete)
+            : Task.FromException<RebuildStatus>(RebuildFailure);
     }
 
     public Task StartShardsAsync(EventStoreDatabaseIdentifier databaseIdentifier, string[] projectionNames)
@@ -249,4 +328,9 @@ internal class NulloConsoleView : IConsoleView
     public void DisplayRebuildIsComplete() { }
     public void DisplayInvalidShardTimeoutValue() { }
     public void WriteStartingToRebuildProjections(ProjectionSelection selection, string databaseName) { }
+
+    public List<(EventStoreDatabaseIdentifier Database, Exception Exception)> RebuildFailures { get; } = [];
+
+    public void DisplayRebuildFailure(EventStoreDatabaseIdentifier database, Exception exception)
+        => RebuildFailures.Add((database, exception));
 }
