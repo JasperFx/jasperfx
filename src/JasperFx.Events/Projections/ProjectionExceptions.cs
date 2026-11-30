@@ -1,5 +1,4 @@
 using System.Data.Common;
-using JasperFx.Core;
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Daemon;
 
@@ -11,16 +10,26 @@ namespace JasperFx.Events.Projections;
 /// </summary>
 public static class ProjectionExceptions
 {
-    private static readonly List<Type> _transientExceptionTypes = new();
+    // Copy-on-write, as TransientFailures keeps its classifiers: a registration replaces the array under
+    // _locker so none is lost, and IsExceptionTransient reads whichever array is current without locking.
+    // Stores register while they are configured; a daemon already running in the process classifies
+    // failures from its own threads at the same time.
+    private static volatile Type[] _transientExceptionTypes = [];
+    private static readonly object _locker = new();
 
     /// <summary>
     /// Register an exception type as a transient type. Every exception of this type, or a subtype, is treated
-    /// as transient regardless of what <see cref="TransientFailures" /> makes of it.
+    /// as transient regardless of what <see cref="TransientFailures" /> makes of it. Safe to call from any
+    /// thread, and registering a type again does nothing.
     /// </summary>
     /// <typeparam name="T"></typeparam>
     public static void RegisterTransientExceptionType<T>() where T : Exception
     {
-        _transientExceptionTypes.Fill(typeof(T));
+        lock (_locker)
+        {
+            if (_transientExceptionTypes.Contains(typeof(T))) return;
+            _transientExceptionTypes = [.._transientExceptionTypes, typeof(T)];
+        }
     }
 
     /// <summary>
@@ -43,9 +52,10 @@ public static class ProjectionExceptions
         // skipping path anyway, which catches ApplyEventException by type and dead-letters it
         if (exception is ApplyEventException) return false;
 
-        if (_transientExceptionTypes.Any(x => exception.GetType().CanBeCastTo(x)))
+        var exceptionType = exception.GetType();
+        foreach (var transientType in _transientExceptionTypes)
         {
-            return true;
+            if (exceptionType.CanBeCastTo(transientType)) return true;
         }
 
         return TransientFailures.IsTransient(exception);
