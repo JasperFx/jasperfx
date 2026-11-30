@@ -170,6 +170,57 @@ public interface IEventDatabase
     }
 
     /// <summary>
+    ///     jasperfx#1312: for each sequence range, how many events this database holds in it. Monitoring uses
+    ///     it to report backlog, progress, rate and ETA in events rather than in sequence distance, which
+    ///     overstates progress whenever the sequence has holes.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    ///     <b>Semantics.</b> For each range, the number of events with <c>After &lt; seq_id &lt;= UpTo</c>.
+    ///     The result has exactly one <see cref="EventRangeCount" /> per range, in the order given, echoing
+    ///     each range's tenant and bounds, duplicates included. An empty list answers an empty list. A
+    ///     zero-width or inverted range (<c>UpTo &lt;= After</c>) counts 0, and so does the part of a range
+    ///     that lies above the high-water mark.
+    /// </para>
+    /// <para>
+    ///     Two questions are answered with it: <b>pending work</b> is
+    ///     <c>(shard tenant, shard.Sequence, highWaterMark)</c>, and <b>events processed</b> between two
+    ///     observations is <c>(shard tenant, previousSequence, currentSequence)</c>, so a rate can be events
+    ///     per second rather than sequence positions per second.
+    /// </para>
+    /// <para>
+    ///     <b>Tenants.</b> A null <c>TenantId</c> counts every event in this database. A non-null one counts
+    ///     only that tenant's events where events carry a tenant, that is under conjoined tenancy and under
+    ///     per-tenant partitioning, where each tenant also draws its own sequence. Pass the shard's
+    ///     <see cref="ShardName.TenantId" />, which is only non-null under per-tenant partitioning.
+    /// </para>
+    /// <para>
+    ///     <b>Archived events do not count.</b> The async daemon skips archived events, so they are never
+    ///     work. A range whose only events are archived counts 0.
+    /// </para>
+    /// <para>
+    ///     <b>Cost.</b> Implementations answer the whole list in one round trip per database. Each count is an
+    ///     index range count on the sequence (under per-tenant partitioning, a range scan of that tenant's
+    ///     partition), so its cost grows with the number of events in the range. Callers should ask only for
+    ///     shards that are behind, and throttle.
+    /// </para>
+    /// <para>
+    ///     The default implementation throws <see cref="NotSupportedException" /> rather than answering:
+    ///     zero is the meaningful "caught up" answer, so a store that has not implemented this must not
+    ///     borrow it and report a lagging shard as current.
+    /// </para>
+    /// </remarks>
+    /// <param name="ranges">
+    ///     The ranges to count: an exclusive lower bound <c>After</c> and an inclusive upper bound
+    ///     <c>UpTo</c>, scoped to <c>TenantId</c> when it is not null.
+    /// </param>
+    /// <param name="token"></param>
+    Task<IReadOnlyList<EventRangeCount>> CountEventsInRangesAsync(
+        IReadOnlyList<(string? TenantId, long After, long UpTo)> ranges, CancellationToken token = default)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEventDatabase)}.{nameof(CountEventsInRangesAsync)} (jasperfx#1312), so it cannot count the events in a sequence range.");
+
+    /// <summary>
     ///     jasperfx#1282: the streams in this database grouped by aggregate type: how many there are, how many
     ///     events they hold, how many reach each length threshold, and the longest of them. What a monitoring
     ///     tool shows event-stream size by aggregate type from.

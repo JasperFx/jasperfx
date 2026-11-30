@@ -67,6 +67,9 @@ public class projection_floor_compliance
 public class pending_event_age_compliance
     : PendingEventAgeCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+public class event_range_count_compliance
+    : EventRangeCountCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 public class aggregate_stream_stats_compliance
     : AggregateStreamStatsCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 

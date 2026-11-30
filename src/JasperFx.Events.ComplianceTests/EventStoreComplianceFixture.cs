@@ -922,6 +922,18 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public virtual bool SupportsPendingEventAges => false;
 
     /// <summary>
+    /// True in a store whose <see cref="IEventDatabase" /> implements
+    /// <see cref="IEventDatabase.CountEventsInRangesAsync" /> (jasperfx#1312), the number of events in each
+    /// sequence range. Gates <see cref="EventRangeCountCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: the member ships with a throwing default, so a store that has not
+    /// implemented it keeps a green suite. Implement it as one round trip of sequence range counts, then flip
+    /// this.
+    /// </remarks>
+    public virtual bool SupportsEventRangeCounts => false;
+
+    /// <summary>
     /// True in a store that implements <see cref="IEventStore.RegisteredAggregateTypes" /> and
     /// <see cref="IEventDatabase.FetchAggregateStreamStatsAsync" /> (jasperfx#1282), the aggregate types it knows
     /// and its streams counted by aggregate type. Gates

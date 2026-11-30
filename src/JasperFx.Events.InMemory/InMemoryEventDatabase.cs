@@ -87,6 +87,11 @@ public sealed class InMemoryEventDatabase : IEventDatabase
         => Task.FromResult(_store.FirstEventTimestampsAfter(positions));
 
     /// <inheritdoc />
+    public Task<IReadOnlyList<EventRangeCount>> CountEventsInRangesAsync(
+        IReadOnlyList<(string? TenantId, long After, long UpTo)> ranges, CancellationToken token = default)
+        => Task.FromResult(_store.CountEventsInRanges(ranges));
+
+    /// <inheritdoc />
     public Task<IReadOnlyList<AggregateStreamStats>> FetchAggregateStreamStatsAsync(
         AggregateStreamStatsRequest request, CancellationToken token = default)
         => Task.FromResult(_store.AggregateStreamStats(request));
