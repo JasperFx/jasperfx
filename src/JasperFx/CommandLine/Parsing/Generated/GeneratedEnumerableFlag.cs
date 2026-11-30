@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using JasperFx.Core;
 
 namespace JasperFx.CommandLine.Parsing.Generated;
@@ -11,6 +12,11 @@ public sealed class GeneratedEnumerableFlag<T> : ITokenHandler
     private readonly FlagAliases _aliases;
     private readonly Action<object, List<T>> _setter;
     private readonly Func<string, T> _converter;
+
+    // The values each input has taken from this flag so far, so a repeated flag (--tag a --tag b)
+    // adds to what its earlier occurrences gave rather than replacing it. Keyed on the input object,
+    // not read back off the member, so a member's default value is still replaced by the first one.
+    private readonly ConditionalWeakTable<object, List<T>> _taken = new();
 
     public GeneratedEnumerableFlag(string memberName, string description, FlagAliases aliases,
         Action<object, List<T>> setter, Func<string, T> converter)
@@ -31,7 +37,7 @@ public sealed class GeneratedEnumerableFlag<T> : ITokenHandler
             return false;
 
         var flag = tokens.Dequeue();
-        var list = new List<T>();
+        var list = _taken.GetValue(input, _ => new List<T>());
         var wasHandled = false;
 
         while (tokens.Count > 0 && !tokens.NextIsFlag())

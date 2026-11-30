@@ -84,6 +84,11 @@ This allows both `--verbose` and `-v` on the command line.
 | `string` | `--flag value` | `--output ./bin` |
 | `int` | `--flag value` | `--parallel 8` |
 | `Enum` | `--flag value` | `--level Debug` |
+| `IEnumerable<T>`, `List<T>`, `T[]` | `--flag value1 value2 ...` | `--tag fast slow` |
+
+An enumerable flag takes every value up to the next flag, and it can also be repeated: `--tag fast --tag slow`
+is the same as `--tag fast slow`, and the two forms mix. The first occurrence replaces the member's default value
+rather than adding to it.
 
 Numbers and `TimeSpan` quantities are read with the invariant culture, so the decimal separator is always `.`,
 whatever culture the machine runs in. `--ratio 1.5` means one and a half on a German machine too, where it used to
