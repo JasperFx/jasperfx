@@ -2,7 +2,7 @@
 
 ## Key Changes in 3.20.0
 
-Four additions for monitoring DCB boundaries and document indexes, all additive: every new member has a default, so a store built against 3.19 still compiles and loads, and nothing existing changed shape.
+Additions for monitoring DCB boundaries, document indexes and single-stream rebuilds, all additive: every new member has a default, so a store built against 3.19 still compiles and loads, and nothing existing changed shape.
 
 * **Where a DCB boundary moved** ([#1316](https://github.com/JasperFx/jasperfx/issues/1316)). `DcbConcurrencyException` gains `ConflictingSequence` (the lowest conflicting sequence past `LastSeenSequence`), `ConflictingTags` (the query's tag values the conflicting events carry, empty by default) and `ConflictingEventType`, through a new constructor that also writes them into `Message`, the only part of the exception a dead letter keeps. The `(EventTagQuery, long)` constructor and its message are unchanged. Stores fill them in where they detect the violation; `DcbTagQueryAndConsistencyCompliance` checks them behind `SupportsDcbConflictDetails`.
 
@@ -11,6 +11,8 @@ Four additions for monitoring DCB boundaries and document indexes, all additive:
 * **Events read back with their tags** ([#1318](https://github.com/JasperFx/jasperfx/issues/1318)). `EventQuery.IncludeTags` and `IEventStoreOperations.QueryByTagsAsync(EventTagQuery, bool includeTags)` return every tag each event carries, and an empty list, never null, for an event with none, so a null `IEvent.Tags` means the tags were not read. Stores mark an event read through the new `IEvent.ReplaceTags(tags)`. The overload's default throws for `includeTags: true`; `EventTagReadCompliance` (behind `SupportsReadingEventTags`) is the contract.
 
 * **Index usage for a document type** ([#1319](https://github.com/JasperFx/jasperfx/issues/1319)). `IDocumentStoreDiagnostics.DescribeIndexUsageAsync(documentTypeName)` reports a `DocumentIndexUsage` with one `IndexUsage` per index on the type's table: scans, writes, size and last use where the engine keeps them, over the window from `WindowStart`. The default returns `null`, "cannot report". `DocumentIndexUsageCompliance` (behind `SupportsDocumentIndexUsage`) is the contract; a store enrolling replays the new `DocumentComplianceConfig.Indexes` declarations.
+
+* **Rebuilding one stream's projection document without its generic type** ([#1322](https://github.com/JasperFx/jasperfx/issues/1322)). `IEventStore.RebuildSingleStreamAsync(Type documentType, object streamIdentity, string? tenantId)` and a projection-name overload reach each store's own `Advanced.RebuildSingleStreamAsync<T>` from store-agnostic code, with the same three paths: through the local daemon, refused when the shard is live on another node, or aggregated and stored here (the only path for inline projections). `IEventStore.SupportsSingleStreamRebuild` says whether a store can. Both overloads default to `NotSupportedException`; `SingleStreamRebuildCompliance` (behind `SupportsSingleStreamRebuild`) is the contract.
 
 ## Key Changes in 3.13.0
 

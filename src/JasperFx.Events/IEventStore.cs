@@ -974,6 +974,69 @@ public interface IEventStore
             "RehydrateAtVersionByNameAsync is not implemented on this IEventStore. Use Marten or Polecat 6+ for aggregate rewind.");
 
     /// <summary>
+    /// jasperfx#1322: can this store rebuild one stream's single-stream projection document through
+    /// <see cref="RebuildSingleStreamAsync(Type, object, string?, CancellationToken)" />? A console offers the
+    /// action only where this is true.
+    /// </summary>
+    bool SupportsSingleStreamRebuild => false;
+
+    /// <summary>
+    /// jasperfx#1322: rebuild one stream's document of a single-stream projection, as the store's own generic
+    /// <c>Advanced.RebuildSingleStreamAsync&lt;T&gt;</c> does, from code that knows the document type only as a
+    /// <see cref="Type" />: a store-agnostic tool such as a monitoring console or its agent.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The store takes the same path its generic method takes (marten#6071): through this process's daemon when it
+    /// runs the projection's shard (the re-fold is bound to the shard's next batch, as
+    /// <see cref="IProjectionDaemon.RebuildIdentityAsync(string, string?, object, CancellationToken)" /> does);
+    /// refused with <see cref="Daemon.IdentityRebuildRefusedException" /> when the shard is live on another node;
+    /// otherwise aggregated and stored right here, which is the only path for an inline projection and for a store
+    /// with no daemon running. A stream that folds to nothing, or to a delete, leaves no document.
+    /// </para>
+    /// <para>
+    /// <b>Refusals.</b> A document type no registered projection produces is an <see cref="ArgumentException" />. A
+    /// type produced by a projection that is not a single-stream aggregation is an
+    /// <see cref="InvalidOperationException" /> naming it. An identity of the wrong type for the store's stream
+    /// identity is an <see cref="ArgumentOutOfRangeException" />.
+    /// </para>
+    /// <para>
+    /// The default throws <see cref="NotSupportedException" /> naming the implementing type. Stores implement it by
+    /// forwarding to their generic method.
+    /// </para>
+    /// </remarks>
+    /// <param name="documentType">The projected document type, as the generic method's <c>T</c>.</param>
+    /// <param name="streamIdentity">
+    /// The stream's identity, which is the document's: a <see cref="Guid" /> or a <see cref="string" />, as the store's
+    /// stream identity is configured.
+    /// </param>
+    /// <param name="tenantId">The tenant whose stream to rebuild. Null means the default tenant.</param>
+    /// <param name="token"></param>
+    Task RebuildSingleStreamAsync(Type documentType, object streamIdentity, string? tenantId,
+        CancellationToken token = default)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(RebuildSingleStreamAsync)} (jasperfx#1322), so it cannot rebuild one stream's projection document from a document type.");
+
+    /// <summary>
+    /// jasperfx#1322: <see cref="RebuildSingleStreamAsync(Type, object, string?, CancellationToken)" /> for the
+    /// single-stream projection registered under <paramref name="projectionName" />, for a caller holding only a
+    /// shard's projection name (<see cref="ShardName.Name" />).
+    /// </summary>
+    /// <remarks>
+    /// A name no registered projection has is an <see cref="ArgumentException" />; a projection that is not a
+    /// single-stream aggregation is an <see cref="InvalidOperationException" />. Otherwise the same as the
+    /// document-type overload. The default throws <see cref="NotSupportedException" />.
+    /// </remarks>
+    /// <param name="projectionName">The projection's name, without a version suffix.</param>
+    /// <param name="streamIdentity">The stream's identity, a <see cref="Guid" /> or a <see cref="string" />.</param>
+    /// <param name="tenantId">The tenant whose stream to rebuild. Null means the default tenant.</param>
+    /// <param name="token"></param>
+    Task RebuildSingleStreamAsync(string projectionName, object streamIdentity, string? tenantId,
+        CancellationToken token = default)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(RebuildSingleStreamAsync)} by projection name (jasperfx#1322).");
+
+    /// <summary>
     /// Return a snapshot of every projection's status. Live updates flow
     /// over the existing <c>ShardStatesChanged</c> event so monitoring
     /// tools can render an initial table from this snapshot and then
