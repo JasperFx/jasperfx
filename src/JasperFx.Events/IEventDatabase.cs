@@ -1,5 +1,6 @@
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Tags;
 
 namespace JasperFx.Events;
 
@@ -219,6 +220,49 @@ public interface IEventDatabase
         IReadOnlyList<(string? TenantId, long After, long UpTo)> ranges, CancellationToken token = default)
         => throw new NotSupportedException(
             $"{GetType().FullName} does not implement {nameof(IEventDatabase)}.{nameof(CountEventsInRangesAsync)} (jasperfx#1312), so it cannot count the events in a sequence range.");
+
+    /// <summary>
+    ///     jasperfx#1317: one tag type's values in this database, a page at a time, ordered by value, each with how many
+    ///     events carry it and the first and last of their sequences. What a by-value view of a tag starts from: one row
+    ///     per course, one row per student.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    ///     <b>Paging.</b> Keyset paging by value, never by offset: a page is the values after
+    ///     <see cref="TagValueQuery.After" />, at most <see cref="TagValueQuery.PageSize" /> of them, and
+    ///     <see cref="TagValuePage.NextAfter" /> is null exactly when no value follows. Walking the pages from a null
+    ///     <c>After</c> lists every value once.
+    /// </para>
+    /// <para>
+    ///     <b>Order.</b> The store's native order of the stored value: what its tag storage is indexed by, so a page
+    ///     is one index range scan. Within a store it is a total order, stable between calls. It is not promised to
+    ///     be the ordinal order of the string form, and differs between engines for Guid values (SQL Server sorts a
+    ///     <c>uniqueidentifier</c> by its last bytes first) and between numbers and their text. Order a page by
+    ///     <see cref="TagValueSummary.EventCount" /> or <see cref="TagValueSummary.LastSequence" /> on the client.
+    /// </para>
+    /// <para>
+    ///     <b>Archived events never count</b>, as in <see cref="CountEventsInRangesAsync" />: a value carried only by
+    ///     archived events is not listed at all.
+    /// </para>
+    /// <para>
+    ///     <b>Tenants.</b> See <see cref="TagValueQuery.TenantId" />. Under per-tenant partitioning each tenant draws
+    ///     its own sequence, so with a null tenant the first and last sequences of a value can come from different
+    ///     tenants' sequences.
+    /// </para>
+    /// <para>
+    ///     <b>Refusals.</b> <see cref="TagValueQuery.AssertIsWellFormed" /> first, then an unknown tag name is an
+    ///     <see cref="ArgumentException" /> naming the registered tag types.
+    /// </para>
+    /// <para>
+    ///     The default implementation throws <see cref="NotSupportedException" /> rather than answering an empty page,
+    ///     which would read as a tag no event carries.
+    /// </para>
+    /// </remarks>
+    /// <param name="query">The tag type, tenant, keyset position, page size and optional prefix.</param>
+    /// <param name="token"></param>
+    Task<TagValuePage> FetchTagValuesAsync(TagValueQuery query, CancellationToken token = default)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEventDatabase)}.{nameof(FetchTagValuesAsync)} (jasperfx#1317), so it cannot list a tag's values.");
 
     /// <summary>
     ///     jasperfx#1282: the streams in this database grouped by aggregate type: how many there are, how many

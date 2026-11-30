@@ -171,6 +171,30 @@ public class EventQuery
     public Dictionary<string, string> TagValues { get; set; } = new();
 
     /// <summary>
+    /// jasperfx#1318: when true, every returned event's <see cref="IEvent.Tags"/> carries <em>all</em> of the
+    /// event's DCB tags, not only the one a tag filter selected it by, and is never null: an event with no tags
+    /// carries an empty list. Default false, so a read that does not ask pays nothing.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Not a filter: it selects nothing, so it is not in <see cref="SpecifiedFilters"/> and can be combined with
+    /// every filter, the tag filters included. A store reads the tags of the page it returns, in one extra query
+    /// by the page's sequences, within the query's tenant.
+    /// </para>
+    /// <para>
+    /// <b>Null and empty differ.</b> A null <see cref="IEvent.Tags"/> on a read event means the tags were not read:
+    /// not asked for, or asked of a store built against a JasperFx older than 3.20, which ignores this flag. An
+    /// empty list means they were read and there are none. When this is false, <see cref="IEvent.Tags"/> is
+    /// unspecified — usually null, but a store may hand back tags it already had — so read it only after asking.
+    /// </para>
+    /// <para>
+    /// Each tag is an <see cref="EventTag"/> of the registered tag type and its strong-typed value, the shape an
+    /// event carries when it is appended.
+    /// </para>
+    /// </remarks>
+    public bool IncludeTags { get; set; }
+
+    /// <summary>
     /// The effective event type name filter: the union of <see cref="EventTypeName"/> and
     /// <see cref="EventTypeNames"/>, distinct, in declaration order with the single name first.
     /// Empty means no event type filter. Implementations should consume this rather than reading

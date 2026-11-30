@@ -258,4 +258,15 @@ public interface IEvent
     /// Add a tag to this event using a raw EventTag value.
     /// </summary>
     void AddTag(EventTag tag);
+
+    /// <summary>
+    /// jasperfx#1318: replace this event's tags with exactly <paramref name="tags"/>, as read back from the store.
+    /// Afterwards <see cref="Tags"/> is never null, so an event read with its tags but carrying none is told apart
+    /// from one whose tags were not read. What a store calls when it hydrates tags for
+    /// <see cref="EventQuery.IncludeTags"/>.
+    /// </summary>
+    /// <param name="tags">Every tag the event carries; empty for none. A tag listed twice is kept once.</param>
+    void ReplaceTags(IEnumerable<EventTag> tags)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEvent)}.{nameof(ReplaceTags)} (jasperfx#1318).");
 }

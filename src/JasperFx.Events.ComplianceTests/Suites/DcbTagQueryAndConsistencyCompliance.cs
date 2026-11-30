@@ -832,4 +832,211 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
 
         await Should.NotThrowAsync(async () => await SaveChangesAsync(session2));
     }
+
+    // ---------------------------------------------------------------- where the boundary moved (jasperfx#1316)
+
+    private void SkipUnlessConflictDetails()
+        => Assert.SkipUnless(theFixture.SupportsDcbConflictDetails,
+            "This event store does not say where a DCB boundary moved (DcbConcurrencyException.ConflictingSequence, jasperfx#1316).");
+
+    /// <summary>
+    /// The violation a save fails with, thrown directly or inside an <see cref="AggregateException" />.
+    /// </summary>
+    private static async Task<DcbConcurrencyException> ViolationFromAsync(Func<Task> save)
+    {
+        var exception = await Should.ThrowAsync<Exception>(save);
+
+        if (exception is DcbConcurrencyException violation) return violation;
+
+        if (exception is AggregateException aggregate &&
+            aggregate.Flatten().InnerExceptions.OfType<DcbConcurrencyException>().FirstOrDefault() is { } inner)
+        {
+            return inner;
+        }
+
+        throw new ShouldAssertException(
+            $"Expected DcbConcurrencyException, directly or aggregated, but got {exception.GetType().FullName}: {exception.Message}");
+    }
+
+    private async Task<IEvent> TheEventAtAsync(EventTagQuery query, Func<IEvent, bool> which)
+    {
+        await using var session = OpenSession();
+        var events = await EventsFor(session).QueryByTagsAsync(query, Cancellation);
+        return events.Single(which);
+    }
+
+    [Fact]
+    public async Task a_concurrency_violation_names_the_conflicting_sequence_and_event_type()
+    {
+        SkipUnlessConflictDetails();
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+        var streamId = Guid.NewGuid();
+
+        await using var seed = OpenSession();
+        await AppendTaggedEventAsync(seed, streamId, new StudentEnrolled("Alice", "Math"), studentId, courseId);
+
+        await using var session1 = OpenSession();
+        var query = new EventTagQuery().Or<StudentId>(studentId);
+        var boundary = await EventsFor(session1).FetchForWritingByTags<StudentCourseEnrollment>(query, Cancellation);
+
+        await using var session2 = OpenSession();
+        await AppendTaggedEventAsync(session2, streamId, new AssignmentSubmitted("HW-conflict", 50), studentId,
+            courseId);
+
+        var assignment = EventsFor(session1).BuildEvent(new AssignmentSubmitted("HW1", 95));
+        assignment.WithTag(studentId, courseId);
+        boundary.AppendOne(assignment);
+
+        var violation = await ViolationFromAsync(() => SaveChangesAsync(session1));
+        var conflicting = await TheEventAtAsync(query, e => e.Data is AssignmentSubmitted { AssignmentName: "HW-conflict" });
+
+        violation.LastSeenSequence.ShouldBe(boundary.LastSeenSequence);
+        violation.ConflictingSequence.ShouldBe(conflicting.Sequence);
+        violation.ConflictingSequence!.Value.ShouldBeGreaterThan(violation.LastSeenSequence);
+        violation.ConflictingEventType.ShouldBe(conflicting.EventTypeName);
+
+        // The message is all a dead letter keeps, so it has to carry the same facts
+        violation.Message.ShouldContain($"sequence {conflicting.Sequence}");
+        violation.Message.ShouldContain(conflicting.EventTypeName);
+        violation.Message.ShouldContain($"after sequence {boundary.LastSeenSequence}");
+    }
+
+    [Fact]
+    public async Task a_concurrency_violation_names_only_the_tags_that_moved()
+    {
+        SkipUnlessConflictDetails();
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+
+        await using var seed = OpenSession();
+        await AppendTaggedEventAsync(seed, Guid.NewGuid(), new StudentEnrolled("Alice", "Math"), studentId, courseId);
+
+        // The boundary is the OR of a student and a course
+        await using var session1 = OpenSession();
+        var query = new EventTagQuery().Or<StudentId>(studentId).Or<CourseId>(courseId);
+        var boundary = await EventsFor(session1).FetchForWritingByTags<StudentCourseEnrollment>(query, Cancellation);
+
+        // ...and only the course moves: another student enrols in it
+        await using var session2 = OpenSession();
+        await AppendTaggedEventAsync(session2, Guid.NewGuid(), new StudentEnrolled("Bob", "Math"),
+            new StudentId(Guid.NewGuid()), courseId);
+
+        var assignment = EventsFor(session1).BuildEvent(new AssignmentSubmitted("HW1", 95));
+        assignment.WithTag(studentId, courseId);
+        boundary.AppendOne(assignment);
+
+        var violation = await ViolationFromAsync(() => SaveChangesAsync(session1));
+
+        // The course moved and the student did not: the tag the conflicting event carries outside the query
+        // (Bob's student id) is not part of the boundary, so it is not named either
+        violation.ConflictingTags.ShouldBe([new EventTag(typeof(CourseId), courseId)]);
+        violation.Message.ShouldContain(courseId.Value.ToString());
+        violation.Message.ShouldNotContain(studentId.Value.ToString());
+    }
+
+    [Fact]
+    public async Task a_concurrency_violation_reports_the_first_conflicting_event_and_every_tag_that_moved()
+    {
+        SkipUnlessConflictDetails();
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+
+        await using var seed = OpenSession();
+        await AppendTaggedEventAsync(seed, Guid.NewGuid(), new StudentEnrolled("Alice", "Math"), studentId, courseId);
+
+        await using var session1 = OpenSession();
+        var query = new EventTagQuery().Or<StudentId>(studentId).Or<CourseId>(courseId);
+        var boundary = await EventsFor(session1).FetchForWritingByTags<StudentCourseEnrollment>(query, Cancellation);
+
+        // Two conflicting saves: first the course moves, then the student
+        await using (var first = OpenSession())
+        {
+            await AppendTaggedEventAsync(first, Guid.NewGuid(), new StudentEnrolled("Bob", "Math"),
+                new StudentId(Guid.NewGuid()), courseId);
+        }
+
+        await using (var second = OpenSession())
+        {
+            await AppendTaggedEventAsync(second, Guid.NewGuid(), new AssignmentSubmitted("HW-late", 70), studentId);
+        }
+
+        var assignment = EventsFor(session1).BuildEvent(new AssignmentSubmitted("HW1", 95));
+        assignment.WithTag(studentId, courseId);
+        boundary.AppendOne(assignment);
+
+        var violation = await ViolationFromAsync(() => SaveChangesAsync(session1));
+        var firstConflict = await TheEventAtAsync(query, e => e.Data is StudentEnrolled { StudentName: "Bob" });
+
+        violation.ConflictingSequence.ShouldBe(firstConflict.Sequence);
+        violation.ConflictingEventType.ShouldBe(firstConflict.EventTypeName);
+        violation.ConflictingTags.ShouldBe(
+            [new EventTag(typeof(CourseId), courseId), new EventTag(typeof(StudentId), studentId)],
+            ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task a_batched_boundary_violation_names_the_conflicting_sequence()
+    {
+        SkipUnlessConflictDetails();
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+        var streamId = Guid.NewGuid();
+
+        await using var seed = OpenSession();
+        await AppendTaggedEventAsync(seed, streamId, new StudentEnrolled("Alice", "Math"), studentId, courseId);
+
+        await using var session1 = OpenSession();
+        var batch = CreateBatch(session1);
+        var query = new EventTagQuery().Or<StudentId>(studentId);
+        var boundaryTask = batch.FetchForWritingByTags<StudentCourseEnrollment>(query);
+        await batch.Execute(Cancellation);
+        var boundary = await boundaryTask;
+
+        await using var session2 = OpenSession();
+        await AppendTaggedEventAsync(session2, streamId, new AssignmentSubmitted("HW-conflict", 50), studentId,
+            courseId);
+
+        var assignment = EventsFor(session1).BuildEvent(new AssignmentSubmitted("HW1", 95));
+        assignment.WithTag(studentId, courseId);
+        boundary.AppendOne(assignment);
+
+        var violation = await ViolationFromAsync(() => SaveChangesAsync(session1));
+        var conflicting = await TheEventAtAsync(query, e => e.Data is AssignmentSubmitted { AssignmentName: "HW-conflict" });
+
+        violation.ConflictingSequence.ShouldBe(conflicting.Sequence);
+        violation.ConflictingTags.ShouldBe([new EventTag(typeof(StudentId), studentId)]);
+    }
+
+    [Fact]
+    public async Task a_violation_of_an_empty_boundary_names_the_event_that_appeared()
+    {
+        SkipUnlessConflictDetails();
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+
+        // Nothing matches when the boundary is read
+        await using var session1 = OpenSession();
+        var query = new EventTagQuery().Or<StudentId>(studentId);
+        var boundary = await EventsFor(session1).FetchForWritingByTags<StudentCourseEnrollment>(query, Cancellation);
+
+        await using var session2 = OpenSession();
+        await AppendTaggedEventAsync(session2, Guid.NewGuid(), new StudentEnrolled("Alice", "Math"), studentId, courseId);
+
+        var assignment = EventsFor(session1).BuildEvent(new AssignmentSubmitted("HW1", 95));
+        assignment.WithTag(studentId, courseId);
+        boundary.AppendOne(assignment);
+
+        var violation = await ViolationFromAsync(() => SaveChangesAsync(session1));
+        var conflicting = await TheEventAtAsync(query, e => e.Data is StudentEnrolled);
+
+        violation.ConflictingSequence.ShouldBe(conflicting.Sequence);
+        violation.ConflictingEventType.ShouldBe(conflicting.EventTypeName);
+        violation.ConflictingTags.ShouldBe([new EventTag(typeof(StudentId), studentId)]);
+    }
 }

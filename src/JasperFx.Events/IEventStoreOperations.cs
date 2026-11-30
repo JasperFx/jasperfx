@@ -560,6 +560,29 @@ public interface IEventStoreOperations : IEventOperations, IQueryEventStore
     Task<IReadOnlyList<IEvent>> QueryByTagsAsync(EventTagQuery query, CancellationToken cancellation = default);
 
     /// <summary>
+    /// <see cref="QueryByTagsAsync(EventTagQuery, CancellationToken)"/>, optionally reading back every tag each
+    /// returned event carries (jasperfx#1318).
+    /// </summary>
+    /// <param name="query">The tag query; its conditions are OR'd.</param>
+    /// <param name="includeTags">
+    /// When true, each event's <see cref="IEvent.Tags"/> carries all of its tags — not only the queried one — and is
+    /// never null: empty for an event with none. The same contract as <see cref="EventQuery.IncludeTags"/>. When
+    /// false, the same read as the overload without it.
+    /// </param>
+    /// <param name="cancellation"></param>
+    /// <remarks>
+    /// The default answers <paramref name="includeTags"/> false through the original overload, and throws
+    /// <see cref="NotSupportedException"/> for true rather than returning events whose missing tags would read as
+    /// "not asked".
+    /// </remarks>
+    Task<IReadOnlyList<IEvent>> QueryByTagsAsync(EventTagQuery query, bool includeTags,
+        CancellationToken cancellation = default)
+        => includeTags
+            ? throw new NotSupportedException(
+                $"{GetType().FullName} does not implement {nameof(IEventStoreOperations)}.{nameof(QueryByTagsAsync)} with includeTags (jasperfx#1318), so it cannot read back the tags of the events it returns.")
+            : QueryByTagsAsync(query, cancellation);
+
+    /// <summary>
     /// Query events by tag and aggregate them into type T using a live fold.
     /// </summary>
     Task<T?> AggregateByTagsAsync<T>(EventTagQuery query, CancellationToken cancellation = default) where T : class;

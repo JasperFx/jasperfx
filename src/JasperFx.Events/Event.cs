@@ -168,4 +168,18 @@ public class Event<T>: IEvent<T>, IReplaceableEventData where T : notnull
         _tags ??= new List<EventTag>();
         _tags.Add(tag);
     }
+
+    /// <inheritdoc />
+    public void ReplaceTags(IEnumerable<EventTag> tags)
+    {
+        ArgumentNullException.ThrowIfNull(tags);
+
+        var replacement = new List<EventTag>();
+        foreach (var tag in tags)
+        {
+            if (!replacement.Contains(tag)) replacement.Add(tag);
+        }
+
+        _tags = replacement;
+    }
 }

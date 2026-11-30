@@ -207,6 +207,25 @@ public sealed class DocumentComplianceConfig
     }
 
     /// <summary>
+    /// Plain computed indexes on one member, the kind every store declares with <c>Index(x => x.Member)</c> or
+    /// <c>UniqueIndex(...)</c> on its document mapping (jasperfx#1319).
+    /// </summary>
+    /// <remarks>
+    /// Here because <see cref="DocumentIndexUsageCompliance{TFixture}" /> has to find a declared index in what
+    /// <see cref="IDocumentStoreDiagnostics.DescribeIndexUsageAsync" /> reports, and only the config can say what
+    /// was declared. A store enrolled in that suite replays each declaration on its own mapping; every other suite
+    /// leaves this empty, so a store not enrolled can ignore it.
+    /// </remarks>
+    public List<DocumentIndexDeclaration> Indexes { get; } = new();
+
+    /// <inheritdoc cref="Indexes" />
+    public DocumentComplianceConfig AddIndex<T>(string memberName, bool isUnique = false) where T : notnull
+    {
+        Indexes.Add(new DocumentIndexDeclaration(typeof(T), memberName, isUnique));
+        return this;
+    }
+
+    /// <summary>
     /// Strong-typed identifier wrappers used as document identities in this configuration.
     /// </summary>
     /// <remarks>
@@ -426,3 +445,11 @@ public sealed record DocumentSubClassDeclaration(Type Root, Type SubClass);
 /// <see cref="DocumentComplianceConfig.FullTextIndexes" />.
 /// </summary>
 public sealed record FullTextIndexDeclaration(Type DocumentType, string[] MemberNames);
+
+/// <summary>
+/// One computed index on a single member a suite needs declared. See <see cref="DocumentComplianceConfig.Indexes" />.
+/// </summary>
+/// <param name="DocumentType">The document type whose table carries the index.</param>
+/// <param name="MemberName">The C# member the index is computed on.</param>
+/// <param name="IsUnique">Whether the index is declared unique.</param>
+public sealed record DocumentIndexDeclaration(Type DocumentType, string MemberName, bool IsUnique);
