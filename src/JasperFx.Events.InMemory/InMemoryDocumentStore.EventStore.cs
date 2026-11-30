@@ -330,6 +330,21 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
                 .ToList();
         }
     }
+
+    // jasperfx#1312: one pass of the sequence-ordered list per range. An inverted or zero-width range matches
+    // nothing, so it counts 0 without a special case
+    internal IReadOnlyList<EventRangeCount> CountEventsInRanges(
+        IReadOnlyList<(string? TenantId, long After, long UpTo)> ranges)
+    {
+        using (EnterReadGate())
+        {
+            return ranges
+                .Select(r => new EventRangeCount(r.TenantId, r.After, r.UpTo, _events
+                    .LongCount(x => x.Sequence > r.After && x.Sequence <= r.UpTo && !x.IsArchived
+                                    && (r.TenantId is null || x.TenantId == r.TenantId))))
+                .ToList();
+        }
+    }
 }
 
 public partial class InMemoryDocumentStore
