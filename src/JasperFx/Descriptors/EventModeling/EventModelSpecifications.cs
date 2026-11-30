@@ -27,6 +27,14 @@ namespace JasperFx.Events.EventModeling;
 /// model does not have. A spec whose command no slice handles is simply not linked: that is a spec for
 /// code that does not exist yet, which the model has nothing to say about.
 /// </para>
+/// <para>
+/// <b>A claimed rule travels with the link</b> (jasperfx#1307). The binding's
+/// <see cref="SpecificationBindingDescriptor.Rule"/> lands on the linked <see cref="SpecificationDescriptor.Rule"/>,
+/// on the <see cref="EventModelProvenance.Specified"/> rung with the link itself. Nothing is written into the
+/// slice's <see cref="EventModelSliceDescriptor.Rules"/>: those stay what the model declares, and the two are
+/// joined by text on every read (<see cref="EventModelSliceDescriptor.ExampleMap"/>,
+/// <see cref="EventModelSliceDescriptor.RuleHotspots"/>), so a claim that is corrected stops being a finding.
+/// </para>
 /// </remarks>
 public static class EventModelSpecifications
 {
@@ -55,7 +63,7 @@ public static class EventModelSpecifications
 
                 if (links.All(x => x.Identity != binding.Identity))
                 {
-                    links.Add(new SpecificationDescriptor(binding.Identity, binding.ResolvedTypes) { Body = binding.Body });
+                    links.Add(new SpecificationDescriptor(binding.Identity, binding.ResolvedTypes) { Body = binding.Body, Rule = binding.Rule });
                 }
             }
             else if (resolution.Problem is { } problem)

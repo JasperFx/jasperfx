@@ -59,6 +59,27 @@ internal class ConsoleView: IConsoleView
         AnsiConsole.WriteLine();
     }
 
+    public void DisplayRebuildFailure(EventStoreDatabaseIdentifier database, Exception exception)
+        => WriteRebuildFailure(AnsiConsole.Console, database, exception);
+
+    internal static void WriteRebuildFailure(IAnsiConsole console, EventStoreDatabaseIdentifier database,
+        Exception exception)
+    {
+        console.MarkupLine(
+            $"[red]Errors detected while rebuilding projections in database '{database.DatabaseIdentifier.EscapeMarkup()}' of {database.SubjectUri.ToString().EscapeMarkup()}[/]");
+
+        // ProjectionHost.TryRebuildShardsAsync writes each projection's failure out as it happens, then rethrows
+        // them together. Writing that aggregate out again would repeat every one of them.
+        if (exception is AggregateException aggregate)
+        {
+            console.MarkupLine(
+                $"[red]{aggregate.InnerExceptions.Count} projection rebuild(s) failed, each written out above[/]");
+            return;
+        }
+
+        console.WriteException(exception);
+    }
+
     public void DisplayInvalidShardTimeoutValue()
     {
         AnsiConsole.Markup("[red]Invalid Shard Timeout.[/]");

@@ -422,6 +422,98 @@ Two rules decide what happens when the code shows up:
 
 An empty stub record is a type. Its derived shape has no fields, so every field the board declares on it is a disagreement until the stub is typed -- which is the to-do list, on purpose. `bobcat import-event-model` writes typed stubs from the board's fields, so an imported model starts with none of these; a stub you wrote by hand picks them up as you fill it in.
 
+## Rules and Questions
+
+<!-- JEREMY: this whole section is a draft in your voice for jasperfx#1307. The three choices it states (five rules as the split signal, a flag rather than a hotspot for it, a question being a prose hotspot) are marked on the PR for you to confirm or change -->
+
+Example Mapping puts a layer between a story and its examples: the rules. On an Event Model the slice is the story, a rule is something that has to hold, and the specifications are the examples under each rule. Whatever nobody in the room could answer goes on a red card as a question.
+
+<!-- snippet: sample_declaring_rules_and_questions -->
+<a id='snippet-sample_declaring_rules_and_questions'></a>
+```cs
+public class IncidentAssignmentRules : EventModelDefinition
+{
+    public override string Name => "Helpdesk";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        model.Command<AssignIncident>()
+            // What has to hold. Each rule wants at least one specification claiming it
+            .Rule("An agent holds at most five open incidents")
+            .Rule("An incident has one assignee at a time")
+            // What nobody in the room could answer
+            .Question("Does an incident on hold count toward an agent's five?");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/ExampleMappingSamples.cs#L8-L25' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_rules_and_questions' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+- **Rules are declared on the model and claimed by specifications.** `Rule("...")` puts the rule on the slice's `Rules`. A specification claims one by its text. The two are matched by that text, trimmed and otherwise exact, so write the rule once and copy it.
+- **A rule with no example is a hotspot.** So is a claim on a rule the slice doesn't declare, which is also how a typo in a claim shows up. See [hotspots](/event-modeling/hotspots#a-rule-with-no-example-is-a-hotspot).
+- **A question is a conversation, not a test.** `Question("...")` is a [prose hotspot](/event-modeling/hotspots#a-question-is-the-red-card) that the canvas draws as a red question card. Delete the line when the question is answered. If the answer turns out to be a rule, declare the rule.
+- **Many rules mean the slice is doing too much.** At five rules the slice's `ExampleMap.IsSplitCandidate` turns on and the canvas says so. Nothing is wrong with the model, so that one is a flag and not a hotspot.
+
+<!-- JEREMY: the Bobcat side is bobcat#575 and isn't shipped. When it is, the claim is `[BobcatSpec(typeof(AssignIncident), Rule = "An agent holds at most five open incidents")]` with a class-level default; say so here, or link to Bobcat's docs -->
+
+Rules never come from code. Finding one would mean reading method bodies, the same reason the code never fills `RejectionReasons`. They come from you, or from a board import where the board states them.
+
+A rule isn't a refusal. `Refuses("Agent is at capacity")` is a way the command can say no, and `Rule("An agent holds at most five open incidents")` is why. One rule often has several examples under it, and only some of them refuse.
+
+<!-- JEREMY: is the rule-versus-refusal distinction worth the paragraph above, or does it confuse more than it helps? -->
+
+`slice.ExampleMap` reads it all back, grouped the way the session laid it out:
+
+<!-- snippet: sample_reading_the_example_map -->
+<a id='snippet-sample_reading_the_example_map'></a>
+```cs
+public static void read_the_example_map(EventModelSliceDescriptor slice, IReadOnlyDictionary<string, bool> passed)
+{
+    var map = slice.ExampleMap;
+
+    foreach (var rule in map.Rules)
+    {
+        // The descriptor does the grouping. The verdict is yours, from your own run evidence
+        var state = !rule.HasExamples ? "no examples"
+            : rule.Specifications.Any(id => passed.TryGetValue(id, out var ok) && !ok) ? "in progress"
+            : rule.Specifications.All(passed.ContainsKey) ? "done"
+            : "not run yet";
+
+        Console.WriteLine($"{rule.Text} ({(rule.Declared ? "declared" : "claimed only")}): {state}");
+
+        foreach (var identity in rule.Specifications)
+        {
+            Console.WriteLine($"  {identity}");
+        }
+    }
+
+    foreach (var identity in map.SpecificationsWithoutRule)
+    {
+        Console.WriteLine($"(no rule) {identity}");
+    }
+
+    foreach (var question in map.Questions)
+    {
+        Console.WriteLine($"? {question}");
+    }
+
+    if (map.IsSplitCandidate)
+    {
+        Console.WriteLine($"{map.Rules.Count} rules: think about splitting this slice");
+    }
+
+    // A rule nobody has an example for, or a claim on a rule the slice doesn't declare
+    foreach (var hotspot in slice.RuleHotspots)
+    {
+        Console.WriteLine($"⚠ {hotspot.Origin}: {hotspot.Rule}");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/ExampleMappingSamples.cs#L29-L73' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_reading_the_example_map' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+The descriptor gives you the grouping and not the verdict. Whether a rule is done (every specification under it passes) or still in progress (one fails) is run evidence, and that lives with whatever ran the specifications.
+
 ## A Default Aggregate
 
 Most commands in a chapter decide against the same aggregate. Say so once with `ForAggregate<T>()`, the companion to `InChapter()`:
@@ -584,6 +676,70 @@ The most specific declaration wins:
 5. An assembly policy
 
 `EventModelDomains.Resolve()` applies these rules, and it does two things you should know about. First, if two declarations at the same level name different domains, it won't pick one -- it reports the result as ambiguous. Second, every other declaration that disagreed with the answer comes back in `Conflicts`, even when it was legitimately overridden. A namespace policy that says `Billing` overridden by an attribute that says `Shipping` might be exactly what you meant, or it might be a mistake, and only you know which.
+
+## Marking a Guess
+
+<!-- JEREMY: draft in your voice for jasperfx#1308. The two choices it states (the hotspot stays until the marker is deleted; ForAggregate can be marked too) are on the PR for you to confirm or change -->
+
+A board import has to guess some of what you'd normally decide: which aggregate a command decides against, whether it starts the stream, the pattern, the trigger. `Inferred()` marks the hint written just before it as one of those guesses, so the compiled model still says so after the import's own output is gone:
+
+<!-- snippet: sample_marking_inferred_hints -->
+<a id='snippet-sample_marking_inferred_hints'></a>
+```cs
+public class ImportedIncidentAssignment : EventModelDefinition
+{
+    public override string Name => "Helpdesk";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        // The import worked the chapter's aggregate out from the board's examples. It's a guess for
+        // every command that takes the default, until this one Inferred() is deleted
+        model.ForAggregate<Incident>().Inferred();
+
+        model.Command<AssignIncident>()
+            // Takes the default, and the marker with it
+            .Emits<IncidentAssigned>();
+
+        model.Command("ReopenIncident")
+            // A guess on this slice alone. Inferred() marks the hint written just before it
+            .StartsStream("IncidentReview").Inferred()
+            .TriggeredBy(TriggerKind.Http).Inferred()
+            .Emits("IncidentReopened");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/ExampleMappingSamples.cs#L78-L102' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_marking_inferred_hints' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+- **It marks the hint straight before it.** It can follow `Against`, `StartsStream`, `Pattern`, `TriggeredBy` and `Decides`. A `By` or `ByTag` after a `Decides` is part of that hint. Straight after the opener, as in `model.Command<AssignIncident>().Inferred()`, it marks the pattern the opener declared. Anywhere else it throws when the definition is built, and the message names the hints it can follow.
+- **Each marker is a hotspot until you delete it.** Deleting `Inferred()` is how you say "decided". See [hotspots](/event-modeling/hotspots#an-inferred-hint-is-a-hotspot).
+- **`ForAggregate<T>().Inferred()` marks the chapter's default.** Every command that takes the default takes the marker with it, and one deletion decides it for all of them. A slice that says its own `Against`, `StartsStream` or `NoAggregate` didn't take the guess, so it isn't marked.
+
+<!-- JEREMY: choice to confirm. Marking the default puts one hotspot on every slice that relies on it, which is a lot of magenta for one guess. I offered it anyway because a forward step works a slice at a time, so the guess has to be on each slice it would act on, and the alternative is the import giving up the default and repeating .Against<T>().Inferred() on every slice -->
+
+The markers are on the slice descriptor as `InferredHints`, each naming the role the hint fills and, where a slice has several of one role, the type:
+
+<!-- snippet: sample_reading_inferred_hints -->
+<a id='snippet-sample_reading_inferred_hints'></a>
+```cs
+public static void read_the_inferred_hints(EventModelSliceDescriptor slice)
+{
+    foreach (var hint in slice.InferredHints)
+    {
+        // The role is the stable name. The type says which one, where a slice has several
+        var standing = slice.IsConfirmed(hint) ? "the code agrees" : "undecided";
+        Console.WriteLine($"{slice.Name}: {hint.Role} {hint.Type?.Name ?? hint.Value} is a guess ({standing})");
+    }
+
+    // The question a forward step asks before it acts on a hint
+    if (slice.IsInferred(EventModelRole.AggregateTypes))
+    {
+        Console.WriteLine($"{slice.Name}: the aggregate was inferred, so check it before scaffolding");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/ExampleMappingSamples.cs#L106-L124' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_reading_inferred_hints' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
 
 ## When the Code Shows Up
 

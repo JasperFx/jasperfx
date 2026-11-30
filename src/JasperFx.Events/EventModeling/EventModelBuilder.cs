@@ -25,6 +25,11 @@ public class EventModelBuilder
     private string? _defaultDomain;
     private string? _defaultChapter;
     private TypeDescriptor? _defaultAggregate;
+
+    // jasperfx#1308. Whether the ForAggregate default in effect is marked as a guess, and whether Inferred() may
+    // still mark it: only until the first slice is opened under it.
+    private bool _defaultAggregateInferred;
+    private bool _defaultAggregateMarkable;
     private TypeDescriptor? _lastAggregate;
 
     /// <summary>
@@ -72,9 +77,11 @@ public class EventModelBuilder
     /// <param name="sliceName">Display name of the slice.</param>
     public EventModelSliceBuilder Slice(string sliceName)
     {
+        _defaultAggregateMarkable = false;
         var slice = new EventModelSliceBuilder(sliceName, _defaultDomain, _defaultChapter)
         {
-            DefaultAggregate = _defaultAggregate
+            DefaultAggregate = _defaultAggregate,
+            DefaultAggregateInferred = _defaultAggregateInferred,
         };
         _slices.Add(slice);
         return slice;
@@ -147,20 +154,50 @@ public class EventModelBuilder
     private EventModelBuilder forAggregate(TypeDescriptor type)
     {
         _defaultAggregate = type;
+        _defaultAggregateInferred = false;
+        _defaultAggregateMarkable = true;
         return addAggregate(type, AggregateKind.WriteAggregate);
     }
+
+    /// <summary>
+    /// Mark the <see cref="ForAggregate{TAggregate}"/> default written before this call as a guess rather than a
+    /// decision (jasperfx#1308): <c>model.ForAggregate&lt;Dog&gt;().Inferred()</c>. Every command slice that takes
+    /// the default carries the marker on its <see cref="EventModelSliceDescriptor.InferredHints"/> and raises an
+    /// <see cref="HotspotOrigin.InferredHint"/> hotspot; a slice that declares its own aggregate does not.
+    /// Deleting this one call decides it for all of them.
+    /// </summary>
+    /// <remarks>
+    /// It follows <c>ForAggregate</c> (an <c>IdentifiedBy</c> may come between), before any slice is opened under
+    /// the default. To mark a hint on one slice, call <see cref="EventModelSliceBuilder.Inferred"/> on the slice.
+    /// </remarks>
+    /// <returns>This builder for chaining.</returns>
+    /// <exception cref="InvalidOperationException">No <c>ForAggregate</c> default is waiting to be marked.</exception>
+    public EventModelBuilder Inferred()
+    {
+        if (_defaultAggregate is null || !_defaultAggregateMarkable)
+        {
+            throw new InvalidOperationException(
+                "Inferred() on the model marks the ForAggregate() default written before it, and has to come before any slice is opened under that default. To mark a hint on a slice, call Inferred() on the slice straight after Against(), StartsStream(), Pattern(), TriggeredBy() or Decides()");
+        }
+
+        _defaultAggregateInferred = true;
+        return this;
+    }
+
+    // jasperfx#1308. Each opener below writes its pattern last, so the pattern is the hint straight before
+    // whatever the caller chains on: model.Command<T>().Inferred() marks it. The order changes nothing else.
 
     /// <summary>
     /// Open a <see cref="SlicePattern.Command"/> slice for <typeparamref name="TCommand"/>, named for the
     /// command — the name Wolverine derives for the same slice, so the two merge (jasperfx#957).
     /// </summary>
     public EventModelSliceBuilder Command<TCommand>()
-        => Slice(SliceNameFor(typeof(TCommand))).Pattern(SlicePattern.Command).Command<TCommand>();
+        => Slice(SliceNameFor(typeof(TCommand))).Command<TCommand>().Pattern(SlicePattern.Command);
 
     /// <summary>Open a <see cref="SlicePattern.Command"/> slice for a command that has no type yet.</summary>
     /// <param name="commandName">The command's name, which also names the slice.</param>
     public EventModelSliceBuilder Command(string commandName)
-        => Slice(commandName).Pattern(SlicePattern.Command).Command(commandName);
+        => Slice(commandName).Command(commandName).Pattern(SlicePattern.Command);
 
     /// <summary>
     /// Open an <see cref="SlicePattern.Automation"/> slice — the system reacting to something. Say what it
@@ -176,9 +213,9 @@ public class EventModelBuilder
     /// </summary>
     public EventModelSliceBuilder Automation<TCommand>()
         => Slice(SliceNameFor(typeof(TCommand)))
-            .Pattern(SlicePattern.Automation)
             .TriggeredBy(TriggerKind.JobScheduler)
-            .Command<TCommand>();
+            .Command<TCommand>()
+            .Pattern(SlicePattern.Automation);
 
     /// <summary>
     /// Open a <see cref="SlicePattern.View"/> slice producing <typeparamref name="TView"/>, named for the
@@ -186,12 +223,12 @@ public class EventModelBuilder
     /// folds with <see cref="EventModelSliceBuilder.From{T}"/>.
     /// </summary>
     public EventModelSliceBuilder View<TView>()
-        => Slice(SliceNameFor(typeof(TView))).Pattern(SlicePattern.View).Produces<TView>();
+        => Slice(SliceNameFor(typeof(TView))).Produces<TView>().Pattern(SlicePattern.View);
 
     /// <summary>Open a <see cref="SlicePattern.View"/> slice for a view that has no type yet.</summary>
     /// <param name="viewName">The view's name, which also names the slice.</param>
     public EventModelSliceBuilder View(string viewName)
-        => Slice(viewName).Pattern(SlicePattern.View).Produces(viewName);
+        => Slice(viewName).Produces(viewName).Pattern(SlicePattern.View);
 
     /// <summary>
     /// Open a <see cref="SlicePattern.Query"/> slice — a read that changes no state (jasperfx#1003). Say what
@@ -214,7 +251,7 @@ public class EventModelBuilder
     /// <param name="sliceName">Display name of the slice.</param>
     /// <typeparam name="TReadModel">What the query reads and returns.</typeparam>
     public EventModelSliceBuilder Query<TReadModel>(string sliceName)
-        => Query(sliceName).Reads<TReadModel>();
+        => Slice(sliceName).Reads<TReadModel>().Pattern(SlicePattern.Query);
 
     /// <summary>
     /// Open a <see cref="SlicePattern.Query"/> slice that reads <typeparamref name="TReadModel"/>, named

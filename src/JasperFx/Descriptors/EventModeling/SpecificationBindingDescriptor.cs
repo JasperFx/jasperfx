@@ -59,4 +59,12 @@ public sealed record SpecificationBindingDescriptor(string Identity)
     /// scenario model the spec was written from; null when the source knows only the identity.
     /// </summary>
     public SpecificationBody? Body { get; init; }
+
+    /// <summary>
+    /// The rule the specification claims (jasperfx#1307), carried onto the <see cref="SpecificationDescriptor.Rule"/>
+    /// the join stamps. Bobcat's generated manifest fills it from <c>[BobcatSpec(typeof(X), Rule = "…")]</c> or the
+    /// class-level default; it needs no <see cref="Body"/>. Null when the specification claims none. Wins over the
+    /// body's own <see cref="SpecificationBody.Rule"/> when both are present.
+    /// </summary>
+    public string? Rule { get; init; }
 }

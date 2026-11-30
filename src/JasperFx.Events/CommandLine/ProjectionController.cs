@@ -130,6 +130,8 @@ public class ProjectionController
         {
             _view.WriteStartingToRebuildProjections(selection, database);
 
+            var databaseIdentifier = new EventStoreDatabaseIdentifier(selection.Storage.SubjectUri, database);
+
             try
             {
                 // #4711: a Live-lifecycle projection has no persisted state, so there is nothing to
@@ -149,7 +151,6 @@ public class ProjectionController
                     .Where(x => x.Lifecycle != ProjectionLifecycle.Live)
                     .Where(x => x.SubscriptionType != SubscriptionType.Subscription)
                     .Select(x => x.Name).ToArray();
-                var databaseIdentifier = new EventStoreDatabaseIdentifier(selection.Storage.SubjectUri, database);
                 var status = await _host.TryRebuildShardsAsync(databaseIdentifier, input, subscriptionNames ,shardTimeout).ConfigureAwait(false);
 
                 if (status == RebuildStatus.NoData)
@@ -162,9 +163,11 @@ public class ProjectionController
                     AnsiConsole.WriteLine($"[purple]Finished rebuild in {stopwatch.ElapsedMilliseconds} ms[/]");
                 }
             }
-            catch (Exception)
+            catch (Exception e)
             {
-                AnsiConsole.MarkupLine("[red]Errors detected[/]");
+                // jasperfx#1310: this used to print "Errors detected" and drop the exception, so a failure to
+                // build the daemon at all (polecat#1152's unknown tenant) reached the user as two words
+                _view.DisplayRebuildFailure(databaseIdentifier, e);
 
                 return false;
             }

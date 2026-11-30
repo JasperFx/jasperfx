@@ -58,6 +58,12 @@ public class EventModelSliceBuilder
     private readonly List<BoundaryReadDescriptor> _reads = new();
     private readonly List<TypeDescriptor> _untaggedProjections = new();
     private readonly List<string> _rejectionReasons = new();
+    private readonly List<RuleDescriptor> _rules = new();
+
+    // jasperfx#1308. The hint Inferred() would mark: the markable verb written just before it, and nothing since.
+    // Every other verb clears it, so Inferred() after an Emits() is refused rather than marking an earlier hint.
+    private (EventModelRole Role, TypeDescriptor? Type)? _lastHint;
+    private readonly List<(EventModelRole Role, TypeDescriptor? Type)> _inferred = new();
     private (BoundaryReadKind kind, TypeDescriptor type)? _lastBoundaryRead;
 
     // jasperfx#1298
@@ -109,6 +115,13 @@ public class EventModelSliceBuilder
     internal TypeDescriptor? DefaultAggregate { get; init; }
 
     /// <summary>
+    /// Whether <see cref="DefaultAggregate"/> was marked as a guess with
+    /// <see cref="EventModelBuilder.Inferred"/> (jasperfx#1308). A slice that takes the default takes the marker
+    /// with it.
+    /// </summary>
+    internal bool DefaultAggregateInferred { get; init; }
+
+    /// <summary>
     /// Group this slice under a domain / bounded context (overrides the builder-level default). In a
     /// modular monolith, a module is a domain.
     /// </summary>
@@ -116,6 +129,7 @@ public class EventModelSliceBuilder
     /// <returns>This builder for chaining.</returns>
     public EventModelSliceBuilder InDomain(string domain)
     {
+        endHint();
         _domain = domain;
         return this;
     }
@@ -127,6 +141,7 @@ public class EventModelSliceBuilder
     /// <returns>This builder for chaining.</returns>
     public EventModelSliceBuilder InChapter(string chapter)
     {
+        endHint();
         _chapter = chapter;
         return this;
     }
@@ -140,7 +155,7 @@ public class EventModelSliceBuilder
     public EventModelSliceBuilder TriggeredBy(string label)
     {
         _triggerLabel = label;
-        return this;
+        return hint(EventModelRole.TriggerLabel);
     }
 
     /// <summary>Label the trigger and declare what kind of trigger it is.</summary>
@@ -151,7 +166,7 @@ public class EventModelSliceBuilder
     {
         _triggerLabel = label;
         _triggerKind = kind;
-        return this;
+        return hint(EventModelRole.TriggerKind);
     }
 
     /// <summary>Declare what kind of trigger starts the slice.</summary>
@@ -160,7 +175,7 @@ public class EventModelSliceBuilder
     public EventModelSliceBuilder TriggeredBy(TriggerKind kind)
     {
         _triggerKind = kind;
-        return this;
+        return hint(EventModelRole.TriggerKind);
     }
 
     /// <summary>Declare a CLR-typed trigger, such as an inbound request DTO.</summary>
@@ -171,7 +186,7 @@ public class EventModelSliceBuilder
     {
         _triggerKind = kind;
         _triggerType = TypeDescriptor.For(typeof(T));
-        return this;
+        return hint(EventModelRole.TriggerKind);
     }
 
     /// <summary>Which pattern the slice is: one of the four canonical patterns, or a Query.</summary>
@@ -180,7 +195,7 @@ public class EventModelSliceBuilder
     public EventModelSliceBuilder Pattern(SlicePattern pattern)
     {
         _pattern = pattern;
-        return this;
+        return hint(EventModelRole.Pattern);
     }
 
     /// <summary>The command / inbound message type.</summary>
@@ -196,10 +211,10 @@ public class EventModelSliceBuilder
     public EventModelSliceBuilder HandledBy(string name) => setHandler(Declared(name));
 
     /// <summary>An aggregate the slice decides against. Call once per aggregate.</summary>
-    public EventModelSliceBuilder Against<T>() => addAggregate(TypeDescriptor.For(typeof(T)));
+    public EventModelSliceBuilder Against<T>() => against(TypeDescriptor.For(typeof(T)));
 
     /// <summary>An aggregate the slice decides against, by name, before its type exists.</summary>
-    public EventModelSliceBuilder Against(string name) => addAggregate(Declared(name));
+    public EventModelSliceBuilder Against(string name) => against(Declared(name));
 
     /// <summary>Same as <see cref="Against{T}"/>.</summary>
     public EventModelSliceBuilder UsesAggregate<T>() => Against<T>();
@@ -225,6 +240,7 @@ public class EventModelSliceBuilder
     /// <exception cref="InvalidOperationException">The slice already declares an aggregate.</exception>
     public EventModelSliceBuilder NoAggregate()
     {
+        endHint();
         if (_aggregateTypes.Count > 0)
         {
             throw new InvalidOperationException(
@@ -265,6 +281,7 @@ public class EventModelSliceBuilder
     /// </summary>
     public EventModelSliceBuilder ProjectedAs(ViewProjection projection)
     {
+        endHint();
         _viewProjection = projection;
         return this;
     }
@@ -361,6 +378,7 @@ public class EventModelSliceBuilder
     /// <exception cref="InvalidOperationException">No event has been declared with <c>On</c> / <c>From</c> yet.</exception>
     public EventModelSliceBuilder External(string externalSystem)
     {
+        endHint();
         if (string.IsNullOrWhiteSpace(externalSystem))
         {
             throw new ArgumentException("An external event needs the name of the system it comes from", nameof(externalSystem));
@@ -488,6 +506,7 @@ public class EventModelSliceBuilder
     /// </summary>
     public EventModelSliceBuilder Refuses(string reason)
     {
+        endHint();
         if (string.IsNullOrWhiteSpace(reason))
         {
             throw new ArgumentException("A rejection reason needs text", nameof(reason));
@@ -504,6 +523,7 @@ public class EventModelSliceBuilder
     /// </summary>
     public EventModelSliceBuilder Actor(string name, params string[] requiredRoles)
     {
+        endHint();
         if (string.IsNullOrWhiteSpace(name))
         {
             throw new ArgumentException("An actor needs a name", nameof(name));
@@ -520,6 +540,7 @@ public class EventModelSliceBuilder
     /// </summary>
     public EventModelSliceBuilder RequiringRole(string role)
     {
+        endHint();
         if (string.IsNullOrWhiteSpace(role))
         {
             throw new ArgumentException("A required role needs a name", nameof(role));
@@ -533,6 +554,7 @@ public class EventModelSliceBuilder
     /// <summary>Several roles at once; see <see cref="RequiringRole"/>.</summary>
     public EventModelSliceBuilder RequiringRoles(params string[] roles)
     {
+        endHint();
         foreach (var role in roles) RequiringRole(role);
         return this;
     }
@@ -555,6 +577,7 @@ public class EventModelSliceBuilder
     /// </summary>
     public EventModelSliceBuilder FromScreen(string screen)
     {
+        endHint();
         if (string.IsNullOrWhiteSpace(screen))
         {
             throw new ArgumentException("A screen needs a name", nameof(screen));
@@ -570,6 +593,7 @@ public class EventModelSliceBuilder
     /// </summary>
     public EventModelSliceBuilder Describe(string text)
     {
+        endHint();
         if (string.IsNullOrWhiteSpace(text))
         {
             throw new ArgumentException("A description needs text", nameof(text));
@@ -597,12 +621,133 @@ public class EventModelSliceBuilder
     /// <summary>A projection that consumes the slice's events. Call once per projection.</summary>
     public EventModelSliceBuilder Projects<T>() => add(_projectionTypes, TypeDescriptor.For(typeof(T)));
 
+    /// <summary>
+    /// Mark the hint written just before this call as a guess rather than a decision (jasperfx#1308):
+    /// <c>.Against&lt;Appointment&gt;().Inferred()</c>. A board import writes it where it had to guess, so the
+    /// compiled model says which hints nobody has decided. Delete the call to say "decided".
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It can follow <see cref="Against{T}"/>, <see cref="StartsStream{T}"/>, <see cref="Pattern"/>,
+    /// <see cref="TriggeredBy(TriggerKind)"/> and <see cref="Decides{TModel}"/> (and their overloads and synonyms),
+    /// and it must come straight after: any other verb in between ends the hint. A <c>By</c> or <c>ByTag</c> after
+    /// a <c>Decides</c> is part of that hint. Straight after the model builder opened the slice
+    /// (<c>model.Command&lt;T&gt;().Inferred()</c>) it marks the pattern the opener declared.
+    /// </para>
+    /// <para>
+    /// Each marked hint is recorded on <see cref="EventModelSliceDescriptor.InferredHints"/> and raises an
+    /// <see cref="HotspotOrigin.InferredHint"/> hotspot for as long as the marker is there. Code that agrees with
+    /// the guess does not clear it.
+    /// </para>
+    /// </remarks>
+    /// <returns>This builder for chaining.</returns>
+    /// <exception cref="InvalidOperationException">No markable hint comes straight before the call.</exception>
+    public EventModelSliceBuilder Inferred()
+    {
+        if (_lastHint is not { } last)
+        {
+            throw new InvalidOperationException(
+                $"Slice '{_sliceName}' calls Inferred() with no hint straight before it to mark. Inferred() marks the hint written just before it, and can follow Against(), StartsStream(), Pattern(), TriggeredBy() or Decides()");
+        }
+
+        if (!_inferred.Any(x => x.Role == last.Role && sameMarkedType(x.Type, last.Type))) _inferred.Add(last);
+        return this;
+    }
+
+    private static bool sameMarkedType(TypeDescriptor? first, TypeDescriptor? second)
+        => first is null || second is null ? first is null && second is null : EventModelSliceDescriptor.SameType(first, second);
+
+    // jasperfx#1308. The markers as the descriptor carries them, each with the value it marks as the slice now
+    // declares it. A slice that takes an inferred ForAggregate default takes the marker with the aggregate.
+    private IReadOnlyList<InferredHintDescriptor> buildInferredHints(AggregateDeclaration? aggregateDeclaration)
+    {
+        var hints = new List<InferredHintDescriptor>();
+
+        foreach (var (role, type) in _inferred)
+        {
+            var value = role switch
+            {
+                EventModelRole.Pattern => _pattern?.ToString(),
+                EventModelRole.TriggerKind => _triggerKind?.ToString(),
+                EventModelRole.TriggerLabel => _triggerLabel,
+                _ => type?.Name,
+            };
+
+            if (value is not null) hints.Add(new InferredHintDescriptor(role, value) { Type = type });
+        }
+
+        if (DefaultAggregateInferred && DefaultAggregate is not null
+            && aggregateDeclaration == EventModeling.AggregateDeclaration.Default)
+        {
+            hints.Add(new InferredHintDescriptor(EventModelRole.AggregateTypes, DefaultAggregate.Name) { Type = DefaultAggregate });
+        }
+
+        return hints;
+    }
+
+    /// <summary>
+    /// A rule of this slice — "Cannot withdraw more than the balance" (jasperfx#1307). Example Mapping's middle
+    /// layer: the slice is the story, a rule is what must hold, and the specifications are the examples under it.
+    /// Call once per rule.
+    /// </summary>
+    /// <remarks>
+    /// A specification claims a rule by its text (Bobcat's <c>[BobcatSpec(typeof(X), Rule = "…")]</c>). A rule no
+    /// specification claims is a <see cref="HotspotOrigin.UnclaimedRule"/> hotspot, and a rule a specification
+    /// claims that the slice does not declare is a <see cref="HotspotOrigin.UndeclaredRule"/> hotspot, which is
+    /// also how a misspelt claim shows up. Many rules on one slice
+    /// (<see cref="ExampleMapDescriptor.SplitCandidateRuleCount"/>) flag it as a candidate for splitting.
+    /// </remarks>
+    /// <param name="text">The rule, in the words of the conversation. Trimmed; stating the same rule twice declares it once.</param>
+    /// <returns>This builder for chaining.</returns>
+    public EventModelSliceBuilder Rule(string text)
+    {
+        endHint();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            throw new ArgumentException("A rule needs text", nameof(text));
+        }
+
+        text = text.Trim();
+        if (!_rules.Any(x => string.Equals(x.Text, text, StringComparison.Ordinal))) _rules.Add(new RuleDescriptor(text));
+        return this;
+    }
+
+    /// <summary>
+    /// An open question about this slice — Example Mapping's red card (jasperfx#1307). It becomes a hotspot on the
+    /// slice, drawn as a question: a conversation to have, not a test to write. Call once per question.
+    /// </summary>
+    /// <remarks>
+    /// The same hotspot <see cref="Hotspot"/> records (<see cref="HotspotOrigin.Prose"/>), marked
+    /// <see cref="HotspotDescriptor.IsQuestion"/> so a canvas can draw and count a slice's questions apart from its
+    /// other notes. Nothing retires it but you: delete the call when the question is answered, and if the answer
+    /// is a rule, declare it with <see cref="Rule"/>.
+    /// </remarks>
+    /// <param name="text">The question, as asked. Trimmed; asking the same question twice records it once.</param>
+    /// <returns>This builder for chaining.</returns>
+    public EventModelSliceBuilder Question(string text)
+    {
+        endHint();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            throw new ArgumentException("A question needs text", nameof(text));
+        }
+
+        text = text.Trim();
+        if (!_hotspots.Any(x => x.IsQuestion && string.Equals(x.Text, text, StringComparison.Ordinal)))
+        {
+            _hotspots.Add(HotspotDescriptor.Question(text));
+        }
+
+        return this;
+    }
+
     /// <summary>A projection, by name, before its type exists.</summary>
     public EventModelSliceBuilder Projects(string name) => add(_projectionTypes, Declared(name));
 
     /// <summary>An external system on one end of the slice.</summary>
     public EventModelSliceBuilder ExternalSystem(string name, ExternalSystemDirection direction, string? endpointUri = null)
     {
+        endHint();
         _externalSystems.Add(new ExternalSystemDescriptor(name, direction, endpointUri));
         return this;
     }
@@ -617,6 +762,7 @@ public class EventModelSliceBuilder
     /// <returns>This builder for chaining.</returns>
     public EventModelSliceBuilder LinksToSpecification(string specificationIdentity)
     {
+        endHint();
         _specifications.Add(new SpecificationDescriptor(specificationIdentity));
         return this;
     }
@@ -656,6 +802,7 @@ public class EventModelSliceBuilder
     /// <returns>This builder for chaining.</returns>
     public EventModelSliceBuilder LinksToSpecification(string specificationIdentity, SpecificationBody body)
     {
+        endHint();
         ArgumentNullException.ThrowIfNull(body);
         _specifications.Add(new SpecificationDescriptor(specificationIdentity) { Body = body });
         return this;
@@ -688,6 +835,7 @@ public class EventModelSliceBuilder
     /// <returns>This builder for chaining.</returns>
     public EventModelSliceBuilder Hotspot(string text)
     {
+        endHint();
         _hotspots.Add(HotspotDescriptor.Prose(text));
         return this;
     }
@@ -702,6 +850,7 @@ public class EventModelSliceBuilder
     /// <returns>This builder for chaining.</returns>
     public EventModelSliceBuilder ForFlowNotOwnedHere(Action<ExternallyOwnedRoles> configure)
     {
+        endHint();
         _externallyOwned ??= new ExternallyOwnedRoles();
         configure(_externallyOwned);
         return this;
@@ -764,6 +913,7 @@ public class EventModelSliceBuilder
 
     private EventModelSliceBuilder taggedBy(string tag)
     {
+        endHint();
         if (_lastEmitted is null)
         {
             throw new InvalidOperationException(
@@ -785,6 +935,7 @@ public class EventModelSliceBuilder
 
     private EventModelSliceBuilder read(BoundaryReadKind kind, TypeDescriptor type, List<TypeDescriptor> list)
     {
+        endHint();
         _lastBoundaryRead = (kind, type);
         return add(list, type);
     }
@@ -796,8 +947,15 @@ public class EventModelSliceBuilder
         return this;
     }
 
+    // jasperfx#1308. Any verb that is not a markable hint ends the hint before it
+    private void endHint() => _lastHint = null;
+
     private EventModelSliceBuilder by(string tag, string? member)
     {
+        // jasperfx#1308. The tag is detail of the read it follows, so Decides<T>().ByTag<…>().Inferred() still
+        // marks the decider; after anything else it ends the hint like any other verb
+        if (_lastHint?.Role != EventModelRole.DeciderModel) endHint();
+
         if (_lastBoundaryRead is not { } last)
         {
             throw new InvalidOperationException(
@@ -817,18 +975,21 @@ public class EventModelSliceBuilder
 
     private EventModelSliceBuilder untagged(TypeDescriptor projection)
     {
+        endHint();
         add(_projectionTypes, projection);
         return add(_untaggedProjections, projection);
     }
 
     private EventModelSliceBuilder consume(TypeDescriptor type)
     {
+        endHint();
         _lastConsumed = type;
         return add(_consumedEvents, type);
     }
 
     private EventModelSliceBuilder schedule(ScheduleDescriptor schedule)
     {
+        endHint();
         _schedule = schedule;
         _triggerKind ??= EventModeling.TriggerKind.JobScheduler;
         return this;
@@ -836,6 +997,7 @@ public class EventModelSliceBuilder
 
     private EventModelSliceBuilder describe(TypeDescriptor type, string text)
     {
+        endHint();
         if (string.IsNullOrWhiteSpace(text))
         {
             throw new ArgumentException("A description needs text", nameof(text));
@@ -870,12 +1032,14 @@ public class EventModelSliceBuilder
 
     private EventModelSliceBuilder emit(TypeDescriptor type)
     {
+        endHint();
         _lastEmitted = type;
         return add(_emittedEvents, type);
     }
 
     private EventModelSliceBuilder onStream(TypeDescriptor aggregate)
     {
+        endHint();
         if (_lastEmitted is null)
         {
             throw new InvalidOperationException(
@@ -910,12 +1074,14 @@ public class EventModelSliceBuilder
 
     private EventModelSliceBuilder setCommand(TypeDescriptor type)
     {
+        endHint();
         _commandType = type;
         return this;
     }
 
     private EventModelSliceBuilder setHandler(TypeDescriptor type)
     {
+        endHint();
         _handlerType = type;
         return this;
     }
@@ -929,13 +1095,38 @@ public class EventModelSliceBuilder
         }
 
         _startsStream = type;
-        return addAggregate(type);
+        addAggregate(type);
+        return hint(EventModelRole.StartsStream, type);
+    }
+
+    private EventModelSliceBuilder against(TypeDescriptor type)
+    {
+        addAggregate(type);
+        return hint(EventModelRole.AggregateTypes, type);
+    }
+
+    // jasperfx#1308. Records the hint Inferred() would mark. A hint that holds one value and is written again is
+    // a new hint, so a marker on the old value goes with it.
+    private EventModelSliceBuilder hint(EventModelRole role, TypeDescriptor? type = null)
+    {
+        if (role != EventModelRole.AggregateTypes)
+        {
+            _inferred.RemoveAll(x => x.Role == role
+                                     && (type is null || x.Type is null || !EventModelSliceDescriptor.SameType(x.Type, type)));
+        }
+
+        // A label and a kind are one trigger: writing either again is the trigger being rewritten
+        if (role == EventModelRole.TriggerKind) _inferred.RemoveAll(x => x.Role == EventModelRole.TriggerLabel);
+        if (role == EventModelRole.TriggerLabel) _inferred.RemoveAll(x => x.Role == EventModelRole.TriggerKind);
+
+        _lastHint = (role, type);
+        return this;
     }
 
     private EventModelSliceBuilder deciderModel(TypeDescriptor type)
     {
         _deciderModel = type;
-        return this;
+        return hint(EventModelRole.DeciderModel, type);
     }
 
     private EventModelSliceBuilder addAggregate(TypeDescriptor type)
@@ -977,6 +1168,7 @@ public class EventModelSliceBuilder
 
     private EventModelSliceBuilder add(List<TypeDescriptor> list, TypeDescriptor type)
     {
+        endHint();
         if (!list.Any(x => EventModelSliceDescriptor.SameType(x, type))) list.Add(type);
         return this;
     }
@@ -1015,6 +1207,8 @@ public class EventModelSliceBuilder
             Reads = _reads.ToList(),
             UntaggedProjections = _untaggedProjections.ToList(),
             RejectionReasons = _rejectionReasons.ToList(),
+            Rules = _rules.ToList(),
+            InferredHints = buildInferredHints(aggregateDeclaration),
             Actor = resolveActor(),
             ExternalEvents = _externalEvents.ToList(),
             Schedule = _schedule,
