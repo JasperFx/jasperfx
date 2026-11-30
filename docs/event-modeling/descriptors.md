@@ -30,7 +30,7 @@ One slice. The positional constructor is the original 2.x shape and is kept sour
 | `ReadsFrom` | Derived | Read models the slice **reads before deciding**, or what a `Query` slice reads and returns |
 | `ExternalSystems` | Derived | Systems on either end of a translation |
 | `Specifications` | Derived (mostly) | Bound specs by `{Feature}/{Scenario}` plus resolved types, and optionally the example each states as a `Body`. See [Specification bodies](#specification-bodies) |
-| `Hotspots` | Both | Pending specs (derived) and prose (overlay) |
+| `Hotspots` | Both | Pending specs (derived) and prose (overlay), a prose one marked `IsQuestion` when it's an Example Mapping question |
 | `Domain` | **Declared** | Bounded context -- in a modular monolith, the module |
 | `Chapter` | **Declared** | A named span of slices — the navigation unit above `Domain` |
 | `StartsStream` | Either | The aggregate whose stream the slice *starts*, as against appends to |
@@ -42,6 +42,11 @@ One slice. The positional constructor is the original 2.x shape and is kept sour
 | `BoundaryQuery` | Computed | The boundary the reads imply: one term per tag with the emitted events carrying it. Computed on every read like `Elements` |
 | `UntaggedProjections` | **Declared** | Projections the boundary deliberately leaves out |
 | `RejectionReasons` | Declared, Specified | The ways a command slice can refuse. Never derived: that would mean reading method bodies |
+| `Rules` | **Declared** | The rules the slice declares, Example Mapping's middle layer. Never derived. See [Rules and the example map](#rules-and-the-example-map) |
+| `ExampleMap` | Computed | The rules with the specifications grouped under the rule each claims, the specifications that claim none, and the open questions. Computed on every read like `Elements` |
+| `InferredHints` | **Declared** | The hints marked as guesses with `Inferred()`: the role each fills (`AggregateTypes`, `StartsStream`, `Pattern`, `TriggerKind` or `TriggerLabel`, `DeciderModel`), the value guessed, and the type where the hint names one. A merge unions them and never drops one |
+| `InferredHintHotspots` | Computed | One `InferredHint` hotspot per marker, saying whether a higher rung agrees or says otherwise. Computed on every read like `PatternViolations`, and drawn as a `Hotspot` element the same way |
+| `RuleHotspots` | Computed | An `UnclaimedRule` hotspot per declared rule with no specification, an `UndeclaredRule` per claimed rule the slice doesn't declare. Computed on every read like `PatternViolations` |
 | `Actor` | Either | Who triggers the slice, by name, with the roles the slice requires |
 | `ExternalEvents` | Either | Which consumed events come from an external system, and which one |
 | `Schedule` | Either | The cadence of a scheduled automation: an interval, a cron expression or a named schedule |
@@ -209,6 +214,8 @@ Each element carries a deterministic id — `{slice}/{kind}/{type full name or l
 
 It's evaluated over the merged roles, so a declared Query that the code turns out to make a Command is a `SourceDisagreement` on `Pattern`, not a violation. A violation isn't stored in `Hotspots`; it renders as a `Hotspot` element in the slice's wireframe lane and goes away when the slice is fixed.
 
+`InferredHintHotspots` is computed and drawn the same way, one per entry of `InferredHints`. That one goes away when its `Inferred()` is deleted from the definition, and not when the code agrees with the guess; `slice.IsConfirmed(hint)` and `slice.IsInferred(role, type)` are the two questions a tool asks of the markers. See [an inferred hint is a hotspot](/event-modeling/hotspots#an-inferred-hint-is-a-hotspot).
+
 ### `Links` — the relationships *between* slices
 
 `Elements` and `Edges` are slice-local: element ids are scoped to a slice, so the same event type in two slices is two ids, and neither says how the slices relate. `EventModelDescriptor.Links` is that missing axis — one entry per cause→effect relationship, with both ends given as element ids so a viewer that has laid out the elements can draw a link with no further resolution.
@@ -341,7 +348,7 @@ Merging two slices with different names throws — slices merge by name, and a m
 
 ### Links from the specifications
 
-A specification already says which command it exercises, so it can say which slice it specifies without anyone typing a link. A spec manifest is a list of `SpecificationBindingDescriptor`s: the spec's `{Feature}/{Scenario}` identity, the `CommandType` it sends, optionally a `Domain`, a `Namespace` or an explicit `SliceName`, and optionally the example it states as a [`Body`](#specification-bodies). Bobcat emits it. The contract lives in JasperFx, so neither Bobcat nor Wolverine depends on the other.
+A specification already says which command it exercises, so it can say which slice it specifies without anyone typing a link. A spec manifest is a list of `SpecificationBindingDescriptor`s: the spec's `{Feature}/{Scenario}` identity, the `CommandType` it sends, optionally a `Domain`, a `Namespace` or an explicit `SliceName`, optionally the example it states as a [`Body`](#specification-bodies), and optionally the [`Rule`](#rules-and-the-example-map) it claims. Bobcat emits it. The contract lives in JasperFx, so neither Bobcat nor Wolverine depends on the other.
 
 `EventModelSpecifications.Link(model, manifest)` joins it onto an assembled model:
 
@@ -380,7 +387,7 @@ The body is a projection of Bobcat's scenario model (`CuratedScenario.Model`, bo
 | Member | Holds |
 |--------|-------|
 | `Status` | `Normal`, or what makes a generated spec pending: `Pending` (a board's *Blocked* slice) or `Informational` |
-| `Rule`, `Note` | The rule the example illustrates, and background the source could not say with steps |
+| `Rule`, `Note` | The rule the example illustrates, and background the source could not say with steps. A `Rule` on the specification itself wins over this one; see [Rules and the example map](#rules-and-the-example-map) |
 | `GivenEvents` | Prior events, oldest first: `GivenEventDescriptor` with the `Event`, its `Values`, the `Stream` when the model says, and its consistency `Tags` |
 | `Context` | Read models the act decides against: `ContextReadModelDescriptor` with the `ReadModel`, one document's `Values` or the `Rows` of a list |
 | `Clock`, `Tenant`, `Actor` | The clock the act runs under, the tenant, and who acts, each as text when the source says |
@@ -407,6 +414,42 @@ Values are text, as the board gives them. Nothing in JasperFx reads them: `NULL`
 **Where a body comes from, and what a merge does with it.** The body follows the ladder like the link it rides on. An import writes it with the link, `LinksToSpecification(identity, body)`, on the `Declared` rung ([declaring](/event-modeling/declaring#when-the-code-shows-up)); a spec manifest carries it on `SpecificationBindingDescriptor.Body`, and `EventModelSpecifications.Link` stamps it onto the `Specified` rung. In a merge a body on the Specified rung replaces one on the Declared rung, and an entry with no body takes the other side's for the same identity. Bodies never produce a disagreement: a body is an example, not a claim about the system. The identities themselves still merge as before, so two rungs naming different specs still disagree about `Specifications`.
 
 The renderer shows a slice's examples as given / when / then lines under its column when a bound specification carries a body. The verdict badge is unchanged, because a body says what the example states and never how it ran.
+
+### Rules and the example map
+
+<!-- JEREMY: draft for jasperfx#1307 -->
+
+Example Mapping's middle layer is three things on the wire and two more computed from them.
+
+**What travels.**
+
+| Member | Holds |
+|--------|-------|
+| `EventModelSliceDescriptor.Rules` | The rules the slice declares, each a `RuleDescriptor`: the `Text`, and the `Provenance` of whoever stated it, which every merge stamps. `slice.ProvenanceOf(rule)` reads the rung either way |
+| `SpecificationDescriptor.Rule` | The rule a specification claims, stated on the binding. It needs no `Body`. `SpecificationBindingDescriptor.Rule` is the same member in a manifest, and `EventModelSpecifications.Link` carries it across onto the `Specified` rung |
+| `HotspotDescriptor.IsQuestion` | Marks a `Prose` hotspot as a question. `HotspotDescriptor.Question(text)` builds one, and `Question("...")` on a slice declares one |
+
+**What is computed**, on every read, so a deserializer ignores what arrived and recomputes:
+
+| Member | Holds |
+|--------|-------|
+| `slice.ExampleMap.Rules` | One `ExampleMapRule` per rule: `Text`, `Declared`, `Provenance`, and `Specifications`, the identities of the specifications claiming it. Declared rules first, in order, then the rules only a specification claims |
+| `slice.ExampleMap.SpecificationsWithoutRule` | The identities of the bound specifications that claim no rule |
+| `slice.ExampleMap.Questions` | The text of each question |
+| `slice.ExampleMap.IsSplitCandidate` | True at `ExampleMapDescriptor.SplitCandidateRuleCount` rules (five) or more |
+| `slice.RuleHotspots` | The `UnclaimedRule` and `UndeclaredRule` [hotspots](/event-modeling/hotspots#a-rule-with-no-example-is-a-hotspot), each with `Rule` and `SliceName` set |
+
+The map holds identities and not the specifications themselves, so it stays small. Join them back to `slice.Specifications` for a body and to your own run evidence for a verdict. The descriptor never says whether a rule is done.
+
+**A rule is matched to a claim by text.** `RuleDescriptor.SameText` is the comparison: ordinal, after trimming. `SpecificationDescriptor.ClaimedRule` is the rule a specification claims by either route, its own `Rule` or the `Rule` inside its `Body`.
+
+**When a specification has both, the binding's `Rule` wins.** The binding is what the specification's author wrote on the specification. A body's rule is part of an example, and that example may have been carried over from a board on a lower rung. `Body` reads back with its `Rule` set to the winning one, so the two can't be seen to disagree, on the descriptor or on the wire.
+
+<!-- JEREMY: choice to confirm: the binding's rule wins over the body's, and the body is rewritten on read to match. The alternative is the body winning, or leaving the two as they arrived and only documenting which one ClaimedRule prefers -->
+
+**What a merge does.** Rules are vocabulary, like `RejectionReasons`: they union by text whatever the rungs, and a merge never records a disagreement over one. Each rule comes out stamped with the rung that stated it. Rules have no `EventModelRole` and so no entry in `ClaimedBy`: a role is a dictionary key on the wire, and a consumer built before the role existed can't read a key it has no name for. A claim follows the specification it's on, so a claim on the `Specified` rung replaces a declared one for the same specification by winning the list. An entry that brought neither a body nor a rule takes the other side's, the way it takes a body. `Link` writes nothing into `Rules`; those stay what the model declares, which is why correcting a claim makes its hotspot go away instead of leaving a stale rule behind.
+
+The renderer lists a slice's rules in the examples strip, each over the specifications that claim it, and draws a question as a red card.
 
 ## Serialization
 
