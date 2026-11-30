@@ -39,6 +39,8 @@ export {
   claimedRuleOf,
   exampleMapOf,
   hasRules,
+  // jasperfx#1308
+  inferredHintsOf,
   isSplitCandidate,
   openQuestionsOf,
   ruleGroupsOf,
@@ -163,6 +165,8 @@ export type {
   ExampleMapDescriptor,
   ExampleMapRule,
   RuleDescriptor,
+  // jasperfx#1308
+  InferredHintDescriptor,
   TriggerKind,
   TypeDescriptor
 } from './types'

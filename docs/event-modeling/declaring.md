@@ -677,6 +677,70 @@ The most specific declaration wins:
 
 `EventModelDomains.Resolve()` applies these rules, and it does two things you should know about. First, if two declarations at the same level name different domains, it won't pick one -- it reports the result as ambiguous. Second, every other declaration that disagreed with the answer comes back in `Conflicts`, even when it was legitimately overridden. A namespace policy that says `Billing` overridden by an attribute that says `Shipping` might be exactly what you meant, or it might be a mistake, and only you know which.
 
+## Marking a Guess
+
+<!-- JEREMY: draft in your voice for jasperfx#1308. The two choices it states (the hotspot stays until the marker is deleted; ForAggregate can be marked too) are on the PR for you to confirm or change -->
+
+A board import has to guess some of what you'd normally decide: which aggregate a command decides against, whether it starts the stream, the pattern, the trigger. `Inferred()` marks the hint written just before it as one of those guesses, so the compiled model still says so after the import's own output is gone:
+
+<!-- snippet: sample_marking_inferred_hints -->
+<a id='snippet-sample_marking_inferred_hints'></a>
+```cs
+public class ImportedIncidentAssignment : EventModelDefinition
+{
+    public override string Name => "Helpdesk";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        // The import worked the chapter's aggregate out from the board's examples. It's a guess for
+        // every command that takes the default, until this one Inferred() is deleted
+        model.ForAggregate<Incident>().Inferred();
+
+        model.Command<AssignIncident>()
+            // Takes the default, and the marker with it
+            .Emits<IncidentAssigned>();
+
+        model.Command("ReopenIncident")
+            // A guess on this slice alone. Inferred() marks the hint written just before it
+            .StartsStream("IncidentReview").Inferred()
+            .TriggeredBy(TriggerKind.Http).Inferred()
+            .Emits("IncidentReopened");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/ExampleMappingSamples.cs#L78-L102' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_marking_inferred_hints' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+- **It marks the hint straight before it.** It can follow `Against`, `StartsStream`, `Pattern`, `TriggeredBy` and `Decides`. A `By` or `ByTag` after a `Decides` is part of that hint. Straight after the opener, as in `model.Command<AssignIncident>().Inferred()`, it marks the pattern the opener declared. Anywhere else it throws when the definition is built, and the message names the hints it can follow.
+- **Each marker is a hotspot until you delete it.** Deleting `Inferred()` is how you say "decided". See [hotspots](/event-modeling/hotspots#an-inferred-hint-is-a-hotspot).
+- **`ForAggregate<T>().Inferred()` marks the chapter's default.** Every command that takes the default takes the marker with it, and one deletion decides it for all of them. A slice that says its own `Against`, `StartsStream` or `NoAggregate` didn't take the guess, so it isn't marked.
+
+<!-- JEREMY: choice to confirm. Marking the default puts one hotspot on every slice that relies on it, which is a lot of magenta for one guess. I offered it anyway because a forward step works a slice at a time, so the guess has to be on each slice it would act on, and the alternative is the import giving up the default and repeating .Against<T>().Inferred() on every slice -->
+
+The markers are on the slice descriptor as `InferredHints`, each naming the role the hint fills and, where a slice has several of one role, the type:
+
+<!-- snippet: sample_reading_inferred_hints -->
+<a id='snippet-sample_reading_inferred_hints'></a>
+```cs
+public static void read_the_inferred_hints(EventModelSliceDescriptor slice)
+{
+    foreach (var hint in slice.InferredHints)
+    {
+        // The role is the stable name. The type says which one, where a slice has several
+        var standing = slice.IsConfirmed(hint) ? "the code agrees" : "undecided";
+        Console.WriteLine($"{slice.Name}: {hint.Role} {hint.Type?.Name ?? hint.Value} is a guess ({standing})");
+    }
+
+    // The question a forward step asks before it acts on a hint
+    if (slice.IsInferred(EventModelRole.AggregateTypes))
+    {
+        Console.WriteLine($"{slice.Name}: the aggregate was inferred, so check it before scaffolding");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/ExampleMappingSamples.cs#L106-L124' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_reading_inferred_hints' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
 ## When the Code Shows Up
 
 Everything you declare sits on the bottom rung of the [provenance ladder](/event-modeling/descriptors#provenance-decides-the-merge). Once Wolverine derives a role from your code, the derived claim wins. If the two agree, nothing happens at all. If they don't, the merge keeps the code's answer and records yours as a [source disagreement](/event-modeling/hotspots#a-source-disagreement-is-a-hotspot), naming the model that declared it.

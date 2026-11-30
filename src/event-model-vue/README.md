@@ -59,7 +59,7 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
-## Rules and questions on a slice (0.20.0, jasperfx#1307)
+## Rules and questions on a slice, and inferred hints (0.20.0, jasperfx#1307, #1308)
 
 Example Mapping puts a layer between a slice and its examples: the rules. The JasperFx release that carries
 jasperfx#1307 declares them on the slice (`rules`), lets a specification claim one (`specifications[].rule`,
@@ -100,6 +100,14 @@ specifications joined back from their identities and the hotspot about it, then 
 `ruleVerdictOf(rule, outcomes)`, `isSplitCandidate` and `SPLIT_CANDIDATE_RULE_COUNT`, so a host prints the
 same grouping in a drawer and agrees with the canvas. A model with no rules and no questions is
 coordinate-identical to 0.19, and its strip is the same DOM.
+
+**A hint marked as a guess draws like the other hotspots** (jasperfx#1308). `Inferred()` on the slice
+builder marks the hint before it (`Against`, `StartsStream`, `Pattern`, `TriggeredBy`, `Decides`) and the
+descriptor carries the markers as `inferredHints`, with one `InferredHint` hotspot each on the computed
+`inferredHintHotspots` and a `Hotspot` element per hotspot. So the card needs nothing from this package to
+appear; 0.20.0 labels it `Inferred`, gives it a dotted outline (`data-hotspot-origin="InferredHint"`) and
+counts it in `hotspotsOf(slice)`. `inferredHintsOf(slice)` returns the markers for a host's drawer. A model
+with no markers is coordinate-identical to 0.19.
 
 ## A slice shows its examples (0.19.0, jasperfx#1300)
 

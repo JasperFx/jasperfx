@@ -3,6 +3,7 @@ import type {
   ExampleMapDescriptor,
   ExampleMapRule,
   HotspotDescriptor,
+  InferredHintDescriptor,
   SpecificationDescriptor
 } from './types'
 
@@ -84,6 +85,11 @@ export function ruleVerdictOf(
   if (identities.some((id) => outcomes[id] === 'failed')) return 'inProgress'
   if (identities.every((id) => outcomes[id] === 'passed')) return 'done'
   return null
+}
+
+/** The hints of the slice marked as guesses with `Inferred()` (jasperfx#1308), as the descriptor carries them. */
+export function inferredHintsOf(slice: EventModelSliceDescriptor | null | undefined): InferredHintDescriptor[] {
+  return slice?.inferredHints ?? []
 }
 
 /** One row of the grouping: a rule (null for the specifications claiming none) and the specifications under it. */

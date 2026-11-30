@@ -74,7 +74,7 @@ describe('the descriptor contract, as of JasperFx.Events 2.56.0', () => {
     ).toEqual(['External', 'Grpc', 'Http', 'Human', 'JobScheduler', 'MessageHandler'])
   })
 
-  it('pins HotspotOrigin including the jasperfx#704, #837, #954, #995, #1003, #1297, #1299 and #1307 additions', () => {
+  it('pins HotspotOrigin including the jasperfx#704, #837, #954, #995, #1003, #1297, #1299, #1307 and #1308 additions', () => {
     expect(
       members<HotspotOrigin>({
         PendingSpecification: true,
@@ -87,10 +87,11 @@ describe('the descriptor contract, as of JasperFx.Events 2.56.0', () => {
         UndeclaredRejection: true,
         IncompleteInformation: true,
         UndeclaredRule: true,
-        UnclaimedRule: true
+        UnclaimedRule: true,
+        InferredHint: true
       })
     ).toEqual([
-      'IncompleteInformation', 'ModelCollapse', 'PatternViolation', 'PendingSpecification', 'Prose',
+      'IncompleteInformation', 'InferredHint', 'ModelCollapse', 'PatternViolation', 'PendingSpecification', 'Prose',
       'SliceCollision', 'SourceDisagreement', 'UnclaimedRule', 'UndeclaredRejection', 'UndeclaredRule',
       'UnresolvedSpecification'
     ])

@@ -572,6 +572,111 @@ public sealed record EventModelSliceDescriptor(
     }
 
     /// <summary>
+    /// The hints of this slice that were marked as guesses with <c>Inferred()</c> and not decided since
+    /// (jasperfx#1308). Empty when nothing is marked, which is every slice a code-derived source produces.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each entry names the role the hint fills and, where the slice has several of one role (two <c>Against</c>),
+    /// the type it applies to. A tool that acts on the model (a scaffold, a spec writer) reads this to know which
+    /// hints are decisions and which are a board import's guesses.
+    /// </para>
+    /// <para>
+    /// The markers belong to the declared claim, so <see cref="Merge"/> unions them and never drops one. Each is a
+    /// hotspot on <see cref="InferredHintHotspots"/> until its <c>Inferred()</c> is deleted from the definition.
+    /// </para>
+    /// </remarks>
+    public IReadOnlyList<InferredHintDescriptor> InferredHints { get; init; } = Array.Empty<InferredHintDescriptor>();
+
+    /// <summary>
+    /// Whether the hint filling <paramref name="role"/> is marked as a guess (jasperfx#1308). For a role that
+    /// holds several types, pass the <paramref name="type"/> to ask about one of them; without it, any marked
+    /// hint of the role answers.
+    /// </summary>
+    public bool IsInferred(EventModelRole role, TypeDescriptor? type = null)
+        => InferredHints.Any(x => x.Role == role && (type is null || (x.Type is not null && SameType(x.Type, type))));
+
+    /// <summary>
+    /// Whether a rung above <see cref="EventModelProvenance.Declared"/> now claims the role of
+    /// <paramref name="hint"/> with the value that was guessed (jasperfx#1308).
+    /// </summary>
+    /// <remarks>
+    /// Agreement is not a decision, and it does not clear the hint's hotspot. In a definition-first flow the code
+    /// is scaffolded from the model, so the derived rung agreeing with a guess is often the guess read back. What
+    /// this changes is what the hotspot asks for: confirming the hint, rather than deciding it.
+    /// </remarks>
+    public bool IsConfirmed(InferredHintDescriptor hint)
+    {
+        ArgumentNullException.ThrowIfNull(hint);
+        return standingOf(hint) is (not null, true);
+    }
+
+    // The rung above Declared that claims the hint's role, if one does, and whether what it claims is the guess
+    private (EventModelProvenance? Rung, bool Agrees) standingOf(InferredHintDescriptor hint)
+    {
+        if (ProvenanceFor(hint.Role) is not { } rung || !rung.Outranks(EventModelProvenance.Declared)) return (null, false);
+
+        var agrees = hint.Role switch
+        {
+            EventModelRole.AggregateTypes => hint.Type is not null && AggregateTypes.Any(x => SameType(x, hint.Type)),
+            EventModelRole.StartsStream => hint.Type is not null && StartsStream is not null && SameType(StartsStream, hint.Type),
+            EventModelRole.DeciderModel => hint.Type is not null && DeciderModel is not null && SameType(DeciderModel, hint.Type),
+            EventModelRole.Pattern => string.Equals(Pattern?.ToString(), hint.Value, StringComparison.Ordinal),
+            EventModelRole.TriggerKind => string.Equals(TriggerKind?.ToString(), hint.Value, StringComparison.Ordinal),
+            EventModelRole.TriggerLabel => string.Equals(TriggerLabel, hint.Value, StringComparison.Ordinal),
+            _ => false,
+        };
+
+        return (rung, agrees);
+    }
+
+    /// <summary>
+    /// One <see cref="HotspotOrigin.InferredHint"/> hotspot per entry of <see cref="InferredHints"/>
+    /// (jasperfx#1308). Computed on every read, like <see cref="PatternViolations"/>, so a deserializer ignores it
+    /// and recomputes, and each one also renders as a <see cref="EventModelElementKind.Hotspot"/> element in the
+    /// wireframe lane.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>It goes when the marker goes, and not before.</b> The text says where the guess stands: undecided, agreed
+    /// with by a higher rung (<see cref="IsConfirmed"/>), or contradicted by one, in which case the merge has also
+    /// recorded the usual <see cref="HotspotOrigin.SourceDisagreement"/>. None of those retires it; deleting
+    /// <c>Inferred()</c> from the definition does.
+    /// </para>
+    /// <para>
+    /// Kept apart from <see cref="Hotspots"/> for the reason the rule hotspots are: a stored hotspot with an
+    /// origin an older consumer has no name for fails to deserialize, and a computed member it has never heard of
+    /// is skipped.
+    /// </para>
+    /// </remarks>
+    public IReadOnlyList<HotspotDescriptor> InferredHintHotspots
+    {
+        get
+        {
+            if (InferredHints.Count == 0) return Array.Empty<HotspotDescriptor>();
+
+            var hotspots = new List<HotspotDescriptor>(InferredHints.Count);
+            foreach (var hint in InferredHints)
+            {
+                var fromDefault = hint.Role == EventModelRole.AggregateTypes
+                                  && AggregateDeclaration == EventModeling.AggregateDeclaration.Default;
+                var marker = fromDefault ? "the .Inferred() after ForAggregate" : ".Inferred()";
+
+                var text = standingOf(hint) switch
+                {
+                    (null, _) => $"{hint} is inferred: a guess, not a decision. Decide it, then delete {marker}",
+                    ({ } rung, true) => $"{hint} is inferred, and the {rung} model agrees. Delete {marker} to confirm it",
+                    ({ } rung, false) => $"{hint} is inferred, and the {rung} model says otherwise. Correct it, then delete {marker}",
+                };
+
+                hotspots.Add(HotspotDescriptor.InferredHint(hint, text) with { SliceName = Name });
+            }
+
+            return hotspots;
+        }
+    }
+
+    /// <summary>
     /// Who triggers the slice: an actor by name, with the roles the slice requires of them (jasperfx#1298).
     /// Null when nobody said.
     /// </summary>
@@ -1341,6 +1446,12 @@ public sealed record EventModelSliceDescriptor(
             return merged;
         }
 
+        // jasperfx#1308. A marker says the declared hint was a guess. It is an annotation on that claim, not a
+        // claim of its own, so the markers union and a higher rung never takes one away: what the higher rung
+        // says about the role is read off the merged slice on InferredHintHotspots.
+        var inferredHints = union(InferredHints, other.InferredHints,
+            x => $"{x.Role}:{(x.Type is null ? x.Value : string.IsNullOrEmpty(x.Type.AssemblyName) ? x.Type.Name : x.Type.FullName)}");
+
         // jasperfx#1298. The actor is one claim, name and roles together: a different name or a different set of
         // required roles is a real finding, which is why the roles render inside the value.
         var actor = mergeScalar(EventModelRole.Actor, Actor, other.Actor, x => x.ToString());
@@ -1498,6 +1609,7 @@ public sealed record EventModelSliceDescriptor(
             UntaggedProjections = untaggedProjections,
             RejectionReasons = rejectionReasons,
             Rules = rules,
+            InferredHints = inferredHints,
             Actor = actor,
             ExternalEvents = externalEvents,
             Schedule = schedule,
@@ -1722,6 +1834,18 @@ public sealed record EventModelSliceDescriptor(
             if (Hotspots.Any(x => string.Equals(x.Text, violation.Text, StringComparison.Ordinal))) continue;
 
             add(EventModelElement.ForLabel(Name, EventModelElementKind.Hotspot, violation.Text), violation.Role);
+        }
+
+        // jasperfx#1308. A hint marked as a guess renders the same way, so every canvas shows it. Attributed to
+        // the Declared rung: the marker is the definition's, whoever claims the role now.
+        foreach (var inferred in InferredHintHotspots)
+        {
+            if (Hotspots.Any(x => string.Equals(x.Text, inferred.Text, StringComparison.Ordinal))) continue;
+
+            elements.Add(EventModelElement.ForLabel(Name, EventModelElementKind.Hotspot, inferred.Text) with
+            {
+                Provenance = EventModelProvenance.Declared,
+            });
         }
 
         // Command lane: command, handler, aggregates

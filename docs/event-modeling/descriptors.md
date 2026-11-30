@@ -44,6 +44,8 @@ One slice. The positional constructor is the original 2.x shape and is kept sour
 | `RejectionReasons` | Declared, Specified | The ways a command slice can refuse. Never derived: that would mean reading method bodies |
 | `Rules` | **Declared** | The rules the slice declares, Example Mapping's middle layer. Never derived. See [Rules and the example map](#rules-and-the-example-map) |
 | `ExampleMap` | Computed | The rules with the specifications grouped under the rule each claims, the specifications that claim none, and the open questions. Computed on every read like `Elements` |
+| `InferredHints` | **Declared** | The hints marked as guesses with `Inferred()`: the role each fills (`AggregateTypes`, `StartsStream`, `Pattern`, `TriggerKind` or `TriggerLabel`, `DeciderModel`), the value guessed, and the type where the hint names one. A merge unions them and never drops one |
+| `InferredHintHotspots` | Computed | One `InferredHint` hotspot per marker, saying whether a higher rung agrees or says otherwise. Computed on every read like `PatternViolations`, and drawn as a `Hotspot` element the same way |
 | `RuleHotspots` | Computed | An `UnclaimedRule` hotspot per declared rule with no specification, an `UndeclaredRule` per claimed rule the slice doesn't declare. Computed on every read like `PatternViolations` |
 | `Actor` | Either | Who triggers the slice, by name, with the roles the slice requires |
 | `ExternalEvents` | Either | Which consumed events come from an external system, and which one |
@@ -211,6 +213,8 @@ Each element carries a deterministic id — `{slice}/{kind}/{type full name or l
 `PatternViolations` is computed the same way: a `PatternViolation` hotspot for each role the slice's pattern rules out. Today that's a `Query` slice carrying `EmittedEvents`, `StartsStream` or `PublishedMessages`; `Role` on the hotspot names which. `ConsumedEvents` on a query is fine, since reading an aggregate by live aggregation consumes its events without changing anything.
 
 It's evaluated over the merged roles, so a declared Query that the code turns out to make a Command is a `SourceDisagreement` on `Pattern`, not a violation. A violation isn't stored in `Hotspots`; it renders as a `Hotspot` element in the slice's wireframe lane and goes away when the slice is fixed.
+
+`InferredHintHotspots` is computed and drawn the same way, one per entry of `InferredHints`. That one goes away when its `Inferred()` is deleted from the definition, and not when the code agrees with the guess; `slice.IsConfirmed(hint)` and `slice.IsInferred(role, type)` are the two questions a tool asks of the markers. See [an inferred hint is a hotspot](/event-modeling/hotspots#an-inferred-hint-is-a-hotspot).
 
 ### `Links` — the relationships *between* slices
 

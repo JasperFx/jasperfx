@@ -157,6 +157,9 @@ describe('rules and questions (jasperfx#1307)', () => {
         for (const slice of current.slices ?? []) {
           slice.rules = []
           slice.ruleHotspots = []
+          // jasperfx#1308: and no hint marked as a guess
+          slice.inferredHints = []
+          slice.inferredHintHotspots = []
           slice.exampleMap = {
             rules: [],
             specificationsWithoutRule: (slice.specifications ?? []).map((s) => s.identity),

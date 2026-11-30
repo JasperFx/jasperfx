@@ -691,3 +691,31 @@ export function rulesModel(): EventModelDescriptor {
 
   return model
 }
+
+/**
+ * jasperfx#1308 — the withdrawal model with one hint marked as a guess on its command slice, as JasperFx
+ * computes it: the marker, its `InferredHint` hotspot, and the `Hotspot` element the descriptor projects
+ * the hotspot into.
+ */
+export const INFERRED_AGAINST = 'Against Account is inferred: a guess, not a decision. Decide it, then delete .Inferred()'
+
+export function inferredHintModel(): EventModelDescriptor {
+  const model = withdrawFundsModel()
+  const slice = model.slices![0]
+
+  slice.inferredHints = [
+    { role: 'AggregateTypes', value: 'Account', type: { name: 'Account', fullName: 'Bank.Account' } }
+  ]
+  slice.inferredHintHotspots = [
+    { origin: 'InferredHint', text: INFERRED_AGAINST, role: 'AggregateTypes', sliceName: 'WithdrawFunds' }
+  ]
+  slice.elements!.push({
+    id: `WithdrawFunds/Hotspot/${INFERRED_AGAINST}`,
+    kind: 'Hotspot',
+    lane: 'Wireframe',
+    label: INFERRED_AGAINST,
+    provenance: 'Declared'
+  })
+
+  return model
+}

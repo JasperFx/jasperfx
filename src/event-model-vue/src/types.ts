@@ -88,6 +88,10 @@ export type TriggerKind =
  * misspelt claim shows up), and a declared rule no specification claims. Computed upstream on the slice's
  * `ruleHotspots`, with `rule` naming the rule; never elements, so the canvas marks the rule where it
  * draws the rule. An Example Mapping question is not an origin: it is a `Prose` hotspot with `isQuestion`.
+ *
+ * `InferredHint` (jasperfx#1308) is a hint its author marked as a guess with `Inferred()` and nobody has
+ * decided since. Computed upstream on the slice's `inferredHintHotspots`, one per entry of `inferredHints`,
+ * and each one is also a `Hotspot` element, so it draws as a card like a pattern violation.
  */
 export type HotspotOrigin =
   | 'PendingSpecification'
@@ -102,6 +106,8 @@ export type HotspotOrigin =
   // jasperfx#1307
   | 'UndeclaredRule'
   | 'UnclaimedRule'
+  // jasperfx#1308
+  | 'InferredHint'
 
 /**
  * How much authority a source's claim carries — the ladder that decides precedence
@@ -414,6 +420,18 @@ export interface HotspotDescriptor {
   isQuestion?: boolean | null
 }
 
+/**
+ * One hint of a slice marked as a guess rather than a decision (jasperfx#1308): which aggregate a command
+ * decides against, whether it starts the stream, its pattern, its trigger, its decider model. `role` is the
+ * stable name; `type` tells two hints of one role apart.
+ */
+export interface InferredHintDescriptor {
+  role: EventModelRole
+  /** What was guessed: a type's simple name, a pattern or trigger kind, or a trigger label. */
+  value: string
+  type?: TypeDescriptor | null
+}
+
 /** One rule a slice declares (jasperfx#1307). Rules and the claims on them meet by text. */
 export interface RuleDescriptor {
   text: string
@@ -671,6 +689,12 @@ export interface EventModelSliceDescriptor {
   exampleMap?: ExampleMapDescriptor | null
   /** `UnclaimedRule` and `UndeclaredRule` hotspots, computed upstream on every read. Never elements. */
   ruleHotspots?: HotspotDescriptor[] | null
+
+  // jasperfx#1308 — hints marked as guesses. Absent from any producer below the release that added them.
+  /** The hints of the slice marked with `Inferred()` and not decided since. */
+  inferredHints?: InferredHintDescriptor[] | null
+  /** One `InferredHint` hotspot per marked hint, computed upstream on every read. Each is also a `Hotspot` element. */
+  inferredHintHotspots?: HotspotDescriptor[] | null
 
   // jasperfx#1298 — structural elements.
   /** Who triggers the slice, with the roles it requires of them. */

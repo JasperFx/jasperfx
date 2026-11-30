@@ -64,6 +64,8 @@ public class EventModelWireRoundTripTests
                 // jasperfx#1307: an Example Mapping question, a prose hotspot marked as one
                 HotspotDescriptor.Question("Can an order be placed for a closed account?"),
             },
+            // jasperfx#1308: a hint marked as a guess, which also puts a computed hotspot on the rendering contract
+            InferredHints = new[] { new InferredHintDescriptor(EventModelRole.AggregateTypes, "Order") { Type = T<Order>() } },
             // jasperfx#1307: the rules the slice declares, one claimed below and one not
             Rules = new[] { new RuleDescriptor("An order needs at least one line"), new RuleDescriptor("A closed account cannot order") },
             Specifications = new[]
@@ -200,6 +202,10 @@ public class EventModelWireRoundTripTests
             actual.Rules.ShouldBe(expected.Rules);
             actual.ExampleMap.ShouldBe(expected.ExampleMap);
             actual.RuleHotspots.ShouldBe(expected.RuleHotspots);
+
+            // jasperfx#1308: the markers travel; their hotspots are recomputed and agree
+            actual.InferredHints.ShouldBe(expected.InferredHints);
+            actual.InferredHintHotspots.ShouldBe(expected.InferredHintHotspots);
             actual.Domain.ShouldBe(expected.Domain);
             actual.ConsumedEvents.ShouldBe(expected.ConsumedEvents);
             actual.ReadsFrom.ShouldBe(expected.ReadsFrom);

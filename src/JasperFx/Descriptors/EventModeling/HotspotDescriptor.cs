@@ -156,6 +156,22 @@ public enum HotspotOrigin
     /// this hotspot's business. Appended for the same wire reason as <see cref="SliceCollision"/>.
     /// </remarks>
     UnclaimedRule,
+
+    /// <summary>
+    /// A hint on a slice is marked as a guess (jasperfx#1308): its author, usually a board import, wrote
+    /// <c>Inferred()</c> after it, and nobody has decided it since. <see cref="HotspotDescriptor.Role"/> names the
+    /// role the hint fills and <see cref="HotspotDescriptor.Text"/> the hint, and whether a higher rung now agrees
+    /// with it or says otherwise.
+    /// </summary>
+    /// <remarks>
+    /// Computed on <see cref="EventModelSliceDescriptor.InferredHintHotspots"/> from the slice's
+    /// <see cref="EventModelSliceDescriptor.InferredHints"/> on every read, and drawn as a
+    /// <see cref="EventModelElementKind.Hotspot"/> element like a <see cref="PatternViolation"/>. One per marker,
+    /// for as long as the marker is there: code that agrees with a guess does not clear it, because in a
+    /// definition-first flow the code was written from the guess. Appended for the same wire reason as
+    /// <see cref="SliceCollision"/>.
+    /// </remarks>
+    InferredHint,
 }
 
 /// <summary>
@@ -397,6 +413,17 @@ public sealed record HotspotDescriptor(
         {
             Rule = rule,
         };
+
+    /// <summary>
+    /// A hotspot for a hint marked as a guess — see <see cref="HotspotOrigin.InferredHint"/> (jasperfx#1308).
+    /// </summary>
+    /// <param name="hint">The marked hint.</param>
+    /// <param name="text">The hint and where it stands, rendered.</param>
+    public static HotspotDescriptor InferredHint(InferredHintDescriptor hint, string text)
+    {
+        ArgumentNullException.ThrowIfNull(hint);
+        return new HotspotDescriptor(HotspotOrigin.InferredHint, text) { Role = hint.Role };
+    }
 
     /// <summary>
     /// A hotspot for a specification refusing for a reason the slice does not declare — see

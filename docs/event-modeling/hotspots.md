@@ -253,6 +253,30 @@ It's a flag and not a hotspot because nothing is wrong and nothing is unknown. E
 
 <!-- JEREMY: two choices to confirm: five as the threshold (declared and claimed-only rules both count), and a flag rather than a hotspot -->
 
+## An inferred hint is a hotspot
+
+<!-- JEREMY: draft for jasperfx#1308 -->
+
+A hint marked with [`Inferred()`](/event-modeling/declaring#marking-a-guess) is a guess, usually a board import's, and each one is an `InferredHint` hotspot:
+
+> ⚠ `Against Appointment is inferred: a guess, not a decision. Decide it, then delete .Inferred()`
+
+It's there so a guess can't quietly turn into a decision. Without it, a scaffold or a spec writer reads `Against<Appointment>()` and has no way to know nobody chose it.
+
+**It goes when the marker goes, and not before.** When the code shows up and decides against the same aggregate, the hotspot stays and changes what it asks for:
+
+> ⚠ `Against Appointment is inferred, and the Derived model agrees. Delete .Inferred() to confirm it`
+
+That's deliberate. In a definition-first flow the code is scaffolded *from* the model, so the code agreeing with a guess is often just the guess read back. If agreement cleared the hotspot, running the scaffold would turn every guess into a decision without anybody looking. `slice.IsConfirmed(hint)` tells you which state a marker is in.
+
+When the code says otherwise, the merge records the usual [source disagreement](#a-source-disagreement-is-a-hotspot) and the marker says so too:
+
+> ⚠ `Against Appointment is inferred, and the Derived model says otherwise. Correct it, then delete .Inferred()`
+
+<!-- JEREMY: choice to confirm. The alternative is clearing the hotspot as soon as a higher rung confirms the value. It's one line to flip (skip the confirmed ones in InferredHintHotspots). I kept it until the marker is deleted because the Derived rung isn't independent evidence when the code came out of `wolverine scaffold` -->
+
+You never write this hotspot. It's computed on `EventModelSliceDescriptor.InferredHintHotspots` on every read, one per entry of `InferredHints`, and it draws as a sticky in the slice's wireframe lane like a pattern violation does. `hotspot.Role` names the role the hint fills.
+
 ## Prefer the pending spec
 
 ::: tip
@@ -298,4 +322,4 @@ foreach (var hotspot in helpdesk.Hotspots)
 <sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/EventModelUsageSamples.cs#L43-L67' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_assembling_the_event_model' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
-`HotspotOrigin` tells them apart; `SpecificationIdentity` is populated only for the pending-spec form (and an undeclared refusal or an undeclared rule whose spec is known), `Role` / `WinningClaim` / `LosingClaim` only for a source disagreement, `ServiceName` / `CollapsedModelNames` only for a model collapse, `SliceName` only for the computed ones that have to say which slice they mean (with `Field` for an incomplete-information question and `Rule` for the two rule hotspots), and `IsQuestion` only for a question. The rule hotspots and the pattern violations aren't in `slice.Hotspots` at all: read `slice.RuleHotspots` and `slice.PatternViolations` for those. Hotspots from different sources are unioned and deduplicated on origin plus text — so prose and a pending spec that happen to share a string stay two distinct hotspots, because they mean two different things.
+`HotspotOrigin` tells them apart; `SpecificationIdentity` is populated only for the pending-spec form (and an undeclared refusal or an undeclared rule whose spec is known), `Role` / `WinningClaim` / `LosingClaim` only for a source disagreement, `ServiceName` / `CollapsedModelNames` only for a model collapse, `SliceName` only for the computed ones that have to say which slice they mean (with `Field` for an incomplete-information question and `Rule` for the two rule hotspots), and `IsQuestion` only for a question. The rule hotspots, the inferred hints and the pattern violations aren't in `slice.Hotspots` at all: read `slice.RuleHotspots`, `slice.InferredHintHotspots` and `slice.PatternViolations` for those. Hotspots from different sources are unioned and deduplicated on origin plus text — so prose and a pending spec that happen to share a string stay two distinct hotspots, because they mean two different things.

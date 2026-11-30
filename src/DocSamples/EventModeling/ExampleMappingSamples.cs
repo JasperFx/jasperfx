@@ -72,3 +72,54 @@ public static class ExampleMappingUsageSamples
 
     #endregion
 }
+
+// jasperfx#1308: hints an import guessed, marked so the compiled model still says so.
+
+#region sample_marking_inferred_hints
+
+public class ImportedIncidentAssignment : EventModelDefinition
+{
+    public override string Name => "Helpdesk";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        // The import worked the chapter's aggregate out from the board's examples. It's a guess for
+        // every command that takes the default, until this one Inferred() is deleted
+        model.ForAggregate<Incident>().Inferred();
+
+        model.Command<AssignIncident>()
+            // Takes the default, and the marker with it
+            .Emits<IncidentAssigned>();
+
+        model.Command("ReopenIncident")
+            // A guess on this slice alone. Inferred() marks the hint written just before it
+            .StartsStream("IncidentReview").Inferred()
+            .TriggeredBy(TriggerKind.Http).Inferred()
+            .Emits("IncidentReopened");
+    }
+}
+
+#endregion
+
+public static class InferredHintUsageSamples
+{
+    #region sample_reading_inferred_hints
+
+    public static void read_the_inferred_hints(EventModelSliceDescriptor slice)
+    {
+        foreach (var hint in slice.InferredHints)
+        {
+            // The role is the stable name. The type says which one, where a slice has several
+            var standing = slice.IsConfirmed(hint) ? "the code agrees" : "undecided";
+            Console.WriteLine($"{slice.Name}: {hint.Role} {hint.Type?.Name ?? hint.Value} is a guess ({standing})");
+        }
+
+        // The question a forward step asks before it acts on a hint
+        if (slice.IsInferred(EventModelRole.AggregateTypes))
+        {
+            Console.WriteLine($"{slice.Name}: the aggregate was inferred, so check it before scaffolding");
+        }
+    }
+
+    #endregion
+}

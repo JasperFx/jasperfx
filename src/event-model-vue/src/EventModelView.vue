@@ -955,7 +955,9 @@ const HOTSPOT_ORIGIN_LABEL: Record<string, string> = {
   ModelCollapse: 'Models collapsed',
   PendingSpecification: 'Pending spec',
   Prose: 'Note',
-  PatternViolation: 'Pattern violation'
+  PatternViolation: 'Pattern violation',
+  // jasperfx#1308 — a hint marked as a guess with Inferred()
+  InferredHint: 'Inferred'
 }
 
 function originLabelFor(hotspot: HotspotDescriptor): string {
@@ -2966,6 +2968,13 @@ function outcomeFor(sliceName: string): string | null {
 .em-card[data-question='true'] .em-hotspot-origin::before {
   content: '? ';
   font-weight: 800;
+}
+
+/* jasperfx#1308 — a hint somebody guessed and nobody has decided. A dotted outline in the hotspot colour:
+   lighter than a violation's dashes, because nothing is wrong yet, only undecided. */
+.em-card[data-hotspot-origin='InferredHint'] {
+  outline: 2px dotted #e91e63;
+  outline-offset: 2px;
 }
 
 /* A pattern violation (jasperfx#1003) is a finding about the slice itself: a query that writes. A
