@@ -468,6 +468,7 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | Events read back with every DCB tag they carry, `EventQuery.IncludeTags` and the `includeTags` overload of `QueryByTagsAsync` (jasperfx#1318): `Tags` is an empty list for an untagged event, never null, gated by `SupportsReadingEventTags` | `EventTagReadCompliance` |
 | The aggregate types a store knows (`IEventStore.RegisteredAggregateTypes`) and its streams counted by aggregate type (`IEventDatabase.FetchAggregateStreamStatsAsync`, jasperfx#1282), gated by `SupportsAggregateStreamStats` | `AggregateStreamStatsCompliance` |
 | Rebuilding one identity of a single-stream projection inside its running shard (jasperfx#1201), gated by `SupportsIdentityRebuild` | `IdentityRebuildCompliance` |
+| Rebuilding one stream's single-stream projection document from a `Type` or a projection name, `IEventStore.RebuildSingleStreamAsync` (jasperfx#1322): inline and daemon-less async projections rebuilt here, an async shard this process runs rebuilt through the daemon, refusals for unknown types, multi-stream projections and wrong identity types, gated by `SupportsSingleStreamRebuild` | `SingleStreamRebuildCompliance` |
 | Conjoined (per-tenant) event tenancy | `ConjoinedEventTenancyCompliance` |
 | The cross-stream event query (`QueryEventsAsync`) | `EventQueryCompliance` |
 | The stream-state queryable (`QueryStreamStates`) | `StreamStateQueryCompliance` |

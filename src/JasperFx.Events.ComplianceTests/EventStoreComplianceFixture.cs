@@ -970,6 +970,18 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public virtual bool SupportsTagValueListing => false;
 
     /// <summary>
+    /// True in a store that implements <see cref="IEventStore.SupportsSingleStreamRebuild" /> and both overloads of
+    /// <see cref="IEventStore.RebuildSingleStreamAsync(System.Type, object, string?, System.Threading.CancellationToken)" />
+    /// (jasperfx#1322), the store-agnostic way to rebuild one stream's single-stream projection document. Gates
+    /// <see cref="SingleStreamRebuildCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: the members ship with throwing defaults. Forward them to the store's
+    /// generic <c>Advanced.RebuildSingleStreamAsync&lt;T&gt;</c>, then flip this.
+    /// </remarks>
+    public virtual bool SupportsSingleStreamRebuild => false;
+
+    /// <summary>
     /// True in a store that implements <see cref="IEventStore.RegisteredAggregateTypes" /> and
     /// <see cref="IEventDatabase.FetchAggregateStreamStatsAsync" /> (jasperfx#1282), the aggregate types it knows
     /// and its streams counted by aggregate type. Gates
