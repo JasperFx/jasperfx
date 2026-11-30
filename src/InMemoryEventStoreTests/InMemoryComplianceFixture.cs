@@ -112,6 +112,9 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     public override bool SupportsEventRangeCounts => true;
 
+    // jasperfx#1317: the reference implementation of the tag value listing
+    public override bool SupportsTagValueListing => true;
+
     public override bool SupportsAggregateStreamStats => true;
 
     // jasperfx#1215 / #1222: the reference implementation of the marks, the rewrite and the backfill

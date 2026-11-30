@@ -429,7 +429,7 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 |---|---|
 | Self-aggregating `EvolveAsync` conventions | `SelfAggregatingEvolveCompliance` |
 | Vector and hybrid search, and their filters | `DocumentSearchCompliance` |
-| DCB tag queries and consistency | `DcbTagQueryAndConsistencyCompliance` |
+| DCB tag queries and consistency, and where a violated boundary moved (`DcbConcurrencyException.ConflictingSequence` / `ConflictingTags` / `ConflictingEventType`, jasperfx#1316, gated by `SupportsDcbConflictDetails`) | `DcbTagQueryAndConsistencyCompliance` |
 | The DCB append condition: precise conflicts, event-type conditions, no deadlocks under racing saves | `DcbAppendConditionCompliance` |
 | `AssignTagWhere` | `AssignTagWhereCompliance` |
 | DCB `HasTag` predicates in event LINQ queries | `DcbHasTagLinqCompliance` |
@@ -464,6 +464,8 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | The persisted projection start floor on `IEventDatabase` (jasperfx#809) | `ProjectionFloorCompliance` |
 | The age of the oldest unprocessed event, `FetchFirstEventTimestampsAfterAsync` on `IEventDatabase` (jasperfx#1150) | `PendingEventAgeCompliance` |
 | The number of events in each sequence range, `CountEventsInRangesAsync` on `IEventDatabase` (jasperfx#1312): pending work and events processed counted in events, not sequence distance, gated by `SupportsEventRangeCounts` | `EventRangeCountCompliance` |
+| One tag type's values, paged by value with their event counts and sequence span, `FetchTagValuesAsync` on `IEventDatabase` (jasperfx#1317): keyset paging, archived events never counted, tenant-scoped, gated by `SupportsTagValueListing` | `TagValueListingCompliance` |
+| Events read back with every DCB tag they carry, `EventQuery.IncludeTags` and the `includeTags` overload of `QueryByTagsAsync` (jasperfx#1318): `Tags` is an empty list for an untagged event, never null, gated by `SupportsReadingEventTags` | `EventTagReadCompliance` |
 | The aggregate types a store knows (`IEventStore.RegisteredAggregateTypes`) and its streams counted by aggregate type (`IEventDatabase.FetchAggregateStreamStatsAsync`, jasperfx#1282), gated by `SupportsAggregateStreamStats` | `AggregateStreamStatsCompliance` |
 | Rebuilding one identity of a single-stream projection inside its running shard (jasperfx#1201), gated by `SupportsIdentityRebuild` | `IdentityRebuildCompliance` |
 | Conjoined (per-tenant) event tenancy | `ConjoinedEventTenancyCompliance` |
@@ -794,6 +796,7 @@ alongside the event store — `JasperFx.Events.Documents`:
 | What an explicit numeric revision means on the update path | `NumericRevisionCompliance` |
 | Conjoined (per-tenant) document tenancy | `DocumentConjoinedTenancyCompliance` |
 | `IDocumentStoreDiagnostics` and its write-side sibling — the console surface | `DocumentStoreDiagnosticsCompliance` |
+| Per-index scans, writes and size over the statistics window, `IDocumentStoreDiagnostics.DescribeIndexUsageAsync` (jasperfx#1319), gated by `SupportsDocumentIndexUsage` | `DocumentIndexUsageCompliance` |
 
 Enrollment is deliberately much cheaper than the event side. `DocumentStorageComplianceFixture` has
 **three** abstract members — build a store, hand back an `IDocumentSessionFactory`, wipe the data —
@@ -862,6 +865,14 @@ Two JasperFx 2.95 gates, both plain skips because the members they cover are new
 with the queried type's own flags. `SupportsDocumentQueryExplain` (jasperfx#1078) runs the
 `ExplainDocumentQueryAsync` facts: a plan for the page query, nothing written, `null` for an unknown type,
 the query's own refusals, and any row count the plan reports matching the real one.
+
+`SupportsDocumentIndexUsage` (jasperfx#1319) runs `DocumentIndexUsageCompliance` over
+`DescribeIndexUsageAsync`. A store enrolling replays `DocumentComplianceConfig.Indexes` (`AddIndex<T>(member,
+isUnique)`) as plain computed indexes on its own mapping, because the suite has to find a declared index in the
+report: the primary key once and flagged unique, a declared index and a declared unique one, every index named
+once and ordered by name, `null` for an unknown type, a sub-class reporting its root's table, and every number
+either `null` or plausible. It pins the report's shape and never a count, because usage counters are the
+engine's and some engines update them asynchronously.
 
 `SupportsAllTenantStreamStates` (jasperfx#1079), on the event fixture, runs the
 `QueryStreamStatesForAllTenants` facts in `ConjoinedEventTenancyCompliance`: one row per tenant for a shared

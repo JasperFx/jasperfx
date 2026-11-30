@@ -4,6 +4,7 @@ using JasperFx.Descriptors;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Descriptors;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Tags;
 using JasperFx.OpenTelemetry;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -260,9 +261,22 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
         var pageSize = Math.Max(query.PageSize, 1);
         var skip = (long)(pageNumber - 1) * pageSize;
 
+        var page = matching.Skip((int)Math.Min(skip, int.MaxValue)).Take(pageSize).ToList();
+
+        // jasperfx#1318: the stored events are the appended ones and already hold every tag they were appended with,
+        // so reading the tags back only has to turn "none" into an empty list. Done on the stored event: the change is
+        // from null to empty, which every reader of Tags treats alike, and nothing tags an event once it is stored
+        if (query.IncludeTags)
+        {
+            foreach (var @event in page.Where(x => x.Tags is null))
+            {
+                @event.ReplaceTags([]);
+            }
+        }
+
         return new PagedEvents
         {
-            Events = matching.Skip((int)Math.Min(skip, int.MaxValue)).Take(pageSize).ToList(),
+            Events = page,
             TotalCount = matching.Count,
             PageNumber = pageNumber,
             PageSize = pageSize
@@ -344,6 +358,72 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
                                     && (r.TenantId is null || x.TenantId == r.TenantId))))
                 .ToList();
         }
+    }
+
+    // jasperfx#1317: group the events' tags of one type by value, in the value's native order. A real store answers a
+    // page from one index range scan; this one sorts every value, which is fine at the sizes it is meant for
+    internal TagValuePage FetchTagValues(TagValueQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        query.AssertIsWellFormed();
+
+        var registration = Events.TagTypes.RequireByTagName(query.TagName, nameof(query));
+
+        List<(object Native, string Text, long Sequence)> tagged;
+        using (EnterReadGate())
+        {
+            tagged = _events
+                .Where(x => !x.IsArchived && (query.TenantId is null || x.TenantId == query.TenantId))
+                .SelectMany(x => (x.Tags ?? []).Where(t => t.TagType == registration.TagType)
+                    .Select(t => primitiveOf(registration, t.Value))
+                    .Distinct()
+                    .Select(v => (Native: v, Text: TagValueStringifier.Stringify(v), x.Sequence)))
+                .ToList();
+        }
+
+        var after = query.After is null ? null : parseTagValue(registration, query.After);
+
+        var values = tagged
+            .Where(x => string.IsNullOrEmpty(query.Prefix)
+                        || x.Text.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
+            .GroupBy(x => x.Native)
+            .Select(g => (Native: g.Key, Summary: new TagValueSummary(g.First().Text, g.LongCount(),
+                g.Min(x => x.Sequence), g.Max(x => x.Sequence))))
+            .Where(x => after is null || NativeTagValueOrder.Instance.Compare(x.Native, after) > 0)
+            .OrderBy(x => x.Native, NativeTagValueOrder.Instance)
+            .Take(query.PageSize + 1)
+            .Select(x => x.Summary)
+            .ToList();
+
+        // One value past the page says whether another page follows, so a full last page ends the walk
+        if (values.Count <= query.PageSize) return new TagValuePage(values, null);
+
+        values.RemoveAt(values.Count - 1);
+        return new TagValuePage(values, values[^1].Value);
+    }
+
+    private static object primitiveOf(ITagTypeRegistration registration, object value)
+        => registration.TagType.IsInstanceOfType(value) ? registration.ExtractValue(value) : value;
+
+    private static object parseTagValue(ITagTypeRegistration registration, string text)
+    {
+        var type = registration.SimpleType;
+        if (type == typeof(string)) return text;
+        if (type == typeof(Guid)) return Guid.Parse(text);
+
+        return Convert.ChangeType(text, type, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// The native order of tag values: ordinal for text, each type's own comparison otherwise. What a database index
+    /// on the value column sorts by, give or take collation.
+    /// </summary>
+    private sealed class NativeTagValueOrder : IComparer<object>
+    {
+        public static readonly NativeTagValueOrder Instance = new();
+
+        public int Compare(object? x, object? y)
+            => x is string a && y is string b ? string.CompareOrdinal(a, b) : Comparer<object>.Default.Compare(x, y);
     }
 }
 

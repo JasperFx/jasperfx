@@ -390,6 +390,17 @@ public abstract class DocumentStorageComplianceFixture : IAsyncLifetime
     public virtual bool SupportsDocumentQueryExplain => false;
 
     /// <summary>
+    /// Does this store implement <see cref="IDocumentStoreDiagnostics.DescribeIndexUsageAsync" /> (jasperfx#1319),
+    /// and replay <see cref="DocumentComplianceConfig.Indexes" />? Gates
+    /// <see cref="DocumentIndexUsageCompliance{TFixture}" />; flip it with the implementation.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: the member's default answers null, "this store cannot report index
+    /// usage", which is what a store that predates it says.
+    /// </remarks>
+    public virtual bool SupportsDocumentIndexUsage => false;
+
+    /// <summary>
     /// Does this fixture replay <see cref="DocumentComplianceConfig.SoftDeletedDocuments" />? Gates the
     /// soft-delete facts of <see cref="DocumentStoreDiagnosticsCompliance{TFixture}" />.
     /// </summary>

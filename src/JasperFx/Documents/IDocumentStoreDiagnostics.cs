@@ -199,6 +199,52 @@ public interface IDocumentStoreDiagnostics
         => Task.FromResult<DocumentQueryPlan?>(null);
 
     /// <summary>
+    /// The indexes on a document type's table and what each one costs and earns: scans, writes and size, over a
+    /// stated statistics window (jasperfx#1319). The other direction from <see cref="ExplainDocumentQueryAsync"/>,
+    /// which says what one query uses: this says which of the existing indexes nothing uses.
+    /// </summary>
+    /// <param name="documentTypeName">The document type — see the type-name rule on the interface.</param>
+    /// <param name="token">Cancellation.</param>
+    /// <returns>
+    /// The report, or <see langword="null"/> when this store cannot report index usage (the default) or does not
+    /// know the type. Never an empty report standing in for "cannot say".
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// <b>What is reported.</b> Every index on the table that stores the type, primary key and unique indexes
+    /// included and flagged as such, ordered by <see cref="IndexUsage.Name"/> (ordinal). A sub-class name reports
+    /// its root's table, which it shares; <see cref="DocumentIndexUsage.DocumentTypeName"/> echoes the name as
+    /// asked. A known type whose table does not exist yet reports no indexes, with a
+    /// <see cref="DocumentIndexUsage.Note"/> saying so.
+    /// </para>
+    /// <para>
+    /// <b>Numbers.</b> Each count is optional. <see langword="null"/> means the engine does not keep it, which a
+    /// console renders as "not counted", never as zero: SQLite keeps no usage statistics at all, and reports its
+    /// indexes with null <see cref="IndexUsage.Scans"/>. Counters run from
+    /// <see cref="DocumentIndexUsage.WindowStart"/> (PostgreSQL's <c>stats_reset</c>, SQL Server's instance start),
+    /// and are the engine's, not this application's. Statistics an engine updates asynchronously may trail the
+    /// latest reads and writes. Where the reading is partial or per server — a read replica keeps its own counters,
+    /// SQL Server needs <c>VIEW DATABASE STATE</c> — the store says so in <see cref="DocumentIndexUsage.Note"/>
+    /// rather than failing.
+    /// </para>
+    /// <para>
+    /// <b>Tenancy.</b> Indexes belong to the table, so there is no tenant argument. Under database-per-tenant the
+    /// report is of the default database.
+    /// </para>
+    /// <para>
+    /// Reading the report writes nothing. It is advisory: an index declared in the store's configuration is
+    /// recreated by the next migration if it is dropped by hand, so the advice for one is to change the
+    /// configuration.
+    /// </para>
+    /// <para>
+    /// Added in JasperFx 3.20 and default-implemented so that a store built against an older JasperFx still loads
+    /// (jasperfx#933). The default returns <see langword="null"/>, the same answer as a store that cannot report.
+    /// </para>
+    /// </remarks>
+    Task<DocumentIndexUsage?> DescribeIndexUsageAsync(string documentTypeName, CancellationToken token = default)
+        => Task.FromResult<DocumentIndexUsage?>(null);
+
+    /// <summary>
     /// The document of the named type with this id, built now by live-aggregating its stream through the
     /// registered single-stream projection, as the JSON the store would store for it — without storing
     /// anything (jasperfx#1082). Diffed against <see cref="LoadDocumentAsync"/>, it answers "is this read
@@ -568,6 +614,56 @@ public sealed record DocumentQueryPlan(string Engine, string PlanText)
     /// </summary>
     public bool IsActual { get; init; }
 }
+
+/// <summary>
+/// What <see cref="IDocumentStoreDiagnostics.DescribeIndexUsageAsync"/> reports for one document type
+/// (jasperfx#1319).
+/// </summary>
+/// <param name="DocumentTypeName">The document type, echoed as asked.</param>
+/// <param name="Engine">The engine and its version where known, e.g. <c>"PostgreSQL 16"</c>, <c>"SQL Server 2025"</c>.</param>
+/// <param name="WindowStart">
+/// When the engine's usage counters started counting: the start of the window every count in
+/// <paramref name="Indexes"/> covers. <see langword="null"/> when the engine does not say, or keeps no counters.
+/// </param>
+/// <param name="Note">
+/// Anything a reader needs to weigh the numbers, e.g. "counters are per server; a replica keeps its own", or why
+/// a count is missing. <see langword="null"/> when there is nothing to say.
+/// </param>
+/// <param name="Indexes">Every index on the type's table, ordered by name (ordinal).</param>
+public sealed record DocumentIndexUsage(
+    string DocumentTypeName,
+    string Engine,
+    DateTimeOffset? WindowStart,
+    string? Note,
+    IReadOnlyList<IndexUsage> Indexes);
+
+/// <summary>
+/// One index in a <see cref="DocumentIndexUsage"/> report (jasperfx#1319). Every count is
+/// <see langword="null"/> when the engine does not keep it, which is not the same answer as zero.
+/// </summary>
+/// <param name="Name">The index's name in the database.</param>
+/// <param name="Definition">The index's definition as the engine renders it, e.g. its <c>CREATE INDEX</c> statement.</param>
+/// <param name="IsUnique">Whether the index enforces uniqueness. True for a primary key.</param>
+/// <param name="IsPrimaryKey">Whether the index backs the table's primary key.</param>
+/// <param name="SizeBytes">The index's size on disk, in bytes.</param>
+/// <param name="Scans">
+/// How many times a query has used the index since <see cref="DocumentIndexUsage.WindowStart"/> (seeks, scans and
+/// lookups together on SQL Server).
+/// </param>
+/// <param name="LastUsed">When a query last used the index, where the engine records it.</param>
+/// <param name="WritesSinceWindowStart">
+/// How many times writes have had to maintain the index since <see cref="DocumentIndexUsage.WindowStart"/>: what
+/// the index costs every insert, update and delete.
+/// </param>
+public sealed record IndexUsage(
+    string Name,
+    string Definition,
+    bool IsUnique,
+    bool IsPrimaryKey,
+    long? SizeBytes,
+    long? Scans,
+    DateTimeOffset? LastUsed,
+    long? WritesSinceWindowStart);
 
 /// <summary>
 /// A page of stored documents with the total matching count for pager UIs.

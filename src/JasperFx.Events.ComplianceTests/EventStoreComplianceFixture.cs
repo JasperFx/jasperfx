@@ -934,6 +934,42 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public virtual bool SupportsEventRangeCounts => false;
 
     /// <summary>
+    /// True in a store whose DCB check fills in <see cref="DcbConcurrencyException.ConflictingSequence" />,
+    /// <see cref="DcbConcurrencyException.ConflictingTags" /> and <see cref="DcbConcurrencyException.ConflictingEventType" />
+    /// (jasperfx#1316): where the boundary moved, not only that it did. Gates those facts of
+    /// <see cref="DcbTagQueryAndConsistencyCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: the properties default to null and empty, which is what a store that
+    /// predates them reports. Fill them in where the store detects the violation, then flip this.
+    /// </remarks>
+    public virtual bool SupportsDcbConflictDetails => false;
+
+    /// <summary>
+    /// True in a store that honors <see cref="EventQuery.IncludeTags" /> and the <c>includeTags</c> overload of
+    /// <see cref="IEventStoreOperations.QueryByTagsAsync(Tags.EventTagQuery, bool, System.Threading.CancellationToken)" />
+    /// (jasperfx#1318): events read back carry every tag they hold. Gates
+    /// <see cref="EventTagReadCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: a store built against an older JasperFx leaves <see cref="IEvent.Tags" />
+    /// null, and the overload ships with a throwing default. Hydrate each page's tags in one extra query, then
+    /// flip this.
+    /// </remarks>
+    public virtual bool SupportsReadingEventTags => false;
+
+    /// <summary>
+    /// True in a store whose <see cref="IEventDatabase" /> implements
+    /// <see cref="IEventDatabase.FetchTagValuesAsync" /> (jasperfx#1317), a tag type's values paged by value with
+    /// their event counts. Gates <see cref="TagValueListingCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: the member ships with a throwing default. Implement it as a keyset
+    /// range scan over the tag's storage, then flip this.
+    /// </remarks>
+    public virtual bool SupportsTagValueListing => false;
+
+    /// <summary>
     /// True in a store that implements <see cref="IEventStore.RegisteredAggregateTypes" /> and
     /// <see cref="IEventDatabase.FetchAggregateStreamStatsAsync" /> (jasperfx#1282), the aggregate types it knows
     /// and its streams counted by aggregate type. Gates

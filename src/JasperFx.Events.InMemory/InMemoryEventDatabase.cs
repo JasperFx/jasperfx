@@ -1,5 +1,6 @@
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Tags;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace JasperFx.Events.InMemory;
@@ -90,6 +91,10 @@ public sealed class InMemoryEventDatabase : IEventDatabase
     public Task<IReadOnlyList<EventRangeCount>> CountEventsInRangesAsync(
         IReadOnlyList<(string? TenantId, long After, long UpTo)> ranges, CancellationToken token = default)
         => Task.FromResult(_store.CountEventsInRanges(ranges));
+
+    /// <inheritdoc />
+    public Task<TagValuePage> FetchTagValuesAsync(TagValueQuery query, CancellationToken token = default)
+        => Task.FromResult(_store.FetchTagValues(query));
 
     /// <inheritdoc />
     public Task<IReadOnlyList<AggregateStreamStats>> FetchAggregateStreamStatsAsync(
