@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 
 namespace JasperFx.Events;
 
@@ -123,11 +124,68 @@ public partial class EventRegistry
     ///     name that no longer loads as written, such as a type that moved, and defer to the base for the
     ///     rest. Compare the whole name there: a substring also matches other people's event types.
     /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         A name the runtime will not bind as written gets one more try, tolerating the version of any
+    ///         assembly the name does not claim is strong-named. A generic event's name carries each type
+    ///         argument assembly-qualified with its version, such as
+    ///         <c>JasperFx.Events.Compacted`1[[App.Thing, App, Version=0.6.0.0, Culture=neutral, PublicKeyToken=null]], JasperFx.Events</c>,
+    ///         and the runtime refuses that reference once the loaded <c>App</c> has a different version.
+    ///         The retry covers every assembly named inside the string, generic arguments included.
+    ///     </para>
+    ///     <para>
+    ///         An assembly named with a public key token keeps the runtime's binding, version included:
+    ///         that is the identity a strong name asks for.
+    ///     </para>
+    /// </remarks>
     [UnconditionalSuppressMessage("Trimming", "IL2057:UnrecognizedTypeName",
         Justification = "Resolving the name a row was written with is what this method is. The type is kept by the application's own registration of it, and one nothing keeps resolves to null, which every caller of ResolveEventType treats as an event this deployment does not know.")]
     protected virtual Type? LoadEventType(string dotNetTypeName)
     {
-        return Type.GetType(dotNetTypeName);
+        return Type.GetType(dotNetTypeName) ?? loadToleratingUnsignedAssemblyVersions(dotNetTypeName);
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2057:UnrecognizedTypeName",
+        Justification = "As LoadEventType: the type is kept by the application's own registration of it, and one nothing keeps resolves to null.")]
+    private static Type? loadToleratingUnsignedAssemblyVersions(string dotNetTypeName)
+    {
+        // Only a version can be what stopped the first attempt, and only for a name that states one
+        if (!dotNetTypeName.Contains("Version=", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        try
+        {
+            return Type.GetType(dotNetTypeName, loadAssemblyToleratingUnsignedVersion, typeResolver: null,
+                throwOnError: false);
+        }
+        catch (Exception e) when (e is ArgumentException or IOException or BadImageFormatException
+                                      or TypeLoadException)
+        {
+            // throwOnError: false still lets some of these through, and a name that cannot be read or
+            // loaded is the same as a name nothing knows
+            return null;
+        }
+    }
+
+    private static Assembly? loadAssemblyToleratingUnsignedVersion(AssemblyName name)
+    {
+        // A token says the assembly is strong-named, and its version is part of the identity it asks for.
+        // Null when the name states no token, empty for "PublicKeyToken=null".
+        var lookup = name.GetPublicKeyToken() is { Length: > 0 } || name.Name == null
+            ? name
+            : new AssemblyName(name.Name) { CultureName = name.CultureName };
+
+        try
+        {
+            // By simple name, the load context resolves whatever version of the assembly it has
+            return Assembly.Load(lookup);
+        }
+        catch (Exception e) when (e is IOException or BadImageFormatException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

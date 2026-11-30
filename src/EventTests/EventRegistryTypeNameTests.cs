@@ -1,8 +1,10 @@
+using System.Reflection;
 using JasperFx;
 using JasperFx.Core;
 using JasperFx.Core.Reflection;
 using JasperFx.Events;
 using NSubstitute;
+using NSubstitute.Core;
 using Shouldly;
 
 namespace EventTests;
@@ -502,5 +504,129 @@ public class EventRegistryAggregateAliasTests
         public override string AggregateAliasFor(Type aggregateType) => "overridden";
 
         protected override string AliasFor(Type aggregateType) => throw new InvalidOperationException();
+    }
+}
+
+/// <summary>
+/// #1315: a stored generic event name carries each type argument assembly-qualified with its version, and the
+/// runtime refused to bind one once the loaded assembly's version differed, so the row was silently skipped.
+/// Found by critterstack reading a Stoat 0.6.0.0 store at 0.5.0.0, where every Compacted&lt;T&gt; snapshot vanished.
+/// </summary>
+public class EventRegistryAssemblyVersionTests
+{
+    private static readonly AssemblyName ThisAssembly = typeof(QuestStarted).Assembly.GetName();
+
+    // The test assembly is not strong-named, like an application's own event types usually are
+    private static string withThisAssemblyAt(Type type, Version version)
+    {
+        var name = type.AssemblyQualifiedName!;
+        var written = $"{ThisAssembly.Name}, Version={ThisAssembly.Version}";
+        name.ShouldContain(written);
+
+        return name.Replace(written, $"{ThisAssembly.Name}, Version={version}");
+    }
+
+    private static Version higher => new(ThisAssembly.Version!.Major + 98, 0, 0, 0);
+
+    private static Version lower => new(0, 6, 0, 0);
+
+    [Fact]
+    public void the_test_assembly_is_not_strong_named()
+    {
+        ThisAssembly.GetPublicKeyToken().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void a_generic_argument_naming_a_higher_version_of_an_unsigned_assembly_resolves()
+    {
+        var name = withThisAssemblyAt(typeof(Compacted<QuestStarted>), higher);
+
+        new EventRegistry().ResolveEventType(name).ShouldBe(typeof(Compacted<QuestStarted>));
+    }
+
+    [Fact]
+    public void a_generic_argument_naming_a_lower_version_of_an_unsigned_assembly_resolves()
+    {
+        var name = withThisAssemblyAt(typeof(Compacted<QuestStarted>), lower);
+
+        new EventRegistry().ResolveEventType(name).ShouldBe(typeof(Compacted<QuestStarted>));
+    }
+
+    [Fact]
+    public void a_generic_argument_nested_inside_another_generic_argument_resolves_at_another_version()
+    {
+        var type = typeof(Compacted<Dictionary<string, QuestStarted>>);
+
+        new EventRegistry().ResolveEventType(withThisAssemblyAt(type, higher)).ShouldBe(type);
+    }
+
+    [Fact]
+    public void a_non_generic_name_naming_another_version_of_an_unsigned_assembly_resolves()
+    {
+        new EventRegistry().ResolveEventType(withThisAssemblyAt(typeof(QuestStarted), higher))
+            .ShouldBe(typeof(QuestStarted));
+    }
+
+    [Fact]
+    public void a_generic_argument_naming_another_version_of_a_strong_named_assembly_does_not_resolve()
+    {
+        // NSubstitute is strong-named, so its version is part of the identity the stored name asks for
+        var signed = typeof(ICallRouter).Assembly.GetName();
+        signed.GetPublicKeyToken().ShouldNotBeNull().ShouldNotBeEmpty();
+
+        var name = typeof(Compacted<ICallRouter>).AssemblyQualifiedName!;
+        var written = $"{signed.Name}, Version={signed.Version}";
+        name.ShouldContain(written);
+        name = name.Replace(written, $"{signed.Name}, Version={new Version(signed.Version!.Major + 98, 0, 0, 0)}");
+
+        new EventRegistry().ResolveEventType(name).ShouldBeNull();
+    }
+
+    [Fact]
+    public void a_versioned_name_for_a_type_that_does_not_exist_misses_and_the_miss_is_cached()
+    {
+        var registry = new CountingRegistry();
+        var name = typeof(Compacted<QuestStarted>).AssemblyQualifiedName!
+            .Replace(typeof(QuestStarted).FullName!, typeof(QuestStarted).FullName + "ThatNeverWas");
+
+        for (var i = 0; i < 5; i++)
+        {
+            registry.ResolveEventType(name).ShouldBeNull();
+        }
+
+        registry.Probes.ShouldBe(1);
+    }
+
+    [Fact]
+    public void a_versioned_name_in_an_assembly_that_does_not_exist_misses()
+    {
+        new EventRegistry().ResolveEventType(
+                "JasperFx.Events.Compacted`1[[Nowhere.Thing, Nowhere, Version=0.6.0.0, Culture=neutral, PublicKeyToken=null]], JasperFx.Events")
+            .ShouldBeNull();
+    }
+
+    [Fact]
+    public void a_store_override_that_defers_to_the_base_tolerates_the_version_too()
+    {
+        var registry = new CountingRegistry();
+        var name = withThisAssemblyAt(typeof(Compacted<QuestStarted>), higher);
+
+        registry.ResolveEventType(name).ShouldBe(typeof(Compacted<QuestStarted>));
+        registry.ResolveEventType(name).ShouldBe(typeof(Compacted<QuestStarted>));
+
+        registry.Probes.ShouldBe(1);
+    }
+
+    public record QuestStarted;
+
+    private class CountingRegistry : EventRegistry
+    {
+        public int Probes { get; private set; }
+
+        protected override Type? LoadEventType(string dotNetTypeName)
+        {
+            Probes++;
+            return base.LoadEventType(dotNetTypeName);
+        }
     }
 }
