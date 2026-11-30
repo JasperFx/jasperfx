@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using JasperFx.CommandLine.Internal.Conversion;
 using JasperFx.Core.Reflection;
 
@@ -9,6 +10,11 @@ namespace JasperFx.CommandLine.Parsing;
 public class EnumerableFlag : Flag
 {
     private readonly MemberInfo _member;
+
+    // The values each input has taken from this flag so far, so a repeated flag (--tag a --tag b)
+    // adds to what its earlier occurrences gave rather than replacing it. Keyed on the input object,
+    // not read back off the member, so a member's default value is still replaced by the first one.
+    private readonly ConditionalWeakTable<object, IList> _taken = new();
 
     public EnumerableFlag(MemberInfo member, Conversions conversions)
         : base(member, member.GetMemberType()!.DetermineElementType()!, conversions)
@@ -22,13 +28,17 @@ public class EnumerableFlag : Flag
         Justification = "Same as IL2026 — the CloseAndBuildAs call closes List<elementType> via MakeGenericType, which AOT consumers see through the annotated entry points.")]
     public override bool Handle(object input, Queue<string> tokens)
     {
-        var elementType = _member.GetMemberType()!.DetermineElementType()!;
-        var list = typeof(List<>).CloseAndBuildAs<IList>(elementType);
-
         var wasHandled = false;
 
         if (tokens.NextIsFlagFor(_member))
         {
+            if (!_taken.TryGetValue(input, out var list))
+            {
+                var elementType = _member.GetMemberType()!.DetermineElementType()!;
+                list = typeof(List<>).CloseAndBuildAs<IList>(elementType);
+                _taken.Add(input, list);
+            }
+
             var flag = tokens.Dequeue();
             while (tokens.Count > 0 && !tokens.NextIsFlag())
             {
