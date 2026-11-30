@@ -424,6 +424,154 @@ public sealed record EventModelSliceDescriptor(
     public IReadOnlyList<string> RejectionReasons { get; init; } = Array.Empty<string>();
 
     /// <summary>
+    /// The rules this slice declares — Example Mapping's middle layer, between the slice and its examples:
+    /// "Cannot withdraw more than the balance" (jasperfx#1307). Empty when nothing said.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Filled by declaration (<c>Rule("…")</c>) and by import, where a board states its rules. Never by the
+    /// <see cref="EventModelProvenance.Derived"/> rung, which would have to read method bodies to find one, and
+    /// never by <see cref="EventModelSpecifications.Link"/>: a specification <em>claims</em> a rule
+    /// (<see cref="SpecificationDescriptor.ClaimedRule"/>), it does not declare one.
+    /// </para>
+    /// <para>
+    /// Rules are vocabulary, like <see cref="RejectionReasons"/>, so <see cref="Merge"/> unions them by text
+    /// whatever the rungs and never records a disagreement. What a rule and its claims add up to is read from
+    /// <see cref="ExampleMap"/>, and what is missing between them from <see cref="RuleHotspots"/>.
+    /// </para>
+    /// </remarks>
+    public IReadOnlyList<RuleDescriptor> Rules { get; init; } = Array.Empty<RuleDescriptor>();
+
+    /// <summary>
+    /// The rung that stated <paramref name="rule"/> on this slice: its own <see cref="RuleDescriptor.Provenance"/>
+    /// when a merge stamped one, else this slice's <see cref="Provenance"/>, an unattributed slice reading
+    /// <see cref="EventModelProvenance.Declared"/> as it does everywhere (jasperfx#1307).
+    /// </summary>
+    /// <remarks>
+    /// Rules have no <see cref="EventModelRole"/>, so they are not in <see cref="ClaimedBy"/> and
+    /// <see cref="ProvenanceFor"/> does not answer for them; see <see cref="RuleDescriptor.Provenance"/> for why.
+    /// </remarks>
+    public EventModelProvenance ProvenanceOf(RuleDescriptor rule)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        return rule.Provenance ?? Provenance ?? EventModelProvenance.Declared;
+    }
+
+    /// <summary>
+    /// The slice as an Example Mapping session lays it out: each rule with the specifications that claim it, the
+    /// specifications that claim none, and the open questions (jasperfx#1307). Computed on every read, like
+    /// <see cref="Elements"/>, so a deserializer ignores it and recomputes.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Joined by text.</b> A specification's <see cref="SpecificationDescriptor.ClaimedRule"/> is matched against
+    /// <see cref="Rules"/> with <see cref="RuleDescriptor.SameText"/>. The declared rules come first, in declaration
+    /// order; a rule only a specification claims follows, marked not <see cref="ExampleMapRule.Declared"/>.
+    /// </para>
+    /// <para>
+    /// <b>Verdicts are the host's.</b> A rule is done when every specification under it passes and in progress
+    /// when one fails, and the descriptor holds no run evidence: it exposes the grouping, by identity, for the
+    /// host to colour.
+    /// </para>
+    /// </remarks>
+    public ExampleMapDescriptor ExampleMap
+    {
+        get
+        {
+            var questions = Hotspots.Any(x => x.IsQuestion)
+                ? Hotspots.Where(x => x.IsQuestion).Select(x => x.Text).ToList()
+                : (IReadOnlyList<string>)Array.Empty<string>();
+
+            if (Rules.Count == 0 && Specifications.Count == 0)
+            {
+                return questions.Count == 0
+                    ? ExampleMapDescriptor.Empty
+                    : new ExampleMapDescriptor(Array.Empty<ExampleMapRule>(), Array.Empty<string>(), questions);
+            }
+
+            var rules = new List<(string Text, bool Declared, EventModelProvenance? Rung, List<string> Specifications)>();
+            foreach (var rule in Rules)
+            {
+                if (RuleDescriptor.Normalize(rule.Text) is not { } text) continue;
+                if (rules.Any(x => string.Equals(x.Text, text, StringComparison.Ordinal))) continue;
+
+                rules.Add((text, true, ProvenanceOf(rule), new List<string>()));
+            }
+
+            var withoutRule = new List<string>();
+            foreach (var specification in Specifications)
+            {
+                if (specification.ClaimedRule is not { } claimed)
+                {
+                    withoutRule.Add(specification.Identity);
+                    continue;
+                }
+
+                var index = rules.FindIndex(x => string.Equals(x.Text, claimed, StringComparison.Ordinal));
+                if (index < 0)
+                {
+                    rules.Add((claimed, false, ProvenanceFor(EventModelRole.Specifications), new List<string>()));
+                    index = rules.Count - 1;
+                }
+
+                rules[index].Specifications.Add(specification.Identity);
+            }
+
+            return new ExampleMapDescriptor(
+                rules.Select(x => new ExampleMapRule(x.Text, x.Specifications) { Declared = x.Declared, Provenance = x.Rung }).ToList(),
+                withoutRule,
+                questions);
+        }
+    }
+
+    /// <summary>
+    /// What is missing between the slice's rules and the specifications claiming them, as hotspots
+    /// (jasperfx#1307): a <see cref="HotspotOrigin.UnclaimedRule"/> for each declared rule no specification claims,
+    /// and a <see cref="HotspotOrigin.UndeclaredRule"/> for each rule a specification claims that the slice does not
+    /// declare. Computed from <see cref="ExampleMap"/> on every read, like <see cref="PatternViolations"/>, so a
+    /// deserializer ignores it and recomputes.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Kept apart from <see cref="Hotspots"/> for the reason <see cref="PatternViolations"/> is: each is a fact
+    /// about the merged slice, so it is evaluated after the merge, in whatever order the sources arrived, and
+    /// retires itself when the rule is declared, the claim corrected or the first example written.
+    /// </para>
+    /// <para>
+    /// An undeclared rule is raised only when the slice declares at least one rule, the rule
+    /// <see cref="HotspotOrigin.UndeclaredRejection"/> follows for refusals: a slice that declares none has said
+    /// nothing a claim could contradict, and its claimed rules still show in <see cref="ExampleMap"/>.
+    /// </para>
+    /// <para>
+    /// Not drawn as <see cref="EventModelElementKind.Hotspot"/> elements, unlike a pattern violation. A canvas
+    /// marks the rule where it draws the rule, as it marks a field for
+    /// <see cref="HotspotOrigin.IncompleteInformation"/>.
+    /// </para>
+    /// </remarks>
+    public IReadOnlyList<HotspotDescriptor> RuleHotspots
+    {
+        get
+        {
+            if (Rules.Count == 0) return Array.Empty<HotspotDescriptor>();
+
+            var hotspots = new List<HotspotDescriptor>();
+            foreach (var rule in ExampleMap.Rules)
+            {
+                if (rule.Declared && !rule.HasExamples)
+                {
+                    hotspots.Add(HotspotDescriptor.UnclaimedRule(rule.Text) with { SliceName = Name });
+                }
+                else if (!rule.Declared)
+                {
+                    hotspots.Add(HotspotDescriptor.UndeclaredRule(rule.Text, rule.Specifications.FirstOrDefault()) with { SliceName = Name });
+                }
+            }
+
+            return hotspots;
+        }
+    }
+
+    /// <summary>
     /// Who triggers the slice: an actor by name, with the roles the slice requires of them (jasperfx#1298).
     /// Null when nobody said.
     /// </summary>
@@ -1007,6 +1155,8 @@ public sealed record EventModelSliceDescriptor(
         // jasperfx#1300. A body is an example, not a claim about the system, so it is never disagreed about:
         // the winning list's entries keep their bodies (a Specified body replaces a Declared one by winning the
         // list), and an entry with no body takes the other side's for the same identity rather than losing it.
+        // jasperfx#1307. The rule a specification claims travels the same way: the winning entry keeps its claim,
+        // and an entry that brought neither a body nor a rule takes the other side's.
         specifications = carrySpecificationBodies(specifications, Specifications, other.Specifications);
         var domain = mergeScalar(EventModelRole.Domain, Domain, other.Domain, x => x);
 
@@ -1151,6 +1301,44 @@ public sealed record EventModelSliceDescriptor(
                     disagreements.Add(HotspotDescriptor.UndeclaredRejection(reason));
                 }
             }
+        }
+
+        // jasperfx#1307. Rules are vocabulary too, and union by text whatever the rungs. Nothing is recorded here:
+        // what a rule lacks (an example) or a claim lacks (a declared rule) is read off the merged slice on
+        // RuleHotspots, so it does not depend on which source arrived first.
+        //
+        // Every rule leaves a merge stamped with the rung that stated it. There is no role for rules in ClaimedBy
+        // (see RuleDescriptor.Provenance), and the merged slice's summary Provenance is the highest rung that
+        // contributed anything at all, which is the code's as soon as the code shows up.
+        var rules = mergeRules();
+
+        IReadOnlyList<RuleDescriptor> mergeRules()
+        {
+            if (Rules.Count == 0 && other.Rules.Count == 0) return Array.Empty<RuleDescriptor>();
+
+            var merged = new List<RuleDescriptor>(Rules.Count + other.Rules.Count);
+
+            void fold(EventModelSliceDescriptor source)
+            {
+                foreach (var rule in source.Rules)
+                {
+                    var rung = source.ProvenanceOf(rule);
+                    var index = merged.FindIndex(x => RuleDescriptor.SameText(x.Text, rule.Text));
+                    if (index < 0)
+                    {
+                        merged.Add(rule with { Provenance = rung });
+                    }
+                    else
+                    {
+                        // Stated on two rungs: one rule, on the higher of them
+                        merged[index] = merged[index] with { Provenance = higher(merged[index].Provenance, rung) };
+                    }
+                }
+            }
+
+            fold(this);
+            fold(other);
+            return merged;
         }
 
         // jasperfx#1298. The actor is one claim, name and roles together: a different name or a different set of
@@ -1309,6 +1497,7 @@ public sealed record EventModelSliceDescriptor(
             Reads = reads,
             UntaggedProjections = untaggedProjections,
             RejectionReasons = rejectionReasons,
+            Rules = rules,
             Actor = actor,
             ExternalEvents = externalEvents,
             Schedule = schedule,
@@ -1400,13 +1589,17 @@ public sealed record EventModelSliceDescriptor(
     // jasperfx#1300. After the identity-keyed list merge, fill each body-less entry from whichever side carries a
     // body for the same identity. The merged list came whole from one side (or is a same-rung union keeping the
     // first entry per identity), so the only bodies to carry are the loser's, or a duplicate's.
+    //
+    // jasperfx#1307. A claimed rule is carried on the same terms. An entry that has a body of its own has said
+    // everything it has to say about a rule, in the body or beside it, and keeps that. An entry with no body
+    // takes the other side's body and, when it states no rule itself, the other side's rule.
     private static IReadOnlyList<SpecificationDescriptor> carrySpecificationBodies(
         IReadOnlyList<SpecificationDescriptor> merged,
         IReadOnlyList<SpecificationDescriptor> mine,
         IReadOnlyList<SpecificationDescriptor> theirs)
     {
         if (merged.Count == 0) return merged;
-        if (mine.All(x => x.Body is null) && theirs.All(x => x.Body is null)) return merged;
+        if (mine.All(x => x.Body is null && x.Rule is null) && theirs.All(x => x.Body is null && x.Rule is null)) return merged;
 
         var changed = false;
         var result = new List<SpecificationDescriptor>(merged.Count);
@@ -1418,18 +1611,23 @@ public sealed record EventModelSliceDescriptor(
                 continue;
             }
 
-            var donor = mine.Concat(theirs).FirstOrDefault(x =>
-                x.Body is not null && string.Equals(x.Identity, specification.Identity, StringComparison.Ordinal));
+            var sameIdentity = mine.Concat(theirs)
+                .Where(x => string.Equals(x.Identity, specification.Identity, StringComparison.Ordinal))
+                .ToList();
 
-            if (donor is null)
+            var filled = specification;
+            if (sameIdentity.FirstOrDefault(x => x.Body is not null) is { } withBody)
             {
-                result.Add(specification);
+                filled = filled with { Body = withBody.Body };
             }
-            else
+
+            if (filled.Rule is null && sameIdentity.FirstOrDefault(x => x.Rule is not null) is { } withRule)
             {
-                result.Add(specification with { Body = donor.Body });
-                changed = true;
+                filled = filled with { Rule = withRule.Rule };
             }
+
+            if (!ReferenceEquals(filled, specification)) changed = true;
+            result.Add(filled);
         }
 
         return changed ? result : merged;

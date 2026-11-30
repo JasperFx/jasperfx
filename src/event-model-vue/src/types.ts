@@ -82,6 +82,12 @@ export type TriggerKind =
  * `rejectionReasons` do not declare. `IncompleteInformation` (jasperfx#1299) is a field of a view or an
  * emitted event that comes from nowhere the model can see; graded as a question like `Prose`, computed
  * upstream on the model's `incompleteInformation` with `sliceName` and `field` saying which.
+ *
+ * `UndeclaredRule` and `UnclaimedRule` (jasperfx#1307) are the two gaps between a slice's `rules` and the
+ * rules its specifications claim: a claim that matches no declared rule by text (which is also how a
+ * misspelt claim shows up), and a declared rule no specification claims. Computed upstream on the slice's
+ * `ruleHotspots`, with `rule` naming the rule; never elements, so the canvas marks the rule where it
+ * draws the rule. An Example Mapping question is not an origin: it is a `Prose` hotspot with `isQuestion`.
  */
 export type HotspotOrigin =
   | 'PendingSpecification'
@@ -93,6 +99,9 @@ export type HotspotOrigin =
   | 'PatternViolation'
   | 'UndeclaredRejection'
   | 'IncompleteInformation'
+  // jasperfx#1307
+  | 'UndeclaredRule'
+  | 'UnclaimedRule'
 
 /**
  * How much authority a source's claim carries — the ladder that decides precedence
@@ -247,6 +256,11 @@ export interface SpecificationDescriptor {
   scenario?: string | null
   resolvedTypes?: TypeDescriptor[]
   /**
+   * The rule the specification claims, stated on the binding rather than in a `body` (jasperfx#1307).
+   * Wins over `body.rule`; upstream writes the two in agreement. Use `claimedRuleOf` to read either.
+   */
+  rule?: string | null
+  /**
    * The example as the specification states it (jasperfx#1300), when the source carries one: givens, the act
    * and the outcomes. Lets the canvas draw a declared slice's examples before any spec file exists. Absent
    * from any producer below the JasperFx release that added it, and from a spec bound by identity alone.
@@ -391,6 +405,46 @@ export interface HotspotDescriptor {
   sliceName?: string | null
   /** The field an `IncompleteInformation` hotspot is about, as `{Type}.{Field}` (jasperfx#1299). */
   field?: string | null
+  /** The rule an `UndeclaredRule` or `UnclaimedRule` hotspot is about (jasperfx#1307). */
+  rule?: string | null
+  /**
+   * Whether this `Prose` hotspot is an Example Mapping question, the red card (jasperfx#1307). Absent
+   * from any producer below the JasperFx release that added it, where every prose hotspot is a note.
+   */
+  isQuestion?: boolean | null
+}
+
+/** One rule a slice declares (jasperfx#1307). Rules and the claims on them meet by text. */
+export interface RuleDescriptor {
+  text: string
+  /** The rung that stated the rule, stamped on every rule by a merge; absent on a slice straight from one source, where it is the slice's own `provenance`. */
+  provenance?: EventModelProvenance | null
+}
+
+/** One rule of a slice's example map, with the identities of the specifications claiming it (jasperfx#1307). */
+export interface ExampleMapRule {
+  text: string
+  /** `{Feature}/{Scenario}` identities, in binding order. Join them to `specifications` and to run evidence. */
+  specifications?: string[] | null
+  /** False for a rule known only because a specification claims it. */
+  declared?: boolean
+  provenance?: EventModelProvenance | null
+  hasExamples?: boolean
+}
+
+/**
+ * A slice read the way an Example Mapping session lays it out (jasperfx#1307): its rules with the
+ * specifications grouped under the rule each claims, the specifications that claim none, and the open
+ * questions. Computed upstream on every read, like `elements`; this package never works it out itself.
+ * It carries the grouping, not a verdict: whether a rule is done is the host's run evidence.
+ */
+export interface ExampleMapDescriptor {
+  rules?: ExampleMapRule[] | null
+  specificationsWithoutRule?: string[] | null
+  questions?: string[] | null
+  isEmpty?: boolean
+  /** Whether the slice has enough rules to be worth splitting. A signal, not a hotspot. */
+  isSplitCandidate?: boolean
 }
 
 /** An external system on one end of an integration edge. */
@@ -609,6 +663,14 @@ export interface EventModelSliceDescriptor {
   untaggedProjections?: TypeDescriptor[] | null
   /** The ways a command slice can refuse — "Course is full". */
   rejectionReasons?: string[] | null
+
+  // jasperfx#1307 — Example Mapping. All absent from any producer below the release that added them.
+  /** The rules the slice declares. A specification claims one by text. */
+  rules?: RuleDescriptor[] | null
+  /** The rules with their claiming specifications, and the open questions, computed upstream on every read. */
+  exampleMap?: ExampleMapDescriptor | null
+  /** `UnclaimedRule` and `UndeclaredRule` hotspots, computed upstream on every read. Never elements. */
+  ruleHotspots?: HotspotDescriptor[] | null
 
   // jasperfx#1298 — structural elements.
   /** Who triggers the slice, with the roles it requires of them. */

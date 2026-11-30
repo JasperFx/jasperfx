@@ -211,6 +211,48 @@ With [shapes](/event-modeling/declaring#fields) on the model, the merge can ask 
 
 It is graded as a question, like prose, never as a disagreement: nobody claimed anything wrong, the board just has not said. So it lives on `EventModelDescriptor.IncompleteInformation`, computed on every read and never stored, with `SliceName` and `Field` as the structured form, and the canvas marks the field rather than drawing a sticky. It is asked only of a slice with a `Declared` or `Specified` rung; a purely derived model gets none, because there the code is the answer.
 
+## A rule with no example is a hotspot
+
+<!-- JEREMY: draft for jasperfx#1307, this section and the two after it -->
+
+A slice declares its [rules](/event-modeling/declaring#rules-and-questions) with `Rule("...")`, and a specification claims one by its text. A declared rule that no bound specification claims is an `UnclaimedRule` hotspot:
+
+> ⚠ `The rule 'An incident has one assignee at a time' has no example: no specification claims it`
+
+In Example Mapping a rule card with nothing under it is a rule nobody has finished thinking about, and that's all this says. A pending specification counts as an example. Whether the examples pass is run evidence and isn't this hotspot's business.
+
+You never write this one. It's computed on `EventModelSliceDescriptor.RuleHotspots` on every read, like `PatternViolations`, and never stored in `Hotspots`, so it goes away the moment a specification claims the rule. The canvas marks the rule where it draws the rule; there's no sticky. `hotspot.Rule` names the rule.
+
+## An undeclared rule is a hotspot
+
+The other direction: a specification claims a rule the slice does not declare. That's an `UndeclaredRule` hotspot, on the same `RuleHotspots`:
+
+> ⚠ `A specification claims the rule 'An agent holds at most five open incidnets', which the slice does not declare. Declare it with Rule("An agent holds at most five open incidnets"), or correct the claim`
+
+Rules and claims are matched by text, trimmed and otherwise exact, so this is also what a typo in a claim looks like. That's on purpose. `hotspot.Rule` is the claimed text and `hotspot.SpecificationIdentity` is the first specification claiming it.
+
+It's raised only against a slice that declares at least one rule, the same rule an [undeclared refusal](#an-undeclared-refusal-is-a-hotspot) follows. A slice that declares none hasn't said anything a claim could contradict, and the claimed rules still show on its `ExampleMap`, marked as not declared.
+
+<!-- JEREMY: this follows the lenient rule you kept for UndeclaredRejection. The strict reading of the design note ("a claimed rule the model does not declare is a hotspot") would raise it for every claim against a slice with no rules at all, which makes a code-first team with `Rule =` on its specs and no definition see nothing but hotspots. Say if you want it strict -->
+
+## A question is the red card
+
+`Question("...")` on a slice is Example Mapping's red card: something nobody in the room could answer.
+
+It isn't a new kind of hotspot. A [prose hotspot](#prose-hotspots) already means "the open question that has no specification behind it yet", so a question is a `Prose` hotspot with `IsQuestion` set, and the canvas draws that one as a red question card and counts a slice's questions in its header. A viewer that has never heard of `IsQuestion` draws the note it always drew.
+
+<!-- JEREMY: choice to confirm. The alternative was a new HotspotOrigin.Question. I went with the marker because Prose is already documented as the open question, and because a stored hotspot with an origin an older consumer has no name for fails to deserialize on the string-enum wire, where an unknown bool is ignored -->
+
+Like any prose hotspot, nothing retires it but you. The questions are also on `slice.ExampleMap.Questions`, beside the rules.
+
+## Many rules is not a hotspot
+
+A slice with five rules or more (`ExampleMapDescriptor.SplitCandidateRuleCount`) sets `ExampleMap.IsSplitCandidate`, and the canvas shows a muted `split?` in the slice header. It's the Example Mapping heuristic that a story needing a table full of rules is more than one story.
+
+It's a flag and not a hotspot because nothing is wrong and nothing is unknown. Every hotspot on this page is either a question somebody has to answer or two things that don't agree. This is a suggestion to look again, and if it were magenta it would teach people to ignore magenta.
+
+<!-- JEREMY: two choices to confirm: five as the threshold (declared and claimed-only rules both count), and a flag rather than a hotspot -->
+
 ## Prefer the pending spec
 
 ::: tip
@@ -256,4 +298,4 @@ foreach (var hotspot in helpdesk.Hotspots)
 <sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/EventModelUsageSamples.cs#L43-L67' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_assembling_the_event_model' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
-`HotspotOrigin` tells them apart; `SpecificationIdentity` is populated only for the pending-spec form (and an undeclared refusal whose spec is known), `Role` / `WinningClaim` / `LosingClaim` only for a source disagreement, `ServiceName` / `CollapsedModelNames` only for a model collapse, and `SliceName` / `Field` only for an incomplete-information question. Hotspots from different sources are unioned and deduplicated on origin plus text — so prose and a pending spec that happen to share a string stay two distinct hotspots, because they mean two different things.
+`HotspotOrigin` tells them apart; `SpecificationIdentity` is populated only for the pending-spec form (and an undeclared refusal or an undeclared rule whose spec is known), `Role` / `WinningClaim` / `LosingClaim` only for a source disagreement, `ServiceName` / `CollapsedModelNames` only for a model collapse, `SliceName` only for the computed ones that have to say which slice they mean (with `Field` for an incomplete-information question and `Rule` for the two rule hotspots), and `IsQuestion` only for a question. The rule hotspots and the pattern violations aren't in `slice.Hotspots` at all: read `slice.RuleHotspots` and `slice.PatternViolations` for those. Hotspots from different sources are unioned and deduplicated on origin plus text — so prose and a pending spec that happen to share a string stay two distinct hotspots, because they mean two different things.

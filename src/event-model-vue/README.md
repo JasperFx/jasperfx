@@ -59,6 +59,48 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
+## Rules and questions on a slice (0.20.0, jasperfx#1307)
+
+Example Mapping puts a layer between a slice and its examples: the rules. The JasperFx release that carries
+jasperfx#1307 declares them on the slice (`rules`), lets a specification claim one (`specifications[].rule`,
+or its body's), and computes the join on the descriptor: `exampleMap` (each rule with the identities of the
+specifications claiming it, the specifications that claim none, the open questions, `isSplitCandidate`)
+and `ruleHotspots` (`UnclaimedRule` for a declared rule with no specification, `UndeclaredRule` for a
+claimed rule the slice does not declare). This package draws what the descriptor computed and works none
+of it out itself.
+
+**The examples strip lists the rules.** A slice with rules shows each one as a heading
+(`data-testid="slice-rule"`, `data-rule`, `data-declared`) over the specifications that claim it, with the
+specifications that claim no rule last under `No rule`. A specification with a body keeps its
+`given` / `when` / `then` lines; one bound by identity alone is its name. The strip is the 0.19.0 strip at
+the same `EXAMPLES_HEIGHT`, and the layout now makes the room for a slice that has rules even when no
+specification carries a body.
+
+**A rule the descriptor raised a hotspot about is marked where it is drawn** (`data-finding`): `no
+examples` after a rule nobody has an example for, `not declared` after a rule only a specification
+claims. Neither is a sticky. `hotspotsOf(slice)` includes them, so the hotspots filter keeps such a slice.
+
+**A rule takes a colour only from the host's run evidence.** With `sliceOutcomes`, a rule's rail is green
+when every specification under it passed and red when one failed (`data-verdict="done" | "inProgress"`),
+and `noExamples` needs no evidence at all. Nothing is guessed: a rule with a specification that has not
+run has no verdict.
+
+**A question is the red card.** A `Prose` hotspot with `isQuestion` draws as a red card labelled
+`Question` in the wireframe lane (`data-question="true"`), and the slice header counts its questions in a
+red `?` (`data-testid="slice-open-questions"`), beside the muted `?` the model's own questions about fields
+have had since 0.18. The origin is still `Prose`, so a host that switches on `origin` treats it as the
+note it is.
+
+**Many rules** show as a muted `split?` in the header (`data-testid="slice-split-candidate"`) when the
+descriptor's `isSplitCandidate` says so. It is a signal, never a hotspot.
+
+`ruleGroupsOf(slice)` is the pure function behind the strip: one `RuleGroup` per rule with its
+specifications joined back from their identities and the hotspot about it, then the group with
+`rule: null`. Beside it: `exampleMapOf`, `claimedRuleOf`, `hasRules`, `openQuestionsOf`, `ruleHotspotsOf`,
+`ruleVerdictOf(rule, outcomes)`, `isSplitCandidate` and `SPLIT_CANDIDATE_RULE_COUNT`, so a host prints the
+same grouping in a drawer and agrees with the canvas. A model with no rules and no questions is
+coordinate-identical to 0.19, and its strip is the same DOM.
+
 ## A slice shows its examples (0.19.0, jasperfx#1300)
 
 A bound specification used to be an identity and a verdict: the canvas could say a slice *had* three specs

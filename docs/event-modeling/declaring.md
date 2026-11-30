@@ -422,6 +422,98 @@ Two rules decide what happens when the code shows up:
 
 An empty stub record is a type. Its derived shape has no fields, so every field the board declares on it is a disagreement until the stub is typed -- which is the to-do list, on purpose. `bobcat import-event-model` writes typed stubs from the board's fields, so an imported model starts with none of these; a stub you wrote by hand picks them up as you fill it in.
 
+## Rules and Questions
+
+<!-- JEREMY: this whole section is a draft in your voice for jasperfx#1307. The three choices it states (five rules as the split signal, a flag rather than a hotspot for it, a question being a prose hotspot) are marked on the PR for you to confirm or change -->
+
+Example Mapping puts a layer between a story and its examples: the rules. On an Event Model the slice is the story, a rule is something that has to hold, and the specifications are the examples under each rule. Whatever nobody in the room could answer goes on a red card as a question.
+
+<!-- snippet: sample_declaring_rules_and_questions -->
+<a id='snippet-sample_declaring_rules_and_questions'></a>
+```cs
+public class IncidentAssignmentRules : EventModelDefinition
+{
+    public override string Name => "Helpdesk";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        model.Command<AssignIncident>()
+            // What has to hold. Each rule wants at least one specification claiming it
+            .Rule("An agent holds at most five open incidents")
+            .Rule("An incident has one assignee at a time")
+            // What nobody in the room could answer
+            .Question("Does an incident on hold count toward an agent's five?");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/ExampleMappingSamples.cs#L8-L25' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_rules_and_questions' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+- **Rules are declared on the model and claimed by specifications.** `Rule("...")` puts the rule on the slice's `Rules`. A specification claims one by its text. The two are matched by that text, trimmed and otherwise exact, so write the rule once and copy it.
+- **A rule with no example is a hotspot.** So is a claim on a rule the slice doesn't declare, which is also how a typo in a claim shows up. See [hotspots](/event-modeling/hotspots#a-rule-with-no-example-is-a-hotspot).
+- **A question is a conversation, not a test.** `Question("...")` is a [prose hotspot](/event-modeling/hotspots#a-question-is-the-red-card) that the canvas draws as a red question card. Delete the line when the question is answered. If the answer turns out to be a rule, declare the rule.
+- **Many rules mean the slice is doing too much.** At five rules the slice's `ExampleMap.IsSplitCandidate` turns on and the canvas says so. Nothing is wrong with the model, so that one is a flag and not a hotspot.
+
+<!-- JEREMY: the Bobcat side is bobcat#575 and isn't shipped. When it is, the claim is `[BobcatSpec(typeof(AssignIncident), Rule = "An agent holds at most five open incidents")]` with a class-level default; say so here, or link to Bobcat's docs -->
+
+Rules never come from code. Finding one would mean reading method bodies, the same reason the code never fills `RejectionReasons`. They come from you, or from a board import where the board states them.
+
+A rule isn't a refusal. `Refuses("Agent is at capacity")` is a way the command can say no, and `Rule("An agent holds at most five open incidents")` is why. One rule often has several examples under it, and only some of them refuse.
+
+<!-- JEREMY: is the rule-versus-refusal distinction worth the paragraph above, or does it confuse more than it helps? -->
+
+`slice.ExampleMap` reads it all back, grouped the way the session laid it out:
+
+<!-- snippet: sample_reading_the_example_map -->
+<a id='snippet-sample_reading_the_example_map'></a>
+```cs
+public static void read_the_example_map(EventModelSliceDescriptor slice, IReadOnlyDictionary<string, bool> passed)
+{
+    var map = slice.ExampleMap;
+
+    foreach (var rule in map.Rules)
+    {
+        // The descriptor does the grouping. The verdict is yours, from your own run evidence
+        var state = !rule.HasExamples ? "no examples"
+            : rule.Specifications.Any(id => passed.TryGetValue(id, out var ok) && !ok) ? "in progress"
+            : rule.Specifications.All(passed.ContainsKey) ? "done"
+            : "not run yet";
+
+        Console.WriteLine($"{rule.Text} ({(rule.Declared ? "declared" : "claimed only")}): {state}");
+
+        foreach (var identity in rule.Specifications)
+        {
+            Console.WriteLine($"  {identity}");
+        }
+    }
+
+    foreach (var identity in map.SpecificationsWithoutRule)
+    {
+        Console.WriteLine($"(no rule) {identity}");
+    }
+
+    foreach (var question in map.Questions)
+    {
+        Console.WriteLine($"? {question}");
+    }
+
+    if (map.IsSplitCandidate)
+    {
+        Console.WriteLine($"{map.Rules.Count} rules: think about splitting this slice");
+    }
+
+    // A rule nobody has an example for, or a claim on a rule the slice doesn't declare
+    foreach (var hotspot in slice.RuleHotspots)
+    {
+        Console.WriteLine($"⚠ {hotspot.Origin}: {hotspot.Rule}");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/ExampleMappingSamples.cs#L29-L73' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_reading_the_example_map' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+The descriptor gives you the grouping and not the verdict. Whether a rule is done (every specification under it passes) or still in progress (one fails) is run evidence, and that lives with whatever ran the specifications.
+
 ## A Default Aggregate
 
 Most commands in a chapter decide against the same aggregate. Say so once with `ForAggregate<T>()`, the companion to `InChapter()`:

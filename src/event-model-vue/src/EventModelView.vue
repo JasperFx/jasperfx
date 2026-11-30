@@ -48,6 +48,7 @@ import { actorsOf, chaptersOf, domainsOf, hiddenSliceNames, hotspotsOf, isEmptyF
 import { consistencyBoundaryFor, isDcbSlice, queryTermText, tagsOf } from './boundary'
 import { fieldLabel, fieldTrail, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
 import { examplesOf, exampleText, scenarioOf, stepsOf } from './specifications'
+import { hasRules, isSplitCandidate, openQuestionsOf, ruleGroupsOf, ruleVerdictOf } from './rules'
 import {
   disagreementLines,
   placeDisagreements,
@@ -60,7 +61,8 @@ import {
   type EventModelDescriptor,
   type EventModelElement,
   type EventModelSliceDescriptor,
-  type HotspotDescriptor
+  type HotspotDescriptor,
+  type SpecificationDescriptor
 } from './types'
 
 const props = withDefaults(
@@ -957,6 +959,8 @@ const HOTSPOT_ORIGIN_LABEL: Record<string, string> = {
 }
 
 function originLabelFor(hotspot: HotspotDescriptor): string {
+  // jasperfx#1307 — an Example Mapping question is a prose hotspot that says so
+  if (hotspot.isQuestion) return 'Question'
   return HOTSPOT_ORIGIN_LABEL[hotspot.origin] ?? hotspot.origin
 }
 
@@ -1070,13 +1074,57 @@ function specTitleFor(slice: EventModelSliceDescriptor): string {
  * The verdict badge above is untouched — a body says what the example states, never how it ran.
  */
 function examplesFor(slice: EventModelSliceDescriptor) {
-  return examplesOf(slice).map((specification) => ({
+  return examplesOf(slice).map(exampleOf)
+}
+
+/** One bound specification as the strip draws it. A specification with no body is its name and nothing under it. */
+function exampleOf(specification: SpecificationDescriptor) {
+  return {
     specification,
     name: scenarioOf(specification),
-    status: specification.body.status ?? 'Normal',
+    status: specification.body?.status ?? 'Normal',
     steps: stepsOf(specification.body),
     title: exampleText(specification)
+  }
+}
+
+// ------------------------------------------------------------------- jasperfx#1307: rules and questions
+
+/**
+ * The slice's rules, each with the specifications claiming it, for the strip under the column. The
+ * grouping is the descriptor's (`exampleMap`), and so is what is missing (`ruleHotspots`): a rule nobody
+ * has an example for, a claim on a rule the slice does not declare. The verdict is the host's run
+ * evidence, joined by identity, and absent when the host gave none.
+ */
+function rulesFor(slice: EventModelSliceDescriptor) {
+  return ruleGroupsOf(slice).map((group) => ({
+    key: group.rule?.text ?? '',
+    text: group.rule?.text ?? null,
+    declared: group.rule ? group.rule.declared !== false : null,
+    finding: group.hotspot?.origin ?? null,
+    verdict: group.rule ? ruleVerdictOf(group.rule, props.sliceOutcomes) : null,
+    title: group.hotspot?.text ?? group.rule?.text ?? 'Specifications that claim no rule',
+    examples: group.specifications.map(exampleOf)
   }))
+}
+
+/** How many rules the strip lists for a slice: the declared ones and the ones only a specification claims. */
+function ruleCountFor(slice: EventModelSliceDescriptor): number {
+  return slice.exampleMap?.rules?.length ?? 0
+}
+
+function openQuestionCount(slice: EventModelSliceDescriptor): number {
+  return openQuestionsOf(slice).length
+}
+
+function openQuestionsTitle(slice: EventModelSliceDescriptor): string {
+  return openQuestionsOf(slice)
+    .map((q) => q.text)
+    .join('\n')
+}
+
+function splitTitle(slice: EventModelSliceDescriptor): string {
+  return `${ruleCountFor(slice)} rules on one slice: a candidate for splitting`
 }
 
 /** The slice's outcome, if run evidence named any of its specifications. */
@@ -1503,21 +1551,88 @@ function outcomeFor(sliceName: string): string | null {
                   :aria-label="questionsTitle(slice.name)"
                   >?{{ questionCount(slice.name) > 1 ? questionCount(slice.name) : '' }}</span
                 >
+                <!-- jasperfx#1307 — the slice's Example Mapping questions: a person's, not the model's, so
+                     the same "?" filled red. The cards themselves are in the wireframe lane; this is what
+                     still says so when the cards have lost their text. -->
+                <span
+                  v-if="openQuestionCount(slice.descriptor) > 0"
+                  class="em-open-questions"
+                  data-testid="slice-open-questions"
+                  :data-count="openQuestionCount(slice.descriptor)"
+                  :title="openQuestionsTitle(slice.descriptor)"
+                  :aria-label="openQuestionsTitle(slice.descriptor)"
+                  >?{{ openQuestionCount(slice.descriptor) > 1 ? openQuestionCount(slice.descriptor) : '' }}</span
+                >
+                <!-- jasperfx#1307 — many rules on one slice. A muted signal, never a hotspot. -->
+                <span
+                  v-if="isSplitCandidate(slice.descriptor)"
+                  class="em-split-candidate"
+                  data-testid="slice-split-candidate"
+                  :data-rules="ruleCountFor(slice.descriptor)"
+                  :title="splitTitle(slice.descriptor)"
+                  :aria-label="splitTitle(slice.descriptor)"
+                  >split?</span
+                >
               </div>
               <!-- jasperfx#1300 — the examples a slice's specifications state, as given / when / then lines,
                    under the lanes. Only where a bound specification carries a body, which the layout made
                    room for (`examplesHeight`); the verdict badge in the header is unchanged. Scrolls inside
                    its strip rather than growing the column, so a slice with twelve examples is as tall as
                    one with one. -->
+              <!-- jasperfx#1307 — a slice with rules lists them in the same strip, each over the
+                   specifications that claim it; the specifications that claim none come last. A rule the
+                   descriptor raised a hotspot about says which (`data-finding`), and one the host has run
+                   evidence for says where it stands (`data-verdict`). A slice with no rules is drawn
+                   exactly as 0.19.0 drew it. -->
               <div
-                v-if="!slice.collapsed && graph.examplesHeight > 0 && examplesFor(slice.descriptor).length > 0"
+                v-if="
+                  !slice.collapsed &&
+                  graph.examplesHeight > 0 &&
+                  (hasRules(slice.descriptor) || examplesFor(slice.descriptor).length > 0)
+                "
                 class="em-slice-examples"
                 data-testid="slice-examples"
                 :data-count="examplesFor(slice.descriptor).length"
+                :data-rules="hasRules(slice.descriptor) ? ruleCountFor(slice.descriptor) : undefined"
                 :style="{ height: `${graph.examplesHeight}px`, width: `${slice.width}px` }"
               >
+                <template v-if="hasRules(slice.descriptor)">
+                  <div
+                    v-for="rule in rulesFor(slice.descriptor)"
+                    :key="rule.key"
+                    class="em-rule"
+                    data-testid="slice-rule"
+                    :data-rule="rule.text ?? undefined"
+                    :data-declared="rule.declared === null ? undefined : String(rule.declared)"
+                    :data-finding="rule.finding ?? undefined"
+                    :data-verdict="rule.verdict ?? undefined"
+                    :data-count="rule.examples.length"
+                    :title="rule.title"
+                  >
+                    <span class="em-rule-text">{{ rule.text ?? 'No rule' }}</span>
+                    <div
+                      v-for="example in rule.examples"
+                      :key="example.specification.identity"
+                      class="em-example"
+                      :data-spec="example.specification.identity"
+                      :data-status="example.status"
+                      :data-outcome="sliceOutcomes?.[example.specification.identity] ?? undefined"
+                      :title="example.title"
+                    >
+                      <span class="em-example-name">{{ example.name }}</span>
+                      <span
+                        v-for="(step, index) in example.steps"
+                        :key="index"
+                        class="em-step"
+                        :data-keyword="step.keyword"
+                        :data-kind="step.kind"
+                        ><span class="em-step-keyword">{{ step.keyword }}</span>{{ step.text }}</span
+                      >
+                    </div>
+                  </div>
+                </template>
                 <div
-                  v-for="example in examplesFor(slice.descriptor)"
+                  v-for="example in hasRules(slice.descriptor) ? [] : examplesFor(slice.descriptor)"
                   :key="example.specification.identity"
                   class="em-example"
                   :data-spec="example.specification.identity"
@@ -1600,6 +1715,7 @@ function outcomeFor(sliceName: string): string | null {
               :data-lane="node.element.lane"
               :data-provenance="node.element.provenance ?? undefined"
               :data-hotspot-origin="hotspotFor(node)?.origin ?? undefined"
+              :data-question="hotspotFor(node)?.isQuestion ? 'true' : undefined"
               :data-disagreement="cardDisagreements(node).length > 0 ? 'true' : undefined"
               :data-dimmed="dimmed(node.sliceName) ? 'true' : undefined"
               :data-selected="selection?.kind === 'element' && selection.id === node.id ? 'true' : undefined"
@@ -2519,6 +2635,62 @@ function outcomeFor(sliceName: string): string | null {
   display: none;
 }
 
+/* jasperfx#1307 — a slice's rules in the same strip, each over the examples that claim it. A rule is a
+   heading with a rail down its examples; the rail is the one thing that takes a colour, and only from the
+   host's run evidence: green when every example under the rule passed, red when one failed. */
+.em-rule {
+  margin-bottom: 6px;
+  padding-left: 5px;
+  border-left: 2px solid currentColor;
+  border-left-color: color-mix(in srgb, currentColor 35%, transparent);
+}
+.em-rule-text {
+  display: block;
+  overflow: hidden;
+  font-weight: 700;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.em-rule:not([data-rule]) .em-rule-text {
+  font-weight: 400;
+  font-style: italic;
+  opacity: 0.6;
+}
+.em-rule .em-example {
+  margin: 2px 0 3px 4px;
+}
+.em-rule[data-verdict='done'] {
+  border-left-color: #46a758;
+}
+.em-rule[data-verdict='inProgress'] {
+  border-left-color: #e5484d;
+}
+/* The two gaps the descriptor raises a hotspot for, marked where the rule is drawn rather than as a
+   sticky: a rule with no example under it, and a rule only a specification claims. Magenta, because
+   each IS a hotspot. */
+.em-rule[data-finding] {
+  border-left-color: #e91e63;
+}
+.em-rule[data-finding] .em-rule-text::after {
+  font-weight: 400;
+  color: #e91e63;
+}
+.em-rule[data-finding='UnclaimedRule'] .em-rule-text::after {
+  content: ' · no examples';
+}
+.em-rule[data-finding='UndeclaredRule'] .em-rule-text::after {
+  content: ' · not declared';
+}
+.em-rule[data-finding='UndeclaredRule'] {
+  border-left-style: dashed;
+}
+.em-rule .em-example[data-outcome='passed'] .em-example-name {
+  color: #46a758;
+}
+.em-rule .em-example[data-outcome='failed'] .em-example-name {
+  color: #e5484d;
+}
+
 /* The pattern, said once per column. Invisible until `overview`, where the cards have no text. */
 .em-slice-pattern {
   display: none;
@@ -2619,6 +2791,34 @@ function outcomeFor(sliceName: string): string | null {
   border-radius: 8px;
   font-size: 10px;
   font-weight: 700;
+  line-height: 14px;
+  opacity: 0.6;
+  cursor: help;
+  pointer-events: auto;
+}
+
+/* jasperfx#1307 — the slice's Example Mapping questions. The same "?" as the model's own questions about
+   fields, filled red: these are a person's, asked out loud, and a slice with several is not ready. */
+.em-open-questions {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 1px solid #d93025;
+  border-radius: 8px;
+  background: #d93025;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  cursor: help;
+  pointer-events: auto;
+}
+/* Many rules on one slice. Muted on purpose: a suggestion to look, not a finding. */
+.em-split-candidate {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 1px dashed currentColor;
+  border-radius: 8px;
+  font-size: 10px;
   line-height: 14px;
   opacity: 0.6;
   cursor: help;
@@ -2755,6 +2955,17 @@ function outcomeFor(sliceName: string): string | null {
 .em-field-unmatched {
   color: #e91e63;
   font-weight: 700;
+}
+
+/* jasperfx#1307 — an Example Mapping question is the red card: the hotspot sticky in red rather than
+   magenta, with its question mark, so it reads as something to ask rather than something found. */
+.em-card[data-question='true'] {
+  background: #d93025 !important;
+  color: #fff !important;
+}
+.em-card[data-question='true'] .em-hotspot-origin::before {
+  content: '? ';
+  font-weight: 800;
 }
 
 /* A pattern violation (jasperfx#1003) is a finding about the slice itself: a query that writes. A

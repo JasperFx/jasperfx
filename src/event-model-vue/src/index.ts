@@ -34,6 +34,19 @@ export type { FieldTrail } from './fields'
 // jasperfx#1300 — the example a bound specification states, as given / when / then lines.
 export { actText, exampleText, examplesOf, hasExamples, outcomeText, scenarioOf, stepsOf, valuesText } from './specifications'
 export type { SpecificationStep } from './specifications'
+// jasperfx#1307 — Example Mapping: a slice's rules with the specifications grouped under the rule each claims.
+export {
+  claimedRuleOf,
+  exampleMapOf,
+  hasRules,
+  isSplitCandidate,
+  openQuestionsOf,
+  ruleGroupsOf,
+  ruleHotspotsOf,
+  ruleVerdictOf,
+  SPLIT_CANDIDATE_RULE_COUNT
+} from './rules'
+export type { ResolvedExampleMap, RuleGroup, RuleVerdict } from './rules'
 export type { SliceFilter } from './filters'
 // jasperfx#1084 — a source disagreement as a badge on the disputed card. Exported so a host's legend
 // and selection detail key what the canvas actually draws, not the raw hotspot list.
@@ -146,6 +159,10 @@ export type {
   SpecificationReadModelShape,
   SpecificationRefusalKind,
   SpecificationStatus,
+  // jasperfx#1307
+  ExampleMapDescriptor,
+  ExampleMapRule,
+  RuleDescriptor,
   TriggerKind,
   TypeDescriptor
 } from './types'

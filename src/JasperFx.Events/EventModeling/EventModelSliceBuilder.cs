@@ -58,6 +58,7 @@ public class EventModelSliceBuilder
     private readonly List<BoundaryReadDescriptor> _reads = new();
     private readonly List<TypeDescriptor> _untaggedProjections = new();
     private readonly List<string> _rejectionReasons = new();
+    private readonly List<RuleDescriptor> _rules = new();
     private (BoundaryReadKind kind, TypeDescriptor type)? _lastBoundaryRead;
 
     // jasperfx#1298
@@ -597,6 +598,60 @@ public class EventModelSliceBuilder
     /// <summary>A projection that consumes the slice's events. Call once per projection.</summary>
     public EventModelSliceBuilder Projects<T>() => add(_projectionTypes, TypeDescriptor.For(typeof(T)));
 
+    /// <summary>
+    /// A rule of this slice — "Cannot withdraw more than the balance" (jasperfx#1307). Example Mapping's middle
+    /// layer: the slice is the story, a rule is what must hold, and the specifications are the examples under it.
+    /// Call once per rule.
+    /// </summary>
+    /// <remarks>
+    /// A specification claims a rule by its text (Bobcat's <c>[BobcatSpec(typeof(X), Rule = "…")]</c>). A rule no
+    /// specification claims is a <see cref="HotspotOrigin.UnclaimedRule"/> hotspot, and a rule a specification
+    /// claims that the slice does not declare is a <see cref="HotspotOrigin.UndeclaredRule"/> hotspot, which is
+    /// also how a misspelt claim shows up. Many rules on one slice
+    /// (<see cref="ExampleMapDescriptor.SplitCandidateRuleCount"/>) flag it as a candidate for splitting.
+    /// </remarks>
+    /// <param name="text">The rule, in the words of the conversation. Trimmed; stating the same rule twice declares it once.</param>
+    /// <returns>This builder for chaining.</returns>
+    public EventModelSliceBuilder Rule(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            throw new ArgumentException("A rule needs text", nameof(text));
+        }
+
+        text = text.Trim();
+        if (!_rules.Any(x => string.Equals(x.Text, text, StringComparison.Ordinal))) _rules.Add(new RuleDescriptor(text));
+        return this;
+    }
+
+    /// <summary>
+    /// An open question about this slice — Example Mapping's red card (jasperfx#1307). It becomes a hotspot on the
+    /// slice, drawn as a question: a conversation to have, not a test to write. Call once per question.
+    /// </summary>
+    /// <remarks>
+    /// The same hotspot <see cref="Hotspot"/> records (<see cref="HotspotOrigin.Prose"/>), marked
+    /// <see cref="HotspotDescriptor.IsQuestion"/> so a canvas can draw and count a slice's questions apart from its
+    /// other notes. Nothing retires it but you: delete the call when the question is answered, and if the answer
+    /// is a rule, declare it with <see cref="Rule"/>.
+    /// </remarks>
+    /// <param name="text">The question, as asked. Trimmed; asking the same question twice records it once.</param>
+    /// <returns>This builder for chaining.</returns>
+    public EventModelSliceBuilder Question(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            throw new ArgumentException("A question needs text", nameof(text));
+        }
+
+        text = text.Trim();
+        if (!_hotspots.Any(x => x.IsQuestion && string.Equals(x.Text, text, StringComparison.Ordinal)))
+        {
+            _hotspots.Add(HotspotDescriptor.Question(text));
+        }
+
+        return this;
+    }
+
     /// <summary>A projection, by name, before its type exists.</summary>
     public EventModelSliceBuilder Projects(string name) => add(_projectionTypes, Declared(name));
 
@@ -1015,6 +1070,7 @@ public class EventModelSliceBuilder
             Reads = _reads.ToList(),
             UntaggedProjections = _untaggedProjections.ToList(),
             RejectionReasons = _rejectionReasons.ToList(),
+            Rules = _rules.ToList(),
             Actor = resolveActor(),
             ExternalEvents = _externalEvents.ToList(),
             Schedule = _schedule,

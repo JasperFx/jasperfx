@@ -127,6 +127,35 @@ public enum HotspotOrigin
     /// <see cref="SliceCollision"/>.
     /// </remarks>
     IncompleteInformation,
+
+    /// <summary>
+    /// A specification claims a rule the slice does not declare (jasperfx#1307): its
+    /// <see cref="SpecificationDescriptor.ClaimedRule"/> matches none of the slice's
+    /// <see cref="EventModelSliceDescriptor.Rules"/> by text. Like <see cref="UndeclaredRejection"/>, it is the model
+    /// not knowing something the specs do — and, because rules join by text, it is also how a misspelt claim shows
+    /// up. <see cref="HotspotDescriptor.Text"/> names the rule and the <c>Rule("…")</c> that would declare it.
+    /// </summary>
+    /// <remarks>
+    /// Computed on <see cref="EventModelSliceDescriptor.RuleHotspots"/> from the slice's rules and specifications on
+    /// every read, like <see cref="EventModelSliceDescriptor.PatternViolations"/>, so it goes away when the rule is
+    /// declared or the claim corrected. Raised only against a slice that declares at least one rule, as
+    /// <see cref="UndeclaredRejection"/> is raised only against a non-empty declared list: a model that declares no
+    /// rules has said nothing a claim could contradict. Appended for the same wire reason as
+    /// <see cref="SliceCollision"/>.
+    /// </remarks>
+    UndeclaredRule,
+
+    /// <summary>
+    /// A slice declares a rule that no bound specification claims (jasperfx#1307) — a rule with no example under
+    /// it, which in Example Mapping is a rule nobody has finished thinking about.
+    /// <see cref="HotspotDescriptor.Text"/> names the rule.
+    /// </summary>
+    /// <remarks>
+    /// Computed on <see cref="EventModelSliceDescriptor.RuleHotspots"/> on every read, so it retires itself the
+    /// moment a specification claims the rule. Whether the claiming specifications pass is run evidence and not
+    /// this hotspot's business. Appended for the same wire reason as <see cref="SliceCollision"/>.
+    /// </remarks>
+    UnclaimedRule,
 }
 
 /// <summary>
@@ -291,7 +320,9 @@ public sealed record HotspotDescriptor(
     /// <summary>
     /// The slice a model-level computed hotspot is about, when <see cref="Origin"/> is
     /// <see cref="HotspotOrigin.IncompleteInformation"/>; otherwise null (jasperfx#1299). A hotspot stored on a
-    /// slice has no need of it; one computed on the model has nowhere else to say which slice it means.
+    /// slice has no need of it; one computed on the model has nowhere else to say which slice it means. The
+    /// computed rule hotspots (<see cref="HotspotOrigin.UndeclaredRule"/>, <see cref="HotspotOrigin.UnclaimedRule"/>,
+    /// jasperfx#1307) carry it too, so they can be gathered across a model.
     /// </summary>
     public string? SliceName { get; init; }
 
@@ -301,6 +332,71 @@ public sealed record HotspotDescriptor(
     /// viewer marks the field with, so nothing is parsed back out of <see cref="Text"/>.
     /// </summary>
     public string? Field { get; init; }
+
+    /// <summary>
+    /// The rule the hotspot is about, when <see cref="Origin"/> is <see cref="HotspotOrigin.UndeclaredRule"/> or
+    /// <see cref="HotspotOrigin.UnclaimedRule"/>; otherwise null (jasperfx#1307). The structured form a viewer
+    /// marks the rule with, as <see cref="Field"/> is for a field, so nothing is parsed back out of
+    /// <see cref="Text"/>.
+    /// </summary>
+    public string? Rule { get; init; }
+
+    /// <summary>
+    /// Whether this <see cref="HotspotOrigin.Prose"/> hotspot is an Example Mapping question — the red card, asked
+    /// on a slice with <c>Question("…")</c> (jasperfx#1307). False for every other hotspot.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A marker on the prose hotspot rather than an origin of its own. <see cref="HotspotOrigin.Prose"/> already
+    /// means "the open question that has no specification behind it yet", so a question is that hotspot said in
+    /// Example Mapping's vocabulary, not a second kind of thing; and a consumer that predates this member reads
+    /// the origin it has always known and draws the sticky it has always drawn, where an origin it has no name
+    /// for fails to read at all on a wire that writes enums as strings.
+    /// </para>
+    /// <para>
+    /// What the marker adds is that a viewer can draw the card as a question and count a slice's questions apart
+    /// from its other notes (<see cref="ExampleMapDescriptor.Questions"/>).
+    /// </para>
+    /// <para>
+    /// A note and a question with the same text are one hotspot to a merge, which keys on origin and text: the
+    /// first one in is kept.
+    /// </para>
+    /// </remarks>
+    public bool IsQuestion { get; init; }
+
+    /// <summary>
+    /// An Example Mapping question on a slice — a <see cref="HotspotOrigin.Prose"/> hotspot marked
+    /// <see cref="IsQuestion"/> (jasperfx#1307). A question is a conversation, not a test: nothing retires it but
+    /// the person who answers it.
+    /// </summary>
+    /// <param name="text">The question, as asked.</param>
+    public static HotspotDescriptor Question(string text)
+        => new(HotspotOrigin.Prose, text) { IsQuestion = true };
+
+    /// <summary>
+    /// A hotspot for a specification claiming a rule the slice does not declare — see
+    /// <see cref="HotspotOrigin.UndeclaredRule"/> (jasperfx#1307).
+    /// </summary>
+    /// <param name="rule">The rule the specification claims.</param>
+    /// <param name="specificationIdentity">The <c>{Feature}/{Scenario}</c> identity of a specification claiming it, when the caller knows one.</param>
+    public static HotspotDescriptor UndeclaredRule(string rule, string? specificationIdentity = null)
+        => new(HotspotOrigin.UndeclaredRule,
+            $"A specification claims the rule '{rule}', which the slice does not declare. Declare it with Rule(\"{rule}\"), or correct the claim",
+            specificationIdentity)
+        {
+            Rule = rule,
+        };
+
+    /// <summary>
+    /// A hotspot for a declared rule no specification claims — see <see cref="HotspotOrigin.UnclaimedRule"/>
+    /// (jasperfx#1307).
+    /// </summary>
+    /// <param name="rule">The rule the slice declares.</param>
+    public static HotspotDescriptor UnclaimedRule(string rule)
+        => new(HotspotOrigin.UnclaimedRule, $"The rule '{rule}' has no example: no specification claims it")
+        {
+            Rule = rule,
+        };
 
     /// <summary>
     /// A hotspot for a specification refusing for a reason the slice does not declare — see
@@ -456,6 +552,8 @@ public sealed record HotspotDescriptor(
            && ServiceName == other.ServiceName
            && SliceName == other.SliceName
            && Field == other.Field
+           && Rule == other.Rule
+           && IsQuestion == other.IsQuestion
            && CollapsedModelNames.SequenceEqual(other.CollapsedModelNames, StringComparer.Ordinal);
 
     /// <inheritdoc />
@@ -471,6 +569,8 @@ public sealed record HotspotDescriptor(
         hash.Add(ServiceName);
         hash.Add(SliceName);
         hash.Add(Field);
+        hash.Add(Rule);
+        hash.Add(IsQuestion);
         foreach (var name in CollapsedModelNames) hash.Add(name, StringComparer.Ordinal);
 
         return hash.ToHashCode();

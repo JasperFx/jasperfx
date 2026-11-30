@@ -1,6 +1,7 @@
 import { requiredContentWidth } from './text'
 import { disagreementElementIds, type DisagreementPresentation } from './disagreements'
 import { hasExamples } from './specifications'
+import { hasRules } from './rules'
 import {
   LANE_ORDER,
   type EventModelDescriptor,
@@ -195,8 +196,8 @@ export interface EventModelGraph {
   chapterBandHeight: number
   /**
    * Vertical room under the last lane for the examples strip (jasperfx#1300): {@link EXAMPLES_HEIGHT}
-   * when any drawn, expanded slice has a specification with a body, else 0 — so a model with no bodies
-   * is coordinate-identical to before.
+   * when any drawn, expanded slice has a specification with a body or a rule (jasperfx#1307), else 0 —
+   * so a model with no bodies and no rules is coordinate-identical to before.
    */
   examplesHeight: number
   width: number
@@ -248,7 +249,8 @@ export const CHAPTER_BAND_HEIGHT = 28
 
 /**
  * Height of the examples strip under the lanes (jasperfx#1300): a slice's given / when / then lines, shown
- * when a bound specification carries a body. Fixed rather than measured, like the chapter band, so the
+ * when a bound specification carries a body, and its rules with the examples grouped under them
+ * (jasperfx#1307). Fixed rather than measured, like the chapter band, so the
  * layout stays a pure function of the descriptor; what does not fit scrolls inside the strip.
  */
 export const EXAMPLES_HEIGHT = 112
@@ -722,7 +724,10 @@ export function layoutEventModel(
   }
 
   // jasperfx#1300 — room for the examples strip, only when a drawn, expanded slice has one to show.
-  const examplesHeight = slices.some((s) => !s.collapsed && hasExamples(s.descriptor)) ? EXAMPLES_HEIGHT : 0
+  // jasperfx#1307 — or has rules, which the same strip lists with the examples grouped under them.
+  const examplesHeight = slices.some((s) => !s.collapsed && (hasExamples(s.descriptor) || hasRules(s.descriptor)))
+    ? EXAMPLES_HEIGHT
+    : 0
 
   return {
     nodes,

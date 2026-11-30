@@ -617,3 +617,77 @@ export function examplesModel(): EventModelDescriptor {
   model.slices![1].specifications = [{ identity: 'Student Schedule/Lists the courses' }]
   return model
 }
+
+/** The rules of the Example Mapping fixture, so a test names them rather than retyping them. */
+export const SEATS_RULE = 'A course has a fixed number of seats'
+export const ONCE_RULE = 'A student enrols in a course once'
+export const WAITLIST_RULE = 'Waitlisted students cannot enrol'
+export const PLACE_QUESTION = 'Does a withdrawn student keep their place?'
+
+/**
+ * jasperfx#1307 — the examples model with Example Mapping on the enrolment slice, as JasperFx computes
+ * it: two declared rules (one claimed by two specifications, one by none), a rule only a specification
+ * claims, a specification that claims no rule, and a question. The `exampleMap`, `ruleHotspots` and the
+ * question's `Hotspot` element are what the descriptor writes for those members; nothing here is worked
+ * out by the renderer.
+ */
+export function rulesModel(): EventModelDescriptor {
+  const model = examplesModel()
+  const slice = model.slices![0]
+
+  slice.rules = [{ text: SEATS_RULE }, { text: ONCE_RULE }]
+  // the first claims its rule in its body; the second on the binding, beside a body that names none
+  slice.specifications![1].rule = SEATS_RULE
+  slice.specifications![1].body!.rule = SEATS_RULE
+  slice.specifications!.push({ identity: 'Enrol Student/Refuses a waitlisted student', rule: WAITLIST_RULE })
+
+  slice.exampleMap = {
+    rules: [
+      {
+        text: SEATS_RULE,
+        declared: true,
+        provenance: 'Declared',
+        hasExamples: true,
+        specifications: ['Enrol Student/Enrols a student with a seat left', 'Enrol Student/Refuses a full course']
+      },
+      { text: ONCE_RULE, declared: true, provenance: 'Declared', hasExamples: false, specifications: [] },
+      {
+        text: WAITLIST_RULE,
+        declared: false,
+        provenance: 'Specified',
+        hasExamples: true,
+        specifications: ['Enrol Student/Refuses a waitlisted student']
+      }
+    ],
+    specificationsWithoutRule: ['Enrol Student/Bound by identity alone'],
+    questions: [PLACE_QUESTION],
+    isEmpty: false,
+    isSplitCandidate: false
+  }
+  slice.ruleHotspots = [
+    {
+      origin: 'UnclaimedRule',
+      text: `The rule '${ONCE_RULE}' has no example: no specification claims it`,
+      rule: ONCE_RULE,
+      sliceName: 'EnrolStudent'
+    },
+    {
+      origin: 'UndeclaredRule',
+      text: `A specification claims the rule '${WAITLIST_RULE}', which the slice does not declare. Declare it with Rule("${WAITLIST_RULE}"), or correct the claim`,
+      rule: WAITLIST_RULE,
+      specificationIdentity: 'Enrol Student/Refuses a waitlisted student',
+      sliceName: 'EnrolStudent'
+    }
+  ]
+
+  slice.hotspots = [
+    { origin: 'Prose', text: 'Fees are out of scope', isQuestion: false },
+    { origin: 'Prose', text: PLACE_QUESTION, isQuestion: true }
+  ]
+  slice.elements!.push(
+    { id: 'EnrolStudent/Hotspot/Fees are out of scope', kind: 'Hotspot', lane: 'Wireframe', label: 'Fees are out of scope' },
+    { id: `EnrolStudent/Hotspot/${PLACE_QUESTION}`, kind: 'Hotspot', lane: 'Wireframe', label: PLACE_QUESTION }
+  )
+
+  return model
+}
