@@ -795,6 +795,10 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
 
                 await _tracker.PublishAsync(stamp(new ShardState(Name, LastCommitted)));
 
+                // jasperfx#1325: requests that waited on the first commit go to the rebuilder now, before the idle
+                // check below, so one with nothing left in flight is carried by a batch of its own
+                releaseHeldIdentityRebuilds();
+
                 // jasperfx#1201: a request that arrived after the last in-flight page had already read the pending
                 // set gets a batch of its own once nothing is in flight. One null check when none was ever made.
                 if (_identityRebuilder is { HasUnboundRequests: true })
@@ -1302,6 +1306,10 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // jasperfx#1201: set on the command loop the first time a per-identity rebuild is taken
     private IIdentityRebuilder? _identityRebuilder;
 
+    // jasperfx#1325: requests taken while the shard's first batch was in flight but not yet recorded as committed.
+    // Only touched on the command loop; each one's registration refuses it if the agent stops or fails first.
+    private List<(IdentityRebuildTicket Ticket, CancellationTokenRegistration Stopped)>? _awaitingFirstCommit;
+
     /// <summary>
     /// jasperfx#1201: rebuild one identity of this agent's single-stream projection, bound to the next batch the
     /// shard builds. See <see cref="IProjectionDaemon.RebuildIdentityAsync(string, IdentityRebuildRequest, CancellationToken)" />.
@@ -1353,6 +1361,14 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     {
         if (!ticket.TryMarkSubmitted()) return;
 
+        routeIdentityRebuild(ticket);
+    }
+
+    // On the command loop, for a ticket this loop has already taken
+    private void routeIdentityRebuild(IdentityRebuildTicket ticket)
+    {
+        if (ticket.IsFinished) return;
+
         IdentityRebuildRefusal? refusal = null;
         if (Mode == ShardExecutionMode.Rebuild || _replaying)
         {
@@ -1362,8 +1378,17 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         {
             refusal = IdentityRebuildRefusal.ShardStopped;
         }
+        else if (LastCommitted <= 0 && LastEnqueued > LastCommitted)
+        {
+            // jasperfx#1325: the first batch is in flight. Its progression may already be committed, since this
+            // agent records the commit only once the batch's post-commit work returns, so a caller that saw the
+            // shard caught up in the database lands here. Hold the request until that commit is recorded.
+            holdUntilFirstCommit(ticket);
+            return;
+        }
         else if (LastCommitted <= 0)
         {
+            // Nothing was ever enqueued, so there is no commit to wait for
             refusal = IdentityRebuildRefusal.ShardHasNeverCommitted;
         }
         else if (!_execution.TryGetIdentityRebuilder(out var rebuilder))
@@ -1385,6 +1410,34 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         }
 
         ticket.TryFault(ticket.Refusal(refusal.Value));
+    }
+
+    // jasperfx#1325: every path that ends this agent (a stop, a disposal, or the in-flight batch failing, which pauses
+    // the shard through ReportCriticalFailureAsync) cancels it, so a held request can't wait forever: it is refused
+    // as ShardStopped, just as a request the shard took and never bound is.
+    private void holdUntilFirstCommit(IdentityRebuildTicket ticket)
+    {
+        var stopped = _cancellation.Token.Register(static state =>
+        {
+            var held = (IdentityRebuildTicket)state!;
+            held.TryFault(held.Refusal(IdentityRebuildRefusal.ShardStopped));
+        }, ticket);
+
+        (_awaitingFirstCommit ??= new()).Add((ticket, stopped));
+    }
+
+    // On the command loop, once a commit is recorded. Each held request goes through the same checks again, so a
+    // shard that is no longer running still refuses it.
+    private void releaseHeldIdentityRebuilds()
+    {
+        if (_awaitingFirstCommit is not { Count: > 0 } held || LastCommitted <= 0) return;
+
+        _awaitingFirstCommit = null;
+        foreach (var (ticket, stopped) in held)
+        {
+            stopped.Dispose();
+            routeIdentityRebuild(ticket);
+        }
     }
 
     // On the command loop. A request is carried by the next batch the shard builds; when nothing is in flight there

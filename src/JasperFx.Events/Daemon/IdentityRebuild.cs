@@ -78,7 +78,10 @@ public enum IdentityRebuildRefusal
     /// <summary>The shard is being rebuilt or replayed. A full rebuild already re-folds every identity.</summary>
     ShardIsRebuilding,
 
-    /// <summary>The shard has never committed a batch, so there is nothing to repair yet.</summary>
+    /// <summary>
+    /// The shard has never committed a batch, so there is nothing to repair yet. A request that arrives while the
+    /// shard's first batch is in flight waits for that batch to commit instead (jasperfx#1325).
+    /// </summary>
     ShardHasNeverCommitted,
 
     /// <summary>No daemon on this node is running the shard.</summary>
