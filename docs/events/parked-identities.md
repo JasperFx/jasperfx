@@ -185,7 +185,7 @@ Parking is built on per-identity rebuilds, which you can also ask for directly w
 var result = await daemon.RebuildIdentityAsync("Trip", tenantId: null, tripId, token);
 ```
 
-A rebuild that can't run is refused before anything is written, with an `IdentityRebuildRefusedException` whose `IdentityRebuildRefusal` says why: the store doesn't support it, the shard is being rebuilt, has never committed, isn't running on this node, is running on another node, or stopped before the rebuild could be bound to a batch.
+A rebuild that can't run is refused before anything is written, with an `IdentityRebuildRefusedException` whose `IdentityRebuildRefusal` says why: the store doesn't support it, the shard is being rebuilt, has never committed (a request made while the shard's first batch is still in flight waits for that batch instead), isn't running on this node, is running on another node, or stopped before the rebuild could be bound to a batch.
 
 ### Rebuilding one identity of a multi-stream projection
 
