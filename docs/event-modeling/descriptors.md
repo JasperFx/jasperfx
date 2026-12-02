@@ -86,8 +86,6 @@ A slice that hasn't met any code keeps `Human` on `TriggerKind`, and `TriggeredB
 
 The rule is symmetric and doesn't depend on the rungs. `TriggerKindCompatibility.IsCompatibleWith` and `CanBeHumanTriggered` are the table in code.
 
-<!-- JEREMY: why "who" and "how" are different questions, with the CritterCrush rehearsal as the example -->
-
 ### Two entry points to one command
 
 Wolverine.HTTP names an endpoint's slice for its request type, the same name a message handler for that command gets, so the two fold into one slice. Both claims are true, so the fold raises no hotspot on the roles that name an entry point. Whichever source came first, the merged slice keeps the HTTP side:
@@ -417,8 +415,6 @@ The renderer shows a slice's examples as given / when / then lines under its col
 
 ### Rules and the example map
 
-<!-- JEREMY: draft for jasperfx#1307 -->
-
 Example Mapping's middle layer is three things on the wire and two more computed from them.
 
 **What travels.**
@@ -444,8 +440,6 @@ The map holds identities and not the specifications themselves, so it stays smal
 **A rule is matched to a claim by text.** `RuleDescriptor.SameText` is the comparison: ordinal, after trimming. `SpecificationDescriptor.ClaimedRule` is the rule a specification claims by either route, its own `Rule` or the `Rule` inside its `Body`.
 
 **When a specification has both, the binding's `Rule` wins.** The binding is what the specification's author wrote on the specification. A body's rule is part of an example, and that example may have been carried over from a board on a lower rung. `Body` reads back with its `Rule` set to the winning one, so the two can't be seen to disagree, on the descriptor or on the wire.
-
-<!-- JEREMY: choice to confirm: the binding's rule wins over the body's, and the body is rewritten on read to match. The alternative is the body winning, or leaving the two as they arrived and only documenting which one ClaimedRule prefers -->
 
 **What a merge does.** Rules are vocabulary, like `RejectionReasons`: they union by text whatever the rungs, and a merge never records a disagreement over one. Each rule comes out stamped with the rung that stated it. Rules have no `EventModelRole` and so no entry in `ClaimedBy`: a role is a dictionary key on the wire, and a consumer built before the role existed can't read a key it has no name for. A claim follows the specification it's on, so a claim on the `Specified` rung replaces a declared one for the same specification by winning the list. An entry that brought neither a body nor a rule takes the other side's, the way it takes a body. `Link` writes nothing into `Rules`; those stay what the model declares, which is why correcting a claim makes its hotspot go away instead of leaving a stale rule behind.
 
