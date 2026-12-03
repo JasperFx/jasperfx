@@ -86,6 +86,8 @@ A slice that hasn't met any code keeps `Human` on `TriggerKind`, and `TriggeredB
 
 The rule is symmetric and doesn't depend on the rungs. `TriggerKindCompatibility.IsCompatibleWith` and `CanBeHumanTriggered` are the table in code.
 
+<!-- JEREMY: why "who" and "how" are different questions, with the CritterCrush rehearsal as the example -->
+
 ### Two entry points to one command
 
 Wolverine.HTTP names an endpoint's slice for its request type, the same name a message handler for that command gets, so the two fold into one slice. Both claims are true, so the fold raises no hotspot on the roles that name an entry point. Whichever source came first, the merged slice keeps the HTTP side:
