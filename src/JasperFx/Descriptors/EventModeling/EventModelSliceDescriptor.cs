@@ -1092,8 +1092,11 @@ public sealed record EventModelSliceDescriptor(
             return tookTheirs ? theirs : mine;
         }
 
+        // supersetAgrees: the losing list is a disagreement only when the winner leaves part of it out, so
+        // a winner that keeps every losing entry and adds more records nothing.
         IReadOnlyList<T> mergeList<T>(EventModelRole role, IReadOnlyList<T> mine, IReadOnlyList<T> theirs,
-            Func<T, string> key, Func<T, string> display, Func<T, string>? ifIndistinguishable = null)
+            Func<T, string> key, Func<T, string> display, Func<T, string>? ifIndistinguishable = null,
+            bool supersetAgrees = false)
         {
             var myRung = ProvenanceFor(role);
             var theirRung = other.ProvenanceFor(role);
@@ -1106,7 +1109,11 @@ public sealed record EventModelSliceDescriptor(
             // Same rung: the union keeps both claims, so nothing was lost and nothing disagreed.
             if (myRung == theirRung) return union(mine, theirs, key);
 
-            if (!sameSet(mine, theirs, key))
+            var lost = supersetAgrees
+                ? !contains(tookTheirs ? theirs : mine, tookTheirs ? mine : theirs, key)
+                : !sameSet(mine, theirs, key);
+
+            if (lost)
             {
                 var mineValue = render(mine, display);
                 var theirsValue = render(theirs, display);
@@ -1254,8 +1261,11 @@ public sealed record EventModelSliceDescriptor(
         var publishedMessages = mergeTypes(EventModelRole.PublishedMessages, PublishedMessages, other.PublishedMessages);
         var externalSystems = mergeList(EventModelRole.ExternalSystems, ExternalSystems, other.ExternalSystems,
             x => $"{x.Direction}:{x.Name}", x => x.Name);
+        // jasperfx#1327. A spec assembly binding more specifications than the declared links is normal: the
+        // board's examples are declared, and hand-written specs go beyond them. Only a declared link the
+        // winning list leaves out is a disagreement.
         var specifications = mergeList(EventModelRole.Specifications, Specifications, other.Specifications,
-            x => x.Identity, x => x.Identity);
+            x => x.Identity, x => x.Identity, supersetAgrees: true);
 
         // jasperfx#1300. A body is an example, not a claim about the system, so it is never disagreed about:
         // the winning list's entries keep their bodies (a Specified body replaces a Declared one by winning the
@@ -1686,6 +1696,13 @@ public sealed record EventModelSliceDescriptor(
 
         var keys = new HashSet<string>(first.Select(key), StringComparer.Ordinal);
         return second.All(x => keys.Contains(key(x)));
+    }
+
+    /// <summary>True when every entry of <paramref name="part"/> has a match in <paramref name="whole"/> by key.</summary>
+    private static bool contains<T>(IReadOnlyList<T> whole, IReadOnlyList<T> part, Func<T, string> key)
+    {
+        var keys = new HashSet<string>(whole.Select(key), StringComparer.Ordinal);
+        return part.All(x => keys.Contains(key(x)));
     }
 
     /// <summary>The higher of two rungs, or whichever is set, or null when neither is.</summary>

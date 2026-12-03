@@ -300,6 +300,59 @@ namespace EventTests.EventModeling
         }
 
         [Fact]
+        public void specifications_beyond_the_declared_links_record_nothing()
+        {
+            // jasperfx#1327. The board's examples are declared; hand-written specs beyond them are normal.
+            var declared = commandSlice<ApplyToVolunteer>() with
+            {
+                Specifications =
+                [
+                    new SpecificationDescriptor("Volunteers/apply"),
+                    new SpecificationDescriptor("Volunteers/apply twice"),
+                ],
+                Provenance = EventModelProvenance.Declared,
+            };
+
+            var linked = EventModelSpecifications.Link(model(declared),
+            [
+                spec<ApplyToVolunteer>("Volunteers/apply"),
+                spec<ApplyToVolunteer>("Volunteers/a hand written edge case"),
+                spec<ApplyToVolunteer>("Volunteers/apply twice"),
+            ]);
+
+            var slice = linked.Slices.Single();
+            slice.Specifications.Select(x => x.Identity).ShouldBe(
+                ["Volunteers/apply", "Volunteers/a hand written edge case", "Volunteers/apply twice"]);
+            slice.Hotspots.ShouldBeEmpty();
+            linked.Hotspots.ShouldBeEmpty();
+        }
+
+        [Fact]
+        public void a_superset_missing_one_declared_link_records_only_that_disagreement()
+        {
+            var declared = commandSlice<ApplyToVolunteer>() with
+            {
+                Specifications =
+                [
+                    new SpecificationDescriptor("Volunteers/apply"),
+                    new SpecificationDescriptor("Volunteers/an old name"),
+                ],
+                Provenance = EventModelProvenance.Declared,
+            };
+
+            var linked = EventModelSpecifications.Link(model(declared),
+            [
+                spec<ApplyToVolunteer>("Volunteers/apply"),
+                spec<ApplyToVolunteer>("Volunteers/a hand written edge case"),
+            ]);
+
+            var hotspot = linked.Slices.Single().Hotspots.ShouldHaveSingleItem();
+            hotspot.Origin.ShouldBe(HotspotOrigin.SourceDisagreement);
+            hotspot.Role.ShouldBe(EventModelRole.Specifications);
+            hotspot.LosingClaim!.Value.ShouldContain("Volunteers/an old name");
+        }
+
+        [Fact]
         public void the_same_unresolved_specification_is_one_hotspot()
         {
             var ambiguous = model(commandSlice<ApplyToVolunteer>("A", "X"), commandSlice<ApplyToVolunteer>("B", "Y"));
