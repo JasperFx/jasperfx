@@ -420,17 +420,21 @@ public class CommandFactory : ICommandFactory
             .Distinct()
             .ToArray();
 
+        // GH-1328: these lines are about command discovery, not the output of the command that runs next, so they go
+        // to standard error. A command whose standard output is meant for a redirect or a pipe then owns all of it.
+        var diagnostics = AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(Console.Error) });
+
         foreach (var assembly in assemblies)
         {
             if (!_hasAppliedExtensions)
             {
-                AnsiConsole.MarkupLine($"[gray]Searching '{assembly.FullName}' for commands[/]");
+                diagnostics.MarkupLine($"[gray]Searching '{assembly.FullName}' for commands[/]");
             }
 
             RegisterCommands(assembly);
         }
 
-        AnsiConsole.WriteLine();
+        diagnostics.WriteLine();
     }
 
     /// <summary>
