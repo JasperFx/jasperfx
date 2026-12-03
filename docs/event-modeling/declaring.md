@@ -420,7 +420,7 @@ Two rules decide what happens when the code shows up:
 - **A declared field the code lacks is a disagreement; a derived field the declaration lacks is not.** The merge keeps the code's fields per type and records every declared field with no counterpart as a model-level `SourceDisagreement` on `Fields`. Code may carry more than the board knew, so the other direction is silent. A declared field's mapping, tag and description travel onto the derived field, as a stream lane travels onto a derived event.
 - **A field from nowhere is a question.** Once the slices and shapes are merged, the model asks where each view field and each emitted-event field comes from -- see [A field from nowhere is a question](/event-modeling/hotspots#a-field-from-nowhere-is-a-question). Only for a slice with a declared or specified rung: a purely derived model gets none.
 
-An empty stub record is a type. Its derived shape has no fields, so every field the board declares on it is a disagreement until the stub is typed -- which is the to-do list, on purpose. `bobcat import-event-model` writes typed stubs from the board's fields, so an imported model starts with none of these; a stub you wrote by hand picks them up as you fill it in.
+An empty stub record is a type. Its derived shape has no fields, so every field the board declares on it is a disagreement until the stub is typed -- which is the to-do list, on purpose. `critterstack import-event-model` writes typed stubs from the board's fields, so an imported model starts with none of these; a stub you wrote by hand picks them up as you fill it in.
 
 ## Rules and Questions
 
@@ -452,7 +452,7 @@ public class IncidentAssignmentRules : EventModelDefinition
 - **A question is a conversation, not a test.** `Question("...")` is a [prose hotspot](/event-modeling/hotspots#a-question-is-the-red-card) that the canvas draws as a red question card. Delete the line when the question is answered. If the answer turns out to be a rule, declare the rule.
 - **Many rules mean the slice is doing too much.** At five rules the slice's `ExampleMap.IsSplitCandidate` turns on and the canvas says so. Nothing is wrong with the model, so that one is a flag and not a hotspot.
 
-From Bobcat 1.2.3, a specification claims a rule with `Rule` on its attribute: `[BobcatSpec(typeof(AssignIncident), Rule = "An agent holds at most five open incidents")]`. `Rule` on `[BobcatSlice]` at the class is the default for every specification in the class that states none, and a specification's own `Rule` wins.
+From Bobcat 1.2.3, a specification claims a rule with `Rule` on its attribute: `[BobcatSpec(typeof(AssignIncident), Rule = "An agent holds at most five open incidents")]`. `Rule` on `[BobcatSlice]` at the class is the default for every specification in the class that states none and is bound to the class's slice, and a specification's own `Rule` wins.
 
 Rules never come from code. Finding one would mean reading method bodies, the same reason the code never fills `RejectionReasons`. They come from you, or from a board import where the board states them.
 
