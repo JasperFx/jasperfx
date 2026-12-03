@@ -213,8 +213,6 @@ It is graded as a question, like prose, never as a disagreement: nobody claimed 
 
 ## A rule with no example is a hotspot
 
-<!-- JEREMY: draft for jasperfx#1307, this section and the two after it -->
-
 A slice declares its [rules](/event-modeling/declaring#rules-and-questions) with `Rule("...")`, and a specification claims one by its text. A declared rule that no bound specification claims is an `UnclaimedRule` hotspot:
 
 > ⚠ `The rule 'An incident has one assignee at a time' has no example: no specification claims it`
@@ -233,15 +231,11 @@ Rules and claims are matched by text, trimmed and otherwise exact, so this is al
 
 It's raised only against a slice that declares at least one rule, the same rule an [undeclared refusal](#an-undeclared-refusal-is-a-hotspot) follows. A slice that declares none hasn't said anything a claim could contradict, and the claimed rules still show on its `ExampleMap`, marked as not declared.
 
-<!-- JEREMY: this follows the lenient rule you kept for UndeclaredRejection. The strict reading of the design note ("a claimed rule the model does not declare is a hotspot") would raise it for every claim against a slice with no rules at all, which makes a code-first team with `Rule =` on its specs and no definition see nothing but hotspots. Say if you want it strict -->
-
 ## A question is the red card
 
 `Question("...")` on a slice is Example Mapping's red card: something nobody in the room could answer.
 
 It isn't a new kind of hotspot. A [prose hotspot](#prose-hotspots) already means "the open question that has no specification behind it yet", so a question is a `Prose` hotspot with `IsQuestion` set, and the canvas draws that one as a red question card and counts a slice's questions in its header. A viewer that has never heard of `IsQuestion` draws the note it always drew.
-
-<!-- JEREMY: choice to confirm. The alternative was a new HotspotOrigin.Question. I went with the marker because Prose is already documented as the open question, and because a stored hotspot with an origin an older consumer has no name for fails to deserialize on the string-enum wire, where an unknown bool is ignored -->
 
 Like any prose hotspot, nothing retires it but you. The questions are also on `slice.ExampleMap.Questions`, beside the rules.
 
@@ -251,11 +245,7 @@ A slice with five rules or more (`ExampleMapDescriptor.SplitCandidateRuleCount`)
 
 It's a flag and not a hotspot because nothing is wrong and nothing is unknown. Every hotspot on this page is either a question somebody has to answer or two things that don't agree. This is a suggestion to look again, and if it were magenta it would teach people to ignore magenta.
 
-<!-- JEREMY: two choices to confirm: five as the threshold (declared and claimed-only rules both count), and a flag rather than a hotspot -->
-
 ## An inferred hint is a hotspot
-
-<!-- JEREMY: draft for jasperfx#1308 -->
 
 A hint marked with [`Inferred()`](/event-modeling/declaring#marking-a-guess) is a guess, usually a board import's, and each one is an `InferredHint` hotspot:
 
@@ -272,8 +262,6 @@ That's deliberate. In a definition-first flow the code is scaffolded *from* the 
 When the code says otherwise, the merge records the usual [source disagreement](#a-source-disagreement-is-a-hotspot) and the marker says so too:
 
 > ⚠ `Against Appointment is inferred, and the Derived model says otherwise. Correct it, then delete .Inferred()`
-
-<!-- JEREMY: choice to confirm. The alternative is clearing the hotspot as soon as a higher rung confirms the value. It's one line to flip (skip the confirmed ones in InferredHintHotspots). I kept it until the marker is deleted because the Derived rung isn't independent evidence when the code came out of `wolverine scaffold` -->
 
 You never write this hotspot. It's computed on `EventModelSliceDescriptor.InferredHintHotspots` on every read, one per entry of `InferredHints`, and it draws as a sticky in the slice's wireframe lane like a pattern violation does. `hotspot.Role` names the role the hint fills.
 

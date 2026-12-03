@@ -424,8 +424,6 @@ An empty stub record is a type. Its derived shape has no fields, so every field 
 
 ## Rules and Questions
 
-<!-- JEREMY: this whole section is a draft in your voice for jasperfx#1307. The three choices it states (five rules as the split signal, a flag rather than a hotspot for it, a question being a prose hotspot) are marked on the PR for you to confirm or change -->
-
 Example Mapping puts a layer between a story and its examples: the rules. On an Event Model the slice is the story, a rule is something that has to hold, and the specifications are the examples under each rule. Whatever nobody in the room could answer goes on a red card as a question.
 
 <!-- snippet: sample_declaring_rules_and_questions -->
@@ -454,13 +452,11 @@ public class IncidentAssignmentRules : EventModelDefinition
 - **A question is a conversation, not a test.** `Question("...")` is a [prose hotspot](/event-modeling/hotspots#a-question-is-the-red-card) that the canvas draws as a red question card. Delete the line when the question is answered. If the answer turns out to be a rule, declare the rule.
 - **Many rules mean the slice is doing too much.** At five rules the slice's `ExampleMap.IsSplitCandidate` turns on and the canvas says so. Nothing is wrong with the model, so that one is a flag and not a hotspot.
 
-<!-- JEREMY: the Bobcat side is bobcat#575 and isn't shipped. When it is, the claim is `[BobcatSpec(typeof(AssignIncident), Rule = "An agent holds at most five open incidents")]` with a class-level default; say so here, or link to Bobcat's docs -->
+From Bobcat 1.2.3, a specification claims a rule with `Rule` on its attribute: `[BobcatSpec(typeof(AssignIncident), Rule = "An agent holds at most five open incidents")]`. `Rule` on `[BobcatSlice]` at the class is the default for every specification in the class that states none, and a specification's own `Rule` wins.
 
 Rules never come from code. Finding one would mean reading method bodies, the same reason the code never fills `RejectionReasons`. They come from you, or from a board import where the board states them.
 
 A rule isn't a refusal. `Refuses("Agent is at capacity")` is a way the command can say no, and `Rule("An agent holds at most five open incidents")` is why. One rule often has several examples under it, and only some of them refuse.
-
-<!-- JEREMY: is the rule-versus-refusal distinction worth the paragraph above, or does it confuse more than it helps? -->
 
 `slice.ExampleMap` reads it all back, grouped the way the session laid it out:
 
@@ -679,8 +675,6 @@ The most specific declaration wins:
 
 ## Marking a Guess
 
-<!-- JEREMY: draft in your voice for jasperfx#1308. The two choices it states (the hotspot stays until the marker is deleted; ForAggregate can be marked too) are on the PR for you to confirm or change -->
-
 A board import has to guess some of what you'd normally decide: which aggregate a command decides against, whether it starts the stream, the pattern, the trigger. `Inferred()` marks the hint written just before it as one of those guesses, so the compiled model still says so after the import's own output is gone:
 
 <!-- snippet: sample_marking_inferred_hints -->
@@ -714,8 +708,6 @@ public class ImportedIncidentAssignment : EventModelDefinition
 - **It marks the hint straight before it.** It can follow `Against`, `StartsStream`, `Pattern`, `TriggeredBy` and `Decides`. A `By` or `ByTag` after a `Decides` is part of that hint. Straight after the opener, as in `model.Command<AssignIncident>().Inferred()`, it marks the pattern the opener declared. Anywhere else it throws when the definition is built, and the message names the hints it can follow.
 - **Each marker is a hotspot until you delete it.** Deleting `Inferred()` is how you say "decided". See [hotspots](/event-modeling/hotspots#an-inferred-hint-is-a-hotspot).
 - **`ForAggregate<T>().Inferred()` marks the chapter's default.** Every command that takes the default takes the marker with it, and one deletion decides it for all of them. A slice that says its own `Against`, `StartsStream` or `NoAggregate` didn't take the guess, so it isn't marked.
-
-<!-- JEREMY: choice to confirm. Marking the default puts one hotspot on every slice that relies on it, which is a lot of magenta for one guess. I offered it anyway because a forward step works a slice at a time, so the guess has to be on each slice it would act on, and the alternative is the import giving up the default and repeating .Against<T>().Inferred() on every slice -->
 
 The markers are on the slice descriptor as `InferredHints`, each naming the role the hint fills and, where a slice has several of one role, the type:
 

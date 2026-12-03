@@ -121,8 +121,6 @@ We separate them because an HTTP `GET` or a gRPC read in a Critter Stack system 
 
 A Query slice names what it reads in `ReadsFrom`. When another slice produces that read model, the model links them with a `ReadModelRead` [link](/event-modeling/descriptors#links-the-relationships-between-slices), so the canvas draws projection → read model → query. A Query emits no events and sends no command; one that does is a [hotspot](/event-modeling/hotspots#a-query-that-writes-is-a-hotspot).
 
-<!-- JEREMY -->
-
 ## What you actually write
 
 The whole overlay for IncidentService is this:
