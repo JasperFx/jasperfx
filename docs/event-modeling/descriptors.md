@@ -360,7 +360,7 @@ var linked = EventModelSpecifications.Link(model, manifest);
 - **Several slices handling one command** -- one per module -- are narrowed by the spec's `Domain`, then by its `Namespace` (a prefix of the namespace of the slice's handler, or of any handler on its `AdditionalEntryPoints`). If that leaves exactly one, the spec links there. Otherwise it links nowhere, and an `UnresolvedSpecification` hotspot on the model names the candidates rather than guessing.
 - **An explicit `SliceName`** replaces the inference. One naming a slice the model doesn't have is reported the same way.
 - **A spec whose command no slice handles** is not linked and not reported: it specifies code that doesn't exist yet.
-- **Derived links sit on the `Specified` rung.** A hand-typed `LinksToSpecification` that agrees records nothing. One that the specifications don't include loses, and is recorded as a `SourceDisagreement`.
+- **Derived links sit on the `Specified` rung.** A hand-typed `LinksToSpecification` that agrees records nothing. One that the specifications don't include loses, and is recorded as a `SourceDisagreement`. Specifications beyond the declared links (hand-written specs past the board's examples) are normal and record nothing.
 
 The join runs over an *assembled* model, not as one more source, because it has to see every source's slices to find the one handling a command. The specifications also live in a test assembly the application host never loads, so the join runs in a model command handed that assembly (Wolverine's `describe-event-model --specs`).
 
