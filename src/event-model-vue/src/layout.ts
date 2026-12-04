@@ -78,6 +78,17 @@ export interface LayoutOptions {
    */
   streamRows?: boolean
   /**
+   * Collapse a lane, or a stream row, with nothing drawn on it to a thin {@link EMPTY_LANE_HEIGHT}
+   * line that still carries its caption (jasperfx#1333). Default **true**.
+   *
+   * An empty band of full height reads as content the reader cannot see, and spreads the model out
+   * further than it is: a `Wireframe / Trigger` lane on a model with no screens, or the row of an
+   * aggregate that a drawn slice names but writes no event to. "Empty" is about what is DRAWN, so a
+   * lane whose only cards sit in hidden or collapsed slices is thin too, and grows back when they are
+   * shown. Set `false` to give every lane its full band, as before.
+   */
+  collapseEmptyLanes?: boolean
+  /**
    * How a `SourceDisagreement` hotspot is drawn (jasperfx#1084). `badge`, the default, lays out no card
    * for it: the viewer marks the disputed card (or the slice header) with a "≠" instead. `sticky` lays
    * the hotspot card out like any other element, as before.
@@ -111,12 +122,16 @@ export interface LaidOutLaneRow {
   /** Absolute plot-space top of the row. */
   y: number
   height: number
+  /** Nothing is drawn on this row, so it is the thin {@link EMPTY_LANE_HEIGHT} line (jasperfx#1333). */
+  empty: boolean
 }
 
 export interface LaidOutLane {
   lane: EventModelLane
   y: number
   height: number
+  /** Nothing is drawn on any row of this lane (jasperfx#1333). Its height is then its rows' thin lines. */
+  empty: boolean
   /**
    * The rows this band is divided into, top to bottom. Length 1 for every lane but a split
    * `EventStream` — and for that one too, whenever the split has nothing to say.
@@ -246,6 +261,12 @@ export const CANVAS_PADDING = 12
  * is the one thing still legible when the cards are colour blocks.
  */
 export const CHAPTER_BAND_HEIGHT = 28
+
+/**
+ * Height of a lane or stream row with nothing drawn on it (jasperfx#1333): a thin line, tall enough
+ * for its caption in the gutter, so the lane can still be found but takes almost no room.
+ */
+export const EMPTY_LANE_HEIGHT = 20
 
 /**
  * Height of the examples strip under the lanes (jasperfx#1300): a slice's given / when / then lines, shown
@@ -605,25 +626,44 @@ export function layoutEventModel(
   const drawnSlices = (descriptor?.slices ?? []).filter((s) => !hidden.has(s.name))
   const chapterBandHeight = drawnSlices.some((s) => !!s.chapter) ? CHAPTER_BAND_HEIGHT : 0
 
+  // The elements each slice actually draws, decided once: the lanes need it to know which rows
+  // are empty (jasperfx#1333) before a single card can be given a y.
+  const drawnElements = new Map<string, EventModelElement[]>()
+  for (const slice of drawnSlices) {
+    if (collapsed.has(slice.name)) {
+      drawnElements.set(slice.name, [])
+      continue
+    }
+    // jasperfx#1084 — a disagreement drawn as a badge has no card of its own, so it takes no space.
+    const badged = badgeDisagreements ? disagreementElementIds(slice) : null
+    drawnElements.set(slice.name, (slice.elements ?? []).filter((e) => !badged || !badged.has(e.id)))
+  }
+
+  const rowOf = (element: EventModelElement) =>
+    element.lane === STREAM_LANE ? (plan.rowByElementId.get(element.id) ?? 0) : 0
+  const occupied = new Set<string>()
+  for (const elements of drawnElements.values()) {
+    for (const element of elements) occupied.add(`${element.lane}#${rowOf(element)}`)
+  }
+  const collapseEmpty = options.collapseEmptyLanes !== false
+
   const lanes: LaidOutLane[] = []
+  const rowTop = new Map<string, number>()
   let laneY = chapterBandHeight
   for (const lane of LANE_ORDER) {
-    const rows = lane === STREAM_LANE ? plan.rows : [{ key: null, label: null }]
-    const height = rows.length * rowHeight
-    lanes.push({
-      lane,
-      y: laneY,
-      height,
-      rows: rows.map((row, index) => ({
-        key: row.key,
-        label: row.label,
-        y: laneY + index * rowHeight,
-        height: rowHeight
-      }))
+    const planned = lane === STREAM_LANE ? plan.rows : [{ key: null, label: null }]
+    const rows: LaidOutLaneRow[] = []
+    let rowY = laneY
+    planned.forEach((row, index) => {
+      const empty = !occupied.has(`${lane}#${index}`)
+      const height = empty && collapseEmpty ? EMPTY_LANE_HEIGHT : rowHeight
+      rows.push({ key: row.key, label: row.label, y: rowY, height, empty })
+      rowTop.set(`${lane}#${index}`, rowY)
+      rowY += height
     })
-    laneY += height
+    lanes.push({ lane, y: laneY, height: rowY - laneY, empty: rows.every((row) => row.empty), rows })
+    laneY = rowY
   }
-  const laneTop = new Map(lanes.map((l) => [l.lane, l.y]))
 
   const nodes: LaidOutNode[] = []
   const slices: LaidOutSlice[] = []
@@ -640,11 +680,7 @@ export function layoutEventModel(
     if (hidden.has(slice.name)) continue
 
     const isCollapsed = collapsed.has(slice.name)
-    // jasperfx#1084 — a disagreement drawn as a badge has no card of its own, so it takes no space.
-    const badged = badgeDisagreements ? disagreementElementIds(slice) : null
-    const elements = isCollapsed
-      ? []
-      : (slice.elements ?? []).filter((e) => !badged || !badged.has(e.id))
+    const elements = drawnElements.get(slice.name) ?? []
 
     // Group by lane, preserving declaration order inside each lane. Declaration order is the
     // producer's statement about sequence (a command before the events it emits), so sorting
@@ -657,7 +693,7 @@ export function layoutEventModel(
     // each starts again at the column's left edge, which is what puts them under each other.
     const byCell = new Map<string, { lane: EventModelLane; row: number; elements: EventModelElement[] }>()
     for (const element of elements) {
-      const row = element.lane === STREAM_LANE ? (plan.rowByElementId.get(element.id) ?? 0) : 0
+      const row = rowOf(element)
       const key = `${element.lane}#${row}`
       const cell = byCell.get(key)
       if (cell) cell.elements.push(element)
@@ -676,7 +712,7 @@ export function layoutEventModel(
       : widest * cardWidth + (widest - 1) * gapX
 
     for (const cell of byCell.values()) {
-      const top = laneTop.get(cell.lane)
+      const top = rowTop.get(`${cell.lane}#${cell.row}`)
       // A lane the contract does not know about is dropped rather than stacked at y=0, where it
       // would silently overlap the wireframe lane and read as a rendering bug rather than as
       // "this descriptor came from a newer JasperFx than this package".
@@ -688,7 +724,7 @@ export function layoutEventModel(
           element,
           sliceName: slice.name,
           x: cursorX + index * (cardWidth + gapX),
-          y: top + cell.row * rowHeight + gapY / 2,
+          y: top + gapY / 2,
           width: cardWidth,
           height: cardHeight
         }

@@ -22,6 +22,7 @@ import {
   LABEL_LINE_HEIGHT,
   MAX_LABEL_LINES,
   layoutEventModel,
+  type LaidOutSlice,
   type LayoutOptions
 } from './layout'
 import EventModelMinimap from './EventModelMinimap.vue'
@@ -41,7 +42,7 @@ import {
   type Selection,
   type ViewportState
 } from './focus'
-import { segmentLabel } from './text'
+import { hasRoomForName, segmentLabel } from './text'
 import { TRIGGER_ICON, TRIGGER_KIND_LABEL, parseRoute } from './icons'
 import { colorFor, inkFor, DASHED_KINDS, OUTLINED_KINDS } from './palette'
 import { actorsOf, chaptersOf, domainsOf, hiddenSliceNames, hotspotsOf, isEmptyFilter, type SliceFilter } from './filters'
@@ -999,6 +1000,31 @@ function labelOf(slice: EventModelSliceDescriptor): string {
   return props.sliceLabel?.(slice) || slice.name
 }
 
+/**
+ * The slice name's font size at each level of detail, as the stylesheet sets it (`.em-slice-name`,
+ * and its counter-scaled `overview` rule). Here so the room for a name is estimated at the size it is
+ * drawn at.
+ */
+const SLICE_NAME_FONT_SIZE = { detail: 11, compact: 11, overview: 40 } as const
+
+/**
+ * What the header's other controls take from a column at `detail` and `compact`: the collapse and
+ * focus buttons, the specification badge and the gaps between them. At `overview` they are hidden and
+ * the name has the column to itself.
+ */
+const SLICE_HEADER_CHROME_WIDTH = 96
+
+/**
+ * jasperfx#1334 — a column too narrow for even a few letters of its name draws none, rather than two
+ * letters and a dot running into the next column; the name stays on the hover and the aria-label. A
+ * name that has room is cut to its column by the stylesheet, with the full name on the hover too.
+ */
+function nameElided(slice: LaidOutSlice): boolean {
+  const level = lod.value
+  const available = slice.width - 8 - (level === 'overview' ? 0 : SLICE_HEADER_CHROME_WIDTH)
+  return !hasRoomForName(labelOf(slice.descriptor), available, SLICE_NAME_FONT_SIZE[level])
+}
+
 /** The slice a card belongs to, for the badge slot. */
 function sliceOf(node: { sliceName: string }): EventModelSliceDescriptor | undefined {
   return graph.value.slices.find((s) => s.name === node.sliceName)?.descriptor
@@ -1370,7 +1396,9 @@ function outcomeFor(sliceName: string): string | null {
               v-for="lane in graph.lanes"
               :key="lane.lane"
               class="em-lane-label"
+              :data-lane="lane.lane"
               :data-split="lane.rows.length > 1 ? 'true' : undefined"
+              :data-empty="lane.empty ? 'true' : undefined"
               :style="{ top: `${lane.y}px`, height: `${lane.height}px` }"
             >
               {{ LANE_LABEL[lane.lane] }}
@@ -1383,6 +1411,7 @@ function outcomeFor(sliceName: string): string | null {
               :key="`row-label-${row.key ?? 'unassigned'}`"
               class="em-stream-row-label"
               :data-unassigned="row.key === null ? 'true' : undefined"
+              :data-empty="row.empty ? 'true' : undefined"
               :title="row.label ?? 'On no aggregate stream — published messages, and events of a slice that writes no aggregate'"
               :style="{ top: `${row.y}px`, height: `${row.height}px` }"
             >
@@ -1395,6 +1424,8 @@ function outcomeFor(sliceName: string): string | null {
               v-for="lane in graph.lanes"
               :key="`band-${lane.lane}`"
               class="em-lane-band"
+              :data-lane="lane.lane"
+              :data-empty="lane.empty ? 'true' : undefined"
               :style="{ top: `${lane.y}px`, height: `${lane.height}px`, width: `${graph.width}px` }"
             />
 
@@ -1447,7 +1478,11 @@ function outcomeFor(sliceName: string): string | null {
                 height: `${graph.height - graph.chapterBandHeight}px`
               }"
             >
-              <div class="em-slice-header" :style="{ maxWidth: `${slice.width - 8}px` }">
+              <div
+                class="em-slice-header"
+                :data-name-elided="nameElided(slice) ? 'true' : undefined"
+                :style="{ maxWidth: `${slice.width - 8}px` }"
+              >
                 <!-- issue #194 — collapse THIS slice. A chevron rather than a click on the header,
                      because the header already opens the drill-down and stealing that click would
                      trade one navigation problem for another. -->
@@ -1501,9 +1536,13 @@ function outcomeFor(sliceName: string): string | null {
                   class="em-slice-name"
                   type="button"
                   :title="sliceTitle(slice.descriptor)"
+                  :data-elided="nameElided(slice) ? 'true' : undefined"
+                  :aria-label="nameElided(slice) ? labelOf(slice.descriptor) : undefined"
+                  :style="nameElided(slice) ? { width: `${slice.width - 8}px` } : undefined"
                   @click="selectSlice(slice.descriptor)"
                 >
-                  <template v-if="sliceRouteFor(slice.descriptor)"
+                  <template v-if="nameElided(slice)"></template>
+                  <template v-else-if="sliceRouteFor(slice.descriptor)"
                     ><span class="em-route-method">{{
                       sliceRouteFor(slice.descriptor)!.method
                     }}</span
@@ -2105,6 +2144,16 @@ function outcomeFor(sliceName: string): string | null {
 .em-lane-label[data-split] {
   align-items: flex-start;
 }
+/* jasperfx#1333 — a lane or stream row with nothing drawn on it is a thin line. Its caption stays so
+   the lane can be found, quieter than a lane that has cards. */
+.em-lane-label[data-empty],
+.em-stream-row-label[data-empty] {
+  font-weight: 500;
+  opacity: 0.4;
+}
+.em-lane-band[data-empty] {
+  border-top-style: dashed;
+}
 .em-plot {
   position: relative;
   flex: 0 0 auto;
@@ -2227,7 +2276,10 @@ function outcomeFor(sliceName: string): string | null {
   font-size: 11px;
   white-space: nowrap;
   /* A long slice name used to run across its neighbour's column. It now ends in an ellipsis
-     inside its own column, with the full name on the title (#180). */
+     inside its own column, with the full name on the title (#180). The max-width is what holds that
+     at `overview` (jasperfx#1334): the header is a column there, and a flex item across a column is as
+     wide as its unwrapped text unless something caps it, so `overflow` had nothing to cut. */
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
@@ -2699,6 +2751,21 @@ function outcomeFor(sliceName: string): string | null {
   flex: 0 0 auto;
   font-size: 11px;
   opacity: 0.6;
+  /* Cut to the column like the name (jasperfx#1334). */
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* jasperfx#1334 — a column too narrow for a few letters of its name draws none. The name keeps a box
+   a line high and the column wide (set inline), so the hover that carries the full name still has
+   something to land on. */
+.em-slice-name[data-elided] {
+  min-height: 1em;
+}
+/* Four classes, to outrank both the overview rule and the Query rule that show the pattern. */
+.em-slice .em-slice-header[data-name-elided] .em-slice-pattern {
+  display: none;
 }
 
 /* jasperfx#1003 — a Query slice is a read with no state change, drawn as its own column rather than
