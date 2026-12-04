@@ -4,6 +4,7 @@ export {
   streamRowPlan,
   canvasSize,
   CHAPTER_BAND_HEIGHT,
+  EMPTY_LANE_HEIGHT,
   EXAMPLES_HEIGHT,
   COLLAPSED_WIDTH,
   CANVAS_PADDING,
@@ -94,7 +95,7 @@ export type {
   Selection,
   ViewportState
 } from './focus'
-export { estimateTextWidth, requiredContentWidth, segmentLabel } from './text'
+export { estimateTextWidth, hasRoomForName, MIN_VISIBLE_NAME_CHARS, requiredContentWidth, segmentLabel } from './text'
 export { TRIGGER_ICON, TRIGGER_KIND_LABEL, parseRoute } from './icons'
 export type {
   EventModelGraph,
