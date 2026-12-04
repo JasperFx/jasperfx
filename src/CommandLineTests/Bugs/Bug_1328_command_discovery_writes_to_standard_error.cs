@@ -7,8 +7,17 @@ namespace CommandLineTests.Bugs;
 /// GH-1328: the "Searching '&lt;assembly&gt;' for commands" lines command discovery prints before the selected command
 /// runs go to standard error, so a command whose standard output is meant for a redirect or a pipe owns all of it.
 /// </summary>
+[Collection(Bug_1328_command_discovery_writes_to_standard_error.Isolated)]
 public class Bug_1328_command_discovery_writes_to_standard_error
 {
+    /// <summary>
+    /// #1337: this test swaps the process-wide Console.Out and Console.Error, and the "SetConsoleOutput" collection
+    /// runs beside the assembly's default one, so a command another test ran at the same moment wrote into this
+    /// test's standard output (and its own capture came back empty). A collection that disables parallelization
+    /// runs on its own, after everything else.
+    /// </summary>
+    public const string Isolated = "Bug_1328 alone";
+
     [Fact]
     public void the_searching_lines_go_to_standard_error_and_none_to_standard_output()
     {
@@ -37,3 +46,6 @@ public class Bug_1328_command_discovery_writes_to_standard_error
         stderr.ToString().ShouldContain("for commands");
     }
 }
+
+[CollectionDefinition(Bug_1328_command_discovery_writes_to_standard_error.Isolated, DisableParallelization = true)]
+public class Bug_1328_isolated_collection;
