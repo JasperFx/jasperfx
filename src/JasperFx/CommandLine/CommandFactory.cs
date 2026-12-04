@@ -21,6 +21,16 @@ public class CommandFactory : ICommandFactory
 
     // Only used to disable the console writing on errors
     private static bool _hasAppliedExtensions;
+
+    /// <summary>
+    /// Process-wide: whether <see cref="ApplyExtensions(IServiceCollection)"/> has run, which also quiets command
+    /// discovery's "Searching" lines. Settable so a test can start from, and restore, a known state (#1337).
+    /// </summary>
+    internal static bool HasAppliedExtensions
+    {
+        get => _hasAppliedExtensions;
+        set => _hasAppliedExtensions = value;
+    }
     private readonly ICommandCreator _commandCreator;
     private readonly LightweightCache<string, Type> _commandTypes = new();
 

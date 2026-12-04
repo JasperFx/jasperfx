@@ -15,6 +15,10 @@ public class Bug_1328_command_discovery_writes_to_standard_error
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         var (originalOut, originalError) = (Console.Out, Console.Error);
+        // #1337: the "Searching" lines are skipped once any test in this process has applied extensions
+        // (CommandFactoryTester does), so start from a factory that has not, and leave the flag as it was found.
+        var appliedExtensions = CommandFactory.HasAppliedExtensions;
+        CommandFactory.HasAppliedExtensions = false;
         Console.SetOut(stdout);
         Console.SetError(stderr);
         try
@@ -25,6 +29,7 @@ public class Bug_1328_command_discovery_writes_to_standard_error
         {
             Console.SetOut(originalOut);
             Console.SetError(originalError);
+            CommandFactory.HasAppliedExtensions = appliedExtensions;
         }
 
         stdout.ToString().ShouldBeEmpty();
