@@ -59,6 +59,26 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
+## An empty lane is a thin line, and a slice name keeps to its column (0.21.0, jasperfx#1333, #1334)
+
+**A lane with nothing drawn on it collapses to a thin line** (`EMPTY_LANE_HEIGHT`, 20px) that keeps its
+caption, so it can still be found but no longer takes a full band. The same goes for a stream row: the row
+of an aggregate a drawn slice names but writes no event to is thin too. "Nothing drawn" is about the slices
+in view, so a lane whose only cards are in hidden or collapsed slices is thin, and grows back when they are
+shown. A lane with cards is unchanged. `LaidOutLane.empty` and `LaidOutLaneRow.empty` say which, the
+gutter caption and band carry `data-empty`, and `layout: { collapseEmptyLanes: false }` gives every lane
+its full band again (still reporting `empty`).
+
+⚠️ Coordinates move for any model with an empty lane — a model with no wireframes is 100px shorter — so a
+host that pinned positions should expect that.
+
+**A slice's name is cut to its column with an ellipsis**, the full name on the hover, at every level of
+detail. At `overview` the name is counter-scaled to 40px and used to run across its neighbours, because
+the header is a column there and nothing capped the name's width. A column too narrow for even a few
+letters (`MIN_VISIBLE_NAME_CHARS`, 3, plus the ellipsis, estimated by `hasRoomForName` at the size the name
+is drawn) draws no name at all and keeps it on the hover and the `aria-label`; the name button carries
+`data-elided`, and its pattern line goes with it.
+
 ## Rules and questions on a slice, and inferred hints (0.20.0, jasperfx#1307, #1308)
 
 Example Mapping puts a layer between a slice and its examples: the rules. The JasperFx release that carries

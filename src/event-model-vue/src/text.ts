@@ -96,3 +96,23 @@ export function requiredContentWidth(label: string, fontSize: number, targetLine
   )
   return Math.max(longest, full / targetLines)
 }
+
+/**
+ * "A few letters" (jasperfx#1334): the least of a slice's name worth drawing. A column with less room
+ * than this many characters and an ellipsis draws no name at all — two letters and a dot do not say
+ * which slice it is, they only collide with the neighbour's — and keeps the full name on the hover.
+ */
+export const MIN_VISIBLE_NAME_CHARS = 3
+
+/**
+ * Whether `available` px holds at least {@link MIN_VISIBLE_NAME_CHARS} of `label` and an ellipsis at
+ * `fontSize` (or the whole label, when it is shorter). An estimate, like every width here: it decides
+ * only whether the name is drawn, and the stylesheet does the cutting of a name that is.
+ */
+export function hasRoomForName(label: string, available: number, fontSize: number): boolean {
+  if (!label) return false
+  const shortest = [...label].length <= MIN_VISIBLE_NAME_CHARS
+    ? label
+    : [...label].slice(0, MIN_VISIBLE_NAME_CHARS).join('') + '…'
+  return available >= estimateTextWidth(shortest, fontSize)
+}

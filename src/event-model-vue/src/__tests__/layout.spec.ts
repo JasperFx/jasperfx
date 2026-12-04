@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CHAPTER_BAND_HEIGHT, COLLAPSED_WIDTH, TRACK_INSET, TRACK_SPACING, layoutEventModel, streamRowPlan } from '../layout'
+import { CHAPTER_BAND_HEIGHT, COLLAPSED_WIDTH, EMPTY_LANE_HEIGHT, TRACK_INSET, TRACK_SPACING, layoutEventModel, streamRowPlan } from '../layout'
 import { LANE_ORDER } from '../types'
 import { chapteredModel, largeModel, linkedThreeSliceModel, twoAggregateModel, withdrawFundsModel } from './fixtures'
 
@@ -231,22 +231,24 @@ describe('stream rows', () => {
   it('grows the lane band by its rows and pushes the lanes below it down', () => {
     const graph = layoutEventModel(twoAggregateModel())
     const lane = (name: string) => graph.lanes.find((l) => l.lane === name)!
-    // Three rows of (72 + 48).
+    // Three rows of (72 + 48), under the Wireframe lane this fixture leaves empty, which is the thin
+    // 20px line (jasperfx#1333) rather than a full band.
+    expect(lane('Wireframe').height).toBe(EMPTY_LANE_HEIGHT)
     expect(lane('EventStream').height).toBe(360)
-    expect(lane('EventStream').rows.map((r) => r.y)).toEqual([240, 360, 480])
-    expect(lane('ReadModel').y).toBe(600)
-    expect(graph.height).toBe(720)
+    expect(lane('EventStream').rows.map((r) => r.y)).toEqual([140, 260, 380])
+    expect(lane('ReadModel').y).toBe(500)
+    expect(graph.height).toBe(620)
     // Every other lane is still exactly one row, so a viewer never branches on whether rows exist.
     expect(lane('Command').rows).toHaveLength(1)
-    expect(lane('Command').rows[0]).toEqual({ key: null, label: null, y: 120, height: 120 })
+    expect(lane('Command').rows[0]).toEqual({ key: null, label: null, y: 20, height: 120, empty: false })
   })
 
   it('puts each slice’s events on the row of the aggregate it writes', () => {
     const graph = layoutEventModel(twoAggregateModel())
     const y = (id: string) => graph.nodes.find((n) => n.id === id)!.y
-    expect(y('WithdrawFunds/Event/Bank.FundsWithdrawn')).toBe(264)
-    expect(y('WithdrawFunds/Event/Bank.AccountOverdrawn')).toBe(264)
-    expect(y('TopUpWallet/Event/Bank.WalletToppedUp')).toBe(384)
+    expect(y('WithdrawFunds/Event/Bank.FundsWithdrawn')).toBe(164)
+    expect(y('WithdrawFunds/Event/Bank.AccountOverdrawn')).toBe(164)
+    expect(y('TopUpWallet/Event/Bank.WalletToppedUp')).toBe(284)
   })
 
   it('routes a multi-aggregate slice’s event by appliedEvents, and falls back to its first aggregate', () => {
@@ -254,17 +256,17 @@ describe('stream rows', () => {
     const y = (id: string) => graph.nodes.find((n) => n.id === id)!.y
     // Wallet applies WalletToppedUp, so it lands on the Wallet row even though Account is declared
     // first on the slice.
-    expect(y('SettleTransfer/Event/Bank.WalletToppedUp')).toBe(384)
+    expect(y('SettleTransfer/Event/Bank.WalletToppedUp')).toBe(284)
     // Neither aggregate applies TransferSettled — the slice's first claim wins rather than the
     // event falling off the streams altogether.
-    expect(y('SettleTransfer/Event/Bank.TransferSettled')).toBe(264)
+    expect(y('SettleTransfer/Event/Bank.TransferSettled')).toBe(164)
   })
 
   it('puts a published message and an event whose slice names no aggregate on the unlabelled row', () => {
     const graph = layoutEventModel(twoAggregateModel())
     const y = (id: string) => graph.nodes.find((n) => n.id === id)!.y
-    expect(y('TopUpWallet/Message/Bank.WalletTopUpNotified')).toBe(504)
-    expect(y('AccountBalance/Event/Bank.FundsWithdrawn')).toBe(504)
+    expect(y('TopUpWallet/Message/Bank.WalletTopUpNotified')).toBe(404)
+    expect(y('AccountBalance/Event/Bank.FundsWithdrawn')).toBe(404)
   })
 
   it('starts each row at the column’s left edge rather than running the lane’s cards along one line', () => {
@@ -299,8 +301,8 @@ describe('stream rows', () => {
   it('honours streamRows: false on a model that would otherwise split', () => {
     const flat = layoutEventModel(twoAggregateModel(), { streamRows: false })
     expect(flat.lanes.every((l) => l.rows.length === 1)).toBe(true)
-    expect(flat.height).toBe(480)
-    expect(flat.nodes.find((n) => n.id === 'TopUpWallet/Event/Bank.WalletToppedUp')!.y).toBe(264)
+    expect(flat.height).toBe(EMPTY_LANE_HEIGHT + 3 * 120)
+    expect(flat.nodes.find((n) => n.id === 'TopUpWallet/Event/Bank.WalletToppedUp')!.y).toBe(164)
   })
 
   it('collapses the lane back when the slices in view are down to one stream', () => {
@@ -310,7 +312,7 @@ describe('stream rows', () => {
       hiddenSlices: new Set(['TopUpWallet', 'SettleTransfer'])
     })
     expect(graph.lanes.find((l) => l.lane === 'EventStream')!.rows).toHaveLength(1)
-    expect(graph.height).toBe(480)
+    expect(graph.height).toBe(EMPTY_LANE_HEIGHT + 3 * 120)
   })
 
   it('reads a slice’s aggregates off its Aggregate cards when the producer sends no aggregateTypes', () => {
@@ -517,7 +519,8 @@ describe('chapter bands (#298)', () => {
 
     expect(graph.chapterBandHeight).toBe(CHAPTER_BAND_HEIGHT)
     expect(graph.lanes[0].y).toBe(CHAPTER_BAND_HEIGHT)
-    expect(graph.height).toBe(CHAPTER_BAND_HEIGHT + 4 * 120)
+    // Only the Command lane has cards in this fixture; the other three are thin lines (jasperfx#1333).
+    expect(graph.height).toBe(CHAPTER_BAND_HEIGHT + 120 + 3 * EMPTY_LANE_HEIGHT)
   })
 
   it('leaves an unchaptered model coordinate-identical to before', () => {
@@ -548,5 +551,61 @@ describe('chapter bands (#298)', () => {
     expect(graph.chapters).toEqual([])
     expect(graph.chapterBandHeight).toBe(0)
     expect(graph.lanes[0].y).toBe(0)
+  })
+})
+
+describe('empty lanes (jasperfx#1333)', () => {
+  const lane = (graph: ReturnType<typeof layoutEventModel>, name: string) => graph.lanes.find((l) => l.lane === name)!
+
+  it('collapses a lane with nothing drawn on it to a thin line and pulls the lanes below it up', () => {
+    // chapteredModel draws Command cards only.
+    const graph = layoutEventModel(chapteredModel())
+
+    expect(lane(graph, 'Wireframe')).toMatchObject({ empty: true, height: EMPTY_LANE_HEIGHT })
+    expect(lane(graph, 'Command')).toMatchObject({ empty: false, y: CHAPTER_BAND_HEIGHT + EMPTY_LANE_HEIGHT, height: 120 })
+    expect(lane(graph, 'EventStream')).toMatchObject({ empty: true, height: EMPTY_LANE_HEIGHT })
+    expect(lane(graph, 'ReadModel').y).toBe(CHAPTER_BAND_HEIGHT + EMPTY_LANE_HEIGHT + 120 + EMPTY_LANE_HEIGHT)
+    // The Command cards sit in their full-height lane exactly as before, only higher up.
+    const card = graph.nodes.find((n) => n.element.lane === 'Command')!
+    expect(card.y).toBe(lane(graph, 'Command').y + 24)
+  })
+
+  it('leaves a model with something in every lane exactly where it was', () => {
+    const graph = layoutEventModel(withdrawFundsModel())
+    expect(graph.lanes.every((l) => !l.empty)).toBe(true)
+    expect(graph).toEqual(layoutEventModel(withdrawFundsModel(), { collapseEmptyLanes: false }))
+  })
+
+  it('collapses the row of a stream nothing drawn is written to, and keeps the rows that have events', () => {
+    // SettleTransfer's events land on the Account and Wallet rows; with WithdrawFunds and TopUpWallet
+    // hidden it still names both aggregates, so the plan keeps both rows. Move its Wallet event off
+    // Wallet's apply list and the Wallet row has nothing on it.
+    const model = twoAggregateModel()
+    for (const aggregate of model.aggregates ?? []) aggregate.appliedEvents = []
+    const graph = layoutEventModel(model, { hiddenSlices: new Set(['WithdrawFunds', 'TopUpWallet', 'AccountBalance']) })
+
+    const stream = lane(graph, 'EventStream')
+    expect(stream.rows.map((r) => [r.label, r.empty])).toEqual([
+      ['Account', false],
+      ['Wallet', true]
+    ])
+    expect(stream.rows[1]).toMatchObject({ y: stream.rows[0].y + 120, height: EMPTY_LANE_HEIGHT })
+    expect(stream.empty).toBe(false)
+    expect(stream.height).toBe(120 + EMPTY_LANE_HEIGHT)
+  })
+
+  it('counts what is drawn, so a lane whose cards are all in collapsed slices is thin', () => {
+    const graph = layoutEventModel(withdrawFundsModel(), { collapsedSlices: new Set(['WithdrawFunds']) })
+    // Only WithdrawFunds draws a Wireframe or Command card.
+    expect(lane(graph, 'Wireframe').empty).toBe(true)
+    expect(lane(graph, 'Command').empty).toBe(true)
+    expect(lane(graph, 'EventStream').empty).toBe(false)
+  })
+
+  it('gives every lane its full band with collapseEmptyLanes: false', () => {
+    const graph = layoutEventModel(chapteredModel(), { collapseEmptyLanes: false })
+    expect(graph.lanes.map((l) => l.height)).toEqual([120, 120, 120, 120])
+    // Still reported as empty, so a viewer can mark the band either way.
+    expect(graph.lanes.map((l) => l.empty)).toEqual([true, false, true, true])
   })
 })
