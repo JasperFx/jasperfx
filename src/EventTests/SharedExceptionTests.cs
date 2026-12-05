@@ -20,7 +20,7 @@ public class SharedExceptionTests
         var ex = new ConcurrencyException("Saga was modified concurrently", inner);
 
         ex.InnerException.ShouldBeSameAs(inner);
-        ex.Message.ShouldBe("Saga was modified concurrently");
+        ex.Message.ShouldBe("Saga was modified concurrently".WithSeeLine("concurrency-exception"));
     }
 
     [Fact]

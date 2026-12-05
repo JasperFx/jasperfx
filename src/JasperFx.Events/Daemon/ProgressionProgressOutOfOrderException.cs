@@ -20,6 +20,7 @@ public class ProgressionProgressOutOfOrderException: Exception
     public ProgressionProgressOutOfOrderException(ShardName progressionOrShardName): base(
         $"Progression '{progressionOrShardName}' is out of order. This may happen when multiple processes try to process the projection")
     {
+        HelpLink = ErrorReferencePage;
     }
 
     public ProgressionProgressOutOfOrderException(string projectionName, long expectedFloor, long ceiling): base(
@@ -28,7 +29,16 @@ public class ProgressionProgressOutOfOrderException: Exception
         ProjectionName = projectionName;
         ExpectedFloor = expectedFloor;
         AttemptedCeiling = ceiling;
+        HelpLink = ErrorReferencePage;
     }
+
+    private const string ErrorReferencePage =
+        ExceptionHelpLink.JasperFxErrorReference + "progression-progress-out-of-order-exception";
+
+    /// <summary>
+    ///     The message, with a last line pointing at this exception's error-reference page (jasperfx#1341).
+    /// </summary>
+    public override string Message => ExceptionHelpLink.AppendTo(base.Message, HelpLink);
 
     /// <summary>
     /// The projection whose progression was out of order. Null when constructed via the

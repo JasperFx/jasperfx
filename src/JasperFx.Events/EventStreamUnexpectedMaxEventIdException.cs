@@ -10,11 +10,16 @@ public class EventStreamUnexpectedMaxEventIdException: ConcurrencyException
     {
         Id = id;
         AggregateType = aggregateType;
+        HelpLink = ErrorReferencePage;
     }
 
     public EventStreamUnexpectedMaxEventIdException(string? message) : base(message)
     {
+        HelpLink = ErrorReferencePage;
     }
+
+    private const string ErrorReferencePage =
+        ExceptionHelpLink.JasperFxErrorReference + "event-stream-unexpected-max-event-id-exception";
 
     public Type? AggregateType { get; }
 }

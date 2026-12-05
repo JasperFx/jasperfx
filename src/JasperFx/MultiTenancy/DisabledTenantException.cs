@@ -36,5 +36,6 @@ public class DisabledTenantException: UnknownTenantIdException
     /// </summary>
     protected DisabledTenantException(string message, string tenantId): base(message, tenantId)
     {
+        HelpLink = ExceptionHelpLink.JasperFxErrorReference + "disabled-tenant-exception";
     }
 }

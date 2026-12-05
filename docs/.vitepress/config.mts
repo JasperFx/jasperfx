@@ -128,6 +128,27 @@ export default withMermaid(
           ]
         },
         {
+          text: 'Error Reference',
+          collapsed: true,
+          items: [
+            { text: 'Overview', link: '/errors/' },
+            { text: 'ConcurrencyException', link: '/errors/concurrency-exception' },
+            { text: 'StreamLockedException', link: '/errors/stream-locked-exception' },
+            { text: 'EventStreamUnexpectedMaxEventIdException', link: '/errors/event-stream-unexpected-max-event-id-exception' },
+            { text: 'DcbConcurrencyException', link: '/errors/dcb-concurrency-exception' },
+            { text: 'ExistingStreamIdCollisionException', link: '/errors/existing-stream-id-collision-exception' },
+            { text: 'NonExistentStreamException', link: '/errors/non-existent-stream-exception' },
+            { text: 'ArchivedStreamException', link: '/errors/archived-stream-exception' },
+            { text: 'UnknownTenantIdException', link: '/errors/unknown-tenant-id-exception' },
+            { text: 'DisabledTenantException', link: '/errors/disabled-tenant-exception' },
+            { text: 'InvalidProjectionException', link: '/errors/invalid-projection-exception' },
+            { text: 'ApplyEventException', link: '/errors/apply-event-exception' },
+            { text: 'ProgressionProgressOutOfOrderException', link: '/errors/progression-progress-out-of-order-exception' },
+            { text: 'UnknownEventTypeException', link: '/errors/unknown-event-type-exception' },
+            { text: 'EventDeserializationFailureException', link: '/errors/event-deserialization-failure-exception' }
+          ]
+        },
+        {
           text: 'Release Notes',
           collapsed: true,
           items: [

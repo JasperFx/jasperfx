@@ -4,10 +4,17 @@ namespace JasperFx.Events.SourceGenerator;
 
 internal static class DiagnosticDescriptors
 {
+    /// <summary>
+    ///     Every descriptor's help link is its row on the Build Diagnostics page, which ends with the callout
+    ///     naming the AI skill that covers these diagnostics (jasperfx#1341).
+    /// </summary>
+    private const string HelpLinkRoot = "https://shared-libs.jasperfx.net/codegen/diagnostics#";
+
     public static readonly DiagnosticDescriptor CannotInferIdentity = new(
         id: "JFXEVT002",
         title: "Cannot infer identity type",
         messageFormat: "Cannot infer identity type for '{0}'; add [AggregateIdentity] or an Id property",
+        helpLinkUri: HelpLinkRoot + "jfxevt002",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
@@ -26,6 +33,7 @@ internal static class DiagnosticDescriptors
         title: "Projection must be declared partial",
         messageFormat:
             "No dispatcher can be generated for projection '{0}' because {1} — {2}. Conventional Apply/Create/ShouldDelete methods are dispatched by the compile-time source generator and there is no runtime fallback.",
+        helpLinkUri: HelpLinkRoot + "jfxevt003",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -41,6 +49,7 @@ internal static class DiagnosticDescriptors
         title: "Document type cannot be registered from this operation",
         messageFormat:
             "'{0}' calls {1} on its session with document type '{2}', which cannot be registered as a published type; call it with a concrete document type so the projection registers it",
+        helpLinkUri: HelpLinkRoot + "jfxevt005",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true);
@@ -58,6 +67,7 @@ internal static class DiagnosticDescriptors
         title: "Published document types cannot be registered",
         messageFormat:
             "'{0}' writes document type(s) {1} from its ApplyAsync override, but is not declared partial, so they are not registered as published types; declare the projection partial, or register them with RegisterPublishedType",
+        helpLinkUri: HelpLinkRoot + "jfxevt006",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
@@ -80,6 +90,7 @@ internal static class DiagnosticDescriptors
         title: "Boundary aggregate has nothing to fold events with",
         messageFormat:
             "'{0}' is marked [BoundaryAggregate] but declares no Evolve method and no conventional Apply/Create methods, so no evolver can be generated and fetching it by tags will fail at runtime",
+        helpLinkUri: HelpLinkRoot + "jfxevt007",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -102,6 +113,7 @@ internal static class DiagnosticDescriptors
         title: "Aggregate type cannot be named by a generated evolver",
         messageFormat:
             "No evolver is generated from '{0}' because {1}, so a generated file cannot name it; {2}",
+        helpLinkUri: HelpLinkRoot + "jfxevt008",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
@@ -122,6 +134,7 @@ internal static class DiagnosticDescriptors
         id: "JFXEVT009",
         title: "Conventional projection handler is not public",
         messageFormat: "'{0}' looks like a projection handler but is not public, so it will not be called. {1}",
+        helpLinkUri: HelpLinkRoot + "jfxevt009",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
@@ -139,6 +152,7 @@ internal static class DiagnosticDescriptors
         title: "An aggregate can own at most one natural key",
         messageFormat:
             "'{0}' marks both '{1}' and '{2}' with [NaturalKey], but an aggregate can own at most one natural key; map the others to the projection that owns them with [MappedNaturalKey<T>]",
+        helpLinkUri: HelpLinkRoot + "jfxevt010",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -152,6 +166,7 @@ internal static class DiagnosticDescriptors
         title: "Natural keys on one aggregate need distinct types",
         messageFormat:
             "'{0}' has natural keys '{1}' and '{2}' of the same type '{3}'; every natural key on an aggregate needs a distinct type, so wrap one of them in its own strong-typed identifier",
+        helpLinkUri: HelpLinkRoot + "jfxevt011",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -161,6 +176,7 @@ internal static class DiagnosticDescriptors
         title: "A natural key cannot be mapped to its own aggregate",
         messageFormat:
             "Natural key '{0}.{1}' names its own aggregate as its source projection; remove the source projection to make it an owned key",
+        helpLinkUri: HelpLinkRoot + "jfxevt012",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -174,6 +190,7 @@ internal static class DiagnosticDescriptors
         title: "The source projection of a mapped natural key has no natural key",
         messageFormat:
             "Natural key '{0}.{1}' is mapped to '{2}', which {3}",
+        helpLinkUri: HelpLinkRoot + "jfxevt013",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -187,6 +204,7 @@ internal static class DiagnosticDescriptors
         title: "Mapped natural keys cannot be chained",
         messageFormat:
             "Natural key '{0}.{1}' is mapped to '{2}', whose '{3}' key is itself mapped; map it to the projection that owns the key instead",
+        helpLinkUri: HelpLinkRoot + "jfxevt014",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -196,6 +214,7 @@ internal static class DiagnosticDescriptors
         title: "A mapped natural key must have the type of its source's natural key",
         messageFormat:
             "Natural key '{0}.{1}' has type '{2}', but its source '{3}' owns natural key '{4}' of type '{5}'; declare it as '{5}', or map it to a projection that owns a key of type '{2}'",
+        helpLinkUri: HelpLinkRoot + "jfxevt015",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -217,6 +236,7 @@ internal static class DiagnosticDescriptors
         title: "A natural key must be set by an event",
         messageFormat:
             "Natural key '{0}.{1}' is never set by any event in this project, so its lookup would never be written; mark a method that derives it from an event with [NaturalKeySource], or register the mapping with NaturalKeyFor(x => x.SetBy<TEvent>(...))",
+        helpLinkUri: HelpLinkRoot + "jfxevt018",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: false);
@@ -233,6 +253,7 @@ internal static class DiagnosticDescriptors
         id: "JFXEVT016",
         title: "The natural key type named for a model must be one of the model's natural keys",
         messageFormat: "Parameter '{0}' names natural key type '{1}', but '{2}' {3}",
+        helpLinkUri: HelpLinkRoot + "jfxevt016",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -246,6 +267,7 @@ internal static class DiagnosticDescriptors
         title: "Name a natural key by its non-nullable type",
         messageFormat:
             "Parameter '{0}' names natural key type '{1}'; name '{2}' instead, which a '{1}' member is still matched to",
+        helpLinkUri: HelpLinkRoot + "jfxevt017",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -263,5 +285,6 @@ internal static class DiagnosticDescriptors
             "[DcbTag] on '{0}.{1}' cannot be read because the member {2}; a DCB tag is read from a public or internal instance property or field whose type is accessible in this assembly",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
+        isEnabledByDefault: true,
+        helpLinkUri: HelpLinkRoot + "jfxevt019");
 }

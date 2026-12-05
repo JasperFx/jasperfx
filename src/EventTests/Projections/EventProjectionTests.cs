@@ -26,7 +26,7 @@ public class EventProjectionTests
             Activator.CreateInstance(type).As<EventProjection>().AssembleAndAssertValidity();
         });
 
-        ex.Message.ShouldBe(message);
+        ex.Message.ShouldBe(message.WithSeeLine("invalid-projection-exception"));
     }
 
     [Fact]

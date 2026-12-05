@@ -12,7 +12,13 @@ public class ApplyEventException: Exception, IEventFailureContext
         $"Failure to apply event #{@event.Sequence} Id({@event.Id})", innerException)
     {
         Event = @event;
+        HelpLink = ExceptionHelpLink.JasperFxErrorReference + "apply-event-exception";
     }
+
+    /// <summary>
+    ///     The message, with a last line pointing at this exception's error-reference page (jasperfx#1341).
+    /// </summary>
+    public override string Message => ExceptionHelpLink.AppendTo(base.Message, HelpLink);
 
     public IEvent Event { get; }
 

@@ -14,7 +14,8 @@ public class DisabledTenantExceptionTests
 
         ex.TenantId.ShouldBe("acme");
         ex.Message.ShouldBe(
-            "Tenant 'acme' is registered but disabled, so this store will not open a session for it. Re-enable it through the tenancy source that owns it; its data is untouched.");
+            "Tenant 'acme' is registered but disabled, so this store will not open a session for it. Re-enable it through the tenancy source that owns it; its data is untouched."
+            + Environment.NewLine + "See https://shared-libs.jasperfx.net/errors/disabled-tenant-exception");
         ex.Message.ShouldNotContain("Unknown");
     }
 

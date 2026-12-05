@@ -3,7 +3,8 @@
   "scripts": {
     "mdsnippets": "mdsnippets",
     "docs": "concurrently --group mdsnippets \"vitepress dev docs --port 5050 --open\"",
-    "docs-build": "concurrently --group mdsnippets \"vitepress build docs\""
+    "docs-build": "concurrently --group mdsnippets \"vitepress build docs\"",
+    "ai-skills:covers": "node docs/.vitepress/refresh-ai-skills-covers.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.2.1",

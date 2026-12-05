@@ -61,6 +61,7 @@ public class DcbConcurrencyException : ConcurrencyException
         ConflictingSequence = conflictingSequence;
         ConflictingTags = conflictingTags ?? [];
         ConflictingEventType = conflictingEventType;
+        HelpLink = ExceptionHelpLink.JasperFxErrorReference + "dcb-concurrency-exception";
     }
 
     public EventTagQuery Query { get; }

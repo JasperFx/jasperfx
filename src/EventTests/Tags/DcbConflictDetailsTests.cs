@@ -24,7 +24,7 @@ public class DcbConflictDetailsTests
         var ex = new DcbConcurrencyException(Query, 48190);
 
         ex.Message.ShouldBe(
-            "DCB consistency violation: new events matching the tag query were appended after sequence 48190");
+            "DCB consistency violation: new events matching the tag query were appended after sequence 48190".WithSeeLine("dcb-concurrency-exception"));
         ex.ConflictingSequence.ShouldBeNull();
         ex.ConflictingTags.ShouldBeEmpty();
         ex.ConflictingEventType.ShouldBeNull();
@@ -34,7 +34,7 @@ public class DcbConflictDetailsTests
     [Fact]
     public void no_details_at_all_is_the_original_message()
         => new DcbConcurrencyException(Query, 7, null, [], null).Message
-            .ShouldBe("DCB consistency violation: new events matching the tag query were appended after sequence 7");
+            .ShouldBe("DCB consistency violation: new events matching the tag query were appended after sequence 7".WithSeeLine("dcb-concurrency-exception"));
 
     [Fact]
     public void every_detail_is_carried_and_written_into_the_message()
@@ -51,7 +51,7 @@ public class DcbConflictDetailsTests
         ex.ConflictingEventType.ShouldBe("course_capacity_changed");
 
         ex.Message.ShouldBe(
-            $"DCB consistency violation: an event matching {course} (course_capacity_changed, sequence 48211) was appended after sequence 48190");
+            $"DCB consistency violation: an event matching {course} (course_capacity_changed, sequence 48211) was appended after sequence 48190".WithSeeLine("dcb-concurrency-exception"));
     }
 
     [Fact]
@@ -71,7 +71,7 @@ public class DcbConflictDetailsTests
         var ex = new DcbConcurrencyException(Query, 1, 2, [new EventTag(typeof(string), "C-12")]);
 
         ex.Message.ShouldBe(
-            "DCB consistency violation: an event matching String=C-12 (sequence 2) was appended after sequence 1");
+            "DCB consistency violation: an event matching String=C-12 (sequence 2) was appended after sequence 1".WithSeeLine("dcb-concurrency-exception"));
     }
 
     [Fact]
@@ -89,12 +89,12 @@ public class DcbConflictDetailsTests
     [Fact]
     public void a_sequence_without_tags_names_the_tag_query()
         => new DcbConcurrencyException(Query, 10, 12).Message
-            .ShouldBe("DCB consistency violation: an event matching the tag query (sequence 12) was appended after sequence 10");
+            .ShouldBe("DCB consistency violation: an event matching the tag query (sequence 12) was appended after sequence 10".WithSeeLine("dcb-concurrency-exception"));
 
     [Fact]
     public void an_event_type_without_a_sequence_is_still_named()
         => new DcbConcurrencyException(Query, 10, null, null, "enrolled").Message
-            .ShouldBe("DCB consistency violation: an event matching the tag query (enrolled) was appended after sequence 10");
+            .ShouldBe("DCB consistency violation: an event matching the tag query (enrolled) was appended after sequence 10".WithSeeLine("dcb-concurrency-exception"));
 
     [Fact]
     public void sequences_are_written_without_grouping_in_any_culture()

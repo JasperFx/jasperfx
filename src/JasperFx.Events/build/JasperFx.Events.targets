@@ -172,6 +172,7 @@
 
     <Error Condition="'@(_JasperFxEventsAttachedGenerator)' == ''"
            Code="JFXEVT900"
+           HelpLink="https://shared-libs.jasperfx.net/codegen/diagnostics#jfxevt900"
            Text="JasperFxEventsRequireSourceGenerator is true, but no JasperFx.Events.SourceGenerator analyzer is attached to $(MSBuildProjectName). Conventional Apply/Create/ShouldDelete methods are dispatched by that compile-time generator and there is no runtime fallback, so any aggregate type declared here would fail at its first FetchForWriting/AggregateStreamAsync. Reference Marten (or JasperFx.Events.SourceGenerator) directly from this project, and check the reference chain for ExcludeAssets=&quot;analyzers&quot; or PrivateAssets=&quot;all&quot;, which suppress the analyzer for downstream projects while the build still succeeds. See jasperfx#892." />
 
     <Message Condition="'@(_JasperFxEventsAttachedGenerator)' != ''"

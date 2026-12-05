@@ -19,7 +19,7 @@ public class LiftedStoreExceptionTests
 
         ex.EventTypeName.ShouldBe("trip_started");
         ex.Message.ShouldBe(
-            "Unknown event type name alias 'trip_started'. You may need to register this event type through StoreOptions.Events.AddEventType(type)");
+            "Unknown event type name alias 'trip_started'. You may need to register this event type through StoreOptions.Events.AddEventType(type)".WithSeeLine("unknown-event-type-exception"));
 
         // The single-argument ctor is the "no row in hand" spelling — the sentinel the stores'
         // event read paths already used for "the sequence could not be determined".
@@ -53,7 +53,7 @@ public class LiftedStoreExceptionTests
         var inner = new InvalidOperationException("boom");
         var ex = new EventDeserializationFailureException(42, "trip_started", inner);
 
-        ex.Message.ShouldBe("Event deserialization error on sequence = 42 for event type trip_started");
+        ex.Message.ShouldBe("Event deserialization error on sequence = 42 for event type trip_started".WithSeeLine("event-deserialization-failure-exception"));
         ex.Sequence.ShouldBe(42);
         ex.EventTypeName.ShouldBe("trip_started");
         ex.InnerException.ShouldBeSameAs(inner);
@@ -106,7 +106,7 @@ public class LiftedStoreExceptionTests
 
         ex.Id.ShouldBe(id);
         ex.Message.ShouldBe(
-            $"Attempt to append to a nonexistent event stream '{id}'. AppendOptimistic and AppendExclusive require the stream to already exist in this session's tenant; call StartStream first, or use plain Append, which starts the stream when it is missing.");
+            $"Attempt to append to a nonexistent event stream '{id}'. AppendOptimistic and AppendExclusive require the stream to already exist in this session's tenant; call StartStream first, or use plain Append, which starts the stream when it is missing.".WithSeeLine("non-existent-stream-exception"));
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public class LiftedStoreExceptionTests
         ex.Id.ShouldBe("stream-1");
         ex.AggregateType.ShouldBeNull();
         ex.Message.ShouldBe(
-            "Stream with id 'stream-1' already exists. StartStream requires a new id; to add events to an existing stream use Append (which starts the stream if it is missing) or FetchForWriting, and make create commands idempotent on the stream id.");
+            "Stream with id 'stream-1' already exists. StartStream requires a new id; to add events to an existing stream use Append (which starts the stream if it is missing) or FetchForWriting, and make create commands idempotent on the stream id.".WithSeeLine("existing-stream-id-collision-exception"));
     }
 
     [Fact]
@@ -153,7 +153,7 @@ public class LiftedStoreExceptionTests
 
         ex.Id.ShouldBe(id);
         ex.Message.ShouldBe(
-            $"Event stream '{id}' is archived and cannot be appended to. Call UnArchiveStream to reopen it, or start a new stream.");
+            $"Event stream '{id}' is archived and cannot be appended to. Call UnArchiveStream to reopen it, or start a new stream.".WithSeeLine("archived-stream-exception"));
     }
 
     [Fact]
@@ -170,7 +170,7 @@ public class LiftedStoreExceptionTests
     {
         var ex = new PolecatishArchivedStreamException("ledger/1");
 
-        ex.Message.ShouldBe("Stream 'ledger/1' is invalid: Cannot append to an archived stream.");
+        ex.Message.ShouldBe("Stream 'ledger/1' is invalid: Cannot append to an archived stream.".WithSeeLine("archived-stream-exception"));
         ex.Id.ShouldBe("ledger/1");
         ex.ShouldBeAssignableTo<ArchivedStreamException>();
     }
@@ -184,7 +184,7 @@ public class LiftedStoreExceptionTests
         ex.StreamId.ShouldBe(13);
         ex.InnerException.ShouldBeSameAs(inner);
         ex.Message.ShouldBe(
-            "Stream '13' may be locked for updates; retry the operation, or reduce the number of concurrent writers");
+            "Stream '13' may be locked for updates; retry the operation, or reduce the number of concurrent writers".WithSeeLine("stream-locked-exception"));
 
         // Polecat passes a nullable inner; that stays expressible.
         new StreamLockedException(13, null).InnerException.ShouldBeNull();
@@ -215,7 +215,7 @@ public class LiftedStoreExceptionTests
         ex.Id.ShouldBe("ledger/1");
         ex.InnerException.ShouldBeSameAs(inner);
         ex.Message.ShouldBe(
-            "Streams 'ledger/1', 'ledger/2' may be locked for updates; retry the operation, or reduce the number of concurrent writers");
+            "Streams 'ledger/1', 'ledger/2' may be locked for updates; retry the operation, or reduce the number of concurrent writers".WithSeeLine("stream-locked-exception"));
     }
 
     [Fact]
@@ -275,7 +275,7 @@ public class LiftedStoreExceptionTests
         // collision message, Fisher's unknown-event-type message) can subclass without breaking the
         // tests that pin its wording.
         var collision = new MartenishCollisionException(5, typeof(AEvent));
-        collision.Message.ShouldBe("Stream #5 already exists in the database");
+        collision.Message.ShouldBe("Stream #5 already exists in the database".WithSeeLine("existing-stream-id-collision-exception"));
         collision.Id.ShouldBe(5);
         collision.AggregateType.ShouldBe(typeof(AEvent));
 
