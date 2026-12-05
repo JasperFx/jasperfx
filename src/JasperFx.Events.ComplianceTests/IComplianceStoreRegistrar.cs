@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using JasperFx.Events.Fetching;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Tags;
@@ -246,4 +247,25 @@ public interface IComplianceStoreRegistrar
             $"{GetType().FullName} does not implement AddRewriteTransform, so it cannot run the stored-event rewrite compliance suite.");
 
     void Subscribe(ComplianceSubscription subscription);
+
+    /// <summary>
+    /// Register a tag rule for one event type (jasperfx#1343): forward to <see cref="EventRegistry.TagWith{TEvent}" />
+    /// on the store's event registry, or to the store's own <c>TagWith</c> while it still has one.
+    /// </summary>
+    /// <remarks>
+    /// Carries a throwing default for the same reason as <see cref="UseBinarySerializer{TEvent}" />: only
+    /// <see cref="DcbTagRuleCompliance{TFixture,TOperations,TQuerySession}" /> calls it, gated by
+    /// <c>SupportsTagRules</c>, so a store that has not wired the rules in never reaches it.
+    /// </remarks>
+    void TagWith<TEvent>(Func<TEvent, object?> rule) where TEvent : notnull
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement TagWith, so it cannot run the DCB tag rule compliance suite.");
+
+    /// <summary>
+    /// Register the store-wide tag rule (jasperfx#1343): forward to <see cref="EventRegistry.TagEventsBy" />.
+    /// </summary>
+    /// <inheritdoc cref="TagWith{TEvent}" path="/remarks" />
+    void TagEventsBy(Func<object, IEnumerable<object>?> tagger)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement TagEventsBy, so it cannot run the DCB tag rule compliance suite.");
 }

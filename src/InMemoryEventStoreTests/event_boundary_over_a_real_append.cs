@@ -17,21 +17,27 @@ public class DepotActivity;
 
 /// <summary>
 /// <see cref="EventBoundary{T}"/> (jasperfx#1044) over real <c>Append</c> and <c>StartStream</c>
-/// implementations rather than a fake of them. The in-memory store refuses DCB queries, so nothing here
-/// reaches <c>FetchForWritingByTags</c>; this is only the write half, which is the half the type owns,
-/// read back through the store. Unit coverage of the routing is in EventTests.
+/// implementations rather than a fake of them. This is only the write half, which is the half the type owns,
+/// read back through the store; <c>FetchForWritingByTags</c> is under the DCB compliance suites. Unit coverage
+/// of the routing is in EventTests.
 /// </summary>
 public class event_boundary_over_a_real_append
 {
     private const string TheTenant = "tenant-b";
 
-    private static readonly ITagTypeRegistration[] TagTypes =
-    [
-        TagTypeRegistration.Create<DepotId>("depot").ForAggregate<DepotActivity>(),
-        TagTypeRegistration.Create<RouteName>("route")
-    ];
-
     private readonly InMemoryDocumentStore theStore = new();
+    private readonly ITagTypeRegistration[] TagTypes;
+
+    public event_boundary_over_a_real_append()
+    {
+        // jasperfx#1343: registered with the store too, which refuses a tag of a type it does not know rather than
+        // dropping it on write
+        TagTypes =
+        [
+            theStore.Events.RegisterTagType<DepotId, Guid>(x => x.Value, "depot").ForAggregate<DepotActivity>(),
+            theStore.Events.RegisterTagType<RouteName, string>(x => x.Value, "route")
+        ];
+    }
 
     private EventBoundary<DepotActivity> BoundaryFor(InMemoryDocumentSession session)
         => new(session.Events, theStore.Events, TagTypes, null, []);

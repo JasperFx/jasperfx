@@ -665,6 +665,40 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             || name.StartsWith("FastExpressionCompiler", StringComparison.Ordinal);
     }
 
+    /// <summary>
+    ///     marten#6226: a projection grouping by <c>IdentityFromTag&lt;TTag&gt;()</c> over a tag type the store never
+    ///     registered. Such a tag is never stored, so the projection builds from the in-memory tag inline, from nothing
+    ///     async, and a rebuild deletes what inline built. Refused here, at startup, rather than discovered that way.
+    /// </summary>
+    /// <remarks>
+    ///     Only checked against an <see cref="EventRegistry" />, which is where the tag types are. A store that
+    ///     registers tag types of its own accord (Marten's <c>AutoDiscoverTagTypes</c>) has done so by the time it
+    ///     calls <see cref="AssertValidity{T}" />.
+    /// </remarks>
+    internal IEnumerable<string> FindUnregisteredIdentityTagTypes()
+    {
+        if (_events is not EventRegistry registry) yield break;
+
+        var projections = All
+            .Select(x => x is IProjectionWrapper wrapper ? wrapper.InnerProjection : x)
+            .OfType<ITagGroupedProjection>()
+            .Distinct();
+
+        foreach (var projection in projections)
+        {
+            foreach (var tagType in projection.IdentityTagTypes)
+            {
+                if (registry.FindTagType(tagType) != null) continue;
+
+                var name = projection is ProjectionBase p ? p.Name : projection.GetType().FullNameInCode();
+                yield return
+                    $"Projection '{name}' groups by IdentityFromTag<{tagType.NameInCode()}>(), but {tagType.FullNameInCode()} "
+                    + "is not a registered tag type, so no event would ever carry a stored tag of it. Register it when "
+                    + $"configuring the store: {Tags.TagTypeRegistration.RegistrationLine(tagType, null, null)}";
+            }
+        }
+    }
+
     public void AssertValidity<T>(T options)
     {
         var duplicateNames = All.Select(x => x.Name).Concat(_subscriptions.Select(x => x.Name))
@@ -691,6 +725,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             .SelectMany(x => x.ValidateConfiguration(options))
             .Concat(FindOwnedNaturalKeysInComposites())
             .Concat(ResolveMappedNaturalKeys())
+            .Concat(FindUnregisteredIdentityTagTypes())
             .ToArray();
 
         _asyncShards = new Lazy<Dictionary<string, AsyncShard<TOperations, TQuerySession>>>(() =>

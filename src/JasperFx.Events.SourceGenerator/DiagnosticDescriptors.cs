@@ -271,4 +271,19 @@ internal static class DiagnosticDescriptors
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
+
+    // ── [DcbTag] (JFXEVT019, jasperfx#1342) ──
+
+    /// <summary>
+    ///     A <c>[DcbTag]</c> member the generated reader cannot read. The runtime refuses the same member when it reads
+    ///     the event by reflection, so this is the same failure, at compile time.
+    /// </summary>
+    public static readonly DiagnosticDescriptor UnreadableDcbTagMember = new(
+        id: "JFXEVT019",
+        title: "A [DcbTag] member must be a readable instance property or field",
+        messageFormat:
+            "[DcbTag] on '{0}.{1}' cannot be read because the member {2}; a DCB tag is read from a public or internal instance property or field whose type is accessible in this assembly",
+        category: "JasperFx.Events",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
 }

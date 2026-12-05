@@ -115,6 +115,15 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // jasperfx#1317: the reference implementation of the tag value listing
     public override bool SupportsTagValueListing => true;
 
+    // jasperfx#1342 / #1343: the reference store for tag rules, [DcbTag] and the DCB queries. It has no batched queries.
+    public override bool SupportsTagRules => true;
+
+    public override bool SupportsSharedTagSources => true;
+
+    public override bool SupportsDcbConflictDetails => true;
+
+    public override bool SupportsBatchedQueries => false;
+
     public override bool SupportsAggregateStreamStats => true;
 
     // jasperfx#1215 / #1222: the reference implementation of the marks, the rewrite and the backfill
@@ -176,10 +185,16 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     {
         public void AddEventType(Type eventType) => store.Events.AddEventType(eventType);
 
-        // marten#6003: events keep their tags in memory, which is all IdentityFromTag needs. Tag queries are still
-        // not supported.
+        // marten#6003 / jasperfx#1343: events keep their tags in memory, which is what IdentityFromTag and the tag
+        // queries read
         public ITagTypeRegistration RegisterTagType<TTag>(string tableSuffix) where TTag : notnull
             => store.Events.RegisterTagType<TTag>(tableSuffix);
+
+        // jasperfx#1343: the shared rules on EventRegistry
+        public void TagWith<TEvent>(Func<TEvent, object?> rule) where TEvent : notnull
+            => store.Events.TagWith(rule);
+
+        public void TagEventsBy(Func<object, IEnumerable<object>?> tagger) => store.Events.TagEventsBy(tagger);
 
         public void Snapshot<TDoc>(SnapshotLifecycle lifecycle) where TDoc : notnull
             => store.Projections.Snapshot<TDoc>(lifecycle);

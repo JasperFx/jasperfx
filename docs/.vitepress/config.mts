@@ -61,6 +61,7 @@ export default withMermaid(
           items: [
             { text: 'Event Store Abstractions', link: '/events/' },
             { text: 'Unit Testing Handlers', link: '/events/unit-testing-handlers' },
+            { text: 'Tagging Events for DCB', link: '/events/dcb-tags' },
             { text: 'Parking a Failing Identity', link: '/events/parked-identities' }
           ]
         },

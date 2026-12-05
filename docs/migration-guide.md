@@ -1,5 +1,21 @@
 # Migration Guide
 
+## Key Changes in 3.21.0
+
+DCB usability and parity across the stores. Everything is additive -- every new store-facing member has a default -- but one store has to wire the shared tag code in before its users see it, and one configuration that used to fail silently now fails at startup.
+
+* **An event type can declare its own DCB tags with `[DcbTag]`** ([#1342](https://github.com/JasperFx/jasperfx/issues/1342)). Put it on the properties or fields that hold the event's tags, `public record RosterUpdated([property: DcbTag] StudentId Student, [property: DcbTag] CourseId Course, string Note);`, and the event is tagged wherever it's built. The member's type must be a registered tag type, and `[DcbTag]` never registers one: a member of an unregistered type throws when the event is built. A null value adds no tag, and a tag type already on the event is left alone. The JasperFx.Events source generator emits the readers (`JasperFxDcbTagReaders.g.cs`, a module initializer), so nothing reflects at runtime under trimming or Native AOT; it reports `JFXEVT019` for a member it can't read. `EventModelSliceBuilder.Emits<T>()` reports the event's `[DcbTag]` tags, and `DcbTagMembers.TagTypesOf(eventType)` lists them. See [Tagging Events for DCB](/events/dcb-tags).
+
+* **Tag rules moved from Marten into `EventRegistry`** ([#1343](https://github.com/JasperFx/jasperfx/issues/1343)). `TagWith<TEvent>(rule)`, `TagEventsBy(tagger)`, `TagRules` and `IEventTagRule` (in `JasperFx.Events.Tags`) behave exactly as Marten's did, so Polecat and Fisher get them by wiring in rather than reimplementing them. Marten keeps its own until it forwards to these.
+
+* **`EventRegistry.ApplyEventTags(IEvent)` is the one place every tag source is applied.** `[DcbTag]` members, then tag rules, each leaving a tag type already on the event alone. It also refuses an event carrying a `WithTag` tag of an unregistered tag type, which a store would otherwise drop on write ([marten#6226](https://github.com/JasperFx/marten/issues/6226)). The base `BuildEvent` calls it; **a store that overrides `BuildEvent` must call it** on the event it built, for new data and for an already built `IEvent` alike.
+
+* **A projection grouping by `IdentityFromTag<TTag>()` over an unregistered tag type is refused** by `ProjectionGraph.AssertValidity` with an `InvalidProjectionException` naming the `RegisterTagType` call to add (marten#6226). It used to build from the in-memory tag inline, from nothing async, and lose what inline built on a rebuild.
+
+* **The in-memory store implements the DCB queries**: `QueryByTagsAsync`, `EventsExistAsync`, `AggregateByTagsAsync`, `FetchForWritingByTags` with its consistency check and `DcbConcurrencyException` details, and `AssignTagWhere`. An identity-less `[BoundaryAggregate]` now resolves to the `string` identity its generated evolver uses, as on Fisher.
+
+* **New compliance suites and flags.** `DcbTagRuleCompliance` (behind `SupportsTagRules`, with the registrar seams `TagWith` and `TagEventsBy`), `DcbTagAttributeCompliance` (behind `SupportsSharedTagSources`) and `DcbIdentityFromTagCompliance` (ungated; its async and rebuild facts need the daemon). The batched facts of `DcbTagQueryAndConsistencyCompliance` are behind the new `SupportsBatchedQueries`, which defaults to `true`.
+
 ## Key Changes in 3.20.3
 
 * **JasperFx's own `net11.0` assemblies are compiled without runtime-async again** ([#1338](https://github.com/JasperFx/jasperfx/issues/1338)). crossgen2 11.0.0 crashes compiling a runtime-async method in `JasperFx.Events` ([dotnet/runtime#137734](https://github.com/dotnet/runtime/issues/137734)), so any `net11.0` app that referenced it failed to publish with `PublishReadyToRun=true` (`crossgen2 exited with code 139`, `NETSDK1096`). Build JasperFx with `-p:JasperFxRuntimeAsync=true` to turn it back on. Runtime-compiled code is unaffected, because ReadyToRun never sees it: `GenerationRules.UseRuntimeAsync` still defaults to `true` on `net11.0`. The default returns once a .NET 11 servicing release fixes the crash.

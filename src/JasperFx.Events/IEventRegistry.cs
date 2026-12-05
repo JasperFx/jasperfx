@@ -167,7 +167,12 @@ public partial class EventRegistry : IEventRegistry
         eventData = UnionTypes.Unwrap(eventData);
 
         var info = EventMappingFor(eventData.GetType());
-        return info.Wrap(eventData);
+        var wrapped = info.Wrap(eventData);
+
+        // jasperfx#1342 / #1343: [DcbTag] members and tag rules, applied wherever an event is built
+        ApplyEventTags(wrapped);
+
+        return wrapped;
     }
 
     public virtual IEventType EventMappingFor(Type eventType)

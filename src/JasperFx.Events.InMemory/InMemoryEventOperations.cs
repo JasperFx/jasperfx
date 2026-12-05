@@ -10,7 +10,8 @@ namespace JasperFx.Events.InMemory;
 /// </summary>
 /// <remarks>
 /// Out of scope for a prototyping store, and refused with a <see cref="NotSupportedException"/> that says
-/// so: archiving, compaction, rewriting events, and the tag (DCB) queries.
+/// so: archiving, compaction and rewriting events. The tag (DCB) queries are in
+/// <c>InMemoryEventOperations.Tags.cs</c> (jasperfx#1343).
 /// </remarks>
 public partial class InMemoryEventOperations : EventOperationsBase, IEventStoreOperations, IReadOnlyEventStore
 {
@@ -158,28 +159,6 @@ public partial class InMemoryEventOperations : EventOperationsBase, IEventStoreO
     /// <inheritdoc />
     public Guid CompletelyReplaceEvent<T>(long sequence, T eventBody) where T : class
         => throw InMemoryEventRegistry.NotSupported("Replacing an event");
-
-    /// <inheritdoc />
-    public void AssignTagWhere(Expression<Func<IEvent, bool>> expression, object tag)
-        => throw InMemoryEventRegistry.NotSupported("Event tags (DCB)");
-
-    /// <inheritdoc />
-    public Task<bool> EventsExistAsync(EventTagQuery query, CancellationToken cancellation = default)
-        => throw InMemoryEventRegistry.NotSupported("Event tag queries (DCB)");
-
-    /// <inheritdoc />
-    public Task<IReadOnlyList<IEvent>> QueryByTagsAsync(EventTagQuery query, CancellationToken cancellation = default)
-        => throw InMemoryEventRegistry.NotSupported("Event tag queries (DCB)");
-
-    /// <inheritdoc />
-    public Task<T?> AggregateByTagsAsync<T>(EventTagQuery query, CancellationToken cancellation = default)
-        where T : class
-        => throw InMemoryEventRegistry.NotSupported("Event tag queries (DCB)");
-
-    /// <inheritdoc />
-    public Task<IEventBoundary<T>> FetchForWritingByTags<T>(EventTagQuery query,
-        CancellationToken cancellation = default) where T : class
-        => throw InMemoryEventRegistry.NotSupported("Event tag queries (DCB)");
 
     // ---- Tracking ----
 
