@@ -34,6 +34,9 @@ public class InMemoryEventRegistry : EventRegistry, IAggregationSourceFactory<II
             var mapping = EventMappingFor(e.EventType);
             e.EventTypeName = mapping.EventTypeName;
             e.DotNetTypeName = mapping.DotNetTypeName;
+
+            // jasperfx#1342 / #1343: the base applies them to new data, and an envelope built elsewhere gets them here
+            ApplyEventTags(e);
             return e;
         }
 

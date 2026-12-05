@@ -959,6 +959,38 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public virtual bool SupportsReadingEventTags => false;
 
     /// <summary>
+    /// True in a store that applies tag rules -- <c>TagWith&lt;TEvent&gt;</c> and <c>TagEventsBy</c> -- wherever an
+    /// event is built, and implements <see cref="IComplianceStoreRegistrar.TagWith{TEvent}" /> and
+    /// <see cref="IComplianceStoreRegistrar.TagEventsBy" /> (jasperfx#1343). Gates
+    /// <see cref="DcbTagRuleCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: the registrar members ship with throwing defaults. The rules live on
+    /// <see cref="EventRegistry" />, so a store gets them by calling <see cref="EventRegistry.ApplyEventTags" />
+    /// from its <c>BuildEvent</c> and forwarding the two registrar members, then flips this.
+    /// </remarks>
+    public virtual bool SupportsTagRules => false;
+
+    /// <summary>
+    /// True in a store whose <c>BuildEvent</c> calls the shared <see cref="EventRegistry.ApplyEventTags" />
+    /// (jasperfx#1342, jasperfx#1343): an event's <see cref="DcbTagAttribute" /> members become its tags, and a tag
+    /// of a type the store never registered is refused rather than dropped on write (marten#6226). Gates
+    /// <see cref="DcbTagAttributeCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: a store that overrides <c>BuildEvent</c> without ending in the base does
+    /// not apply them. Call <see cref="EventRegistry.ApplyEventTags" /> on the event your <c>BuildEvent</c> built --
+    /// for new data and for an already built <see cref="IEvent" /> alike -- then flip this.
+    /// </remarks>
+    public virtual bool SupportsSharedTagSources => false;
+
+    /// <summary>
+    /// False in a store with no batched queries (<see cref="CreateBatch" /> throws). Gates the batched facts of
+    /// <see cref="DcbTagQueryAndConsistencyCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsBatchedQueries => true;
+
+    /// <summary>
     /// True in a store whose <see cref="IEventDatabase" /> implements
     /// <see cref="IEventDatabase.FetchTagValuesAsync" /> (jasperfx#1317), a tag type's values paged by value with
     /// their event counts. Gates <see cref="TagValueListingCompliance{TFixture,TOperations,TQuerySession}" />.

@@ -435,6 +435,9 @@ public class InMemoryDocumentSession : IInMemoryDocumentSession, IMetadataContex
 
     private readonly object _projectionWriteLock = new();
 
+    /// <summary>A change applied inside this session's next commit (jasperfx#1343: <c>AssignTagWhere</c>).</summary>
+    internal void Enqueue(Action<InMemoryChangeSet> change) => _pending.Add(change);
+
     internal void EnqueueProjectionWrite(Action<InMemoryChangeSet> write)
     {
         lock (_projectionWriteLock)
@@ -832,6 +835,7 @@ public class InMemoryDocumentSession : IInMemoryDocumentSession, IMetadataContex
         await _hooks.BeforeSaveAsync(this, token).ConfigureAwait(false);
 
         var streams = Events.PendingStreams;
+        var boundaries = Events.PendingBoundaries.ToArray();
         var changes = new InMemoryChangeSet();
         var pending = _pending.ToArray();
         var inline = _store.Projections.InlineProjections(_store);
@@ -852,6 +856,10 @@ public class InMemoryDocumentSession : IInMemoryDocumentSession, IMetadataContex
                 {
                     change(set);
                 }
+
+                // jasperfx#1343: before this session's own events are appended, so only someone else's commit
+                // can move a boundary this session read
+                _store.AssertBoundariesHold(boundaries);
 
                 // jasperfx#964: the event streams land in the same unit as the documents
                 _store.AppendStreams(streams, this);
@@ -877,6 +885,7 @@ public class InMemoryDocumentSession : IInMemoryDocumentSession, IMetadataContex
 
         _pending.Clear();
         Events.ClearPendingStreams();
+        Events.ClearPendingBoundaries();
 
         // jasperfx#1052: past the catch above, so a commit that rolled back never reaches it
         await _hooks.AfterCommitAsync(this, changes, null).ConfigureAwait(false);
@@ -906,6 +915,7 @@ public class InMemoryDocumentSession : IInMemoryDocumentSession, IMetadataContex
     {
         _pending.Clear();
         Events.ClearPendingStreams();
+        Events.ClearPendingBoundaries();
         GC.SuppressFinalize(this);
         return default;
     }

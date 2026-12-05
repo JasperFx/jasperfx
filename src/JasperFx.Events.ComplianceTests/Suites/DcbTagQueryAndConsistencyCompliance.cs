@@ -603,6 +603,8 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
     [Fact]
     public async Task can_fetch_for_writing_by_tags_via_batch_query()
     {
+        SkipUnlessBatchedQueries();
+
         var studentId = new StudentId(Guid.NewGuid());
         var courseId = new CourseId(Guid.NewGuid());
 
@@ -630,6 +632,8 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
     [Fact]
     public async Task batch_query_fetch_for_writing_by_tags_detects_concurrency_violation()
     {
+        SkipUnlessBatchedQueries();
+
         var studentId = new StudentId(Guid.NewGuid());
         var courseId = new CourseId(Guid.NewGuid());
         var streamId = Guid.NewGuid();
@@ -707,6 +711,8 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
     [Fact]
     public async Task events_exist_via_batch_query_positive()
     {
+        SkipUnlessBatchedQueries();
+
         var studentId = new StudentId(Guid.NewGuid());
         var courseId = new CourseId(Guid.NewGuid());
 
@@ -725,6 +731,8 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
     [Fact]
     public async Task events_exist_via_batch_query_negative()
     {
+        SkipUnlessBatchedQueries();
+
         var studentId = new StudentId(Guid.NewGuid());
 
         await using var session = OpenSession();
@@ -834,6 +842,9 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
     }
 
     // ---------------------------------------------------------------- where the boundary moved (jasperfx#1316)
+
+    private void SkipUnlessBatchedQueries()
+        => Assert.SkipUnless(theFixture.SupportsBatchedQueries, "This event store has no batched queries.");
 
     private void SkipUnlessConflictDetails()
         => Assert.SkipUnless(theFixture.SupportsDcbConflictDetails,
@@ -981,6 +992,8 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
     [Fact]
     public async Task a_batched_boundary_violation_names_the_conflicting_sequence()
     {
+        SkipUnlessBatchedQueries();
+
         SkipUnlessConflictDetails();
 
         var studentId = new StudentId(Guid.NewGuid());

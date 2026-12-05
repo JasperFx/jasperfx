@@ -11,7 +11,8 @@ namespace InMemoryEventStoreTests;
  *
  * Only the suites for what the store is meant to do are enrolled: events, live and inline aggregation,
  * and inline projections. Not enrolled, and out of scope for a prototyping store: the async daemon,
- * subscriptions, the explorer, tags (DCB), archiving and compaction, masking, upcasting, flat tables.
+ * subscriptions, the explorer, archiving and compaction, masking, upcasting, flat tables. The DCB tag suites
+ * are enrolled since jasperfx#1343, so the store-neutral DCB code has a reference store in this repository.
  * StringStreamIdentityCompliance is held back for an archiving fact, and StreamStateQueryCompliance
  * because it reads through Fixture.EventStore.
  */
@@ -104,3 +105,23 @@ public class parked_identity_compliance
 // slice index -- and for rebuilding one by scan
 public class multi_stream_parked_identity_compliance
     : MultiStreamParkedIdentityCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+// jasperfx#1342 / #1343: the reference store for the store-neutral DCB surface -- tag queries, boundaries and their
+// consistency check, AssignTagWhere, tag rules, [DcbTag] and IdentityFromTag grouping
+public class dcb_tag_query_and_consistency_compliance
+    : DcbTagQueryAndConsistencyCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class dcb_append_condition_compliance
+    : DcbAppendConditionCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class assign_tag_where_compliance
+    : AssignTagWhereCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class dcb_tag_rule_compliance
+    : DcbTagRuleCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class dcb_tag_attribute_compliance
+    : DcbTagAttributeCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class dcb_identity_from_tag_compliance
+    : DcbIdentityFromTagCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
