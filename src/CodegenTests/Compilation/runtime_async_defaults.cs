@@ -8,9 +8,11 @@ using Xunit;
 namespace CodegenTests.Compilation;
 
 /// <summary>
-/// jasperfx#1180, plan decision D4: runtime-async is on by default for the net11.0 build, both for JasperFx's own
-/// assemblies (JasperFxRuntimeAsync in Directory.Build.props) and for runtime-compiled code (GenerationRules.UseRuntimeAsync).
-/// net10.0 cannot load runtime-async code, so it stays off there. Modeled on Wolverine's runtime_async_defaults_5150.
+/// jasperfx#1180, plan decision D4: runtime-async is on by default for runtime-compiled code (GenerationRules.UseRuntimeAsync)
+/// in the net11.0 build. JasperFx's own assemblies are compiled with it only when a build opts in with
+/// -p:JasperFxRuntimeAsync=true (jasperfx#1338: crossgen2 crashes on them, dotnet/runtime#137734), which also defines
+/// JASPERFX_RUNTIME_ASYNC. net10.0 cannot load runtime-async code, so it stays off there. Modeled on Wolverine's
+/// runtime_async_defaults_5150.
 /// </summary>
 public class runtime_async_defaults
 {
@@ -32,7 +34,7 @@ public class runtime_async_defaults
     // JasperFx.RuntimeCompiler has no async methods, so there is nothing to check there. EventTests' RuntimeAsyncDefaultTests
     // checks JasperFx.Events.
     [Fact]
-    public void the_jasperfx_assembly_is_compiled_with_runtime_async_only_on_net11()
+    public void the_jasperfx_assembly_is_compiled_with_runtime_async_only_when_opted_in_on_net11()
     {
         var types = typeof(GenerationRules).Assembly.GetTypes();
 
@@ -45,7 +47,7 @@ public class runtime_async_defaults
             .Where(t => typeof(IAsyncStateMachine).IsAssignableFrom(t) && t.IsDefined(typeof(CompilerGeneratedAttribute)))
             .ToArray();
 
-#if NET11_0_OR_GREATER
+#if NET11_0_OR_GREATER && JASPERFX_RUNTIME_ASYNC
         runtimeAsyncMethods.ShouldBeGreaterThan(0);
 
         // Async iterators are not converted by runtime-async, so only their state machines remain

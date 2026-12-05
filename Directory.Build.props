@@ -39,13 +39,21 @@
     </PropertyGroup>
 
     <!--
-      Runtime-async (jasperfx#1040, on by default since jasperfx#1180, plan decision D4). The net11.0 assemblies compile with the
-      C# compiler's runtime-async feature unless a build passes -p:JasperFxRuntimeAsync=false. net11.0 only: on net10.0 the
-      compiler refuses it (SYSLIB5007) and the runtime will not load it. Needs Roslyn 5.x (the .NET 11 SDK's). Changing it does
-      not trigger a recompile, so clean bin/ and obj/ between a build with it and a build without.
+      Runtime-async (jasperfx#1040). Off by default again since jasperfx#1338: crossgen2 11.0.0 crashes (exit 139,
+      NETSDK1096) compiling a runtime-async resume stub in shared generic code, EventSlice`2.RESUME_PublishMessagesAsync,
+      so every PublishReadyToRun=true publish of a net11.0 app referencing JasperFx.Events failed. That is
+      https://github.com/dotnet/runtime/issues/137734. Turn the default back on (jasperfx#1180) once a .NET 11
+      servicing release fixes it.
+
+      Opt in with -p:JasperFxRuntimeAsync=true to compile the net11.0 assemblies with the C# compiler's runtime-async
+      feature; it also defines JASPERFX_RUNTIME_ASYNC, which the runtime_async_defaults tests read. net11.0 only: on
+      net10.0 the compiler refuses it (SYSLIB5007) and the runtime will not load it. Needs Roslyn 5.x (the .NET 11
+      SDK's). Changing it does not trigger a recompile, so clean bin/ and obj/ between a build with it and a build
+      without. Runtime-compiled code has its own switch, GenerationRules.UseRuntimeAsync, which ReadyToRun never sees.
     -->
-    <PropertyGroup Condition="'$(JasperFxRuntimeAsync)' != 'false' And '$(TargetFramework)' == 'net11.0'">
+    <PropertyGroup Condition="'$(JasperFxRuntimeAsync)' == 'true' And '$(TargetFramework)' == 'net11.0'">
         <Features>$(Features);runtime-async=on</Features>
+        <DefineConstants>$(DefineConstants);JASPERFX_RUNTIME_ASYNC</DefineConstants>
     </PropertyGroup>
 
     <ItemGroup>
