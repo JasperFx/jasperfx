@@ -1,4 +1,5 @@
 using JasperFx.Events.Appending;
+using JasperFx.Events.Tags;
 using JasperFx.Events.Daemon;
 using JasperFx.MultiTenancy;
 
@@ -166,6 +167,126 @@ public partial class InMemoryDocumentStore
         using (EnterReadGate())
         {
             return _events.FirstOrDefault(x => x.Id == eventId);
+        }
+    }
+
+    // ---- Dynamic Consistency Boundary (jasperfx#1343) ----
+
+    /// <summary>
+    /// Every committed event matching any of the query's conditions, in sequence order: an OR of (tag, optional event
+    /// type) conditions, as <see cref="EventTagQuery" /> defines.
+    /// </summary>
+    internal IReadOnlyList<IEvent> QueryByTags(EventTagQuery query)
+    {
+        var conditions = resolve(query);
+
+        using (EnterReadGate())
+        {
+            return _events.Where(e => conditions.Any(c => c.Matches(e))).OrderBy(x => x.Sequence).ToList();
+        }
+    }
+
+    /// <summary>
+    /// Refuse a commit when any of its boundaries moved: a committed event above the sequence the boundary read
+    /// matches its query. Called from inside the commit, which holds the gate.
+    /// </summary>
+    internal void AssertBoundariesHold(IReadOnlyList<(EventTagQuery Query, long LastSeenSequence)> boundaries)
+    {
+        foreach (var (query, lastSeen) in boundaries)
+        {
+            var conditions = resolve(query);
+
+            IEvent? first = null;
+            var moved = new List<EventTag>();
+
+            foreach (var @event in _events)
+            {
+                if (@event.Sequence <= lastSeen) continue;
+
+                var matched = false;
+                foreach (var condition in conditions)
+                {
+                    if (!condition.Matches(@event)) continue;
+
+                    matched = true;
+                    var tag = new EventTag(condition.Condition.TagType, condition.Condition.TagValue);
+                    if (!moved.Contains(tag)) moved.Add(tag);
+                }
+
+                if (matched && (first == null || @event.Sequence < first.Sequence)) first = @event;
+            }
+
+            if (first != null)
+            {
+                throw new DcbConcurrencyException(query, lastSeen, first.Sequence, moved, first.EventTypeName);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Tag every committed event <paramref name="matches" /> accepts that does not carry the tag yet, undone if the
+    /// commit fails.
+    /// </summary>
+    internal void AssignTag(Func<IEvent, bool> matches, EventTag tag, InMemoryChangeSet changes)
+    {
+        var registration = Events.FindTagType(tag.TagType)!;
+        var value = registration.ExtractValue(tag.Value);
+
+        foreach (var @event in _events.Where(matches).ToArray())
+        {
+            if (@event.Tags is { } tags && tags.Any(x => x.TagType == tag.TagType
+                                                          && Equals(registration.ExtractValue(x.Value), value)))
+            {
+                continue;
+            }
+
+            var before = @event.Tags?.ToArray();
+            @event.AddTag(tag);
+            changes.OnUndo(() => @event.ReplaceTags(before ?? []));
+        }
+    }
+
+    private IReadOnlyList<TagCondition> resolve(EventTagQuery query)
+    {
+        var conditions = new List<TagCondition>(query.Conditions.Count);
+        foreach (var condition in query.Conditions)
+        {
+            var registration = Events.FindTagType(condition.TagType)
+                               ?? throw new InvalidOperationException(
+                                   $"Tag type '{condition.TagType.Name}' is not registered on this event store. "
+                                   + $"Call RegisterTagType<{condition.TagType.Name}>() before querying by it.");
+
+            conditions.Add(new TagCondition(condition, registration));
+        }
+
+        return conditions;
+    }
+
+    private sealed class TagCondition(EventTagQueryCondition condition, ITagTypeRegistration registration)
+    {
+        private readonly object _value = registration.TagType.IsInstanceOfType(condition.TagValue)
+            ? registration.ExtractValue(condition.TagValue)
+            : condition.TagValue;
+
+        public EventTagQueryCondition Condition => condition;
+
+        public bool Matches(IEvent @event)
+        {
+            if (condition.EventType != null && @event.EventType != condition.EventType) return false;
+            if (@event.Tags is not { Count: > 0 } tags) return false;
+
+            foreach (var tag in tags)
+            {
+                if (tag.TagType != condition.TagType) continue;
+
+                var value = registration.TagType.IsInstanceOfType(tag.Value)
+                    ? registration.ExtractValue(tag.Value)
+                    : tag.Value;
+
+                if (Equals(value, _value)) return true;
+            }
+
+            return false;
         }
     }
 }

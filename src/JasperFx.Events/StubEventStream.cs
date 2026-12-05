@@ -33,7 +33,11 @@ public class StubEventStream<T> : IEventStream<T> where T : notnull
     /// Start from an existing aggregate — or null for a stream that does not exist yet, which is
     /// what a handler that starts a stream should see.
     /// </summary>
-    public StubEventStream(T? aggregate) : this(aggregate, new EventRegistry())
+    /// <remarks>
+    /// The default registry has no tag types, so it adds an event's <see cref="DcbTagAttribute" /> tags without
+    /// refusing them as unregistered (jasperfx#1342): a handler test has no store to register them with.
+    /// </remarks>
+    public StubEventStream(T? aggregate) : this(aggregate, new EventRegistry { RefusesUnregisteredTagTypes = false })
     {
     }
 

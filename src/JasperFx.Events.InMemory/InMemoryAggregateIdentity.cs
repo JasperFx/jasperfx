@@ -38,7 +38,14 @@ internal static class InMemoryAggregateIdentity
     internal static Type ResolveIdType(Type aggregateType, StreamIdentity streamIdentity)
     {
         var member = FindIdMember(aggregateType);
-        if (member is null) return streamIdentity == StreamIdentity.AsGuid ? typeof(Guid) : typeof(string);
+        if (member is null)
+        {
+            // jasperfx#1343: an identity-less [BoundaryAggregate] is folded by the IGeneratedSyncEvolver<TDoc, string>
+            // the source generator emits for it, as on Fisher, so string is the only identity that finds it
+            if (aggregateType.GetCustomAttribute<Aggregation.BoundaryAggregateAttribute>(false) != null) return typeof(string);
+
+            return streamIdentity == StreamIdentity.AsGuid ? typeof(Guid) : typeof(string);
+        }
 
         var idType = member is PropertyInfo property ? property.PropertyType : ((FieldInfo)member).FieldType;
         return Nullable.GetUnderlyingType(idType) ?? idType;
