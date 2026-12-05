@@ -46,6 +46,19 @@ if (tag.SimpleType != typeof(Guid) || !tagValue.Equals(tag.ExtractValue(new Samp
     return 1;
 }
 
+// --- [DcbTag] (jasperfx#1342) -------------------------------------------------
+// An event's declared DCB tags, read through the reader JasperFx.Events.SourceGenerator emits rather than by
+// reflection, and applied wherever the event is built.
+
+var registry = new EventRegistry();
+registry.RegisterTagType<SampleTag, Guid>(x => x.Value, "sample");
+var tagged = registry.BuildEvent(new SampleTagged(new SampleTag(tagValue), "hello"));
+if (tagged.Tags is not { Count: 1 } tags || !tags[0].Value.Equals(new SampleTag(tagValue)))
+{
+    Console.Error.WriteLine("[DcbTag] regression: the declared tag was not applied.");
+    return 1;
+}
+
 // --- CritterStackDefaults / AddJasperFx --------------------------------
 // Regression for #312. These are the unified 2.0 codegen-mode entry points
 // the per-store opts.GeneratedCodeMode obsoletion recommends as replacement.
@@ -71,3 +84,4 @@ return 0;
 
 internal readonly record struct SampleEvent(string Message);
 internal readonly record struct SampleTag(Guid Value);
+internal record SampleTagged([property: DcbTag] SampleTag Tag, string Message);

@@ -295,8 +295,22 @@ public class EventModelSliceBuilder
     /// <summary>The view is folded over the events a Dynamic Consistency Boundary tag query selects.</summary>
     public EventModelSliceBuilder AsDcbModel() => ProjectedAs(ViewProjection.DcbModel);
 
-    /// <summary>An event the slice emits. Call once per event.</summary>
-    public EventModelSliceBuilder Emits<T>() => emit(TypeDescriptor.For(typeof(T)));
+    /// <summary>
+    /// An event the slice emits. Call once per event. An event type with <see cref="DcbTagAttribute" /> members is
+    /// tagged by each member's tag type, as if <see cref="TaggedBy{TTag}" /> had been called for it (jasperfx#1342):
+    /// the attribute is what the store tags the event with, so the model says the same.
+    /// </summary>
+    public EventModelSliceBuilder Emits<T>()
+    {
+        emit(TypeDescriptor.For(typeof(T)));
+
+        foreach (var tagType in Tags.DcbTagMembers.TagTypesOf(typeof(T)))
+        {
+            taggedBy(useTag(tagType));
+        }
+
+        return this;
+    }
 
     /// <summary>An event the slice emits, by name, before its type exists.</summary>
     public EventModelSliceBuilder Emits(string name) => emit(Declared(name));
