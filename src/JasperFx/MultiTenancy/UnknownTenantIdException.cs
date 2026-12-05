@@ -26,7 +26,13 @@ public class UnknownTenantIdException: Exception
     protected UnknownTenantIdException(string message, string tenantId): base(message)
     {
         TenantId = tenantId;
+        HelpLink = ExceptionHelpLink.JasperFxErrorReference + "unknown-tenant-id-exception";
     }
+
+    /// <summary>
+    ///     The message, with a last line pointing at this exception's error-reference page (jasperfx#1341).
+    /// </summary>
+    public override string Message => ExceptionHelpLink.AppendTo(base.Message, HelpLink);
 
     /// <summary>
     ///     The tenant id that could not be resolved. Exposed so consumers can

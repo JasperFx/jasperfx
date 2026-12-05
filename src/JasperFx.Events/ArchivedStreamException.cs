@@ -30,7 +30,13 @@ public class ArchivedStreamException : Exception
     protected ArchivedStreamException(string message, object id) : base(message)
     {
         Id = id;
+        HelpLink = ExceptionHelpLink.JasperFxErrorReference + "archived-stream-exception";
     }
+
+    /// <summary>
+    ///     The message, with a last line pointing at this exception's error-reference page (jasperfx#1341).
+    /// </summary>
+    public override string Message => ExceptionHelpLink.AppendTo(base.Message, HelpLink);
 
     /// <summary>
     ///     The identity of the archived stream, as a <see cref="Guid" /> or a <see cref="string" />

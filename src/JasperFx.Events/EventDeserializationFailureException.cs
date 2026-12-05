@@ -47,7 +47,13 @@ public class EventDeserializationFailureException : Exception, IEventFailureCont
     {
         Sequence = sequence;
         EventTypeName = eventTypeName;
+        HelpLink = ExceptionHelpLink.JasperFxErrorReference + "event-deserialization-failure-exception";
     }
+
+    /// <summary>
+    ///     The message, with a last line pointing at this exception's error-reference page (jasperfx#1341).
+    /// </summary>
+    public override string Message => ExceptionHelpLink.AppendTo(base.Message, HelpLink);
 
     /// <summary>
     ///     Store-wide sequence number of the event whose body could not be read.

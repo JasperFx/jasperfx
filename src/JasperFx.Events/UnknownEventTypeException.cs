@@ -54,7 +54,13 @@ public class UnknownEventTypeException : Exception, IEventFailureContext
     {
         EventTypeName = eventTypeName;
         Sequence = sequence;
+        HelpLink = ExceptionHelpLink.JasperFxErrorReference + "unknown-event-type-exception";
     }
+
+    /// <summary>
+    ///     The message, with a last line pointing at this exception's error-reference page (jasperfx#1341).
+    /// </summary>
+    public override string Message => ExceptionHelpLink.AppendTo(base.Message, HelpLink);
 
     /// <summary>
     ///     Store-wide sequence of the offending event row, or <see cref="UnknownSequence" /> when the

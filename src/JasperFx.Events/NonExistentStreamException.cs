@@ -33,7 +33,13 @@ public class NonExistentStreamException : Exception
     protected NonExistentStreamException(string message, object id) : base(message)
     {
         Id = id;
+        HelpLink = ExceptionHelpLink.JasperFxErrorReference + "non-existent-stream-exception";
     }
+
+    /// <summary>
+    ///     The message, with a last line pointing at this exception's error-reference page (jasperfx#1341).
+    /// </summary>
+    public override string Message => ExceptionHelpLink.AppendTo(base.Message, HelpLink);
 
     public object Id { get; }
 }

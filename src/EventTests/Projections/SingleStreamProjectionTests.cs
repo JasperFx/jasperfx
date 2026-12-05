@@ -327,7 +327,7 @@ public class SingleStreamProjectionTests
             Activator.CreateInstance(type).As<ProjectionBase>().AssembleAndAssertValidity();
         });
         
-        ex.Message.ShouldBe(message);
+        ex.Message.ShouldBe(message.WithSeeLine("invalid-projection-exception"));
     }
 
 }

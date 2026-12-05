@@ -49,6 +49,7 @@ public class StreamLockedException : ConcurrencyException
         StreamId = streamId;
         StreamIds = [streamId];
         Id = streamId;
+        HelpLink = ExceptionHelpLink.JasperFxErrorReference + "stream-locked-exception";
     }
 
     public object StreamId { get; }

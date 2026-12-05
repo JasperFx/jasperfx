@@ -38,7 +38,13 @@ public class ExistingStreamIdCollisionException : Exception
     {
         Id = id;
         AggregateType = aggregateType;
+        HelpLink = ExceptionHelpLink.JasperFxErrorReference + "existing-stream-id-collision-exception";
     }
+
+    /// <summary>
+    ///     The message, with a last line pointing at this exception's error-reference page (jasperfx#1341).
+    /// </summary>
+    public override string Message => ExceptionHelpLink.AppendTo(base.Message, HelpLink);
 
     public object Id { get; }
 
