@@ -111,6 +111,15 @@ public record ShardFailure
     /// </para>
     /// </summary>
     public static ShardFailure For(Exception exception, DateTimeOffset occurredAt)
+        => For(exception, occurredAt, false);
+
+    /// <summary>
+    /// Classify a caught exception for a shard, as <see cref="For(Exception, DateTimeOffset)" />, knowing whether the
+    /// shard was already being stopped when the failure arrived. A cancelled statement or a disposed connection then is
+    /// the stop's doing, so the failure is not <see cref="IsTransient" />, and a supervisor never restarts a shard that
+    /// was stopped on purpose. See <see cref="TransientFailures.IsTransient(Exception, bool)" />. jasperfx#1339.
+    /// </summary>
+    public static ShardFailure For(Exception exception, DateTimeOffset occurredAt, bool shardWasStopping)
     {
         var context = findEventFailure(exception);
         var category = context?.Category
@@ -127,7 +136,7 @@ public record ShardFailure
             Detail = exception.ToString(),
             Event = context == null ? null : EventFailureDetails.From(context),
             OccurredAt = occurredAt,
-            IsTransient = TransientFailures.IsTransient(exception)
+            IsTransient = TransientFailures.IsTransient(exception, shardWasStopping)
         };
     }
 
