@@ -165,3 +165,102 @@ public class TransientFailuresTests
         copy.IsTransient.ShouldBeTrue();
     }
 }
+
+// jasperfx#1339: a large multi-tenant rebuild parked shards for good on two failures TransientFailures did not count:
+// PostgreSQL's 57014 query_canceled ("canceling statement due to user request"), and the ObjectDisposedException a
+// command gets from a socket the driver broke underneath it. Both clear on a restart, unless the shard was being stopped.
+public class TransientFailures_cancelled_statements_and_broken_sockets
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 5, 12, 0, 0, TimeSpan.Zero);
+
+    // Npgsql's PostgresException reports 57014 with IsTransient false, which is the case this covers
+    private sealed class QueryCanceledException() : DbException("57014: canceling statement due to user request")
+    {
+        public override string SqlState => "57014";
+        public override bool IsTransient => false;
+    }
+
+    private sealed class MissingColumnException() : DbException("42703: column \"x\" does not exist")
+    {
+        public override string SqlState => "42703";
+        public override bool IsTransient => false;
+    }
+
+    // What Npgsql's NpgsqlReadBuffer.set_Timeout throws once the connection's socket is gone: the real exception,
+    // from a real disposed socket, so the object name is whatever the runtime puts there
+    private static ObjectDisposedException disposedSocket()
+    {
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        socket.Dispose();
+
+        return Should.Throw<ObjectDisposedException>(() => socket.ReceiveTimeout = 1000);
+    }
+
+    [Fact]
+    public void a_cancelled_statement_is_transient()
+    {
+        TransientFailures.IsTransient(new QueryCanceledException()).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void a_cancelled_statement_wrapped_in_a_store_exception_is_transient()
+    {
+        // "Marten Command Failure: update public.mt_event_progression ... 57014: canceling statement due to user request"
+        var wrapped = new InvalidOperationException("Marten Command Failure", new QueryCanceledException());
+
+        TransientFailures.IsTransient(wrapped).ShouldBeTrue();
+        ShardFailure.For(wrapped, Now).IsTransient.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void other_permanent_sql_states_are_still_not_transient()
+    {
+        TransientFailures.IsTransient(new MissingColumnException()).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void a_disposed_socket_is_transient()
+    {
+        var disposed = disposedSocket();
+
+        TransientFailures.IsTransient(disposed).ShouldBeTrue();
+        TransientFailures.IsTransient(new InvalidOperationException("batch failed", disposed)).ShouldBeTrue();
+        ShardFailure.For(disposed, Now).IsTransient.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void network_streams_count_as_sockets()
+    {
+        TransientFailures.IsTransient(new ObjectDisposedException(typeof(NetworkStream).FullName)).ShouldBeTrue();
+        TransientFailures.IsTransient(new ObjectDisposedException(typeof(System.Net.Security.SslStream).FullName))
+            .ShouldBeTrue();
+    }
+
+    [Fact]
+    public void any_other_disposed_object_is_not_transient()
+    {
+        // A session or a connection used after it was disposed is a stop or a bug, and a restart would not fix a bug
+        TransientFailures.IsTransient(new ObjectDisposedException("SomeSession")).ShouldBeFalse();
+        TransientFailures.IsTransient(new ObjectDisposedException(null)).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void neither_is_transient_when_the_shard_was_being_stopped()
+    {
+        // The shard's own stop cancelled the statement or closed the connection: restarting it would undo the stop
+        TransientFailures.IsTransient(new QueryCanceledException(), shardWasStopping: true).ShouldBeFalse();
+        TransientFailures.IsTransient(disposedSocket(), shardWasStopping: true).ShouldBeFalse();
+        TransientFailures.IsTransient(new OperationCanceledException(), shardWasStopping: true).ShouldBeFalse();
+
+        ShardFailure.For(new QueryCanceledException(), Now, shardWasStopping: true).IsTransient.ShouldBeFalse();
+        ShardFailure.For(new QueryCanceledException(), Now, shardWasStopping: false).IsTransient.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void a_stop_does_not_change_a_failure_that_is_not_its_doing()
+    {
+        // A timeout is not a side effect of a stop, so it is still worth a restart
+        TransientFailures.IsTransient(new TimeoutException(), shardWasStopping: true).ShouldBeTrue();
+        TransientFailures.IsTransient(new MissingColumnException(), shardWasStopping: true).ShouldBeFalse();
+    }
+}

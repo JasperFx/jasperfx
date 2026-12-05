@@ -1,5 +1,11 @@
 # Migration Guide
 
+## Key Changes in 3.20.3
+
+* **JasperFx's own `net11.0` assemblies are compiled without runtime-async again** ([#1338](https://github.com/JasperFx/jasperfx/issues/1338)). crossgen2 11.0.0 crashes compiling a runtime-async method in `JasperFx.Events` ([dotnet/runtime#137734](https://github.com/dotnet/runtime/issues/137734)), so any `net11.0` app that referenced it failed to publish with `PublishReadyToRun=true` (`crossgen2 exited with code 139`, `NETSDK1096`). Build JasperFx with `-p:JasperFxRuntimeAsync=true` to turn it back on. Runtime-compiled code is unaffected, because ReadyToRun never sees it: `GenerationRules.UseRuntimeAsync` still defaults to `true` on `net11.0`. The default returns once a .NET 11 servicing release fixes the crash.
+
+* **Two more failures count as transient for projection and subscription shards** ([#1339](https://github.com/JasperFx/jasperfx/issues/1339)), so a supervisor such as Wolverine restarts the shard instead of leaving it paused: a database exception with SQLSTATE `57014` (`canceling statement due to user request`), and an `ObjectDisposedException` for a socket or network stream, which is how a connection broken underneath a command surfaces. Neither counts when the shard was already being stopped, so a stop is never undone by a restart; `TransientFailures.IsTransient(exception, shardWasStopping)` and `ShardFailure.For(exception, occurredAt, shardWasStopping)` carry that. A stop that interrupts the optimized rebuild a shard runs on startup is no longer reported as a failure of that shard.
+
 ## Key Changes in 3.20.0
 
 Additions for monitoring DCB boundaries, document indexes and single-stream rebuilds, all additive: every new member has a default, so a store built against 3.19 still compiles and loads, and nothing existing changed shape.
@@ -177,7 +183,7 @@ Additions for monitoring DCB boundaries, document indexes and single-stream rebu
 * **Runtime-async is on by default for `net11.0`** ([#1180](https://github.com/JasperFx/jasperfx/issues/1180)). Both switches described under [3.0.0](#foundation) flip:
 
   * **Generated code:** `GenerationRules.UseRuntimeAsync` now defaults to `true` in the `net11.0` build (it stays `false` in the `net10.0` build, where the runtime cannot load runtime-async code). Runtime-compiled code then uses runtime-async methods instead of compiler-built state machines. Opt out with `GenerationRules.UseRuntimeAsync = false` (Wolverine exposes it as `opts.CodeGeneration.UseRuntimeAsync`).
-  * **JasperFx's own assemblies:** the `net11.0` packages are compiled with `runtime-async=on`. Build with `-p:JasperFxRuntimeAsync=false` to compile them without it.
+  * **JasperFx's own assemblies:** the `net11.0` packages are compiled with `runtime-async=on`. Build with `-p:JasperFxRuntimeAsync=false` to compile them without it. **3.20.3 turns this one back off by default**, see [Key Changes in 3.20.3](#key-changes-in-3-20-3).
 
   Measured in Wolverine's in-process benchmark ([wolverine#5542](https://github.com/JasperFx/wolverine/issues/5542)), allocations fell by 38–84% and median latency by 5–34%, depending on how often a handler suspends. Plain `net11.0` without the feature changed nothing. **Watch for:** stack traces, debugger stepping, and APM agents or profilers that hook async state machines can behave differently with runtime-async methods. If one misbehaves, turn the generated-code switch off first.
 

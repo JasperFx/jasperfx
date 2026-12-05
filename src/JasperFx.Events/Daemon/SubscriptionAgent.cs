@@ -28,6 +28,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     private bool _replaying;
     private Task? _replayTask;
 
+    // The continuous-startup optimized rebuild running off the command loop (#4721), for tests that wait on it
+    internal Task? ReplayTask => _replayTask;
+
     // jasperfx#598/#610: blue/green side-effect gate state. _sideEffectGateMark is the highest PRIOR
     // version's persisted progression (0 = no gate); while committed progression sits below it this
     // agent runs normally but suppresses side effects, and clamps its loading ceiling to the mark so
@@ -190,6 +193,11 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     {
         CriticalException = ex;
 
+        // jasperfx#1339: read before this method cancels the agent itself. A failure that reaches here after the agent
+        // was told to stop (or after an earlier failure stopped it) is classified as never transient when it looks like
+        // a side effect of that stop, so a supervisor does not restart a shard that was stopped on purpose.
+        var wasStopping = _cancellation.IsCancellationRequested || _disposed;
+
         try
         {
             await _cancellation.CancelAsync().ConfigureAwait(false);
@@ -201,7 +209,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             // the two consumers differ: the tracker feeds observers and the persisted extended progression
             // row, while an external supervisor (Wolverine's EventSubscriptionAgent) polls the live agent.
             // PauseReason keeps carrying the full exception text it always did.
-            var failure = ShardFailure.For(ex, _timeProvider.GetUtcNow());
+            var failure = ShardFailure.For(ex, _timeProvider.GetUtcNow(), wasStopping);
             Failure = failure;
 
             if (ex is ProgressionProgressOutOfOrderException)
@@ -944,9 +952,19 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
                 await _commandBlock.PostAsync(Command.ReplayCompleted()).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
+        catch (Exception e) when (_cancellation.IsCancellationRequested)
         {
-            // Shutting down -- nothing to do.
+            // jasperfx#1339, as jasperfx#1231 did for continuous page loads: the agent was stopped (or already failed)
+            // while the replay ran, so what the replay throws now is the stop's doing. Not only an
+            // OperationCanceledException: a load the stop interrupts can come back as an EventLoaderException around a
+            // cancelled statement or a disposed connection. Reporting it paused an agent that had just been stopped,
+            // with a failure no supervisor would restart.
+            if (!CancellationExceptions.IsCancellationLike(e))
+            {
+                _logger.LogInformation(e,
+                    "Discarding a failure from the optimized rebuild/replay of {ShardName} because the agent is being stopped, but the exception does not look like a cancellation side effect",
+                    Name.Identity);
+            }
         }
         catch (Exception e)
         {
