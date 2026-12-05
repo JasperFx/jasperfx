@@ -285,5 +285,6 @@ internal static class DiagnosticDescriptors
             "[DcbTag] on '{0}.{1}' cannot be read because the member {2}; a DCB tag is read from a public or internal instance property or field whose type is accessible in this assembly",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
+        isEnabledByDefault: true,
+        helpLinkUri: HelpLinkRoot + "jfxevt019");
 }
