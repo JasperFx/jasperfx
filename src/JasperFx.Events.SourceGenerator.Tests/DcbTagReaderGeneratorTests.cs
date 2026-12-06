@@ -10,22 +10,31 @@ namespace JasperFx.Events.SourceGenerator.Tests;
 /// </summary>
 public class DcbTagReaderGeneratorTests
 {
-    private static (ImmutableArray<Diagnostic> Diagnostics, string? Source, string[] CompileErrors) run(string source)
+    private static List<MetadataReference> baseReferences()
     {
-        var references = new List<MetadataReference>
-        {
+        var runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        return
+        [
             MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(IEvent).Assembly.Location),
-        };
+            MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Runtime.dll"))
+        ];
+    }
 
-        var runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-        references.Add(MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Runtime.dll")));
-
-        var compilation = CSharpCompilation.Create("DcbTagAssembly", [CSharpSyntaxTree.ParseText(source)], references,
+    private static (Compilation Output, GeneratorDriver Driver, ImmutableArray<Diagnostic> Diagnostics) generate(
+        string assemblyName, string source, IEnumerable<MetadataReference> references)
+    {
+        var compilation = CSharpCompilation.Create(assemblyName, [CSharpSyntaxTree.ParseText(source)], references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 
         GeneratorDriver driver = CSharpGeneratorDriver.Create(new DcbTagReaderGenerator());
         driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
+        return (output, driver, diagnostics);
+    }
+
+    private static (ImmutableArray<Diagnostic> Diagnostics, string? Source, string[] CompileErrors) run(string source)
+    {
+        var (output, driver, diagnostics) = generate("DcbTagAssembly", source, baseReferences());
 
         var generated = driver.GetRunResult().GeneratedTrees
             .SingleOrDefault(t => Path.GetFileName(t.FilePath) == "JasperFxDcbTagReaders.g.cs")?
@@ -57,7 +66,7 @@ public class DcbTagReaderGeneratorTests
         diagnostics.ShouldBeEmpty();
         errors.ShouldBeEmpty();
         source.ShouldNotBeNull();
-        source.ShouldContain("DcbTagMembers.RegisterAssembly(typeof(JasperFxDcbTagReaders).Assembly)");
+        source.ShouldContain("DcbTagMembers.RegisterAssembly(typeof(JasperFxDcbTagReaders_DcbTagAssembly).Assembly)");
         source.ShouldNotContain("DcbTagMembers.Register(");
     }
 
@@ -219,5 +228,128 @@ public class DcbTagReaderGeneratorTests
         source.Split("DcbTagMembers.Register(typeof(global::Test.Split)").Length.ShouldBe(2);
         source.ShouldContain("\"First\"");
         source.ShouldContain("\"Second\"");
+    }
+
+    [Theory]
+    [InlineData("Events.Domain", "JasperFxDcbTagReaders_Events_Domain")]
+    [InlineData("My-App.Tests v2", "JasperFxDcbTagReaders_My_App_Tests_v2")]
+    [InlineData("Plain", "JasperFxDcbTagReaders_Plain")]
+    public void the_generated_class_is_named_after_the_assembly(string assemblyName, string expected)
+    {
+        var (output, driver, diagnostics) = generate(assemblyName, Preamble + "\npublic record Plain(string Text);", baseReferences());
+
+        diagnostics.ShouldBeEmpty();
+        output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
+
+        var source = driver.GetRunResult().GeneratedTrees.Single().GetText().ToString();
+        source.ShouldContain($"internal static class {expected}");
+        source.ShouldContain($"RegisterAssembly(typeof({expected}).Assembly)");
+    }
+
+    private const string DomainSource = """
+        using System;
+        using JasperFx.Events;
+
+        [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Events.Domain.Tests")]
+
+        namespace Domain;
+
+        public record StudentId(Guid Value);
+
+        public record StudentEnrolled([property: DcbTag] StudentId Student);
+        internal record StudentWithdrawn([property: DcbTag] StudentId Student);
+        """;
+
+    private const string UntaggedDomainSource = """
+        using System;
+
+        [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Events.Domain.Tests")]
+
+        namespace Domain;
+
+        public record StudentId(Guid Value);
+
+        public record StudentEnrolled(StudentId Student);
+        internal record StudentWithdrawn(StudentId Student);
+        """;
+
+    private const string TestsSource = """
+        using System;
+        using JasperFx.Events;
+
+        namespace Domain.Tests;
+
+        public record CourseId(Guid Value);
+
+        // Reaches the domain assembly's internals, which is what imports its generated class
+        internal record StudentTransferred([property: DcbTag] global::Domain.StudentId Student, [property: DcbTag] CourseId Course)
+        {
+            public static object Withdrawn(global::Domain.StudentId student) => new global::Domain.StudentWithdrawn(student);
+        }
+        """;
+
+    private const string UntaggedTestsSource = """
+        using System;
+
+        namespace Domain.Tests;
+
+        internal static class Probe
+        {
+            public static object Withdrawn(global::Domain.StudentId student) => new global::Domain.StudentWithdrawn(student);
+        }
+        """;
+
+    // jasperfx#1348: a test assembly that sees an application assembly's internals imports that assembly's generated
+    // class. Both used to be JasperFx.Generated.JasperFxDcbTagReaders, which is CS0436 -- an error under
+    // TreatWarningsAsErrors.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void an_assembly_seeing_anothers_internals_compiles_without_CS0436(bool domainTagged, bool testsTagged)
+    {
+        var (domain, domainDriver, domainDiagnostics) =
+            generate("Events.Domain", domainTagged ? DomainSource : UntaggedDomainSource, baseReferences());
+
+        domainDiagnostics.ShouldBeEmpty();
+        domainDriver.GetRunResult().GeneratedTrees.ShouldContain(t => t.GetText(default).ToString()
+            .Contains("internal static class JasperFxDcbTagReaders_Events_Domain"));
+
+        using var image = new MemoryStream();
+        var emitted = domain.Emit(image);
+        emitted.Success.ShouldBeTrue(string.Join(System.Environment.NewLine, emitted.Diagnostics));
+
+        var references = baseReferences();
+        references.Add(MetadataReference.CreateFromImage(image.ToArray()));
+
+        var (tests, testsDriver, testsDiagnostics) =
+            generate("Events.Domain.Tests", testsTagged ? TestsSource : UntaggedTestsSource, references);
+
+        testsDiagnostics.ShouldBeEmpty();
+        var testsGenerated = testsDriver.GetRunResult().GeneratedTrees
+            .Single(t => Path.GetFileName(t.FilePath) == "JasperFxDcbTagReaders.g.cs").GetText().ToString();
+        testsGenerated.ShouldContain("internal static class JasperFxDcbTagReaders_Events_Domain_Tests");
+        testsGenerated.ShouldContain("RegisterAssembly(typeof(JasperFxDcbTagReaders_Events_Domain_Tests).Assembly)");
+
+        if (testsTagged)
+        {
+            testsGenerated.ShouldContain("DcbTagMembers.Register(typeof(global::Domain.Tests.StudentTransferred),");
+        }
+        else
+        {
+            testsGenerated.ShouldNotContain("DcbTagMembers.Register(");
+        }
+
+        // Neither the collision itself nor anything else that would fail a warnings-as-errors build
+        var problems = tests.GetDiagnostics()
+            .Where(d => d.Id == "CS0436" || d.Severity == DiagnosticSeverity.Error)
+            .Select(d => d.ToString())
+            .ToArray();
+        problems.ShouldBeEmpty();
+
+        using var testsImage = new MemoryStream();
+        var testsEmitted = tests.Emit(testsImage);
+        testsEmitted.Success.ShouldBeTrue(string.Join(System.Environment.NewLine, testsEmitted.Diagnostics));
     }
 }
