@@ -157,6 +157,49 @@ public abstract class DcbTagRuleCompliance<TFixture, TOperations, TQuerySession>
     }
 
     [Fact]
+    public async Task a_typed_rule_tags_exactly_like_an_untyped_one()
+    {
+        SkipUnlessSupported();
+
+        #region sample_compliance_dcb_typed_tag_rules
+
+        await theFixture.ConfigureAsync(config =>
+        {
+            baseConfiguration(config);
+
+            // jasperfx#1356: the same rules as the default configuration, declaring their tag types. The first is
+            // still declared on the interface, and still returns null to leave an event untagged.
+            config.TagWith<IRuleInvoiceEvent, RuleInvoiceId>(e =>
+                e is RuleInvoiceRaised { Amount: 0 } ? null : new RuleInvoiceId(e.Invoice));
+            config.TagWith<RuleLineInvoiced, RuleLineId>(e => new RuleLineId(e.Line));
+        });
+
+        #endregion
+
+        var free = Guid.NewGuid();
+        var paid = Guid.NewGuid();
+        var line = Guid.NewGuid();
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).StartStream(Guid.NewGuid(), new RuleInvoiceRaised(free, 0m));
+            EventsFor(session).StartStream(Guid.NewGuid(), new RuleInvoiceRaised(paid, 7m));
+            EventsFor(session).Append(Guid.NewGuid(), new RuleLineInvoiced(paid, line));
+            EventsFor(session).StartStream(Guid.NewGuid(), new RuleUnrelatedThingHappened("no tags here"));
+            await SaveChangesAsync(session);
+        }
+
+        (await queryAsync(new RuleInvoiceId(free))).Count.ShouldBe(0);
+
+        // The interface rule reaches both events of the paid invoice, across the two streams
+        (await queryAsync(new RuleInvoiceId(paid))).Count.ShouldBe(2);
+
+        var byLine = await queryAsync(new RuleLineId(line));
+        byLine.Count.ShouldBe(1);
+        byLine[0].Data.ShouldBeOfType<RuleLineInvoiced>().Line.ShouldBe(line);
+    }
+
+    [Fact]
     public async Task an_explicit_tag_wins_over_the_rule()
     {
         SkipUnlessSupported();

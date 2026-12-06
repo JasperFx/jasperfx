@@ -488,6 +488,18 @@ public sealed class ComplianceStoreConfig
     }
 
     /// <summary>
+    /// Register a tag rule deriving a DCB tag of type <typeparamref name="TTag" /> from events of
+    /// <typeparamref name="TEvent" />, declaring the tag type (jasperfx#1356).
+    /// </summary>
+    /// <inheritdoc cref="IComplianceStoreRegistrar.TagWith{TEvent,TTag}" path="/remarks" />
+    public ComplianceStoreConfig TagWith<TEvent, TTag>(Func<TEvent, TTag?> rule)
+        where TEvent : notnull where TTag : class
+    {
+        _registrations.Add(registrar => registrar.TagWith(rule));
+        return this;
+    }
+
+    /// <summary>
     /// Register the store-wide tag rule deriving every DCB tag an event carries (jasperfx#1343).
     /// </summary>
     /// <inheritdoc cref="IComplianceStoreRegistrar.TagWith{TEvent}" path="/remarks" />
