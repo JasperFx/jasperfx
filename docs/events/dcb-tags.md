@@ -6,7 +6,7 @@ You've got three ways to do that, and they compose:
 
 1. Tag one event by hand with `WithTag()`.
 2. Let the event type declare its own tags with `[DcbTag]`.
-3. Register a tag rule that derives tags from event data, with `TagWith<TEvent>()` or `TagEventsBy()`.
+3. Register a tag rule that derives tags from event data, with `TagWith<TEvent, TTag>()` or `TagEventsBy()`.
 
 Whichever you use, the tag type has to be registered with the store first:
 
@@ -73,11 +73,19 @@ opts.Events.RegisterTagType<InvoiceId>("invoice");
 opts.Events.RegisterTagType<LineId>("line");
 
 // A rule declared on an interface reaches every event that implements it
-opts.Events.TagWith<IInvoiceEvent>(e => new InvoiceId(e.Invoice));
-opts.Events.TagWith<LineInvoiced>(e => new LineId(e.Line));
+opts.Events.TagWith<IInvoiceEvent, InvoiceId>(e => new InvoiceId(e.Invoice));
+opts.Events.TagWith<LineInvoiced, LineId>(e => new LineId(e.Line));
 ```
 
-Or, if your application already has one place that knows what an event is about, a single store-wide rule:
+The second type argument is the tag type the rule produces. You can leave it off, `TagWith<LineInvoiced>(e => new LineId(e.Line))`, and the event gets tagged exactly the same way, but use the typed form anyway. A rule without it returns `object`, so nothing outside the rule knows which tag it adds until it runs. With it, the rule says what it produces, and that's what lets an Event Model (Wolverine's `describe-event-model`, for one) report the tag on the event, the same way it reports a `[DcbTag]` member. A struct tag type works too, and returning `null` still leaves the event untagged:
+
+```cs
+opts.Events.TagWith<CourseScheduled, TermId>(e => e.Term is { } term ? new TermId(term) : null);
+```
+
+`EventRegistry.TagTypesFromRules(eventType)` lists the tag types the typed rules add to an event type, counting rules declared on its base types and interfaces, and `IEventTagRule.TagType` tells you what a single rule declared. Untyped rules and `TagEventsBy()` don't show up in either.
+
+Or, if your application already has one place that knows what an event is about, a single store-wide rule. It can't declare its tag types, so an Event Model won't show the tags it adds:
 
 ```cs
 opts.Events.TagEventsBy(data => data switch
@@ -91,7 +99,7 @@ opts.Events.TagEventsBy(data => data switch
 Return `null` from a rule to leave an event untagged. A rule that produces a tag type that isn't registered throws when the event is built.
 
 ::: info
-Tag rules started out in Marten (9.30). As of JasperFx.Events 3.21 they live on the shared `EventRegistry`, so `TagWith` and `TagEventsBy` work the same way on Marten, Polecat and Fisher.
+Tag rules started out in Marten (9.30). As of JasperFx.Events 3.21 they live on the shared `EventRegistry`, so `TagWith` and `TagEventsBy` work the same way on Marten, Polecat and Fisher. The typed `TagWith<TEvent, TTag>()` came a little later ([#1356](https://github.com/JasperFx/jasperfx/issues/1356)).
 :::
 
 ## How the three compose

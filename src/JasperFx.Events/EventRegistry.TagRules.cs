@@ -33,6 +33,11 @@ public partial class EventRegistry
     ///         Lifted from Marten into JasperFx.Events (jasperfx#1343). A store applies the rules by calling
     ///         <see cref="ApplyEventTags" /> from its <see cref="BuildEvent" />.
     ///     </para>
+    ///     <para>
+    ///         The rule returns <see cref="object" />, so nothing can tell which tag type it adds without running it,
+    ///         and an Event Model can't report its tag. Prefer the typed <c>TagWith&lt;TEvent, TTag&gt;</c>, which
+    ///         declares the tag type and tags exactly the same way (jasperfx#1356).
+    ///     </para>
     /// </summary>
     /// <example>
     ///     <code>
@@ -44,6 +49,81 @@ public partial class EventRegistry
     {
         ArgumentNullException.ThrowIfNull(rule);
         _tagRules.Add(new EventTagRule<TEvent>(rule));
+    }
+
+    /// <summary>
+    ///     Derive a DCB tag of type <typeparamref name="TTag" /> from an event's own data, for every event appended
+    ///     through this store. Prefer it to <see cref="TagWith{TEvent}" />: it tags exactly the same way, and it also
+    ///     records the tag type on the rule (<see cref="IEventTagRule.TagType" />), so an Event Model can report the
+    ///     tag and <see cref="TagTypesFromRules" /> can list it without running the rule (jasperfx#1356).
+    ///     <para>
+    ///         Return <c>null</c> to leave an event untagged. Everything else -- base types and interfaces, several
+    ///         rules on one event, a tag type already on the event, an unregistered tag type -- behaves as it does
+    ///         for <see cref="TagWith{TEvent}" />. This overload is for a reference-type tag; a
+    ///         <see langword="struct" /> tag type binds to its <see cref="Nullable{T}" /> sibling.
+    ///     </para>
+    /// </summary>
+    /// <example>
+    ///     <code>
+    ///     opts.Events.RegisterTagType&lt;InvoiceId&gt;("invoice");
+    ///     opts.Events.TagWith&lt;InvoiceCreated, InvoiceId&gt;(e =&gt; new InvoiceId(e.Invoice));
+    ///     </code>
+    /// </example>
+    public void TagWith<TEvent, TTag>(Func<TEvent, TTag?> rule) where TEvent : notnull where TTag : class
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        _tagRules.Add(new EventTagRule<TEvent>(rule, declaredTagType<TTag>()));
+    }
+
+    /// <summary>
+    ///     Derive a DCB tag of the <see langword="struct" /> type <typeparamref name="TTag" /> from an event's own
+    ///     data, recording the tag type on the rule exactly as the reference-type overload does (jasperfx#1356).
+    ///     Return <c>null</c> to leave an event untagged.
+    /// </summary>
+    /// <example>
+    ///     <code>
+    ///     opts.Events.RegisterTagType&lt;TermId&gt;("term");
+    ///     opts.Events.TagWith&lt;CourseScheduled, TermId&gt;(e =&gt; e.Term is { } term ? new TermId(term) : null);
+    ///     </code>
+    /// </example>
+    public void TagWith<TEvent, TTag>(Func<TEvent, TTag?> rule) where TEvent : notnull where TTag : struct
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        _tagRules.Add(new EventTagRule<TEvent>(e => rule(e), typeof(TTag)));
+    }
+
+    // TagWith<TEvent, object> declares nothing a reader could use, so it reports like the untyped rule
+    private static Type? declaredTagType<TTag>() => typeof(TTag) == typeof(object) ? null : typeof(TTag);
+
+    /// <summary>
+    ///     The tag types the tag rules declared with <c>TagWith&lt;TEvent, TTag&gt;</c> add to
+    ///     <paramref name="eventType" />, in registration order, each once: every typed rule whose event type
+    ///     <paramref name="eventType" /> is assignable to, so a rule declared on a base type or an interface counts
+    ///     (jasperfx#1356). What an Event Model reports as the event's rule tags, beside
+    ///     <see cref="DcbTagMembers.TagTypesOf" /> for its <see cref="DcbTagAttribute" /> members.
+    /// </summary>
+    /// <remarks>
+    ///     A rule registered with the untyped <see cref="TagWith{TEvent}" /> or with <see cref="TagEventsBy" />
+    ///     returns <see cref="object" />, so nothing can say which tag type it adds without running it, and it is
+    ///     not listed. A typed rule may still return null for a particular event, so a listed tag type is one the
+    ///     event <i>can</i> carry.
+    /// </remarks>
+    public IReadOnlyList<Type> TagTypesFromRules(Type eventType)
+    {
+        ArgumentNullException.ThrowIfNull(eventType);
+
+        List<Type>? tagTypes = null;
+        for (var i = 0; i < _tagRules.Count; i++)
+        {
+            var rule = _tagRules[i];
+            if (rule.TagType is not { } tagType || rule.EventType is not { } ruleEventType) continue;
+            if (!ruleEventType.IsAssignableFrom(eventType)) continue;
+
+            tagTypes ??= new List<Type>();
+            if (!tagTypes.Contains(tagType)) tagTypes.Add(tagType);
+        }
+
+        return tagTypes ?? (IReadOnlyList<Type>)Array.Empty<Type>();
     }
 
     /// <summary>

@@ -13,18 +13,37 @@ public interface IEventTagRule
 
     /// <summary>The tags for this event. Empty when the rule does not apply to it.</summary>
     IEnumerable<object?> Resolve(object eventData);
+
+    /// <summary>
+    ///     The event type the rule is declared on: it applies to every event assignable to it. Null for a rule that
+    ///     can apply to any event, such as the store-wide rule from <see cref="EventRegistry.TagEventsBy" />
+    ///     (jasperfx#1356).
+    /// </summary>
+    Type? EventType => null;
+
+    /// <summary>
+    ///     The tag type the rule declares it produces, when it was registered with the typed
+    ///     <c>TagWith&lt;TEvent, TTag&gt;</c>; null for a rule that returns <see cref="object" />, whose tag type
+    ///     nothing can know without running it (jasperfx#1356). What an Event Model reports as the tag the rule adds.
+    /// </summary>
+    Type? TagType => null;
 }
 
 internal sealed class EventTagRule<TEvent> : IEventTagRule
 {
     private readonly Func<TEvent, object?> _rule;
 
-    public EventTagRule(Func<TEvent, object?> rule)
+    public EventTagRule(Func<TEvent, object?> rule, Type? tagType = null)
     {
         _rule = rule;
+        TagType = tagType;
     }
 
     public string Description => typeof(TEvent).FullName!;
+
+    public Type EventType => typeof(TEvent);
+
+    public Type? TagType { get; }
 
     public IEnumerable<object?> Resolve(object eventData)
     {

@@ -199,6 +199,10 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
         public void TagWith<TEvent>(Func<TEvent, object?> rule) where TEvent : notnull
             => store.Events.TagWith(rule);
 
+        // jasperfx#1356: the typed rule, which records its tag type
+        public void TagWith<TEvent, TTag>(Func<TEvent, TTag?> rule) where TEvent : notnull where TTag : class
+            => store.Events.TagWith<TEvent, TTag>(rule);
+
         public void TagEventsBy(Func<object, IEnumerable<object>?> tagger) => store.Events.TagEventsBy(tagger);
 
         // jasperfx#1349: already the store's default, set anyway so the facts do not lean on it

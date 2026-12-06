@@ -262,6 +262,18 @@ public interface IComplianceStoreRegistrar
             $"{GetType().FullName} does not implement TagWith, so it cannot run the DCB tag rule compliance suite.");
 
     /// <summary>
+    /// Register a tag rule that declares its tag type (jasperfx#1356): forward to the typed
+    /// <c>EventRegistry.TagWith&lt;TEvent, TTag&gt;</c> on the store's event registry.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to the untyped <see cref="TagWith{TEvent}" />, which tags the same way, so a store that implements
+    /// that seam runs the typed facts of <see cref="DcbTagRuleCompliance{TFixture,TOperations,TQuerySession}" /> before
+    /// it forwards this one. Forward it once the store's registry has the typed overload, so the facts exercise it.
+    /// </remarks>
+    void TagWith<TEvent, TTag>(Func<TEvent, TTag?> rule) where TEvent : notnull where TTag : class
+        => TagWith<TEvent>(rule);
+
+    /// <summary>
     /// Register the store-wide tag rule (jasperfx#1343): forward to <see cref="EventRegistry.TagEventsBy" />.
     /// </summary>
     /// <inheritdoc cref="TagWith{TEvent}" path="/remarks" />
