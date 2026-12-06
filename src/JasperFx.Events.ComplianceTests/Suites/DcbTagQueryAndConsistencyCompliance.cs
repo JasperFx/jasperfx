@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using JasperFx.Events.Aggregation;
+using JasperFx.Events.Projections;
 using JasperFx.Events.Tags;
 using Shouldly;
 using Xunit;
@@ -106,6 +107,35 @@ public class CourseLoad
 
 #endregion
 
+#region Tag type discovery from a projection identity (jasperfx#1349)
+
+/// <summary>
+/// A strong-typed identifier that is never registered as a tag type: it becomes one only because a projection is
+/// keyed by it.
+/// </summary>
+public readonly record struct HelpdeskTicketId(Guid Value);
+
+public record TicketRaised(string Title);
+
+public record TicketTriaged(string Priority);
+
+/// <summary>
+/// Snapshotted inline, so its projection is keyed by <see cref="HelpdeskTicketId" />.
+/// </summary>
+public partial class HelpdeskTicket
+{
+    public HelpdeskTicketId Id { get; set; }
+    public string Title { get; set; } = string.Empty;
+    public string? Priority { get; set; }
+
+    public static HelpdeskTicket Create(IEvent<TicketRaised> e) =>
+        new() { Id = new HelpdeskTicketId(e.StreamId), Title = e.Data.Title };
+
+    public void Apply(TicketTriaged e) => Priority = e.Priority;
+}
+
+#endregion
+
 /// <summary>
 /// Dynamic Consistency Boundary behavior: tagging events, querying and aggregating across streams
 /// by tag, and the FetchForWritingByTags optimistic consistency check -- direct and batched.
@@ -150,6 +180,23 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
         config.RegisterTagType<CourseId>("course");
 
         config.LiveAggregation<StudentCourseEnrollment>();
+    };
+
+    /// <summary>
+    /// jasperfx#1349: a projection keyed by a strong-typed identifier, and no RegisterTagType for it. Its own schema,
+    /// because a discovered tag type is a tag table on a store with a schema.
+    /// </summary>
+    private static readonly Action<ComplianceStoreConfig> _discoveredTagTypeConfiguration = config =>
+    {
+        config.SchemaName = "compliance_dcb_discovered";
+
+        config.AutoDiscoverTagTypes();
+
+        config.AddEventType<TicketRaised>();
+        config.AddEventType<TicketTriaged>();
+
+        config.RegisterValueType<HelpdeskTicketId>();
+        config.Snapshot<HelpdeskTicket>(SnapshotLifecycle.Inline);
     };
 
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
@@ -1051,5 +1098,172 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
         violation.ConflictingSequence.ShouldBe(conflicting.Sequence);
         violation.ConflictingEventType.ShouldBe(conflicting.EventTypeName);
         violation.ConflictingTags.ShouldBe([new EventTag(typeof(StudentId), studentId)]);
+    }
+
+    // ---- jasperfx#1349: a projection's strong-typed identity is a tag type without RegisterTagType ----
+
+    private void SkipUnlessTagTypeDiscovery()
+        => Assert.SkipUnless(theFixture.SupportsTagTypeDiscovery,
+            "This event store does not register projection identities as tag types (EventRegistry.DiscoverTagTypesFrom, jasperfx#1349).");
+
+    [Fact]
+    public async Task a_projection_identity_can_be_queried_as_a_tag_without_registering_it()
+    {
+        SkipUnlessTagTypeDiscovery();
+        await theFixture.ConfigureAsync(_discoveredTagTypeConfiguration);
+
+        var streamId = Guid.NewGuid();
+        var ticket = new HelpdeskTicketId(streamId);
+        var other = new HelpdeskTicketId(Guid.NewGuid());
+
+        await using (var session = OpenSession())
+        {
+            var raised = EventsFor(session).BuildEvent(new TicketRaised("Printer on fire"));
+            raised.WithTag(ticket);
+            var triaged = EventsFor(session).BuildEvent(new TicketTriaged("High"));
+            triaged.WithTag(ticket);
+            EventsFor(session).Append(streamId, raised, triaged);
+
+            var unrelated = EventsFor(session).BuildEvent(new TicketRaised("Coffee machine"));
+            unrelated.WithTag(other);
+            EventsFor(session).Append(other.Value, unrelated);
+
+            await SaveChangesAsync(session);
+        }
+
+        await using var reader = OpenSession();
+        var query = new EventTagQuery().Or(ticket);
+
+        var events = await EventsFor(reader).QueryByTagsAsync(query, Cancellation);
+        events.Select(x => x.Data.GetType()).ShouldBe([typeof(TicketRaised), typeof(TicketTriaged)]);
+
+        (await EventsFor(reader).EventsExistAsync(query, Cancellation)).ShouldBeTrue();
+
+        var aggregate = await EventsFor(reader).AggregateByTagsAsync<HelpdeskTicket>(query, Cancellation);
+        aggregate.ShouldNotBeNull();
+        aggregate.Title.ShouldBe("Printer on fire");
+        aggregate.Priority.ShouldBe("High");
+    }
+
+    [Fact]
+    public async Task a_discovered_tag_type_bounds_the_projected_aggregate()
+    {
+        SkipUnlessTagTypeDiscovery();
+        await theFixture.ConfigureAsync(_discoveredTagTypeConfiguration);
+
+        // A store may discover when it starts or, like the in-memory store, as late as before a session builds its
+        // first event; by the time a session is open it has happened either way
+        await using (OpenSession())
+        {
+        }
+
+        var registry = theFixture.Registry.ShouldBeAssignableTo<EventRegistry>();
+        var registration = registry!.FindTagType(typeof(HelpdeskTicketId));
+
+        registration.ShouldNotBeNull("The identity of the HelpdeskTicket projection was not registered as a tag type");
+        registration.AggregateType.ShouldBe(typeof(HelpdeskTicket));
+        registration.SimpleType.ShouldBe(typeof(Guid));
+    }
+
+    // ---- jasperfx#1350: the read-only tag queries through a plain query session ----
+
+    private void SkipUnlessTagQueriesThroughQuerySession()
+        => Assert.SkipUnless(theFixture.SupportsTagQueriesThroughQuerySession,
+            "This event store does not answer the DCB tag queries through a query session's IQueryEventStore (jasperfx#1350).");
+
+    private static async ValueTask DisposeQuerySessionAsync(TQuerySession session)
+    {
+        switch (session)
+        {
+            case IAsyncDisposable asyncDisposable:
+                await asyncDisposable.DisposeAsync();
+                break;
+            case IDisposable disposable:
+                disposable.Dispose();
+                break;
+        }
+    }
+
+    [Fact]
+    public async Task tag_queries_answer_through_a_plain_query_session()
+    {
+        SkipUnlessTagQueriesThroughQuerySession();
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+        var stranger = new StudentId(Guid.NewGuid());
+
+        await using (var session = OpenSession())
+        {
+            await AppendTaggedEventAsync(session, Guid.NewGuid(), new StudentEnrolled("Alice", "Math"), studentId, courseId);
+        }
+
+        await using (var session = OpenSession())
+        {
+            await AppendTaggedEventAsync(session, Guid.NewGuid(), new AssignmentSubmitted("HW1", 95), studentId, courseId);
+        }
+
+        var querySession = theFixture.OpenQuerySession();
+        try
+        {
+            // Through the shared read-only contract, which is the point: a store-agnostic caller holds only this
+            IQueryEventStore events = theFixture.QueryEventsFor(querySession);
+            var query = new EventTagQuery().Or(studentId);
+
+            (await events.EventsExistAsync(query, Cancellation)).ShouldBeTrue();
+            (await events.EventsExistAsync(new EventTagQuery().Or(stranger), Cancellation)).ShouldBeFalse();
+
+            var found = await events.QueryByTagsAsync(query, Cancellation);
+            found.Select(x => x.Data.GetType()).ShouldBe([typeof(StudentEnrolled), typeof(AssignmentSubmitted)]);
+            found[0].Sequence.ShouldBeLessThan(found[1].Sequence);
+
+            // includeTags false is the same read on every store, whether or not it reads tags back
+            var overload = await events.QueryByTagsAsync(query, false, Cancellation);
+            overload.Select(x => x.Sequence).ShouldBe(found.Select(x => x.Sequence));
+
+            var aggregate = await events.AggregateByTagsAsync<StudentCourseEnrollment>(query, Cancellation);
+            aggregate.ShouldNotBeNull();
+            aggregate.StudentName.ShouldBe("Alice");
+            aggregate.Assignments.ShouldBe(["HW1"]);
+
+            (await events.AggregateByTagsAsync<StudentCourseEnrollment>(new EventTagQuery().Or(stranger), Cancellation))
+                .ShouldBeNull();
+        }
+        finally
+        {
+            await DisposeQuerySessionAsync(querySession);
+        }
+    }
+
+    [Fact]
+    public async Task a_query_session_reads_tags_back_when_asked()
+    {
+        SkipUnlessTagQueriesThroughQuerySession();
+        Assert.SkipUnless(theFixture.SupportsReadingEventTags,
+            "This event store does not read back event tags (jasperfx#1318).");
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+
+        await using (var session = OpenSession())
+        {
+            await AppendTaggedEventAsync(session, Guid.NewGuid(), new StudentEnrolled("Alice", "Math"), studentId, courseId);
+        }
+
+        var querySession = theFixture.OpenQuerySession();
+        try
+        {
+            var events = await theFixture.QueryEventsFor(querySession)
+                .QueryByTagsAsync(new EventTagQuery().Or(studentId), true, Cancellation);
+
+            events.Count.ShouldBe(1);
+            events[0].Tags.ShouldNotBeNull();
+            events[0].Tags!.ShouldBe(
+                [new EventTag(typeof(StudentId), studentId), new EventTag(typeof(CourseId), courseId)], ignoreOrder: true);
+        }
+        finally
+        {
+            await DisposeQuerySessionAsync(querySession);
+        }
     }
 }

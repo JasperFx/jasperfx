@@ -497,6 +497,17 @@ public sealed class ComplianceStoreConfig
         return this;
     }
 
+    /// <summary>
+    /// Register the strong-typed identity of each aggregate projection as a tag type (jasperfx#1349). Applied before
+    /// anything else, so the flag is set whichever order the suite's configuration is written in.
+    /// </summary>
+    /// <inheritdoc cref="IComplianceStoreRegistrar.AutoDiscoverTagTypes" path="/remarks" />
+    public ComplianceStoreConfig AutoDiscoverTagTypes()
+    {
+        _registrations.Insert(0, registrar => registrar.AutoDiscoverTagTypes());
+        return this;
+    }
+
     public void ApplyTo(IComplianceStoreRegistrar registrar)
     {
         foreach (var registration in _registrations)

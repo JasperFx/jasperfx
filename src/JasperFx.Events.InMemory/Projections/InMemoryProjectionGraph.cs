@@ -26,6 +26,7 @@ public class InMemoryProjectionGraph
     private readonly object _freezeLock = new();
     private IInlineProjection<IInMemoryDocumentSession>[]? _inline;
     private int _frozenCount = -1;
+    private int _tagDiscoveryCount = -1;
 
     internal InMemoryProjectionGraph(InMemoryEventRegistry events) : base(events, "inmemory")
     {
@@ -108,6 +109,26 @@ public class InMemoryProjectionGraph
     }
 
     /// <summary>
+    /// Register the strong-typed identity of each aggregate projection as a tag type when
+    /// <see cref="EventRegistry.AutoDiscoverTagTypes" /> is on (jasperfx#1349). Projections can be added at any time on
+    /// this store, so it runs again whenever there are new ones: before every session's first event is built, and
+    /// before the registrations are validated.
+    /// </summary>
+    internal void DiscoverTagTypes()
+    {
+        if (!_events.AutoDiscoverTagTypes || _tagDiscoveryCount == All.Count) return;
+
+        lock (_freezeLock)
+        {
+            var count = All.Count;
+            if (_tagDiscoveryCount == count) return;
+
+            _events.DiscoverTagTypesFrom(All);
+            _tagDiscoveryCount = count;
+        }
+    }
+
+    /// <summary>
     /// The inline projections every commit runs, frozen on first use: the registrations are validated
     /// once, and their inline runners built once.
     /// </summary>
@@ -120,6 +141,7 @@ public class InMemoryProjectionGraph
         {
             if (_inline is not null && _frozenCount == All.Count) return _inline;
 
+            DiscoverTagTypes();
             AssertValidity(store);
 
             _inline = All.Where(x => x.Lifecycle == ProjectionLifecycle.Inline)

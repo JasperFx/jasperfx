@@ -985,6 +985,59 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public virtual bool SupportsSharedTagSources => false;
 
     /// <summary>
+    /// True in a store that registers the strong-typed identity of each aggregate projection as a tag type by calling
+    /// the shared <see cref="EventRegistry.DiscoverTagTypesFrom" /> when it starts, and implements
+    /// <see cref="IComplianceStoreRegistrar.AutoDiscoverTagTypes" /> (jasperfx#1349). Gates the discovery facts of
+    /// <see cref="DcbTagQueryAndConsistencyCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: the registrar member ships with a throwing default. Call
+    /// <see cref="EventRegistry.DiscoverTagTypesFrom" /> with the store's projections before the schema is built, have
+    /// the registrar member set <see cref="EventRegistry.AutoDiscoverTagTypes" />, then flip this.
+    /// </remarks>
+    public virtual bool SupportsTagTypeDiscovery => false;
+
+    /// <summary>
+    /// True in a store whose query session answers the read-only DCB tag queries -- <c>EventsExistAsync</c>,
+    /// <c>QueryByTagsAsync</c> (both overloads) and <c>AggregateByTagsAsync</c> -- through the shared
+    /// <see cref="IQueryEventStore" /> that <see cref="QueryEventsFor" /> returns (jasperfx#1350). Gates the
+    /// query-session facts of <see cref="DcbTagQueryAndConsistencyCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: the members ship on <see cref="IQueryEventStore" /> with defaults that forward
+    /// to <see cref="IEventStoreOperations" /> and otherwise throw. A store whose query session's event store is its
+    /// full operations answers already; one with a read tier of its own implements them there. Then flip this.
+    /// </remarks>
+    public virtual bool SupportsTagQueriesThroughQuerySession => false;
+
+    /// <summary>
+    /// Open a read-only session (jasperfx#1350). Callers dispose it.
+    /// </summary>
+    /// <remarks>
+    /// The default asks <see cref="EventStore" /> for one through the shared
+    /// <see cref="Documents.IDocumentSessionFactory" />, which Marten, Polecat, Fisher and the in-memory store all
+    /// implement, so a store normally has nothing to override.
+    /// </remarks>
+    public virtual TQuerySession OpenQuerySession()
+        => EventStore is Documents.IDocumentSessionFactory factory && factory.QuerySession() is TQuerySession session
+            ? session
+            : throw new NotSupportedException(
+                $"{GetType().FullName} does not implement OpenQuerySession, and its event store is not an IDocumentSessionFactory whose query session is a {typeof(TQuerySession).FullName}.");
+
+    /// <summary>
+    /// The query session's event store, as the shared <see cref="IQueryEventStore" /> (jasperfx#1350).
+    /// </summary>
+    /// <remarks>
+    /// The default is <see cref="Documents.IDocumentReadOperations.Events" />, so a store whose query session
+    /// implements it has nothing to override.
+    /// </remarks>
+    public virtual IQueryEventStore QueryEventsFor(TQuerySession session)
+        => session is Documents.IDocumentReadOperations reads
+            ? reads.Events
+            : throw new NotSupportedException(
+                $"{GetType().FullName} does not implement QueryEventsFor, and its query session is not an IDocumentReadOperations.");
+
+    /// <summary>
     /// False in a store with no batched queries (<see cref="CreateBatch" /> throws). Gates the batched facts of
     /// <see cref="DcbTagQueryAndConsistencyCompliance{TFixture,TOperations,TQuerySession}" />.
     /// </summary>
