@@ -71,6 +71,10 @@ public class pending_event_age_compliance
 public class event_range_count_compliance
     : EventRangeCountCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// jasperfx#1359: the reference store for the shared projection-lag health check
+public class projection_lag_health_check_compliance
+    : ProjectionLagHealthCheckCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 // jasperfx#1317: the store keeps the tags events were appended with, so it can list a tag's values without
 // answering tag queries
 public class tag_value_listing_compliance

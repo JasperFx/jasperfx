@@ -4,6 +4,7 @@ using System.Linq.Expressions;
 using System.Threading;
 using System.Threading.Tasks;
 using JasperFx.Events.Daemon;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Xunit;
 
 namespace JasperFx.Events.ComplianceTests;
@@ -920,6 +921,40 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     /// implemented it keeps a green suite. Implement it as one round trip of sequence seeks, then flip this.
     /// </remarks>
     public virtual bool SupportsPendingEventAges => false;
+
+    /// <summary>
+    /// True in a store whose projection-lag health check, its <c>Add*AsyncDaemonHealthCheck</c>, is the shared
+    /// <see cref="ProjectionLagHealthCheck" /> (jasperfx#1359), and whose fixture implements
+    /// <see cref="ProjectionLagHealthCheckRegistration" />. Gates
+    /// <see cref="ProjectionLagHealthCheckCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: the member ships with a throwing default, so a store that has not
+    /// moved its check onto the shared one keeps a green suite.
+    /// </remarks>
+    public virtual bool SupportsProjectionLagHealthCheck => false;
+
+    /// <summary>
+    /// The health check registration the store's own <c>Add*AsyncDaemonHealthCheck</c> adds for the store under
+    /// test, with <paramref name="settings" /> (jasperfx#1359). Build it the way the store's registration does,
+    /// normally by calling the same <see cref="ProjectionLagHealthCheck.CreateRegistration{TStore}" />.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each call is one registration, so it must carry a tracker of its own: the suite proves it by timing two
+    /// registrations over the same store.
+    /// </para>
+    /// <para>
+    /// The suite runs the registration's factory over a service provider that answers
+    /// <see cref="TimeProvider" /> with the suite's clock and any type <see cref="EventStore" /> implements with
+    /// <see cref="EventStore" />, so a registration that resolves the store by its own interface, such as
+    /// <c>IDocumentStore</c>, works unchanged. It answers nothing else.
+    /// </para>
+    /// </remarks>
+    public virtual HealthCheckRegistration ProjectionLagHealthCheckRegistration(
+        ProjectionLagHealthCheckSettings settings)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement ProjectionLagHealthCheckRegistration, so it cannot run the projection-lag health check compliance suite (jasperfx#1359).");
 
     /// <summary>
     /// True in a store whose <see cref="IEventDatabase" /> implements

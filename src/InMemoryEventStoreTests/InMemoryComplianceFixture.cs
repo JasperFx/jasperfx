@@ -5,6 +5,7 @@ using JasperFx.Events.InMemory;
 using JasperFx.Events.InMemory.Projections;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Tags;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace InMemoryEventStoreTests;
 
@@ -111,6 +112,15 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     public override bool SupportsPendingEventAges => true;
 
     public override bool SupportsEventRangeCounts => true;
+
+    // jasperfx#1359: the reference store for the shared projection-lag health check. It has no Add*AsyncDaemonHealthCheck
+    // of its own, so its registration is the one a store's would build.
+    public override bool SupportsProjectionLagHealthCheck => true;
+
+    public override HealthCheckRegistration ProjectionLagHealthCheckRegistration(
+        ProjectionLagHealthCheckSettings settings)
+        => ProjectionLagHealthCheck.CreateRegistration<InMemoryDocumentStore>(ProjectionLagHealthCheck.DefaultName,
+            settings, store => store.Projections.All, (store, _) => store.AllDatabases(), ["InMemory", "AsyncDaemon"]);
 
     // jasperfx#1317: the reference implementation of the tag value listing
     public override bool SupportsTagValueListing => true;
