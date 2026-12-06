@@ -1151,6 +1151,12 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
         SkipUnlessTagTypeDiscovery();
         await theFixture.ConfigureAsync(_discoveredTagTypeConfiguration);
 
+        // A store may discover when it starts or, like the in-memory store, as late as before a session builds its
+        // first event; by the time a session is open it has happened either way
+        await using (OpenSession())
+        {
+        }
+
         var registry = theFixture.Registry.ShouldBeAssignableTo<EventRegistry>();
         var registration = registry!.FindTagType(typeof(HelpdeskTicketId));
 
