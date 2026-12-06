@@ -149,7 +149,7 @@ public class InternalsVisibleToCollisionTests
         problems(output).ShouldBeEmpty();
 
         var all = string.Join(System.Environment.NewLine, generated.Select(t => t.GetText().ToString()));
-        all.ShouldContain("internal sealed class SampleInputParser_App_Tests : IGeneratedInputParser");
-        all.ShouldContain("GeneratedParserRegistry.Register(new SampleInputParser_App_Tests());");
+        all.ShouldContain("internal sealed class App_Tests_SampleInputParser_App_Tests : IGeneratedInputParser");
+        all.ShouldContain("GeneratedParserRegistry.Register(new App_Tests_SampleInputParser_App_Tests());");
     }
 }

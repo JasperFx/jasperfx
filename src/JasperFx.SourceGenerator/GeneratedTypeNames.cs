@@ -20,9 +20,14 @@ internal static class GeneratedTypeNames
     {
         if (string.IsNullOrWhiteSpace(assemblyName)) return name;
 
-        var sb = new StringBuilder(name.Length + 1 + assemblyName!.Length);
-        sb.Append(name).Append('_');
-        foreach (var c in assemblyName)
+        return name + "_" + Sanitize(assemblyName!);
+    }
+
+    /// <summary><paramref name="text" /> with every character that cannot be part of a C# identifier turned into an underscore.</summary>
+    public static string Sanitize(string text)
+    {
+        var sb = new StringBuilder(text.Length);
+        foreach (var c in text)
         {
             sb.Append(SyntaxFacts.IsIdentifierPartCharacter(c) ? c : '_');
         }
