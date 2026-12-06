@@ -985,6 +985,19 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public virtual bool SupportsSharedTagSources => false;
 
     /// <summary>
+    /// True in a store that registers the strong-typed identity of each aggregate projection as a tag type by calling
+    /// the shared <see cref="EventRegistry.DiscoverTagTypesFrom" /> when it starts, and implements
+    /// <see cref="IComplianceStoreRegistrar.AutoDiscoverTagTypes" /> (jasperfx#1349). Gates the discovery facts of
+    /// <see cref="DcbTagQueryAndConsistencyCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: the registrar member ships with a throwing default. Call
+    /// <see cref="EventRegistry.DiscoverTagTypesFrom" /> with the store's projections before the schema is built, have
+    /// the registrar member set <see cref="EventRegistry.AutoDiscoverTagTypes" />, then flip this.
+    /// </remarks>
+    public virtual bool SupportsTagTypeDiscovery => false;
+
+    /// <summary>
     /// True in a store whose query session answers the read-only DCB tag queries -- <c>EventsExistAsync</c>,
     /// <c>QueryByTagsAsync</c> (both overloads) and <c>AggregateByTagsAsync</c> -- through the shared
     /// <see cref="IQueryEventStore" /> that <see cref="QueryEventsFor" /> returns (jasperfx#1350). Gates the

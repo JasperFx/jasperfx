@@ -9,6 +9,13 @@ namespace JasperFx.Events.InMemory;
 /// </summary>
 public class InMemoryEventRegistry : EventRegistry, IAggregationSourceFactory<IInMemoryQuerySession>
 {
+    public InMemoryEventRegistry()
+    {
+        // jasperfx#1349: a projection's strong-typed identity is a tag type here, as on Marten. Nothing has a schema
+        // to change, so there is no reason to make a prototype ask for it.
+        AutoDiscoverTagTypes = true;
+    }
+
     /// <summary>Record the correlation id of the session on every event it appends.</summary>
     public bool CorrelationIdEnabled { get; set; }
 

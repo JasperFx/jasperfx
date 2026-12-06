@@ -392,6 +392,10 @@ public class InMemoryDocumentSession : IInMemoryDocumentSession, IMetadataContex
         _store = store;
         _tenantId = tenantId;
         _pending = new();
+
+        // jasperfx#1349: before this session builds an event, which is where an unregistered tag is refused
+        store.Projections.DiscoverTagTypes();
+
         Events = new InMemoryEventOperations(this);
 
         // Tracing context reaches the events this session appends, as on Marten, Polecat and Fisher. A

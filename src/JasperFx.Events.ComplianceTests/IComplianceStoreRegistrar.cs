@@ -268,4 +268,17 @@ public interface IComplianceStoreRegistrar
     void TagEventsBy(Func<object, IEnumerable<object>?> tagger)
         => throw new NotSupportedException(
             $"{GetType().FullName} does not implement TagEventsBy, so it cannot run the DCB tag rule compliance suite.");
+
+    /// <summary>
+    /// Turn on <see cref="EventRegistry.AutoDiscoverTagTypes" /> on the store's event registry (jasperfx#1349), so the
+    /// strong-typed identity of each aggregate projection is registered as a tag type when the store starts.
+    /// </summary>
+    /// <remarks>
+    /// Carries a throwing default for the same reason as <see cref="TagWith{TEvent}" />: only the discovery facts of
+    /// <see cref="DcbTagQueryAndConsistencyCompliance{TFixture,TOperations,TQuerySession}" /> call it, gated by
+    /// <c>SupportsTagTypeDiscovery</c>, so a store that has not adopted the discovery never reaches it.
+    /// </remarks>
+    void AutoDiscoverTagTypes()
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement AutoDiscoverTagTypes, so it cannot run the DCB tag type discovery facts.");
 }

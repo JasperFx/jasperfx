@@ -122,7 +122,9 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     public override bool SupportsDcbConflictDetails => true;
 
-    // jasperfx#1350: the reference store for the tag queries through a query session
+    // jasperfx#1349 / #1350: the reference store for tag type discovery and for the tag queries through a query session
+    public override bool SupportsTagTypeDiscovery => true;
+
     public override bool SupportsTagQueriesThroughQuerySession => true;
 
     public override bool SupportsBatchedQueries => false;
@@ -198,6 +200,9 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
             => store.Events.TagWith(rule);
 
         public void TagEventsBy(Func<object, IEnumerable<object>?> tagger) => store.Events.TagEventsBy(tagger);
+
+        // jasperfx#1349: already the store's default, set anyway so the facts do not lean on it
+        public void AutoDiscoverTagTypes() => store.Events.AutoDiscoverTagTypes = true;
 
         public void Snapshot<TDoc>(SnapshotLifecycle lifecycle) where TDoc : notnull
             => store.Projections.Snapshot<TDoc>(lifecycle);
