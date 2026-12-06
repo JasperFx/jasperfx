@@ -1052,4 +1052,106 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
         violation.ConflictingEventType.ShouldBe(conflicting.EventTypeName);
         violation.ConflictingTags.ShouldBe([new EventTag(typeof(StudentId), studentId)]);
     }
+
+    // ---- jasperfx#1350: the read-only tag queries through a plain query session ----
+
+    private void SkipUnlessTagQueriesThroughQuerySession()
+        => Assert.SkipUnless(theFixture.SupportsTagQueriesThroughQuerySession,
+            "This event store does not answer the DCB tag queries through a query session's IQueryEventStore (jasperfx#1350).");
+
+    private static async ValueTask DisposeQuerySessionAsync(TQuerySession session)
+    {
+        switch (session)
+        {
+            case IAsyncDisposable asyncDisposable:
+                await asyncDisposable.DisposeAsync();
+                break;
+            case IDisposable disposable:
+                disposable.Dispose();
+                break;
+        }
+    }
+
+    [Fact]
+    public async Task tag_queries_answer_through_a_plain_query_session()
+    {
+        SkipUnlessTagQueriesThroughQuerySession();
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+        var stranger = new StudentId(Guid.NewGuid());
+
+        await using (var session = OpenSession())
+        {
+            await AppendTaggedEventAsync(session, Guid.NewGuid(), new StudentEnrolled("Alice", "Math"), studentId, courseId);
+        }
+
+        await using (var session = OpenSession())
+        {
+            await AppendTaggedEventAsync(session, Guid.NewGuid(), new AssignmentSubmitted("HW1", 95), studentId, courseId);
+        }
+
+        var querySession = theFixture.OpenQuerySession();
+        try
+        {
+            // Through the shared read-only contract, which is the point: a store-agnostic caller holds only this
+            IQueryEventStore events = theFixture.QueryEventsFor(querySession);
+            var query = new EventTagQuery().Or(studentId);
+
+            (await events.EventsExistAsync(query, Cancellation)).ShouldBeTrue();
+            (await events.EventsExistAsync(new EventTagQuery().Or(stranger), Cancellation)).ShouldBeFalse();
+
+            var found = await events.QueryByTagsAsync(query, Cancellation);
+            found.Select(x => x.Data.GetType()).ShouldBe([typeof(StudentEnrolled), typeof(AssignmentSubmitted)]);
+            found[0].Sequence.ShouldBeLessThan(found[1].Sequence);
+
+            // includeTags false is the same read on every store, whether or not it reads tags back
+            var overload = await events.QueryByTagsAsync(query, false, Cancellation);
+            overload.Select(x => x.Sequence).ShouldBe(found.Select(x => x.Sequence));
+
+            var aggregate = await events.AggregateByTagsAsync<StudentCourseEnrollment>(query, Cancellation);
+            aggregate.ShouldNotBeNull();
+            aggregate.StudentName.ShouldBe("Alice");
+            aggregate.Assignments.ShouldBe(["HW1"]);
+
+            (await events.AggregateByTagsAsync<StudentCourseEnrollment>(new EventTagQuery().Or(stranger), Cancellation))
+                .ShouldBeNull();
+        }
+        finally
+        {
+            await DisposeQuerySessionAsync(querySession);
+        }
+    }
+
+    [Fact]
+    public async Task a_query_session_reads_tags_back_when_asked()
+    {
+        SkipUnlessTagQueriesThroughQuerySession();
+        Assert.SkipUnless(theFixture.SupportsReadingEventTags,
+            "This event store does not read back event tags (jasperfx#1318).");
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+
+        await using (var session = OpenSession())
+        {
+            await AppendTaggedEventAsync(session, Guid.NewGuid(), new StudentEnrolled("Alice", "Math"), studentId, courseId);
+        }
+
+        var querySession = theFixture.OpenQuerySession();
+        try
+        {
+            var events = await theFixture.QueryEventsFor(querySession)
+                .QueryByTagsAsync(new EventTagQuery().Or(studentId), true, Cancellation);
+
+            events.Count.ShouldBe(1);
+            events[0].Tags.ShouldNotBeNull();
+            events[0].Tags!.ShouldBe(
+                [new EventTag(typeof(StudentId), studentId), new EventTag(typeof(CourseId), courseId)], ignoreOrder: true);
+        }
+        finally
+        {
+            await DisposeQuerySessionAsync(querySession);
+        }
+    }
 }

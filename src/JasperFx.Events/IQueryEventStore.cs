@@ -1,3 +1,5 @@
+using JasperFx.Events.Tags;
+
 namespace JasperFx.Events;
 
 /// <summary>
@@ -73,4 +75,84 @@ public interface IQueryEventStore
     /// Fetch only the metadata about a stream by string key.
     /// </summary>
     Task<StreamState?> FetchStreamStateAsync(string streamKey, CancellationToken token = default);
+
+    // jasperfx#1350: the read-only Dynamic Consistency Boundary tag queries, so a plain query session answers them
+    // and a store-agnostic caller holding this interface can reach them. IEventStoreOperations re-declares them with
+    // `new` -- see the remarks there -- and these defaults forward to it, so a store that implements them only on its
+    // write tier (or explicitly, as IEventStoreOperations members) answers here too without a line of code.
+
+    /// <summary>
+    /// Lightweight existence check: are there any events matching the given tag query?
+    /// Useful for DCB guard clauses.
+    /// </summary>
+    /// <remarks>
+    /// The default forwards to <see cref="IEventStoreOperations.EventsExistAsync" /> when this object is also an
+    /// <see cref="IEventStoreOperations" />, and otherwise throws <see cref="NotSupportedException" />: a store
+    /// whose query session has its own read tier implements it there (jasperfx#1350).
+    /// </remarks>
+    Task<bool> EventsExistAsync(EventTagQuery query, CancellationToken cancellation = default)
+        => this is IEventStoreOperations operations
+            ? operations.EventsExistAsync(query, cancellation)
+            : throw tagQueryNotSupported(nameof(EventsExistAsync));
+
+    /// <summary>
+    /// Query events by their tags. Returns events matching any of the OR'd conditions
+    /// in the query, ordered by sequence id.
+    /// </summary>
+    /// <remarks>
+    /// The default forwards to <see cref="IEventStoreOperations.QueryByTagsAsync(EventTagQuery, CancellationToken)" />
+    /// when this object is also an <see cref="IEventStoreOperations" />, and otherwise throws
+    /// <see cref="NotSupportedException" /> (jasperfx#1350).
+    /// </remarks>
+    Task<IReadOnlyList<IEvent>> QueryByTagsAsync(EventTagQuery query, CancellationToken cancellation = default)
+        => this is IEventStoreOperations operations
+            ? operations.QueryByTagsAsync(query, cancellation)
+            : throw tagQueryNotSupported(nameof(QueryByTagsAsync));
+
+    /// <summary>
+    /// <see cref="QueryByTagsAsync(EventTagQuery, CancellationToken)"/>, optionally reading back every tag each
+    /// returned event carries (jasperfx#1318).
+    /// </summary>
+    /// <param name="query">The tag query; its conditions are OR'd.</param>
+    /// <param name="includeTags">
+    /// When true, each event's <see cref="IEvent.Tags"/> carries all of its tags — not only the queried one — and is
+    /// never null: empty for an event with none. The same contract as <see cref="EventQuery.IncludeTags"/>. When
+    /// false, the same read as the overload without it.
+    /// </param>
+    /// <param name="cancellation"></param>
+    /// <remarks>
+    /// The default forwards to <see cref="IEventStoreOperations" />'s overload when this object is also one. Otherwise
+    /// it answers <paramref name="includeTags"/> false through the original overload, and throws
+    /// <see cref="NotSupportedException" /> for true rather than returning events whose missing tags would read as
+    /// "not asked".
+    /// </remarks>
+    Task<IReadOnlyList<IEvent>> QueryByTagsAsync(EventTagQuery query, bool includeTags,
+        CancellationToken cancellation = default)
+    {
+        if (this is IEventStoreOperations operations)
+        {
+            return operations.QueryByTagsAsync(query, includeTags, cancellation);
+        }
+
+        return includeTags
+            ? throw new NotSupportedException(
+                $"{GetType().FullName} does not implement {nameof(IQueryEventStore)}.{nameof(QueryByTagsAsync)} with includeTags (jasperfx#1318), so it cannot read back the tags of the events it returns.")
+            : QueryByTagsAsync(query, cancellation);
+    }
+
+    /// <summary>
+    /// Query events by tag and aggregate them into type T using a live fold.
+    /// </summary>
+    /// <remarks>
+    /// The default forwards to <see cref="IEventStoreOperations.AggregateByTagsAsync{T}" /> when this object is also
+    /// an <see cref="IEventStoreOperations" />, and otherwise throws <see cref="NotSupportedException" />
+    /// (jasperfx#1350).
+    /// </remarks>
+    Task<T?> AggregateByTagsAsync<T>(EventTagQuery query, CancellationToken cancellation = default) where T : class
+        => this is IEventStoreOperations operations
+            ? operations.AggregateByTagsAsync<T>(query, cancellation)
+            : throw tagQueryNotSupported(nameof(AggregateByTagsAsync));
+
+    private NotSupportedException tagQueryNotSupported(string member)
+        => new($"{GetType().FullName} does not implement {nameof(IQueryEventStore)}.{member} (jasperfx#1350), so the DCB tag queries cannot be read through this event store. Implement it on the store's query-side event store, or read through a document session's events.");
 }

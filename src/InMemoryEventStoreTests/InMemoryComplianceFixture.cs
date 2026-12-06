@@ -122,6 +122,9 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     public override bool SupportsDcbConflictDetails => true;
 
+    // jasperfx#1350: the reference store for the tag queries through a query session
+    public override bool SupportsTagQueriesThroughQuerySession => true;
+
     public override bool SupportsBatchedQueries => false;
 
     public override bool SupportsAggregateStreamStats => true;

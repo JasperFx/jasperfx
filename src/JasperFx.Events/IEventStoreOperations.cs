@@ -547,17 +547,28 @@ public interface IEventStoreOperations : IEventOperations, IQueryEventStore
     /// </summary>
     void AssignTagWhere(Expression<Func<IEvent, bool>> expression, object tag);
 
+    // jasperfx#1350: the four read-only tag queries below are declared on IQueryEventStore too, whose defaults forward
+    // here. They stay declared on this interface, with `new`, on purpose:
+    //   - binary compatibility: an assembly compiled against JasperFx 3.21.0 or earlier calls them through member
+    //     references that name IEventStoreOperations, and those must keep resolving under a patch release;
+    //   - source compatibility: an explicit `IEventStoreOperations.QueryByTagsAsync(...)` implementation, such as a
+    //     test double, keeps compiling;
+    //   - lookup: `new` hides the IQueryEventStore declarations wherever this interface is in the picture, so a call
+    //     through IEventStoreOperations -- or through a product interface deriving from it and from the product's
+    //     IQueryEventStore -- is never ambiguous once the product drops its own re-declarations.
+    // A class implementing them publicly fills both slots with the same method.
+
     /// <summary>
     /// Lightweight existence check: are there any events matching the given tag query?
     /// Useful for DCB guard clauses.
     /// </summary>
-    Task<bool> EventsExistAsync(EventTagQuery query, CancellationToken cancellation = default);
+    new Task<bool> EventsExistAsync(EventTagQuery query, CancellationToken cancellation = default);
 
     /// <summary>
     /// Query events by their tags. Returns events matching any of the OR'd conditions
     /// in the query, ordered by sequence id.
     /// </summary>
-    Task<IReadOnlyList<IEvent>> QueryByTagsAsync(EventTagQuery query, CancellationToken cancellation = default);
+    new Task<IReadOnlyList<IEvent>> QueryByTagsAsync(EventTagQuery query, CancellationToken cancellation = default);
 
     /// <summary>
     /// <see cref="QueryByTagsAsync(EventTagQuery, CancellationToken)"/>, optionally reading back every tag each
@@ -575,7 +586,7 @@ public interface IEventStoreOperations : IEventOperations, IQueryEventStore
     /// <see cref="NotSupportedException"/> for true rather than returning events whose missing tags would read as
     /// "not asked".
     /// </remarks>
-    Task<IReadOnlyList<IEvent>> QueryByTagsAsync(EventTagQuery query, bool includeTags,
+    new Task<IReadOnlyList<IEvent>> QueryByTagsAsync(EventTagQuery query, bool includeTags,
         CancellationToken cancellation = default)
         => includeTags
             ? throw new NotSupportedException(
@@ -585,7 +596,7 @@ public interface IEventStoreOperations : IEventOperations, IQueryEventStore
     /// <summary>
     /// Query events by tag and aggregate them into type T using a live fold.
     /// </summary>
-    Task<T?> AggregateByTagsAsync<T>(EventTagQuery query, CancellationToken cancellation = default) where T : class;
+    new Task<T?> AggregateByTagsAsync<T>(EventTagQuery query, CancellationToken cancellation = default) where T : class;
 
     /// <summary>
     /// Fetch every event matching the tag query, aggregate them into <typeparamref name="T"/>,
