@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace JasperFx.Events.SourceGenerator;
@@ -28,6 +29,12 @@ namespace JasperFx.Events.SourceGenerator;
 /// or of a type this assembly cannot name -- is JFXEVT019, the same refusal the runtime makes.
 /// </para>
 /// <para>
+/// The generated class is named after the assembly (<c>JasperFx.Generated.JasperFxDcbTagReaders_My_App</c> for
+/// <c>My.App</c>), because every assembly referencing JasperFx.Events gets one: an assembly that can see another's
+/// internals through <c>InternalsVisibleTo</c> would otherwise import a second type of the same name and fail with
+/// CS0436 (jasperfx#1348).
+/// </para>
+/// <para>
 /// Gated on the compilation seeing both <c>DcbTagMembers</c> (an older JasperFx.Events has none) and
 /// <c>ModuleInitializerAttribute</c> (absent on netstandard2.0); without either nothing is emitted, and the runtime
 /// falls back to reflection.
@@ -39,6 +46,7 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
     internal const string AttributeMetadataName = "JasperFx.Events.DcbTagAttribute";
     internal const string MembersMetadataName = "JasperFx.Events.Tags.DcbTagMembers";
     internal const string FileName = "JasperFxDcbTagReaders.g.cs";
+    internal const string ClassNamePrefix = "JasperFxDcbTagReaders";
 
     /// <inheritdoc />
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -49,11 +57,14 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
             .Where(static x => x != null)
             .Collect();
 
-        var canRegister = context.CompilationProvider.Select(static (compilation, _) =>
+        // The generated class's name when the compilation can register readers, otherwise null
+        var className = context.CompilationProvider.Select(static (compilation, _) =>
             compilation.GetTypeByMetadataName(MembersMetadataName) != null
-            && compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute") != null);
+            && compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute") != null
+                ? ClassNameFor(compilation.AssemblyName)
+                : null);
 
-        context.RegisterSourceOutput(types.Combine(canRegister), static (spc, pair) =>
+        context.RegisterSourceOutput(types.Combine(className), static (spc, pair) =>
         {
             var all = pair.Left;
 
@@ -63,10 +74,29 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
                 spc.ReportDiagnostic(diagnostic);
             }
 
-            if (!pair.Right) return;
+            if (pair.Right == null) return;
 
-            spc.AddSource(FileName, Emit(all!));
+            spc.AddSource(FileName, Emit(all!, pair.Right));
         });
+    }
+
+    /// <summary>
+    /// The generated class's name in <paramref name="assemblyName" />: unique per assembly, so two assemblies where one
+    /// sees the other's internals do not both declare <c>JasperFx.Generated.JasperFxDcbTagReaders</c> (CS0436,
+    /// jasperfx#1348). Every character that cannot be part of a C# identifier becomes an underscore.
+    /// </summary>
+    internal static string ClassNameFor(string? assemblyName)
+    {
+        if (string.IsNullOrWhiteSpace(assemblyName)) return ClassNamePrefix;
+
+        var sb = new StringBuilder(ClassNamePrefix.Length + 1 + assemblyName!.Length);
+        sb.Append(ClassNamePrefix).Append('_');
+        foreach (var c in assemblyName)
+        {
+            sb.Append(SyntaxFacts.IsIdentifierPartCharacter(c) ? c : '_');
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>A type declaration with an attribute named like <c>DcbTag</c> on a member or a primary-constructor parameter.</summary>
@@ -224,7 +254,7 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
             .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
     }
 
-    internal static string Emit(ImmutableArray<DcbTagTypeInfo?> types)
+    internal static string Emit(ImmutableArray<DcbTagTypeInfo?> types, string className)
     {
         // A partial type is found once per declaration; its members are split between them
         var byType = types
@@ -242,7 +272,7 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
         sb.AppendLine();
         sb.AppendLine("namespace JasperFx.Generated");
         sb.AppendLine("{");
-        sb.AppendLine("    internal static class JasperFxDcbTagReaders");
+        sb.AppendLine($"    internal static class {className}");
         sb.AppendLine("    {");
         // Runs when the module is initialized: eagerly at startup in a Native AOT image, and under the JIT whenever
         // DcbTagMembers forces it through RunModuleConstructor. CA2255 warns libraries off [ModuleInitializer];
@@ -251,7 +281,7 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
         sb.AppendLine("        [global::System.Runtime.CompilerServices.ModuleInitializer]");
         sb.AppendLine("        internal static void Register()");
         sb.AppendLine("        {");
-        sb.AppendLine("            global::JasperFx.Events.Tags.DcbTagMembers.RegisterAssembly(typeof(JasperFxDcbTagReaders).Assembly);");
+        sb.AppendLine($"            global::JasperFx.Events.Tags.DcbTagMembers.RegisterAssembly(typeof({className}).Assembly);");
 
         foreach (var (typeName, members) in byType)
         {

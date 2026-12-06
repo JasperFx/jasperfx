@@ -74,7 +74,7 @@ public class GeneratorCultureTests
 
             return driver.GetRunResult().GeneratedTrees
                 .Select(t => t.GetText().ToString())
-                .Single(t => t.Contains("class InitInputParser"));
+                .Single(t => t.Contains("InitInputParser_TestAssembly : IGeneratedInputParser"));
         });
 
         parser.ShouldContain("LongForm = \"--is-enabled\", ShortForm = \"-i\"");
