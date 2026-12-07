@@ -632,6 +632,10 @@ The lookup doesn't care which board format the title came from. An eventmodelers
 
 `ResolveField(type, title)` does the same for a field title against the fields of a type, and calls a title out only when that type has at least one labelled field, so a new type's fields stay quiet.
 
+<!-- Jeremy to review -->
+
+`ResolveMember(enumType, title)` does it for a value on the board, such as *Status: Abgeschlossen*, against the members of an enum labelled like `[EventModelLabel("Abgeschlossen")] Closed`. The lookup learns an enum's labelled members from the assembled model, every member, labelled or not, from `AddType(typeof(ClaimStatus))`, and one member at a time from `AddMember(type, member, label)`. An enum whose members carry no label never calls a value out. A value is one member: the lookup never splits a `[Flags]` combination like *Lesen, Schreiben*, because each board format writes those its own way, so the importer splits the value and resolves each part.
+
 The lookup reads labels off the assembled model, so a label from `Label<T>("…")` or `Label("Name", "…")` in a model definition counts like one from the attribute.
 
 <!-- Jeremy to review -->

@@ -322,7 +322,7 @@ The losing label becomes a `SourceDisagreement` (`HotspotDescriptor.LabelDisagre
 
 <!-- Jeremy to review -->
 
-`EventModelLabelLookup.For(model)` reads the labels the other way, from a board title back to the code: every type the model stores and every field of its shapes, by label and by name. An import uses it to turn a board drawn in the domain's language into the code's existing types. See [Importing a board in the domain's language](/event-modeling/declaring#importing-a-board-in-the-domain-s-language).
+`EventModelLabelLookup.For(model)` reads the labels the other way, from a board title back to the code: every type the model stores, every field of its shapes and the labelled members of their enums, by label and by name. An import uses it to turn a board drawn in the domain's language into the code's existing types. See [Importing a board in the domain's language](/event-modeling/declaring#importing-a-board-in-the-domain-s-language).
 
 A viewer reads the label where it shows a name and keeps joining on the name:
 
