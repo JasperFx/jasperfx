@@ -537,9 +537,46 @@ public class ClaimsModel : EventModelDefinition
 <sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/LabelSamples.cs#L36-L70' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_field_labels' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
-The declared label travels onto the code's field of that name like a mapping or a description, and it wins over a different label from the code, recorded as above. A type's label always comes from the attribute; a partial declaration of a generated type can carry it, as here.
+The declared label travels onto the code's field of that name like a mapping or a description, and it wins over a different label from the code, recorded as above. A type's label comes from the attribute, which a partial declaration of a generated type can carry, as here, or from the model definition, as the next section shows.
 
 A field label needs a field the code has. The merge keeps the code's fields, so a declared field the code lacks leaves the shape, label and all, and becomes the `Fields of …` disagreement from [Fields](#fields). That holds for every field declared on a memberless stub as soon as Wolverine or the source generator derives the stub's shape, which has no fields: the board's word for a field shows from the moment the code has the field. A model built from declarations alone, with no derived shapes, shows each declared field with its label.
+
+### Labels on types, from the model definition
+
+A type that can't take the attribute at all, one owned by a project that references no JasperFx and has no partial declaration to put it on, takes its label from the model definition. `Label<T>("…")` labels a type, and `Label("Name", "…")` labels a type declared by name:
+
+<!-- snippet: sample_labelling_types_fluently -->
+<a id='snippet-sample_labelling_types_fluently'></a>
+```cs
+// Generated from the claims schema, or owned by a project that references no JasperFx: no attribute to write on
+public record RejectClaim(Guid ClaimId, string Reason);
+
+public record ClaimRejected(Guid ClaimId, string Reason);
+
+public class ClaimRejectionModel : EventModelDefinition
+{
+    public override string Name => "Claims";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        model.Command<RejectClaim>().Emits<ClaimRejected>();
+
+        // The board's words for the types, from the model definition instead of an attribute
+        model.Label<RejectClaim>("Schaden ablehnen");
+        model.Label<ClaimRejected>("Schaden abgelehnt");
+
+        // A type that doesn't exist yet takes its label by name
+        model.Command("ReopenClaim").Emits("ClaimReopened");
+        model.Label("ClaimReopened", "Schaden wiedereröffnet");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/LabelSamples.cs#L72-L97' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_labelling_types_fluently' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+In the model the definition declares, every copy of the type carries the label, whatever the type's attribute says. A type the definition labels but holds nowhere else rides on a shape of its own with no fields, so a definition that only labels types still names the cards that come from the code.
+
+Across sources, `Label<T>` settles exactly like the attribute: two different labels for a real type keep the first in the label order, and the other is a disagreement. A label by name is a declared label, so it wins over the attribute once the code exists.
 
 ## Rules and Questions
 

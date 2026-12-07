@@ -69,6 +69,33 @@ public class ClaimsModel : EventModelDefinition
 
 #endregion
 
+#region sample_labelling_types_fluently
+
+// Generated from the claims schema, or owned by a project that references no JasperFx: no attribute to write on
+public record RejectClaim(Guid ClaimId, string Reason);
+
+public record ClaimRejected(Guid ClaimId, string Reason);
+
+public class ClaimRejectionModel : EventModelDefinition
+{
+    public override string Name => "Claims";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        model.Command<RejectClaim>().Emits<ClaimRejected>();
+
+        // The board's words for the types, from the model definition instead of an attribute
+        model.Label<RejectClaim>("Schaden ablehnen");
+        model.Label<ClaimRejected>("Schaden abgelehnt");
+
+        // A type that doesn't exist yet takes its label by name
+        model.Command("ReopenClaim").Emits("ClaimReopened");
+        model.Label("ClaimReopened", "Schaden wiedereröffnet");
+    }
+}
+
+#endregion
+
 public class LabelUsageSamples
 {
     public void read_the_labels(EventModelDescriptor model)

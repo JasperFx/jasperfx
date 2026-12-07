@@ -332,7 +332,7 @@ foreach (var shape in model.Shapes)
     }
 }
 ```
-<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/LabelSamples.cs#L76-L99' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_reading_event_model_labels' title='Start of snippet'>anchor</a></sup>
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/LabelSamples.cs#L103-L126' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_reading_event_model_labels' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
 ## Discovery and assembly
