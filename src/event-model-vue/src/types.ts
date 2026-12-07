@@ -201,6 +201,18 @@ export interface TypeDescriptor {
   /** Optional on the wire — synthesize from `name` rather than assuming it. */
   fullName?: string
   assemblyName?: string
+  /**
+   * The text a reader sees for the type, in the domain's own language, when the code is written in another
+   * (`[EventModelLabel]` in JasperFx). Display only: the type is still keyed and joined by its names. Absent
+   * when the type has none, and from any producer below the JasperFx release that added it.
+   */
+  label?: string | null
+  /**
+   * For an enum, the labels of its members by member name (`[EventModelLabel]` on an enum member in JasperFx,
+   * jasperfx#1369): what a specification body shows for that value. Absent when no member has one, and from any
+   * producer below the JasperFx release that added it.
+   */
+  memberLabels?: Record<string, string> | null
 }
 
 /**
@@ -579,6 +591,11 @@ export interface FieldDescriptor {
   pii?: boolean
   mapping?: FieldMappingDescriptor | null
   description?: string | null
+  /**
+   * The text a reader sees for the field, in the domain's own language (`[EventModelLabel]` on the member, or
+   * a declared `Label`). Display only: trails, mappings and questions still join on `name`.
+   */
+  label?: string | null
 }
 
 /** The fields of one modelled type, on the model's `shapes` (jasperfx#1299). */
@@ -591,6 +608,13 @@ export interface TypeShapeDescriptor {
 /** Wire descriptor for a single slice of an Event Model. */
 export interface EventModelSliceDescriptor {
   name: string
+  /**
+   * What the header shows instead of `name` when the slice is named after a labelled type (its command, trigger
+   * type or read model): the name with that type's label in place of the type's name, `Schaden gemeldet
+   * (Billing)`. Computed by the producer. Display only: `name` stays the slice's key everywhere. Absent when
+   * nothing the slice is named after carries a label.
+   */
+  label?: string | null
   domain?: string | null
   /**
    * The chapter — the span of the timeline this slice belongs to (jasperfx#824, bobcat#298). The

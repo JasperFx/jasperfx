@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { chaptersOf, domainsOf, hiddenSliceNames, isEmptyFilter, matchesFilter } from '../filters'
 import { layoutEventModel, COLLAPSED_WIDTH } from '../layout'
 import type { EventModelDescriptor, EventModelSliceDescriptor } from '../types'
-import { withdrawFundsModel } from './fixtures'
+import { labelledModel, withdrawFundsModel } from './fixtures'
 
 function slice(over: Partial<EventModelSliceDescriptor> = {}): EventModelSliceDescriptor {
   return { name: 'S', elements: [], ...over }
@@ -176,5 +176,26 @@ describe('hidden slices in the layout', () => {
     const options = { hiddenSlices: new Set(['AccountBalance']) }
 
     expect(layoutEventModel(descriptor, options)).toEqual(layoutEventModel(descriptor, options))
+  })
+})
+
+/**
+ * Event Model labels: a reader searches for what the canvas shows them, the slice's label, and a developer for
+ * the slice's name. Both find it, and the result is still a set of names.
+ */
+describe('searching a labelled model (event-model labels)', () => {
+  it('finds a slice by its label, case-insensitively', () => {
+    expect(matchesFilter(slice({ name: 'EnrolStudent', label: 'Studierende einschreiben' }), { search: 'EINSCHREIBEN' })).toBe(true)
+    expect([...hiddenSliceNames(labelledModel(), { search: 'Stundenplan' })].sort()).toEqual([
+      'EnrolStudent', 'RecordPayment', 'SendWeeklyDigest'
+    ])
+  })
+
+  it('still finds a labelled slice by its name', () => {
+    expect(matchesFilter(slice({ name: 'EnrolStudent', label: 'Studierende einschreiben' }), { search: 'enrol' })).toBe(true)
+  })
+
+  it('does not find a slice by text in neither', () => {
+    expect(matchesFilter(slice({ name: 'EnrolStudent', label: 'Studierende einschreiben' }), { search: 'Kurs' })).toBe(false)
   })
 })

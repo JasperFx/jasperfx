@@ -59,6 +59,45 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
+## Labels in the domain language (0.22.0, jasperfx#1362)
+
+The code is in English and the people who own the domain read German, Spanish or French. The JasperFx
+release that adds `[EventModelLabel]` puts an optional `label` on `TypeDescriptor`, `FieldDescriptor` and
+the slice (computed from the type the slice is named after), and an element's `label` becomes the type's
+label when it has one. **This package shows the label wherever it shows a name, and still keys and joins on
+names**, so nothing a host keyed by a slice name, an element id or a type name moves.
+
+- **Slice headers** read `sliceLabel?.(slice) || slice.label || slice.name`: a host's own `sliceLabel` still
+  comes first. The header's hover gives the code name after the label, and the collapse and focus controls
+  and the breadcrumb name the slice by its label too.
+- **Cards** already drew `element.label`; their hover is the label, then the full code name. The width
+  estimate now knows capitals and lower case in any script, so `Ä` measures like `A`. A label with spaces
+  breaks between words, and a long compound word stays whole and widens its column up to the usual cap.
+- **The fields panel** reads `Schadennummer: Guid`, the field and its type by their labels. A long one is cut
+  short with an ellipsis rather than pushing the next fields out of the panel, so the hover gives the signature
+  as shown, whole, then the code signature, as a card's hover does. A mapping names its source by labels.
+  Trails, mappings and questions still join on `name`.
+- **Stream rows** are captioned by the aggregate's label. **The consistency-boundary panel** shows reads,
+  folds and untagged events by label, and keeps the query in code, because it is the query a developer writes.
+- **The filter's search** matches a slice's label as well as its name.
+- **Specification lines** show subjects, given events, streams, context read models, value keys and ignored
+  members by the model's labels, when the short name the body writes belongs to one type of the model. A short
+  name two types share stays as written. Tags, values, routes, refusal reasons and hotspot texts are never
+  translated: hotspots are findings for the developers.
+- **Enum values in specification lines** (jasperfx#1369) show by their member's label: `[EventModelLabel]` on
+  an enum member reaches the wire as `memberLabels` on the enum's `TypeDescriptor`, and a value of a field
+  whose type, in the model's shapes, is that enum reads `Status: Offen` instead of `Status: Open`. A flags
+  combination shows each member by its label when all of them have one. A value of any other field, or one the
+  enum doesn't label, stays as written.
+- New exports: `typeLabel`, `isLabelled`, `sliceLabelOf`, `labelsOf` (type `ModelLabels`, the labels by the
+  short names a specification writes), `fieldLabel`, `fieldTitle` and `mappingLabel`. `actText`,
+  `outcomeText`, `stepsOf` and `exampleText` take an optional `labels`; `valuesText` takes an optional
+  `show` for the values, as it takes `key` for the keys. `ModelLabels.value` is optional, so a host's own
+  `ModelLabels` still compiles.
+
+A model without labels, including any from a producer older than that JasperFx release, renders exactly as
+before, down to the characters of the specification lines.
+
 ## An empty lane is a thin line, and a slice name keeps to its column (0.21.0, jasperfx#1333, #1334)
 
 **A lane with nothing drawn on it collapses to a thin line** (`EMPTY_LANE_HEIGHT`, 20px) that keeps its

@@ -29,17 +29,29 @@ const DEFAULT_EM = 0.55
 /** Characters a line may break after. A camel-case hump is handled separately, below. */
 const DELIMITERS = new Set(['/', '\\', '.', '_', '-', ':', ',', '+', ' '])
 
+/**
+ * A capital in any script: `Ä` and `É` are as wide as `A` and `E`. A label in the domain's own language
+ * (`[EventModelLabel]`) is not ASCII, so an ASCII-only test would size its capitals as lower case.
+ */
+function isCapital(ch: string): boolean {
+  return ch !== ch.toLowerCase()
+}
+
 /** Estimated rendered width of `text` in px at `fontSize`. */
 export function estimateTextWidth(text: string, fontSize: number): number {
   let em = 0
   for (const ch of text) {
     if (EXTRA_WIDE.has(ch)) em += EXTRA_WIDE_EM
     else if (NARROW.has(ch)) em += NARROW_EM
-    else if (ch >= 'A' && ch <= 'Z') em += WIDE_EM
+    else if (isCapital(ch)) em += WIDE_EM
     else em += DEFAULT_EM
   }
   return em * fontSize
 }
+
+/** A camel hump: a capital after a lower-case letter or a digit, in any script (`SchadenÜbersicht`). */
+const HUMP_BEFORE = /[\p{Ll}\p{Nd}]/u
+const HUMP_AT = /\p{Lu}/u
 
 /**
  * Split a label into the pieces a line may break between.
@@ -60,7 +72,7 @@ export function segmentLabel(label: string): string[] {
   for (let i = 0; i < label.length; i++) {
     const ch = label[i]
     const prev = i > 0 ? label[i - 1] : ''
-    const isHump = /[a-z0-9]/.test(prev) && /[A-Z]/.test(ch)
+    const isHump = HUMP_BEFORE.test(prev) && HUMP_AT.test(ch)
     if (isHump && current) {
       segments.push(current)
       current = ''

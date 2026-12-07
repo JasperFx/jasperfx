@@ -6,6 +6,7 @@ import type {
   SpecificationDescriptor,
   SpecificationOutcomeDescriptor
 } from './types'
+import type { ModelLabels } from './labels'
 
 /**
  * Specification bodies (jasperfx#1300): the example a bound specification states, lowered to the
@@ -16,6 +17,12 @@ import type {
  * The lines are display only. A value is the board's own text, a kind this package has no words for is
  * shown by its name, and nothing here decides what a step MEANS — that is Bobcat's job when it writes
  * the spec, and the spec runner's when it runs.
+ *
+ * A body names types and fields by the code's short names, because a specification is written against the
+ * code. Given the model's labels ({@link labelsOf}), the lines show a subject, a stream and the keys of its
+ * values by their `[EventModelLabel]` instead, wherever the short name is the model's one type of that name.
+ * A value stays as written too, except a value of a field whose type is an enum with labelled members
+ * (jasperfx#1369), which shows by its member's label. Tags, routes and refusal reasons stay as written.
  */
 
 /** One line of an example: its keyword, the kind of step it lowers, and the text after the keyword. */
@@ -47,11 +54,19 @@ export function scenarioOf(specification: SpecificationDescriptor): string {
   return index < 0 ? specification.identity : specification.identity.slice(index + 1)
 }
 
-/** `{ CourseId: c-1, StudentId: s-1 }`, or nothing when there are no values. The one rule for values. */
-export function valuesText(values: ExampleValues | null | undefined): string {
+/**
+ * `{ CourseId: c-1, StudentId: s-1 }`, or nothing when there are no values. The one rule for values. `key`
+ * shows a key as the reader should see it, a field's label for instance; the key itself without one. `show`
+ * does the same for a value, an enum member's label for instance, and is given the key in code.
+ */
+export function valuesText(
+  values: ExampleValues | null | undefined,
+  key: (name: string) => string = (name) => name,
+  show: (name: string, value: string) => string = (_, value) => value
+): string {
   const entries = Object.entries(values ?? {})
   if (entries.length === 0) return ''
-  return ` { ${entries.map(([key, value]) => `${key}: ${value}`).join(', ')} }`
+  return ` { ${entries.map(([name, value]) => `${key(name)}: ${show(name, value)}`).join(', ')} }`
 }
 
 function rowsText(rows: ExampleValues[] | null | undefined): string {
@@ -59,36 +74,60 @@ function rowsText(rows: ExampleValues[] | null | undefined): string {
   return list.length === 1 ? '1 row' : `${list.length} rows`
 }
 
-/** The text after `when`, by act kind. */
-export function actText(act: SpecificationActDescriptor): string {
-  const subject = act.subject ?? ''
+/** A type the body names, as the reader sees it: its label when the model has one for the short name. */
+function typeText(labels: ModelLabels | undefined, name: string | null | undefined): string {
+  if (!name) return ''
+  return labels?.type(name) ?? name
+}
+
+/** The keys of a type's values, as the reader sees them: the type's field labels where it has them. */
+function keysOf(labels: ModelLabels | undefined, type: string | null | undefined): (name: string) => string {
+  return (name) => (labels && type ? labels.field(type, name) : undefined) ?? name
+}
+
+/** A type's values, as the reader sees them: an enum value by its member's label where it has one (jasperfx#1369). */
+function shownOf(labels: ModelLabels | undefined, type: string | null | undefined): (name: string, value: string) => string {
+  return (name, value) => (labels && type && typeof value === 'string' ? labels.value?.(type, name, value) : undefined) ?? value
+}
+
+/** `valuesText` for the values of `type`, keys and values as the reader sees them. */
+function labelledValues(labels: ModelLabels | undefined, type: string | null | undefined, values: ExampleValues | null | undefined): string {
+  return valuesText(values, keysOf(labels, type), shownOf(labels, type))
+}
+
+/** The text after `when`, by act kind. With the model's `labels`, the subject and its keys go by their labels. */
+export function actText(act: SpecificationActDescriptor, labels?: ModelLabels): string {
+  const subject = typeText(labels, act.subject)
+  const values = labelledValues(labels, act.subject, act.values)
   switch (act.kind) {
     case 'MessageReceived':
-      return `${subject}${valuesText(act.values)} received`
+      return `${subject}${values} received`
     case 'MessagePublished':
-      return `${subject}${valuesText(act.values)} published`
+      return `${subject}${values} published`
     case 'HttpRequest':
-      return `${act.method ?? ''} ${act.route ?? ''}${act.subject ? ` ${act.subject}` : ''}${valuesText(act.values)}`.trim()
+      return `${act.method ?? ''} ${act.route ?? ''}${act.subject ? ` ${subject}` : ''}${values}`.trim()
     case 'ReadModelQueried':
-      return `${subject} queried${valuesText(act.values)}`
+      return `${subject} queried${values}`
     case 'TimeAdvances':
       return `time advances by ${act.by ?? ''}`.trim()
     case 'ForeignEventReceived':
-      return `${subject}${valuesText(act.values)} arrives from outside`
+      return `${subject}${values} arrives from outside`
     case 'ScheduledMessagesExecute':
       return 'scheduled messages execute'
     default:
-      return `${act.kind}${subject ? ` ${subject}` : ''}${valuesText(act.values)}`
+      return `${act.kind}${subject ? ` ${subject}` : ''}${values}`
   }
 }
 
-/** The text after `then`, by outcome kind. */
-export function outcomeText(outcome: SpecificationOutcomeDescriptor): string {
-  const subject = outcome.subject ?? ''
+/** The text after `then`, by outcome kind. With the model's `labels`, the subject, its keys and its stream go by their labels. */
+export function outcomeText(outcome: SpecificationOutcomeDescriptor, labels?: ModelLabels): string {
+  const subject = typeText(labels, outcome.subject)
+  const key = keysOf(labels, outcome.subject)
+  const values = labelledValues(labels, outcome.subject, outcome.values)
   switch (outcome.kind) {
     case 'EventEmitted': {
-      const ignored = (outcome.ignoredMembers ?? []).length > 0 ? ` ignoring ${outcome.ignoredMembers!.join(', ')}` : ''
-      return `${subject}${valuesText(outcome.values)}${outcome.stream ? ` on ${outcome.stream}` : ''}${ignored}`
+      const ignored = (outcome.ignoredMembers ?? []).length > 0 ? ` ignoring ${outcome.ignoredMembers!.map(key).join(', ')}` : ''
+      return `${subject}${values}${outcome.stream ? ` on ${typeText(labels, outcome.stream)}` : ''}${ignored}`
     }
     case 'ReadModel':
       switch (outcome.shape) {
@@ -99,7 +138,7 @@ export function outcomeText(outcome: SpecificationOutcomeDescriptor): string {
         case 'Single':
           return `${subject} exists`
         default:
-          return `${subject}${valuesText(outcome.values)}`
+          return `${subject}${values}`
       }
     case 'Refusal': {
       const mentioned = (outcome.mentioned ?? []).length > 0 ? ` mentioning ${outcome.mentioned!.join(', ')}` : ''
@@ -107,7 +146,7 @@ export function outcomeText(outcome: SpecificationOutcomeDescriptor): string {
       return `refused: ${outcome.reason ?? ''}${kind}${mentioned}`
     }
     case 'MessageCaused':
-      return `${subject}${valuesText(outcome.values)} ${outcome.scheduled ? 'scheduled' : 'sent'}`
+      return `${subject}${values} ${outcome.scheduled ? 'scheduled' : 'sent'}`
     case 'BoundaryExpectation': {
       const parts = [`boundary ${outcome.query ?? ''}`.trim()]
       if ((outcome.conflicting ?? []).length > 0) parts.push(`conflicts with ${outcome.conflicting!.join(', ')}`)
@@ -117,15 +156,16 @@ export function outcomeText(outcome: SpecificationOutcomeDescriptor): string {
     case 'NothingEmitted':
       return 'nothing emitted'
     default:
-      return `${outcome.kind}${subject ? ` ${subject}` : ''}${valuesText(outcome.values)}`
+      return `${outcome.kind}${subject ? ` ${subject}` : ''}${values}`
   }
 }
 
 /**
  * The example as given / when / then lines: the context first (tenant, clock, actor), then the prior
- * events and the read models in the body's order, the one act, and every outcome.
+ * events and the read models in the body's order, the one act, and every outcome. With the model's
+ * `labels`, the types and fields the lines name go by their labels.
  */
-export function stepsOf(body: SpecificationBody | null | undefined): SpecificationStep[] {
+export function stepsOf(body: SpecificationBody | null | undefined, labels?: ModelLabels): SpecificationStep[] {
   if (!body) return []
   const steps: SpecificationStep[] = []
 
@@ -135,37 +175,44 @@ export function stepsOf(body: SpecificationBody | null | undefined): Specificati
 
   for (const given of body.givenEvents ?? []) {
     const tags = Object.keys(given.tags ?? {}).length > 0 ? ` tagged${valuesText(given.tags)}` : ''
+    const stream = given.stream ? ` on ${typeText(labels, given.stream)}` : ''
     steps.push({
       keyword: 'given',
       kind: 'GivenEvent',
-      text: `${given.event}${valuesText(given.values)}${given.stream ? ` on ${given.stream}` : ''}${tags}`
+      text: `${typeText(labels, given.event)}${labelledValues(labels, given.event, given.values)}${stream}${tags}`
     })
   }
 
   for (const context of body.context ?? []) {
+    const readModel = typeText(labels, context.readModel)
     steps.push({
       keyword: 'given',
       kind: 'Context',
-      text: context.rows ? `${context.readModel} with ${rowsText(context.rows)}` : `${context.readModel}${valuesText(context.values)}`
+      text: context.rows
+        ? `${readModel} with ${rowsText(context.rows)}`
+        : `${readModel}${labelledValues(labels, context.readModel, context.values)}`
     })
   }
 
-  if (body.act) steps.push({ keyword: 'when', kind: body.act.kind, text: actText(body.act) })
+  if (body.act) steps.push({ keyword: 'when', kind: body.act.kind, text: actText(body.act, labels) })
 
   for (const outcome of body.outcomes ?? []) {
-    steps.push({ keyword: 'then', kind: outcome.kind, text: outcomeText(outcome) })
+    steps.push({ keyword: 'then', kind: outcome.kind, text: outcomeText(outcome, labels) })
   }
 
   return steps
 }
 
-/** The whole example as text, one line per step, for a tooltip — with the rule and the note when there are any. */
-export function exampleText(specification: SpecificationDescriptor): string {
+/**
+ * The whole example as text, one line per step, for a tooltip — with the rule and the note when there are
+ * any. With the model's `labels`, the steps go by them as {@link stepsOf} says.
+ */
+export function exampleText(specification: SpecificationDescriptor, labels?: ModelLabels): string {
   const lines = [scenarioOf(specification)]
   const body = specification.body
   if (body?.status && body.status !== 'Normal') lines[0] += ` (${body.status.toLowerCase()})`
   if (body?.rule) lines.push(`Rule: ${body.rule}`)
-  for (const step of stepsOf(body)) lines.push(`${step.keyword} ${step.text}`)
+  for (const step of stepsOf(body, labels)) lines.push(`${step.keyword} ${step.text}`)
   if (body?.note) lines.push(body.note)
   return lines.join('\n')
 }
