@@ -474,13 +474,13 @@ A field's label keeps the declared one, else the higher rung's, and its disagree
 
 ### Without a reference to JasperFx
 
-A domain kernel kept free of frameworks can't use the JasperFx attribute, and doesn't need to. Any attribute class named `EventModelLabelAttribute` counts, in any namespace, when it takes the label as its constructor's string argument or as a named argument called `Label`:
+A domain kernel kept free of frameworks can't use the JasperFx attribute, and doesn't need to. Any attribute class named `EventModelLabelAttribute` counts, in any namespace, when it takes the label as a constructor parameter named `label`, as its constructor's only string argument, or as a named argument called `Label`. A constructor that takes another string as well, such as `(culture, label)`, works as long as the parameter is named `label`:
 
 <!-- snippet: sample_own_event_model_label_attribute -->
 <a id='snippet-sample_own_event_model_label_attribute'></a>
 ```cs
-// Recognised by its name, in any namespace. The label is the constructor's string argument, or a named
-// argument called Label
+// Recognised by its name, in any namespace. The label is the constructor parameter named label (or the
+// constructor's only string argument), or a named argument called Label
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Enum | AttributeTargets.Interface |
                 AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter,
     Inherited = false)]

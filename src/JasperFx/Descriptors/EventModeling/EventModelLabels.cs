@@ -10,8 +10,10 @@ namespace JasperFx.Events.EventModeling;
 /// <remarks>
 /// <para>
 /// Matches the attribute by name, in any namespace, so a project that references no JasperFx can declare its own. The
-/// label is the attribute's first string constructor argument, else a named argument called <c>Label</c>. It is
-/// trimmed, and an attribute without text is no label.
+/// label is the constructor argument for the parameter named <c>label</c>; without one, the constructor's only string
+/// argument; else a named argument called <c>Label</c>. A constructor taking two strings and no <c>label</c>, such as
+/// <c>(culture, text)</c>, gives no label from its arguments. The label is trimmed, and an attribute without text is
+/// no label.
 /// </para>
 /// <para>
 /// Reads attribute data rather than attribute instances, so a same-named attribute is never constructed. A label names
@@ -27,6 +29,9 @@ public static class EventModelLabels
 
     /// <summary>The named argument a same-named attribute may carry its label in.</summary>
     public const string LabelArgument = "Label";
+
+    /// <summary>The constructor parameter a same-named attribute takes its label in, when it takes more than one string.</summary>
+    public const string LabelParameter = "label";
 
     // Weakly keyed, so a collectible assembly's types can still be unloaded
     private static readonly ConditionalWeakTable<Type, StrongBox<string?>> _types = new();
@@ -99,10 +104,7 @@ public static class EventModelLabels
 
     private static string? textOf(CustomAttributeData attribute)
     {
-        foreach (var argument in attribute.ConstructorArguments)
-        {
-            if (argument.Value is string text) return text;
-        }
+        if (constructorTextOf(attribute) is { } fromConstructor) return fromConstructor;
 
         foreach (var named in attribute.NamedArguments)
         {
@@ -114,6 +116,33 @@ public static class EventModelLabels
         }
 
         return null;
+    }
+
+    // The constructor argument for the parameter named label, else the only string argument there is. A home-made
+    // attribute taking (culture, label) must not have its culture read as the label.
+    private static string? constructorTextOf(CustomAttributeData attribute)
+    {
+        var arguments = attribute.ConstructorArguments;
+        if (arguments.Count == 0) return null;
+
+        var parameters = attribute.Constructor.GetParameters();
+        for (var i = 0; i < parameters.Length && i < arguments.Count; i++)
+        {
+            if (string.Equals(parameters[i].Name, LabelParameter, StringComparison.OrdinalIgnoreCase))
+            {
+                return arguments[i].Value as string;
+            }
+        }
+
+        string? single = null;
+        foreach (var argument in arguments)
+        {
+            if (argument.ArgumentType != typeof(string)) continue;
+            if (single is not null) return null;
+            single = argument.Value as string ?? string.Empty;
+        }
+
+        return single;
     }
 
     private static string? read(MemberInfo member)

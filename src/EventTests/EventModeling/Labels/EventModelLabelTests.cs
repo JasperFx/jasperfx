@@ -63,6 +63,15 @@ public class EventModelLabelTests
     [OwnKernel.EventModelLabel("   ")]
     public record ClaimArchived;
 
+    [OwnKernelWithCulture.EventModelLabel("de-DE", "Schaden übertragen")]
+    public record ClaimTransferred([OwnKernelWithCulture.EventModelLabel("de-DE", "Empfänger")] string Recipient);
+
+    [OwnKernelWithTwoTexts.EventModelLabel("de-DE", "Schaden geteilt")]
+    public record ClaimSplit;
+
+    [OwnKernelWithOrder.EventModelLabel(2, "Schaden zusammengeführt")]
+    public record ClaimMerged;
+
     // JasperFx's own attribute given blank text: no label, and nothing throws reading it
     [EventModelLabel("  ")]
     public record ClaimLeftBlank([property: EventModelLabel("")] string Reference, [EventModelLabel(" ")] string Handler);
@@ -232,6 +241,27 @@ public class EventModelLabelTests
         public void an_attribute_of_the_same_name_without_text_is_no_label()
         {
             EventModelLabels.Of(typeof(ClaimArchived)).ShouldBeNull();
+        }
+
+        [Fact]
+        public void the_constructor_parameter_named_label_is_the_label_wherever_it_sits()
+        {
+            EventModelLabels.Of(typeof(ClaimTransferred)).ShouldBe("Schaden übertragen");
+            EventModelLabels.Of(typeof(ClaimTransferred).GetConstructors().Single().GetParameters().Single())
+                .ShouldBe("Empfänger");
+        }
+
+        [Fact]
+        public void a_constructor_with_two_strings_and_no_label_parameter_gives_no_label()
+        {
+            // Taking the first string would show the culture as the label
+            EventModelLabels.Of(typeof(ClaimSplit)).ShouldBeNull();
+        }
+
+        [Fact]
+        public void the_only_string_argument_is_the_label_whatever_else_the_constructor_takes()
+        {
+            EventModelLabels.Of(typeof(ClaimMerged)).ShouldBe("Schaden zusammengeführt");
         }
 
         [Fact]

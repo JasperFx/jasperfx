@@ -18,8 +18,8 @@ namespace JasperFx;
 ///     </para>
 ///     <para>
 ///         A project that references no JasperFx, such as a domain kernel kept free of frameworks, can declare an
-///         attribute of its own with this name. It counts when it takes the label as its constructor's string
-///         argument or as a named argument called <c>Label</c>.
+///         attribute of its own with this name. It counts when it takes the label as a constructor parameter named
+///         <c>label</c>, as its constructor's only string argument, or as a named argument called <c>Label</c>.
 ///     </para>
 /// </remarks>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Enum | AttributeTargets.Interface |
