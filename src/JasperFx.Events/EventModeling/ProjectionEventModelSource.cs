@@ -171,10 +171,21 @@ public sealed class ProjectionEventModelSource : IEventModelDefinitionSource
             }
         }
 
-        return slices.Count == 0 && aggregates.Count == 0
-            ? null
-            : new EventModelDescriptor(ModelName, slices) { Aggregates = aggregates };
+        if (slices.Count == 0 && aggregates.Count == 0) return null;
+
+        var model = new EventModelDescriptor(ModelName, slices) { Aggregates = aggregates };
+
+        // jasperfx#1371. The fields of the documents and of the events the stream holds, so they show on a canvas
+        // and carry their labels like the commands and events a handler names.
+        return IncludeShapes ? TypeShapes.WithMissingShapes(model) : model;
     }
+
+    /// <summary>
+    /// Derive the field shapes of every document and event these slices and aggregates name (jasperfx#1371): the
+    /// generated shapes from the source generator's manifest, else, where the runtime can generate code, reflected
+    /// ones. See <see cref="TypeShapes"/>. On by default.
+    /// </summary>
+    public bool IncludeShapes { get; init; } = true;
 
     /// <summary>
     /// The aggregate a single-stream projection folds, with its identity type (jasperfx#1004) — the

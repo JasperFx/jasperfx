@@ -375,6 +375,19 @@ public record IncidentEscalatedToAgent(
 
 Nothing is inferred from a method body. Tags on fields come from the store's registry, on Wolverine's side.
 
+<!-- Jeremy to review -->
+### Events in the stream and the documents projections build
+
+The events a stream holds and the documents a projection builds have shapes too, though no handler or definition names them. The store-derived source, `ProjectionEventModelSource`, which Marten, Polecat and Fisher register for you, shapes every read model its View slices build, every aggregate, and every event those apply. The stream lifecycle events `Archived` and `Compacted<T>` are the store's own, so they get none. Their labels come with them, the type's and the fields'.
+
+On a Native AOT host the source generator supplies these shapes. Besides the types a definition names, it shapes each projection document and the events the projection applies, reading the signatures of the conventional `Apply`, `Create` and `ShouldDelete` methods and never their bodies:
+
+- A subclass of `SingleStreamProjection<TDoc, TId>`, `MultiStreamProjection<TDoc, TId>` or any other aggregation projection builds its `TDoc`.
+- A self-aggregating type builds itself: it has an instance `Apply` that returns nothing or the type, a static `Create` that returns the type, or a `ShouldDelete`.
+- The event is the method's first parameter that isn't the document, with `IEvent<T>` unwrapped.
+
+They go into the manifest's `ProjectionShapes`. Where the runtime can generate code, a type the generator never saw is reflected at describe time with the same rules, so the JIT and AOT paths agree field for field. `TypeShapes` holds both paths, for a source of your own: `TypeShapes.WithMissingShapes(model)` adds a shape for every event and read model a model names that has none yet.
+
 For stub-first work -- a board import, a feature designed before the stubs have members -- declare the shapes:
 
 <!-- snippet: sample_declaring_field_shapes -->
