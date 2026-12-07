@@ -194,6 +194,43 @@ public class ProjectionShapesGeneratorTests
     }
 
     [Fact]
+    public void a_file_local_or_generic_nested_aggregate_is_left_out_and_still_compiles()
+    {
+        var (_, output, errors) = Run("""
+            using System;
+
+            namespace App;
+
+            public record Opened(Guid Id);
+
+            file class Hidden
+            {
+                public Guid Id { get; set; }
+                public void Apply(Opened opened) { }
+            }
+
+            public class Outer<T>
+            {
+                public class Inner
+                {
+                    public Guid Id { get; set; }
+                    public void Apply(Opened opened) { }
+                }
+            }
+
+            public class Visible
+            {
+                public Guid Id { get; set; }
+                public void Apply(Opened opened) { }
+            }
+            """, "ProjectionShapeFileLocalAssembly");
+
+        errors.ShouldBeEmpty();
+
+        TypeShapes.Generated(Load(output)).Select(x => x.Type.Name).ShouldBe(["Opened", "Visible"], ignoreOrder: true);
+    }
+
+    [Fact]
     public void an_assembly_with_no_projection_writes_no_projection_shapes()
     {
         var (manifest, _, errors) = Run("""

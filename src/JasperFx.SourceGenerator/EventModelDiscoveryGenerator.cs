@@ -648,6 +648,7 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         }
 
         if (symbol.IsAbstract || symbol.IsStatic || symbol.IsGenericType) return ImmutableArray<ProjectionShape>.Empty;
+        if (!IsNameableFromManifest(symbol)) return ImmutableArray<ProjectionShape>.Empty;
 
         var document = AggregatedDocumentOf(symbol);
         var isProjection = document is not null;
@@ -680,7 +681,7 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         var shapes = ImmutableArray.CreateBuilder<ProjectionShape>();
         foreach (var type in new[] { document }.Concat(events))
         {
-            if (!IsShapeable(type) || IsFrameworkType(type)) continue;
+            if (!IsShapeable(type) || IsFrameworkType(type) || !IsNameableFromManifest(type)) continue;
 
             var sb = new StringBuilder();
             AppendShape(sb, type);
@@ -736,6 +737,30 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
            && named.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::JasperFx.Events.IEvent<T>"
             ? named.TypeArguments[0]
             : type;
+
+    /// <summary>
+    /// Can the manifest, a file of its own, name this type with <c>typeof</c>? Not when it, or a type it is nested in,
+    /// is file-local (<c>file class</c>) or generic. Read off the syntax, because this generator builds against a
+    /// Roslyn that predates <c>IsFileLocal</c>.
+    /// </summary>
+    private static bool IsNameableFromManifest(INamedTypeSymbol type)
+    {
+        for (var current = type; current != null; current = current.ContainingType)
+        {
+            if (current.IsGenericType) return false;
+
+            foreach (var reference in current.DeclaringSyntaxReferences)
+            {
+                if (reference.GetSyntax() is TypeDeclarationSyntax declaration
+                    && declaration.Modifiers.Any(m => m.ValueText == "file"))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
 
     /// <summary>A type from <c>System</c> or <c>Microsoft</c>: a token or a clock, never an event or a document.</summary>
     private static bool IsFrameworkType(INamedTypeSymbol type)
