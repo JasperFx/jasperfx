@@ -541,6 +541,54 @@ The declared label travels onto the code's field of that name like a mapping or 
 
 A field label needs a field the code has. The merge keeps the code's fields, so a declared field the code lacks leaves the shape, label and all, and becomes the `Fields of …` disagreement from [Fields](#fields). That holds for every field declared on a memberless stub as soon as Wolverine or the source generator derives the stub's shape, which has no fields: the board's word for a field shows from the moment the code has the field. A model built from declarations alone, with no derived shapes, shows each declared field with its label.
 
+### Importing a board in the domain's language
+
+<!-- Jeremy to review -->
+
+Labels also work in the other direction. A board the domain experts drew in their own words, imported into code whose types are named in English, should land on the types that already carry those words, not on new types named after the card titles. `EventModelLabelLookup` resolves a board's titles against the labels of the code's types and fields before an import infers a name:
+
+<!-- snippet: sample_resolving_board_titles_by_label -->
+<a id='snippet-sample_resolving_board_titles_by_label'></a>
+```cs
+// Everything the code knows: every type the assembled model stores, with its label, and the fields of its
+// shapes. An importer that scans source files adds what it finds with AddType(name, label) and
+// AddField(type, member, label) instead
+var lookup = EventModelLabelLookup.For(assembled);
+
+var match = lookup.ResolveType(title);
+
+// A title that names no type falls through to the import's own inference. When the code carries labels, the
+// title is called out: it matched no label, or it matched the label of more than one type
+if (match.CalloutCode is { } code) callouts.Add((code, match.Callout!));
+
+// "Schaden gemeldet" is ClaimReported; "Schaden storniert" becomes SchadenStorniert, as before labels
+return match.Type?.Name ?? inferName(title);
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/LabelImportSamples.cs#L12-L28' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_resolving_board_titles_by_label' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+<!-- Jeremy to review -->
+
+The lookup doesn't care which board format the title came from. An eventmodelers.ai card (EM Spec `config.json` or emlang), a dcb.events Playground type and an ESDM name each give the importer a title, and the importer asks the lookup before it infers a type name. A title resolves one of five ways:
+
+| `Resolution` | When | What the import does |
+|---|---|---|
+| `Label` | Exactly one type carries the title as its label | Uses that type. No new type, no callout |
+| `Name` | The title is a known type's name, spaces and punctuation aside (`Claim reported` is `ClaimReported`) | Uses that type, quietly |
+| `Ambiguous` | Two or more types carry the title as their label | Infers a name from the title as before, and reports `title-label-ambiguous` naming the candidates. It never guesses between them |
+| `Unmatched` | The code carries labels, and none of them, nor any name, is the title | Infers a name from the title, and reports `title-matches-no-label` naming the title |
+| `NotLabelled` | Nothing the lookup knows carries a label | Infers a name from the title, exactly as before labels, with no callout |
+
+`ResolveField(type, title)` does the same for a field title against the fields of a type, and calls a title out only when that type has at least one labelled field, so a new type's fields stay quiet.
+
+<!-- Jeremy to review -->
+
+A title matches a label after both are trimmed, Unicode-normalised and have their runs of white space collapsed: exactly first, then ignoring case, then by letters and digits alone, so the identifier `SchadenGemeldet` a dcb.events model uses matches the label *Schaden gemeldet*. Each pass that finds anything decides, and two types in the deciding pass are ambiguous. A label wins over a name.
+
+<!-- Jeremy to review -->
+
+Re-importing stays stable. A title that matched no label the first time becomes a stub named after the title, say `SchadenStorniert`; the next import finds that stub by name and says nothing more about it. Rename the stub to `ClaimCancelled` and give it `[EventModelLabel("Schaden storniert")]`, and the import after that follows the label. A model without a single label resolves every title exactly as it did before labels existed.
+
 ## Rules and Questions
 
 Example Mapping puts a layer between a story and its examples: the rules. On an Event Model the slice is the story, a rule is something that has to hold, and the specifications are the examples under each rule. Whatever nobody in the room could answer goes on a red card as a question.

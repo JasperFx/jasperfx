@@ -306,6 +306,10 @@ A source the label order leaves out still lends its labels, after the others. A 
 
 The losing label becomes a `SourceDisagreement` (`HotspotDescriptor.LabelDisagreement`), one per type and pair of labels. A type's has no `Role` and goes on every slice that holds the type, so a canvas badges the slice header; a type no slice holds keeps it on the model. A field's has `Role = Fields` and stays on the model. See [Two labels for one type](/event-modeling/hotspots#two-labels-for-one-type).
 
+<!-- Jeremy to review -->
+
+`EventModelLabelLookup.For(model)` reads the labels the other way, from a board title back to the code: every type the model stores and every field of its shapes, by label and by name. An import uses it to turn a board drawn in the domain's language into the code's existing types. See [Importing a board in the domain's language](/event-modeling/declaring#importing-a-board-in-the-domain-s-language).
+
 A viewer reads the label where it shows a name and keeps joining on the name:
 
 <!-- snippet: sample_reading_event_model_labels -->
