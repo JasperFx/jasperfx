@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <TargetFrameworks></TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <IsPackable>false</IsPackable>
+        <GenerateDocumentationFile>false</GenerateDocumentationFile>
+
+        <!--
+        jasperfx#1364: AddDiscoveredEventModels under a real ILC publish. The app is the one in the issue: an
+        EventModelDefinition, JasperFx.SourceGenerator over the app, and AddDiscoveredEventModels(assembly).
+        The generator's DiscoveredEventModels manifest is found by name, so nothing references it; under
+        PublishAot it survives trimming only because the generator also writes DiscoveredEventModelsRoots, a
+        [ModuleInitializer] whose [DynamicDependency(All)] roots it.
+
+        Run it with `./build.sh smoke-test-aot-event-model`, which publishes twice with PublishAot=true:
+          - rooted: the native binary must build the model with its slice and generated shapes (exit 0);
+          - unrooted (the negative control): -p:EventModelAotRootsDisabled=true compiles the generated roots
+            out, ILC trims the manifest, and AddDiscoveredEventModels must fail with the jasperfx#1366 message
+            naming this assembly (exit 2). Without the control the gate could pass because ILC happened to
+            keep the manifest anyway.
+        -->
+        <!-- In the project rather than on the command line: a global PublishAot reaches every referenced
+             project, including the netstandard2.0 source generator, which cannot be AOT-compiled. -->
+        <PublishAot>true</PublishAot>
+        <IsAotCompatible>true</IsAotCompatible>
+        <TrimMode>full</TrimMode>
+        <InvariantGlobalization>true</InvariantGlobalization>
+    </PropertyGroup>
+
+    <!-- The generated roots are wrapped in #if !JASPERFX_EVENT_MODEL_AOT_ROOTS_DISABLED for this control only -->
+    <PropertyGroup Condition="'$(EventModelAotRootsDisabled)' == 'true'">
+        <DefineConstants>$(DefineConstants);JASPERFX_EVENT_MODEL_AOT_ROOTS_DISABLED</DefineConstants>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\JasperFx\JasperFx.csproj" />
+        <ProjectReference Include="..\JasperFx.Events\JasperFx.Events.csproj" />
+        <ProjectReference Include="..\JasperFx.SourceGenerator\JasperFx.SourceGenerator.csproj"
+                          OutputItemType="Analyzer"
+                          ReferenceOutputAssembly="false" />
+    </ItemGroup>
+
+</Project>

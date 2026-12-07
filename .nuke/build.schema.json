@@ -33,6 +33,7 @@
         "Restore",
         "SmokeTestAot",
         "SmokeTestAotCli",
+        "SmokeTestAotEventModel",
         "SmokeTestAotRoots",
         "SmokeTestBuildTargets",
         "SmokeTestCommands",
