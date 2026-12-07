@@ -6,7 +6,8 @@
 // ActivatorUtilities, because the scan it fell back to found ClaimsModel but not its constructor.
 //
 // Exit codes, which build/Build.cs (smoke-test-aot-event-model) asserts on:
-//   0  the model was built from the manifest, with its slice and the generated shapes
+//   0  the model was built from the manifest, with its slice and the generated shapes, and AddEventModel<T>()
+//      attached the same shapes (jasperfx#1365)
 //   2  the manifest was trimmed, and registration said so, naming this assembly (jasperfx#1366): what the
 //      negative control must produce
 //   3  the manifest was found, but the model came out wrong
@@ -49,6 +50,23 @@ if (provider.GetServices<IEventModelDefinitionSource>().Count() != 1)
 {
     Console.Error.WriteLine("MISBEHAVED: expected exactly one Event Model source, for ClaimsModel");
     failures++;
+}
+
+// jasperfx#1365: one definition registered on its own gets the same generated shapes, here from the manifest the
+// roots kept.
+var single = new ServiceCollection().AddEventModel<ClaimsModel>();
+using (var singleProvider = single.BuildServiceProvider())
+{
+    var model = (await singleProvider.GetServices<IEventModelDefinitionSource>().Single()
+        .TryCreateAsync(singleProvider, CancellationToken.None))!;
+    var shapes = string.Join(", ", model.Shapes.Select(x => x.Type.Name).Order(StringComparer.Ordinal));
+    Console.WriteLine($"AddEventModel<ClaimsModel>(): shapes [{shapes}]");
+
+    if (shapes != "ClaimReported, ReportClaim")
+    {
+        Console.Error.WriteLine("MISBEHAVED: AddEventModel<ClaimsModel>() should carry shapes [ClaimReported, ReportClaim]");
+        failures++;
+    }
 }
 
 return failures == 0 ? 0 : 3;

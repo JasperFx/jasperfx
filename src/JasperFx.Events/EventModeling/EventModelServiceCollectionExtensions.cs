@@ -14,25 +14,50 @@ public static class EventModelServiceCollectionExtensions
 {
     /// <summary>
     /// Register an <see cref="EventModelDefinition"/> subclass as an overlay source. The type is
-    /// resolved from DI at discovery time (or constructed with its dependencies from DI).
+    /// resolved from DI at discovery time (or constructed with its dependencies from DI). The field
+    /// shapes the source generator wrote for it into its assembly's manifest are attached, as
+    /// <see cref="AddDiscoveredEventModels"/> attaches them (jasperfx#1365).
     /// </summary>
     public static IServiceCollection AddEventModel<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TDefinition>(
         this IServiceCollection services)
         where TDefinition : EventModelDefinition
-        => services.AddEventModelSource(EventModelDefinitionSource.For<TDefinition>());
+        => services.AddEventModelSource(
+            EventModelDefinitionSource.For<TDefinition>().WithGeneratedShapes(typeof(TDefinition), typeof(TDefinition).Assembly));
 
     /// <summary>
-    /// Register a discovered <see cref="EventModelDefinition"/> subclass as an overlay source.
+    /// Register a discovered <see cref="EventModelDefinition"/> subclass as an overlay source, with the
+    /// field shapes the source generator wrote for it (jasperfx#1365).
     /// </summary>
     public static IServiceCollection AddEventModel(
         this IServiceCollection services,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type definitionType)
-        => services.AddEventModelSource(EventModelDefinitionSource.For(definitionType));
+        => services.AddEventModelSource(
+            EventModelDefinitionSource.For(definitionType).WithGeneratedShapes(definitionType, definitionType.Assembly));
 
-    /// <summary>Register a ready definition instance as an overlay source.</summary>
+    /// <summary>
+    /// Register a ready definition instance as an overlay source, with the field shapes the source
+    /// generator wrote for its type (jasperfx#1365).
+    /// </summary>
     public static IServiceCollection AddEventModel(this IServiceCollection services, EventModelDefinition definition)
-        => services.AddEventModelSource(EventModelDefinitionSource.For(definition));
+    {
+        var type = definition.GetType();
+        return services.AddEventModelSource(EventModelDefinitionSource.For(definition).WithGeneratedShapes(type, type.Assembly));
+    }
+
+    /// <summary>
+    /// Attach the shapes <paramref name="assembly"/>'s generated manifest holds for
+    /// <paramref name="definitionType"/>, if it has any. The assembly is a parameter so a test can hand in
+    /// a manifest without generating one.
+    /// </summary>
+    internal static EventModelDefinitionSource WithGeneratedShapes(this EventModelDefinitionSource source,
+        Type definitionType, Assembly assembly)
+    {
+        var shapes = ReadShapeManifest(assembly);
+        return shapes is not null && shapes.TryGetValue(definitionType, out var generated)
+            ? source.WithShapes(generated)
+            : source;
+    }
 
     /// <summary>Register an inline overlay.</summary>
     /// <param name="services">The service collection.</param>
