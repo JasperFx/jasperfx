@@ -47,6 +47,12 @@ namespace JasperFx.SourceGenerator;
 /// comes with <c>TypeDescriptor.For</c>, except for a type the manifest names by name, which carries it in the
 /// generated code. As at run time, any attribute class of that name counts, in any namespace.
 /// </para>
+/// <para>
+/// <b>Projection shapes</b> (jasperfx#1371). The documents the assembly's aggregation projections and
+/// self-aggregating types build, and the events their <c>Apply</c> / <c>Create</c> / <c>ShouldDelete</c> methods take,
+/// go under <c>DiscoveredEventModels.ProjectionShapes</c>, written only when there is one. Read off the signatures,
+/// never a method body; <c>JasperFx.Events.EventModeling.TypeShapes</c> reads them at run time.
+/// </para>
 /// </remarks>
 [Generator]
 public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
@@ -116,8 +122,16 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
             (definitions: compilation.GetTypeByMetadataName(DefinitionMetadataName) != null,
                 shapes: compilation.GetTypeByMetadataName(ShapeMetadataName) != null));
 
-        context.RegisterSourceOutput(definitions.Combine(available),
-            static (spc, pair) => Execute(spc, pair.Left, pair.Right.definitions, pair.Right.shapes));
+        // jasperfx#1371. The documents the assembly's projections and self-aggregating types build, and the events
+        // they apply, flattened to one entry per type so an edit to one projection leaves the others cached.
+        var projectionShapes = context.SyntaxProvider.CreateSyntaxProvider(
+                predicate: static (node, _) => IsProjectionCandidate(node),
+                transform: static (ctx, ct) => AnalyzeProjection(ctx, ct))
+            .SelectMany(static (entries, _) => entries)
+            .Collect();
+
+        context.RegisterSourceOutput(definitions.Combine(projectionShapes).Combine(available),
+            static (spc, pair) => Execute(spc, pair.Left.Left, pair.Left.Right, pair.Right.definitions, pair.Right.shapes));
 
         // jasperfx#1364. The Native AOT roots for the manifest: wherever the manifest is written, so an empty one
         // survives trimming too. Needs ModuleInitializerAttribute (absent on netstandard2.0) and the assembly's
@@ -602,10 +616,184 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         return sb.Append('"').ToString();
     }
 
+    // ------------------------------------------------------------------ projection shapes (jasperfx#1371)
+
+    /// <summary>
+    /// One type a projection names, as the C# of its <c>TypeShapeDescriptor</c>. A struct with value equality so the
+    /// incremental pipeline caches it.
+    /// </summary>
+    private readonly struct ProjectionShape : IEquatable<ProjectionShape>
+    {
+        public ProjectionShape(string typeName, string code)
+        {
+            TypeName = typeName;
+            Code = code;
+        }
+
+        public string TypeName { get; }
+        public string Code { get; }
+
+        public bool Equals(ProjectionShape other)
+            => string.Equals(TypeName, other.TypeName, StringComparison.Ordinal)
+               && string.Equals(Code, other.Code, StringComparison.Ordinal);
+
+        public override bool Equals(object? obj) => obj is ProjectionShape other && Equals(other);
+
+        public override int GetHashCode() => unchecked(TypeName.GetHashCode() * 397 ^ Code.GetHashCode());
+    }
+
+    private const string AggregationBaseNamespace = "JasperFx.Events.Aggregation";
+    private const string AggregationBaseName = "JasperFxAggregationProjectionBase";
+
+    /// <summary>The conventional methods an aggregate or an aggregation projection applies an event with.</summary>
+    private static readonly HashSet<string> ApplyMethods = new(StringComparer.Ordinal) { "Apply", "Create", "ShouldDelete" };
+
+    private static bool IsProjectionCandidate(SyntaxNode node)
+        => node is ClassDeclarationSyntax or RecordDeclarationSyntax or StructDeclarationSyntax
+           && ((TypeDeclarationSyntax)node).Members.OfType<MethodDeclarationSyntax>()
+           .Any(m => ApplyMethods.Contains(m.Identifier.ValueText));
+
+    /// <summary>
+    /// The shapes of the document a type builds and the events it applies: an aggregation projection
+    /// (<c>SingleStreamProjection&lt;TDoc, TId&gt;</c>, <c>MultiStreamProjection&lt;TDoc, TId&gt;</c> and every other subclass of
+    /// <c>JasperFxAggregationProjectionBase</c>) builds its <c>TDoc</c>; a self-aggregating type builds itself. The
+    /// events are what the conventional <c>Apply</c>, <c>Create</c> and <c>ShouldDelete</c> methods take, with
+    /// <c>IEvent&lt;T&gt;</c> unwrapped. Read off the signatures only, never a method body.
+    /// </summary>
+    private static ImmutableArray<ProjectionShape> AnalyzeProjection(GeneratorSyntaxContext ctx, CancellationToken ct)
+    {
+        if (ctx.SemanticModel.Compilation.GetTypeByMetadataName(ShapeMetadataName) is null) return ImmutableArray<ProjectionShape>.Empty;
+        if (ctx.SemanticModel.GetDeclaredSymbol((TypeDeclarationSyntax)ctx.Node, ct) is not INamedTypeSymbol symbol)
+        {
+            return ImmutableArray<ProjectionShape>.Empty;
+        }
+
+        if (symbol.IsAbstract || symbol.IsStatic || symbol.IsGenericType) return ImmutableArray<ProjectionShape>.Empty;
+        if (!IsNameableFromManifest(symbol)) return ImmutableArray<ProjectionShape>.Empty;
+
+        var document = AggregatedDocumentOf(symbol);
+        var isProjection = document is not null;
+        document ??= symbol;
+
+        var events = new List<INamedTypeSymbol>();
+        foreach (var method in symbol.GetMembers().OfType<IMethodSymbol>())
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (method.DeclaredAccessibility != Accessibility.Public || !ApplyMethods.Contains(method.Name)) continue;
+            if (!isProjection && !AppliesToItself(method, symbol)) continue;
+
+            // The event is the first parameter that is not the document: Apply(TEvent, TDoc) and Apply(TDoc, TEvent)
+            // both occur. Sessions, operations and tokens are interfaces or framework types, never shaped.
+            foreach (var parameter in method.Parameters)
+            {
+                var type = UnwrapEvent(parameter.Type);
+                if (type is not INamedTypeSymbol named || SymbolEqualityComparer.Default.Equals(named, document)) continue;
+                if (!IsShapeable(named) || IsFrameworkType(named)) continue;
+
+                if (!events.Any(x => SymbolEqualityComparer.Default.Equals(x, named))) events.Add(named);
+                break;
+            }
+        }
+
+        // A self-aggregating type with no conventional method is no aggregate at all
+        if (!isProjection && events.Count == 0) return ImmutableArray<ProjectionShape>.Empty;
+
+        var shapes = ImmutableArray.CreateBuilder<ProjectionShape>();
+        foreach (var type in new[] { document }.Concat(events))
+        {
+            if (!IsShapeable(type) || IsFrameworkType(type) || !IsNameableFromManifest(type)) continue;
+
+            var sb = new StringBuilder();
+            AppendShape(sb, type);
+            shapes.Add(new ProjectionShape(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), sb.ToString()));
+        }
+
+        return shapes.ToImmutable();
+    }
+
+    /// <summary>The <c>TDoc</c> of the <c>JasperFxAggregationProjectionBase</c> the type derives from, else null.</summary>
+    private static INamedTypeSymbol? AggregatedDocumentOf(INamedTypeSymbol symbol)
+    {
+        for (var current = symbol.BaseType; current != null; current = current.BaseType)
+        {
+            if (current.IsGenericType && current.Name == AggregationBaseName
+                                      && current.ContainingNamespace?.ToDisplayString() == AggregationBaseNamespace)
+            {
+                return current.TypeArguments.FirstOrDefault() as INamedTypeSymbol;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Is this conventional method one a self-aggregating type applies an event to itself with? An instance
+    /// <c>Apply</c> returning nothing or the type, a static <c>Create</c> returning the type, or a
+    /// <c>ShouldDelete</c> returning <c>bool</c>: a factory's <c>Create</c> that builds something else is not.
+    /// </summary>
+    private static bool AppliesToItself(IMethodSymbol method, INamedTypeSymbol owner)
+    {
+        if (method.Parameters.Length == 0) return false;
+
+        var returned = method.ReturnType is INamedTypeSymbol { IsGenericType: true } wrapper
+                       && (wrapper.Name is "Task" or "ValueTask")
+                       && wrapper.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks"
+            ? wrapper.TypeArguments[0]
+            : method.ReturnType;
+
+        var returnsOwner = SymbolEqualityComparer.Default.Equals(returned.WithNullableAnnotation(NullableAnnotation.None), owner);
+
+        return method.Name switch
+        {
+            "Apply" => !method.IsStatic && (method.ReturnsVoid || returnsOwner),
+            "Create" => method.IsStatic && returnsOwner,
+            "ShouldDelete" => returned.SpecialType == SpecialType.System_Boolean,
+            _ => false,
+        };
+    }
+
+    private static ITypeSymbol UnwrapEvent(ITypeSymbol type)
+        => type is INamedTypeSymbol { IsGenericType: true } named
+           && named.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::JasperFx.Events.IEvent<T>"
+            ? named.TypeArguments[0]
+            : type;
+
+    /// <summary>
+    /// Can the manifest, a file of its own, name this type with <c>typeof</c>? Not when it, or a type it is nested in,
+    /// is file-local (<c>file class</c>) or generic. Read off the syntax, because this generator builds against a
+    /// Roslyn that predates <c>IsFileLocal</c>.
+    /// </summary>
+    private static bool IsNameableFromManifest(INamedTypeSymbol type)
+    {
+        for (var current = type; current != null; current = current.ContainingType)
+        {
+            if (current.IsGenericType) return false;
+
+            foreach (var reference in current.DeclaringSyntaxReferences)
+            {
+                if (reference.GetSyntax() is TypeDeclarationSyntax declaration
+                    && declaration.Modifiers.Any(m => m.ValueText == "file"))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>A type from <c>System</c> or <c>Microsoft</c>: a token or a clock, never an event or a document.</summary>
+    private static bool IsFrameworkType(INamedTypeSymbol type)
+    {
+        var ns = type.ContainingNamespace?.ToDisplayString() ?? string.Empty;
+        return ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal) || ns.StartsWith("Microsoft.", StringComparison.Ordinal);
+    }
+
     // ------------------------------------------------------------------ emission
 
     private static void Execute(SourceProductionContext context, ImmutableArray<Candidate?> definitions,
-        bool available, bool shapesAvailable)
+        ImmutableArray<ProjectionShape> projectionShapes, bool available, bool shapesAvailable)
     {
         if (!available) return;
 
@@ -676,6 +864,33 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
             sb.AppendLine();
             sb.AppendLine("    /// <summary>The field shapes of the types each definition names, derived from the code (jasperfx#1299).</summary>");
             sb.AppendLine($"    public static IReadOnlyDictionary<Type, {shapeList}> Shapes => _shapes;");
+
+            // jasperfx#1371. Written only when the assembly has a projection, so a manifest without one reads as it
+            // always has.
+            var projections = projectionShapes
+                .GroupBy(x => x.TypeName, StringComparer.Ordinal)
+                .Select(g => g.First())
+                .OrderBy(x => x.TypeName, StringComparer.Ordinal)
+                .ToList();
+
+            if (projections.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("    private static readonly global::JasperFx.Events.EventModeling.TypeShapeDescriptor[] _projectionShapes =");
+                sb.AppendLine("    {");
+                foreach (var projection in projections)
+                {
+                    sb.Append(projection.Code);
+                }
+
+                sb.AppendLine("    };");
+                sb.AppendLine();
+                sb.AppendLine("    /// <summary>");
+                sb.AppendLine("    /// The field shapes of the documents this assembly's projections and self-aggregating types build, and of");
+                sb.AppendLine("    /// the events they apply, derived from the code (jasperfx#1371).");
+                sb.AppendLine("    /// </summary>");
+                sb.AppendLine($"    public static {shapeList} ProjectionShapes => _projectionShapes;");
+            }
         }
 
         sb.AppendLine("}");

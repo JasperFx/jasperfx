@@ -195,6 +195,20 @@ The catalogue lives on `EventModelDescriptor.Tags` as `EventTagDescriptor`s: `Na
 
 The source generator writes shapes into the `DiscoveredEventModels` manifest under `Shapes`, keyed by definition type, and both `AddDiscoveredEventModels(assembly)` and `AddEventModel<T>()` (like the other `AddEventModel` overloads) attach them to each definition's source on the `Derived` rung (`EventModelDefinitionSource.WithShapes`). An assembly built with an older generator has no `Shapes` member and contributes none.
 
+<!-- Jeremy to review -->
+The generator also writes `ProjectionShapes`: the shapes of the documents the assembly's projections and self-aggregating types build, and of the events they apply. It writes the member only when the assembly has such a type, so other manifests are unchanged. `TypeShapes` reads them:
+
+| Member | What it does |
+|--------|--------------|
+| `TypeShapes.StreamAndProjectionTypesOf(model)` | The events and read models a model names: emitted, consumed and external events, the events in emitted streams, read models built or read, aggregates and the events they apply. It leaves out commands and the stream lifecycle events |
+| `TypeShapes.WithMissingShapes(model, shapeFor)` | The model with a shape for each of those types that has none. Existing shapes stay as they are. `shapeFor` defaults to `TypeShapes.For` |
+| `TypeShapes.For(type)` | The generated shape from any loaded assembly's manifest, else, where `RuntimeFeature.IsDynamicCodeSupported`, a reflected one, else null. Takes a `Type` or a `TypeDescriptor` |
+| `TypeShapes.Reflect(type)` | The reflected shape, with the generator's rules, labels included |
+| `TypeShapes.Generated(assembly)` | The shapes one assembly's manifest carries |
+| `TypeShapes.Resolve(descriptor)` | The loaded `Type` a descriptor names, or null. It never loads an assembly |
+
+`ProjectionEventModelSource` calls `WithMissingShapes` on what it derives, so the store-derived rung carries the shapes of its documents and events. Set `IncludeShapes = false` to leave them out.
+
 `Merge` keeps the higher rung's fields per type, carries a lower-rung field's mapping, tag, description and label onto the matching field, and records every lower-rung field with no counterpart as a `SourceDisagreement` on `Fields`:
 
 > ⚠ `Fields of OrderPlaced: Derived claims OrderId, Total, PlacedAt; Declared also declares Note, which Derived lacks`
