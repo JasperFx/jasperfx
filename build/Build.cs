@@ -326,6 +326,45 @@ partial class Build : NukeBuild
         });
 
     /// <summary>
+    /// jasperfx#1364: AddDiscoveredEventModels under a real ILC publish. The generated DiscoveredEventModels
+    /// manifest is found by name, so nothing references it and ILC trims it unless the generator's
+    /// DiscoveredEventModelsRoots (a [ModuleInitializer] + [DynamicDependency]) roots it. Publishes
+    /// src/JasperFx.EventModelAotSmoke twice with PublishAot: rooted, the native binary must build the model with
+    /// its slice and generated shapes (exit 0); unrooted, with the generated roots compiled out, registration must
+    /// fail with the jasperfx#1366 message naming the assembly (exit 2). The negative control is what stops the
+    /// gate passing because ILC happened to keep the manifest anyway. Runs on every PR from its own job in
+    /// dotnet.yml, and weekly beside smoke-test-aot-roots in aot-roots.yml.
+    /// </summary>
+    Target SmokeTestAotEventModel => _ => _
+        .Executes(() =>
+        {
+            var project = RootDirectory / "src" / "JasperFx.EventModelAotSmoke" / "JasperFx.EventModelAotSmoke.csproj";
+            var rid = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier;
+            var output = ArtifactsDirectory / "aot-event-model";
+            var binary = OperatingSystem.IsWindows() ? "JasperFx.EventModelAotSmoke.exe" : "JasperFx.EventModelAotSmoke";
+
+            int publishAndRun(string variant, string extra)
+            {
+                DotNet($"publish \"{project}\" -c Release -r {rid} -o \"{output / variant}\" {extra}");
+
+                using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo((output / variant / binary).ToString())
+                {
+                    UseShellExecute = false
+                })!;
+                process.WaitForExit();
+                return process.ExitCode;
+            }
+
+            var rooted = publishAndRun("rooted", "");
+            Assert.True(rooted == 0,
+                $"The rooted native binary exited {rooted}: AddDiscoveredEventModels did not build the model from the generated manifest under Native AOT.");
+
+            var unrooted = publishAndRun("unrooted", "-p:EventModelAotRootsDisabled=true");
+            Assert.True(unrooted == 2,
+                $"The unrooted native binary exited {unrooted}, expected 2 (manifest trimmed, reported by name). Without the generated roots ILC should have trimmed the manifest; if it did not, the rooted pass proves nothing.");
+        });
+
+    /// <summary>
     /// jasperfx#1141: the JasperFx command line, run from a Native AOT binary. Publishes
     /// src/JasperFx.AotCliSmoke (a WebApplication wired like the app in the issue) with PublishAot, then
     /// runs the native binary through help, help &lt;command&gt;, an application command, check-env,

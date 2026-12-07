@@ -2,7 +2,9 @@ name: AOT roots gate
 
 # jasperfx#777: publishes src/JasperFx.AotRootsSmoke with PublishAot (rooted, and the unrooted negative
 # control) and runs the native binaries. Kept off the per-PR path: an ILC publish is slow and this surface
-# rarely changes.
+# rarely changes. jasperfx#1364 does the same for the generated Event Model manifest
+# (src/JasperFx.EventModelAotSmoke); that one also runs per PR, from dotnet.yml's aot-event-model job, since
+# the generator it covers changes often.
 on:
   schedule:
     - cron: '0 6 * * 1'
@@ -37,4 +39,11 @@ jobs:
 
       - name: smoke-test-aot-roots
         run: ./build.sh smoke-test-aot-roots
+        shell: bash
+
+      # jasperfx#1364: the generated Event Model manifest's roots, the same proof for source-generated code.
+      # Also runs per PR from dotnet.yml's aot-event-model job.
+      - name: smoke-test-aot-event-model
+        if: ${{ success() || failure() }}
+        run: ./build.sh smoke-test-aot-event-model
         shell: bash

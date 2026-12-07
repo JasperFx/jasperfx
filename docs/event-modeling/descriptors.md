@@ -193,7 +193,7 @@ The catalogue lives on `EventModelDescriptor.Tags` as `EventTagDescriptor`s: `Na
 
 `EventModelDescriptor.Shapes` is one `TypeShapeDescriptor` per modelled type: the `Type`, its `Fields` and a `Provenance`. A `FieldDescriptor` is a `Name` and a `Type` (the element type when `Cardinality` is `Many`), plus `Optional`, `Identity`, `Tag`, `Generated`, `Pii`, an optional `Mapping` (`FieldMappingDescriptor`: the source type and field the value comes from), a `Description` and a `Label` (see [Labels](#labels)). `ShapeOf(type)` finds one; `shape.Find(name)` finds a field, case-insensitively.
 
-The source generator writes shapes into the `DiscoveredEventModels` manifest under `Shapes`, keyed by definition type, and `AddDiscoveredEventModels(assembly)` attaches them to each definition's source on the `Derived` rung (`EventModelDefinitionSource.WithShapes`). An assembly built with an older generator has no `Shapes` member and contributes none.
+The source generator writes shapes into the `DiscoveredEventModels` manifest under `Shapes`, keyed by definition type, and both `AddDiscoveredEventModels(assembly)` and `AddEventModel<T>()` (like the other `AddEventModel` overloads) attach them to each definition's source on the `Derived` rung (`EventModelDefinitionSource.WithShapes`). An assembly built with an older generator has no `Shapes` member and contributes none.
 
 `Merge` keeps the higher rung's fields per type, carries a lower-rung field's mapping, tag, description and label onto the matching field, and records every lower-rung field with no counterpart as a `SourceDisagreement` on `Fields`:
 
