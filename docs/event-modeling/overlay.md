@@ -117,7 +117,7 @@ services.AddEventModelsFromAssembly(typeof(IncidentServiceModel).Assembly);
 <!-- endSnippet -->
 
 ::: warning AOT
-`AddEventModelsFromAssembly` walks `Assembly.ExportedTypes` when the assembly has no generated manifest, and is marked `[RequiresUnreferencedCode]`. Applications publishing native AOT should reference `JasperFx.SourceGenerator` in each assembly that declares definitions and call `AddDiscoveredEventModels(assembly)`, or register each definition explicitly with `AddEventModel<T>()`. An assembly built without the generator still falls back to the scan.
+`AddEventModelsFromAssembly` walks `Assembly.ExportedTypes` when the assembly has no generated manifest, and is marked `[RequiresUnreferencedCode]`. Applications publishing native AOT should reference `JasperFx.SourceGenerator` in each assembly that declares definitions and call `AddDiscoveredEventModels(assembly)`, or register each definition explicitly with `AddEventModel<T>()`. Under the JIT, an assembly built without the generator still falls back to the scan; under native AOT, both `AddDiscoveredEventModels` and `AddEventModelsFromAssembly` throw an `InvalidOperationException` naming that assembly instead, because the scan would find its definitions but not their constructors.
 :::
 
 For something small, skip the class entirely:
