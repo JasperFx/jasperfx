@@ -423,6 +423,74 @@ public class EventModelShapesGeneratorTests
     }
 
     [Fact]
+    public void a_home_made_attribute_taking_a_culture_and_a_label_gives_the_label_not_the_culture()
+    {
+        var (_, output, errors) = Run("""
+            using System;
+            using JasperFx.Events.EventModeling;
+
+            namespace Domain.Cultured
+            {
+                [AttributeUsage(AttributeTargets.All)]
+                public sealed class EventModelLabelAttribute(string culture, string label) : Attribute
+                {
+                    public string Culture { get; } = culture;
+                    public string Label { get; } = label;
+                }
+            }
+
+            namespace Domain.TwoTexts
+            {
+                // Two strings, neither named label: neither is taken
+                [AttributeUsage(AttributeTargets.All)]
+                public sealed class EventModelLabelAttribute(string culture, string text) : Attribute
+                {
+                    public string Culture { get; } = culture;
+                    public string Text { get; } = text;
+                }
+            }
+
+            namespace Domain.Ordered
+            {
+                // One string among other arguments: it is the label
+                [AttributeUsage(AttributeTargets.All)]
+                public sealed class EventModelLabelAttribute(int order, string text) : Attribute
+                {
+                    public int Order { get; } = order;
+                    public string Text { get; } = text;
+                }
+            }
+
+            namespace Domain
+            {
+                public record PlaceOrder(Guid CustomerId);
+
+                [Cultured.EventModelLabel("de-DE", "Bestellung aufgegeben")]
+                public record OrderPlaced(
+                    [Cultured.EventModelLabel("de-DE", "Kunde")] Guid CustomerId,
+                    [TwoTexts.EventModelLabel("de-DE", "Betrag")] decimal Amount,
+                    [Ordered.EventModelLabel(1, "Notiz")] string Note);
+
+                public class OrdersModel : EventModelDefinition
+                {
+                    public override void Configure(EventModelBuilder model)
+                    {
+                        model.Command<PlaceOrder>().Emits<OrderPlaced>();
+                    }
+                }
+            }
+            """);
+
+        errors.ShouldBeEmpty();
+        var placed = LoadShapes(output).Values.Single().Single(x => x.Type.Name == "OrderPlaced");
+
+        placed.Type.Label.ShouldBe("Bestellung aufgegeben");
+        placed.Find("CustomerId")!.Label.ShouldBe("Kunde");
+        placed.Find("Amount")!.Label.ShouldBeNull();
+        placed.Find("Note")!.Label.ShouldBe("Notiz");
+    }
+
+    [Fact]
     public void any_label_text_compiles_and_reads_back_as_written()
     {
         var (manifest, output, errors) = Run(Preamble + """
@@ -495,6 +563,57 @@ public class EventModelShapesGeneratorTests
 
         carrier.Find("Other")!.Type.Label.ShouldBeNull();
         manifest.ShouldContain("new global::JasperFx.Descriptors.TypeDescriptor(\"Secret\", \"App.Outer.Secret\", \"\") { Label = \"Geheimnis\" }");
+    }
+
+    [Fact]
+    public void an_enum_field_type_carries_its_member_labels_whether_named_by_typeof_or_by_name()
+    {
+        var (manifest, output, errors) = Run(Preamble + """
+            [EventModelLabel("Schadenstatus")]
+            public enum ClaimStatus
+            {
+                [EventModelLabel("Offen")] Open,
+                [EventModelLabel("  Geschlossen  ")] Closed,
+                Archived,
+            }
+
+            public enum Plain { One, Two }
+
+            public class Outer
+            {
+                // Goes by name: the member labels are written into the manifest
+                protected internal enum Priority
+                {
+                    [EventModelLabel("Hoch")] High,
+                    [EventModelLabel("Sagt \"Niedrig\"")] Low,
+                }
+
+                internal record ClaimFiled(ClaimStatus Status, Priority Priority, Plain Plain, ClaimStatus? Maybe);
+
+                public class Model : EventModelDefinition
+                {
+                    public override void Configure(EventModelBuilder model)
+                    {
+                        model.Slice("File").Emits<ClaimFiled>();
+                    }
+                }
+            }
+            """);
+
+        errors.ShouldBeEmpty();
+        var filed = LoadShapes(output).Values.Single().Single(x => x.Type.Name == "ClaimFiled");
+
+        var status = filed.Find("Status")!.Type;
+        status.Label.ShouldBe("Schadenstatus");
+        status.MemberLabels!.ShouldBe(new Dictionary<string, string> { ["Open"] = "Offen", ["Closed"] = "Geschlossen" }, ignoreOrder: true);
+        filed.Find("Maybe")!.Type.MemberLabels!.Count.ShouldBe(2);
+
+        var priority = filed.Find("Priority")!.Type;
+        priority.AssemblyName.ShouldBe("");
+        priority.MemberLabels!.ShouldBe(new Dictionary<string, string> { ["High"] = "Hoch", ["Low"] = "Sagt \"Niedrig\"" }, ignoreOrder: true);
+        manifest.ShouldContain("MemberLabels = new global::System.Collections.Generic.Dictionary<string, string> { [\"High\"] = \"Hoch\", [\"Low\"] = \"Sagt \\\"Niedrig\\\"\" }");
+
+        filed.Find("Plain")!.Type.MemberLabels.ShouldBeNull();
     }
 
     [Fact]

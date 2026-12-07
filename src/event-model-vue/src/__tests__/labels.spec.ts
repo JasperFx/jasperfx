@@ -125,3 +125,37 @@ describe('breadcrumbs (event-model labels)', () => {
     expect(crumbs[1].target).toEqual({ kind: 'slice', name: 'EnrolStudent' })
   })
 })
+
+/** jasperfx#1369: the labels of an enum's members, looked up by the type and field a specification value sits in. */
+describe('enum member labels (event-model labels)', () => {
+  const status: TypeDescriptor = { name: 'Status', fullName: 'A.Status', assemblyName: 'A', memberLabels: { Open: 'Offen' } }
+  const model = (extra: TypeDescriptor[] = []): EventModelDescriptor => ({
+    name: 'M',
+    slices: [],
+    shapes: [
+      { type: { name: 'Filed', fullName: 'A.Filed', assemblyName: 'A' }, fields: [{ name: 'Status', type: status }, { name: 'Note', type: { name: 'String' } }] },
+      ...extra.map((type) => ({ type, fields: [] }))
+    ]
+  })
+
+  it("looks up a value by the field's enum, matching the field name in any case", () => {
+    const labels = labelsOf(model())
+    expect(labels.value!('Filed', 'Status', 'Open')).toBe('Offen')
+    expect(labels.value!('Filed', 'status', 'Open')).toBe('Offen')
+    expect(labels.value!('Filed', 'Status', 'Closed')).toBeUndefined() // unlabelled member
+    expect(labels.value!('Filed', 'Note', 'Open')).toBeUndefined() // no enum
+    expect(labels.value!('Filed', 'Missing', 'Open')).toBeUndefined() // no such field
+    expect(labels.value!('Unknown', 'Status', 'Open')).toBeUndefined() // no shape
+    expect(labels.value!('Filed', 'Status', 'constructor')).toBeUndefined() // not an inherited property
+  })
+
+  it('looks up nothing for an enum whose short name two types share', () => {
+    const other: TypeDescriptor = { name: 'Status', fullName: 'B.Status', assemblyName: 'B' }
+    expect(labelsOf(model([other])).value!('Filed', 'Status', 'Open')).toBeUndefined()
+  })
+
+  it('looks up nothing in a model without member labels', () => {
+    expect(labelsOf(labelledModel()).value!('StudentEnrolled', 'CourseId', 'c-1')).toBeUndefined()
+    expect(labelsOf(null).value!('Filed', 'Status', 'Open')).toBeUndefined()
+  })
+})

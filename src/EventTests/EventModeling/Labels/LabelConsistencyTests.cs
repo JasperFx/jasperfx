@@ -131,54 +131,16 @@ public class LabelConsistencyTests
     /// Guards the label pass against new members: every stored member of the model that holds a type is filled
     /// with an unlabelled <see cref="Claim"/>, one slice carries the labelled one, and after the merge every copy
     /// must carry the label. When this fails because a path is missing from the fixture, a member that holds a
-    /// type was added: put it in the fixture, and in the type map the label pass walks.
+    /// type was added: put it in the fixture (<c>everywhereSlice</c> or <c>everywhere</c>), and in both
+    /// <c>EventModelTypeMap.Map</c> and <c>EventModelTypeMap.Walk</c>.
     /// </summary>
     [Fact]
     public void every_place_a_model_holds_a_type_gets_the_label()
     {
-        var claim = Bare<Claim>();
-
-        var everywhere = EventModelSliceDescriptor.Named("Everywhere") with
+        var model = everywhere(_ => Bare<Claim>());
+        model = model with
         {
-            TriggerType = claim,
-            CommandType = claim,
-            HandlerType = claim,
-            EmittedEvents = [claim],
-            ProjectionTypes = [claim],
-            ReadModelTypes = [claim],
-            AdditionalEntryPoints = [new EventModelEntryPoint(TriggerKind.MessageHandler, claim, "Handle", null)],
-            TriggerOrigin = new PublisherOrigin { ProjectionType = claim },
-            AggregateTypes = [claim],
-            PublishedMessages = [claim],
-            Specifications = [new SpecificationDescriptor("Claims/Report", [claim])],
-            ConsumedEvents = [claim],
-            ReadsFrom = [claim],
-            StartsStream = claim,
-            EmittedEventStreams = [new EmittedEventStream(claim, claim)],
-            DeciderModel = claim,
-            EventTags = [new EmittedEventTags(claim, ["ClaimId"])],
-            Reads = [new BoundaryReadDescriptor(BoundaryReadKind.Model, claim, "ClaimId")],
-            UntaggedProjections = [claim],
-            InferredHints = [new InferredHintDescriptor(EventModelRole.AggregateTypes, "Claim") { Type = claim }],
-            ExternalEvents = [new ExternalEventDescriptor(claim, "Gutachterportal")],
-            ElementDescriptions = [new ElementDescription(claim, "Der Schadenfall")],
-        };
-
-        var model = new EventModelDescriptor("Claims",
-        [
-            everywhere,
-            EventModelSliceDescriptor.Named("Labelled") with { CommandType = T<Claim>() },
-        ])
-        {
-            Aggregates = [new AggregateDescriptor(claim, AggregateKind.WriteAggregate, [claim]) { IdentityType = claim }],
-            Tags = [new EventTagDescriptor("ClaimId", claim) { InnerType = claim }],
-            Shapes =
-            [
-                new TypeShapeDescriptor(claim,
-                [
-                    new FieldDescriptor("Claim", claim) { Mapping = new FieldMappingDescriptor(claim, "Claim") },
-                ]),
-            ],
+            Slices = [..model.Slices, EventModelSliceDescriptor.Named("Labelled") with { CommandType = T<Claim>() }],
         };
 
         var stored = storedTypePaths(typeof(EventModelDescriptor), "Model");
@@ -190,6 +152,135 @@ public class LabelConsistencyTests
         var claims = typesIn(merged).Where(x => x.Type.FullName == typeof(Claim).FullName).ToList();
         claims.Select(x => x.Path).ToHashSet().ShouldBe(filled, ignoreOrder: true);
         claims.Where(x => x.Type.Label != "Schadenfall").Select(x => x.Path).ShouldBeEmpty();
+    }
+
+    /// <summary>
+    /// jasperfx#1367. Collecting labels walks the model without rebuilding it, so the walk is its own list of the
+    /// places a model holds a type. Put the label in each place alone, every other copy bare: the label reaches every
+    /// copy only if the walk collected it from that place. The fixture is the one guarded above, so a member added
+    /// to a descriptor fails here too until the walk visits it.
+    /// </summary>
+    [Fact]
+    public void a_label_in_any_one_place_a_model_holds_a_type_is_collected_and_reaches_every_copy()
+    {
+        var places = 0;
+        var paths = typesIn(everywhere(_ => Bare<Claim>() with { Name = $"Claim{places++}" }))
+            .ToDictionary(x => x.Type.Name, x => x.Path);
+        paths.Count.ShouldBe(places);
+
+        var missed = new List<string>();
+        for (var place = 0; place < places; place++)
+        {
+            var labelledAt = place;
+            var model = everywhere(at => at == labelledAt ? T<Claim>() : Bare<Claim>());
+
+            var merged = EventModelDescriptor.Merge("Claims", [model]);
+
+            if (typesIn(merged).Any(x => x.Type.FullName == typeof(Claim).FullName && x.Type.Label != "Schadenfall"))
+            {
+                missed.Add(paths[$"Claim{place}"]);
+            }
+        }
+
+        missed.ShouldBeEmpty("places the label pass does not collect a label from");
+    }
+
+    /// <summary>
+    /// jasperfx#1367. Merging two slices carries the labels of both onto the merged one, whichever side won a role,
+    /// and does so from a walk of each side. Put the label in each place of the slice alone and merge it with an
+    /// empty slice of the same name, both ways round.
+    /// </summary>
+    [Fact]
+    public void a_label_in_any_one_place_a_slice_holds_a_type_survives_a_slice_merge()
+    {
+        var places = 0;
+        var paths = typesIn(everywhereSlice(_ => Bare<Claim>() with { Name = $"Claim{places++}" }))
+            .ToDictionary(x => x.Type.Name, x => x.Path);
+
+        var missed = new List<string>();
+        for (var place = 0; place < places; place++)
+        {
+            var labelledAt = place;
+            var slice = everywhereSlice(at => at == labelledAt ? T<Claim>() : Bare<Claim>());
+            var empty = EventModelSliceDescriptor.Named(slice.Name);
+
+            foreach (var merged in new[] { slice.Merge(empty), empty.Merge(slice) })
+            {
+                // Once per place, whichever way round dropped it
+                if (missed.Contains(paths[$"Claim{place}"])) continue;
+
+                if (typesIn(merged).Any(x => x.Type.FullName == typeof(Claim).FullName && x.Type.Label != "Schadenfall"))
+                {
+                    missed.Add(paths[$"Claim{place}"]);
+                }
+            }
+        }
+
+        missed.ShouldBeEmpty("places in a slice whose label a slice merge drops");
+    }
+
+    [Fact]
+    public void a_slice_merge_without_labels_adds_none()
+    {
+        var slice = everywhereSlice(_ => Bare<Claim>());
+
+        var merged = slice.Merge(EventModelSliceDescriptor.Named(slice.Name));
+
+        typesIn(merged).ShouldAllBe(x => x.Type.Label == null);
+    }
+
+    // Every stored member of the model that holds a type, each filled by claim(n) for the n-th place
+    private static EventModelDescriptor everywhere(Func<int, TypeDescriptor> claim)
+    {
+        var place = 0;
+        var slice = everywhereSlice(n => claim(place++));
+        TypeDescriptor next() => claim(place++);
+
+        return new EventModelDescriptor("Claims", [slice])
+        {
+            Aggregates = [new AggregateDescriptor(next(), AggregateKind.WriteAggregate, [next()]) { IdentityType = next() }],
+            Tags = [new EventTagDescriptor("ClaimId", next()) { InnerType = next() }],
+            Shapes =
+            [
+                new TypeShapeDescriptor(next(),
+                [
+                    new FieldDescriptor("Claim", next()) { Mapping = new FieldMappingDescriptor(next(), "Claim") },
+                ]),
+            ],
+        };
+    }
+
+    // Every stored member of a slice that holds a type, each filled by claim(n) for the n-th place
+    private static EventModelSliceDescriptor everywhereSlice(Func<int, TypeDescriptor> claim)
+    {
+        var place = 0;
+        TypeDescriptor next() => claim(place++);
+
+        return EventModelSliceDescriptor.Named("Everywhere") with
+        {
+            TriggerType = next(),
+            CommandType = next(),
+            HandlerType = next(),
+            EmittedEvents = [next()],
+            ProjectionTypes = [next()],
+            ReadModelTypes = [next()],
+            AdditionalEntryPoints = [new EventModelEntryPoint(TriggerKind.MessageHandler, next(), "Handle", null)],
+            TriggerOrigin = new PublisherOrigin { ProjectionType = next() },
+            AggregateTypes = [next()],
+            PublishedMessages = [next()],
+            Specifications = [new SpecificationDescriptor("Claims/Report", [next()])],
+            ConsumedEvents = [next()],
+            ReadsFrom = [next()],
+            StartsStream = next(),
+            EmittedEventStreams = [new EmittedEventStream(next(), next())],
+            DeciderModel = next(),
+            EventTags = [new EmittedEventTags(next(), ["ClaimId"])],
+            Reads = [new BoundaryReadDescriptor(BoundaryReadKind.Model, next(), "ClaimId")],
+            UntaggedProjections = [next()],
+            InferredHints = [new InferredHintDescriptor(EventModelRole.AggregateTypes, "Claim") { Type = next() }],
+            ExternalEvents = [new ExternalEventDescriptor(next(), "Gutachterportal")],
+            ElementDescriptions = [new ElementDescription(next(), "Der Schadenfall")],
+        };
     }
 
     // ---- reflection over the descriptors -------------------------------------------------------

@@ -427,14 +427,39 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         var full = type.ToDisplayString();
         var byName = $"new global::JasperFx.Descriptors.TypeDescriptor({Literal(simple)}, {Literal(full)}, \"\")";
 
-        return LabelOf(type.GetAttributes()) is { } label ? $"{byName} {{ Label = {Literal(label)} }}" : byName;
+        var initializers = new List<string>();
+        if (LabelOf(type.GetAttributes()) is { } label) initializers.Add($"Label = {Literal(label)}");
+        if (MemberLabelsCode(type) is { } members) initializers.Add($"MemberLabels = {members}");
+
+        return initializers.Count == 0 ? byName : $"{byName} {{ {string.Join(", ", initializers)} }}";
+    }
+
+    /// <summary>
+    /// For an enum, a dictionary of its members' <c>[EventModelLabel]</c>s by member name, as
+    /// <c>TypeDescriptor.For</c> reads them at run time (jasperfx#1369); null for any other type or an enum without
+    /// labelled members.
+    /// </summary>
+    private static string? MemberLabelsCode(ITypeSymbol type)
+    {
+        if (type.TypeKind != TypeKind.Enum) return null;
+
+        var entries = new List<string>();
+        foreach (var member in type.GetMembers().OfType<IFieldSymbol>())
+        {
+            if (!member.HasConstantValue) continue;
+            if (LabelOf(member.GetAttributes()) is { } label) entries.Add($"[{Literal(member.Name)}] = {Literal(label)}");
+        }
+
+        return entries.Count == 0
+            ? null
+            : $"new global::System.Collections.Generic.Dictionary<string, string> {{ {string.Join(", ", entries)} }}";
     }
 
     /// <summary>
     /// The text of the first <c>[EventModelLabel]</c> among <paramref name="attributes"/>, trimmed, or null when none
     /// has text. Read as <c>EventModelLabels</c> reads it at run time: the attribute matched by class name in any
-    /// namespace, so a domain project can declare its own; the label its first string constructor argument, else a
-    /// named argument <c>Label</c>.
+    /// namespace, so a domain project can declare its own; the label the constructor argument for the parameter named
+    /// <c>label</c>, else the constructor's only string argument, else a named argument <c>Label</c>.
     /// </summary>
     private static string? LabelOf(IEnumerable<AttributeData> attributes)
     {
@@ -442,11 +467,7 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         {
             if (!string.Equals(attribute.AttributeClass?.Name, LabelAttributeName, StringComparison.Ordinal)) continue;
 
-            var text = attribute.ConstructorArguments
-                           .Where(x => x.Kind == TypedConstantKind.Primitive)
-                           .Select(x => x.Value)
-                           .OfType<string>()
-                           .FirstOrDefault()
+            var text = ConstructorLabelOf(attribute)
                        ?? attribute.NamedArguments
                            .Where(x => string.Equals(x.Key, LabelArgument, StringComparison.Ordinal) && x.Value.Kind == TypedConstantKind.Primitive)
                            .Select(x => x.Value.Value)
@@ -459,8 +480,38 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         return null;
     }
 
+    /// <summary>
+    /// The constructor argument for the parameter named <c>label</c>, else the constructor's only string argument, or
+    /// null. A home-made attribute taking <c>(culture, label)</c> must not have its culture read as the label.
+    /// </summary>
+    private static string? ConstructorLabelOf(AttributeData attribute)
+    {
+        var arguments = attribute.ConstructorArguments;
+        if (arguments.IsDefaultOrEmpty) return null;
+
+        var parameters = attribute.AttributeConstructor?.Parameters ?? ImmutableArray<IParameterSymbol>.Empty;
+        for (var i = 0; i < parameters.Length && i < arguments.Length; i++)
+        {
+            if (string.Equals(parameters[i].Name, LabelParameter, StringComparison.OrdinalIgnoreCase))
+            {
+                return arguments[i].Kind == TypedConstantKind.Primitive ? arguments[i].Value as string : null;
+            }
+        }
+
+        string? single = null;
+        foreach (var argument in arguments)
+        {
+            if (argument.Kind != TypedConstantKind.Primitive || argument.Type?.SpecialType != SpecialType.System_String) continue;
+            if (single is not null) return null;
+            single = argument.Value as string ?? string.Empty;
+        }
+
+        return single;
+    }
+
     private const string LabelAttributeName = "EventModelLabelAttribute";
     private const string LabelArgument = "Label";
+    private const string LabelParameter = "label";
 
     /// <summary>The <c>&lt;summary&gt;</c> of a member's XML doc comment, whitespace collapsed, or null.</summary>
     private static string? SummaryOf(ISymbol symbol)
@@ -501,14 +552,14 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         }
     }
 
+    private const char LineSeparator = (char)0x2028;
+    private const char ParagraphSeparator = (char)0x2029;
+
     /// <summary>
     /// A C# string literal for any text. Quotes, backslashes, control characters, the characters C# reads as a line
     /// break (U+2028, U+2029) and unpaired surrogates are escaped; every other character is kept as written, so a
     /// label in any language stays readable in the generated code.
     /// </summary>
-    private const char LineSeparator = (char)0x2028;
-    private const char ParagraphSeparator = (char)0x2029;
-
     private static string Literal(string value)
     {
         var sb = new StringBuilder(value.Length + 2).Append('"');
