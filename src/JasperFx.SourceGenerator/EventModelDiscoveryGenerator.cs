@@ -513,14 +513,14 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         }
     }
 
+    private const char LineSeparator = (char)0x2028;
+    private const char ParagraphSeparator = (char)0x2029;
+
     /// <summary>
     /// A C# string literal for any text. Quotes, backslashes, control characters, the characters C# reads as a line
     /// break (U+2028, U+2029) and unpaired surrogates are escaped; every other character is kept as written, so a
     /// label in any language stays readable in the generated code.
     /// </summary>
-    private const char LineSeparator = (char)0x2028;
-    private const char ParagraphSeparator = (char)0x2029;
-
     private static string Literal(string value)
     {
         var sb = new StringBuilder(value.Length + 2).Append('"');
