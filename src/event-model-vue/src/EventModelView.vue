@@ -3033,6 +3033,22 @@ function outcomeFor(sliceName: string): string | null {
   font-size: 11px;
   cursor: pointer;
 }
+/* A long field name, usually a label in the domain's language, is cut short with an ellipsis rather than
+   pushing the next fields out of the panel; the tooltip carries it whole, as a card's does. */
+.em-field {
+  min-width: 0;
+  max-width: 100%;
+}
+.em-field-pick {
+  max-width: 100%;
+}
+.em-field-name {
+  min-width: 0;
+  max-width: 48ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .em-field-pick:hover {
   border-color: currentColor;
 }

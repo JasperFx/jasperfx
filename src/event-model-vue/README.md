@@ -73,9 +73,10 @@ names**, so nothing a host keyed by a slice name, an element id or a type name m
 - **Cards** already drew `element.label`; their hover is the label, then the full code name. The width
   estimate now knows capitals and lower case in any script, so `Ä` measures like `A`. A label with spaces
   breaks between words, and a long compound word stays whole and widens its column up to the usual cap.
-- **The fields panel** reads `Schadennummer: Guid`, the field and its type by their labels, with the code
-  signature on the hover. A mapping names its source by labels. Trails, mappings and questions still join on
-  `name`.
+- **The fields panel** reads `Schadennummer: Guid`, the field and its type by their labels. A long one is cut
+  short with an ellipsis rather than pushing the next fields out of the panel, so the hover gives the signature
+  as shown, whole, then the code signature, as a card's hover does. A mapping names its source by labels.
+  Trails, mappings and questions still join on `name`.
 - **Stream rows** are captioned by the aggregate's label. **The consistency-boundary panel** shows reads,
   folds and untagged events by label, and keeps the query in code, because it is the query a developer writes.
 - **The filter's search** matches a slice's label as well as its name.

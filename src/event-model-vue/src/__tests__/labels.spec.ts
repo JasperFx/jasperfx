@@ -78,18 +78,29 @@ describe('field labels (event-model labels)', () => {
   const enrolled = shapes.find((s) => s.type.name === 'StudentEnrolled')!.fields!
   const schedule = shapes.find((s) => s.type.name === 'StudentSchedule')!.fields!
 
-  it('names a field by its label in the fields panel, and by its code on the tooltip', () => {
+  it('names a field by its label in the fields panel, and on the tooltip by its label, then its code', () => {
     expect(enrolled.map(fieldLabel)).toEqual([
       'Kurs: CourseId', 'Studierende: StudentId', 'Eingeschrieben am: DateTimeOffset', 'Seat: Int32'
     ])
-    expect(fieldTitle(enrolled[0])).toBe('CourseId: CourseId')
+    // As a card's tooltip leads with its label: the panel may cut a long label short, the tooltip never does
+    expect(fieldTitle(enrolled[0])).toBe('Kurs: CourseId\nCourseId: CourseId')
     // Unlabelled and undescribed: no tooltip, as before
     expect(fieldTitle(enrolled[3])).toBeUndefined()
   })
 
   it('keeps a description on the tooltip, under the code name when there is a label', () => {
-    expect(fieldTitle({ ...enrolled[0], description: 'The course taken.' })).toBe('CourseId: CourseId\nThe course taken.')
+    expect(fieldTitle({ ...enrolled[0], description: 'The course taken.' })).toBe(
+      'Kurs: CourseId\nCourseId: CourseId\nThe course taken.'
+    )
     expect(fieldTitle({ ...enrolled[3], description: 'The seat number.' })).toBe('The seat number.')
+  })
+
+  it('puts the whole of a long label on the tooltip', () => {
+    const label = 'Ein sehr langer Name für ein Feld, den der Fachbereich so kennt und niemand kürzen wollte'
+    const field = { ...enrolled[0], label }
+
+    expect(fieldLabel(field)).toBe(`${label}: CourseId`)
+    expect(fieldTitle(field)!.split('\n')[0]).toBe(`${label}: CourseId`)
   })
 
   it("shows a field of a labelled type by the type's label", () => {

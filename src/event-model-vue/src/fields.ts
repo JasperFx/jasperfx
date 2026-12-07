@@ -125,12 +125,14 @@ function suffixOf(field: FieldDescriptor): string {
 }
 
 /**
- * The hover of a field in the fields panel: the signature in the code's names when the panel shows a label
- * (`[EventModelLabel]`), then the description. Undefined when there is neither, as before labels.
+ * The hover of a field in the fields panel. When the panel shows a label (`[EventModelLabel]`): the signature as
+ * shown, whole, because the panel cuts a long one short, then the signature in the code's names. Then the
+ * description. Undefined when there is neither, as before labels. A card's tooltip leads with its label the same
+ * way.
  */
 export function fieldTitle(field: FieldDescriptor): string | undefined {
   const parts: string[] = []
-  if (field.label?.trim() || isLabelled(field.type)) parts.push(codeSignature(field))
+  if (field.label?.trim() || isLabelled(field.type)) parts.push(fieldLabel(field), codeSignature(field))
   if (field.description) parts.push(field.description)
   return parts.length > 0 ? parts.join('\n') : undefined
 }

@@ -59,7 +59,7 @@ describe('the canvas in the domain language (event-model labels)', () => {
       'Kurs: CourseId', 'Studierende: StudentId', 'Eingeschrieben am: DateTimeOffset', 'Seat: Int32'
     ])
     expect(panel.findAll('.em-field').map((f) => f.attributes('data-field'))).toEqual(['CourseId', 'StudentId', 'EnrolledAt', 'Seat'])
-    expect(panel.find('.em-field[data-field="CourseId"] .em-field-pick').attributes('title')).toBe('CourseId: CourseId')
+    expect(panel.find('.em-field[data-field="CourseId"] .em-field-pick').attributes('title')).toBe('Kurs: CourseId\nCourseId: CourseId')
     expect(panel.find('.em-field[data-field="Seat"] .em-field-pick').attributes('title')).toBeUndefined()
     expect(panel.find('.em-field[data-field="Seat"]').attributes('data-unmatched')).toBe('true')
 
