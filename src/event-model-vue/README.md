@@ -84,9 +84,16 @@ names**, so nothing a host keyed by a slice name, an element id or a type name m
   members by the model's labels, when the short name the body writes belongs to one type of the model. A short
   name two types share stays as written. Tags, values, routes, refusal reasons and hotspot texts are never
   translated: hotspots are findings for the developers.
+- **Enum values in specification lines** (jasperfx#1369) show by their member's label: `[EventModelLabel]` on
+  an enum member reaches the wire as `memberLabels` on the enum's `TypeDescriptor`, and a value of a field
+  whose type, in the model's shapes, is that enum reads `Status: Offen` instead of `Status: Open`. A flags
+  combination shows each member by its label when all of them have one. A value of any other field, or one the
+  enum doesn't label, stays as written.
 - New exports: `typeLabel`, `isLabelled`, `sliceLabelOf`, `labelsOf` (type `ModelLabels`, the labels by the
   short names a specification writes), `fieldLabel`, `fieldTitle` and `mappingLabel`. `actText`,
-  `outcomeText`, `stepsOf` and `exampleText` take an optional `labels`.
+  `outcomeText`, `stepsOf` and `exampleText` take an optional `labels`; `valuesText` takes an optional
+  `show` for the values, as it takes `key` for the keys. `ModelLabels.value` is optional, so a host's own
+  `ModelLabels` still compiles.
 
 A model without labels, including any from a producer older than that JasperFx release, renders exactly as
 before, down to the characters of the specification lines.

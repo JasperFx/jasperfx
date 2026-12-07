@@ -40,6 +40,12 @@ export interface ModelLabels {
   type(name: string): string | undefined
   /** The label of a field of the model's one type with this short name, or undefined. */
   field(typeName: string, fieldName: string): string | undefined
+  /**
+   * A value of a field of the model's one type with this short name, by the labels of its enum's members
+   * (jasperfx#1369), or undefined when the field's type is no enum with labelled members, or the value names none
+   * of them. A combination of flags, `Fire, Water`, shows each member by its label when every one of them has one.
+   */
+  value?(typeName: string, fieldName: string, value: string): string | undefined
 }
 
 /**
@@ -50,6 +56,9 @@ export function labelsOf(descriptor: EventModelDescriptor | null | undefined): M
   const identities = new Map<string, Set<string>>()
   const typeLabels = new Map<string, string>()
   const fieldLabels = new Map<string, Map<string, string>>()
+  // jasperfx#1369: an enum's member labels by its short name, and the short name of each field's type
+  const memberLabels = new Map<string, Record<string, string>>()
+  const fieldTypes = new Map<string, Map<string, string>>()
 
   const see = (type: TypeDescriptor | null | undefined) => {
     if (!type?.name) return
@@ -59,6 +68,7 @@ export function labelsOf(descriptor: EventModelDescriptor | null | undefined): M
     identities.set(type.name, known)
 
     if (hasText(type.label) && !typeLabels.has(type.name)) typeLabels.set(type.name, type.label)
+    if (type.memberLabels && !memberLabels.has(type.name)) memberLabels.set(type.name, type.memberLabels)
   }
 
   for (const slice of descriptor?.slices ?? []) {
@@ -72,18 +82,37 @@ export function labelsOf(descriptor: EventModelDescriptor | null | undefined): M
   for (const shape of descriptor?.shapes ?? []) {
     see(shape.type)
     const fields = fieldLabels.get(shape.type.name) ?? new Map<string, string>()
+    const types = fieldTypes.get(shape.type.name) ?? new Map<string, string>()
     for (const field of shape.fields ?? []) {
       see(field.type)
       if (hasText(field.label) && !fields.has(field.name.toLowerCase())) fields.set(field.name.toLowerCase(), field.label)
+      if (field.type?.name && !types.has(field.name.toLowerCase())) types.set(field.name.toLowerCase(), field.type.name)
     }
     fieldLabels.set(shape.type.name, fields)
+    fieldTypes.set(shape.type.name, types)
   }
 
   const unique = (name: string) => (identities.get(name)?.size ?? 0) <= 1
 
+  const memberLabel = (members: Record<string, string>, name: string): string | undefined =>
+    Object.prototype.hasOwnProperty.call(members, name) && hasText(members[name]) ? members[name] : undefined
+
   return {
     type: (name) => (unique(name) ? typeLabels.get(name) : undefined),
     field: (typeName, fieldName) =>
-      unique(typeName) ? fieldLabels.get(typeName)?.get(fieldName.toLowerCase()) : undefined
+      unique(typeName) ? fieldLabels.get(typeName)?.get(fieldName.toLowerCase()) : undefined,
+    value: (typeName, fieldName, value) => {
+      if (memberLabels.size === 0 || !unique(typeName)) return undefined
+      const enumName = fieldTypes.get(typeName)?.get(fieldName.toLowerCase())
+      if (!enumName || !unique(enumName)) return undefined
+      const members = memberLabels.get(enumName)
+      if (!members) return undefined
+
+      const whole = memberLabel(members, value.trim())
+      if (whole !== undefined || !value.includes(',')) return whole
+
+      const parts = value.split(',').map((part) => memberLabel(members, part.trim()))
+      return parts.every((part) => part !== undefined) ? parts.join(', ') : undefined
+    }
   }
 }

@@ -22,6 +22,9 @@ public class EventModelBuilder
     private readonly List<DomainAssignmentDescriptor> _domainAssignments = new();
     private readonly List<EventTagDescriptor> _tags = new();
     private readonly List<TypeShapeBuilder> _shapes = new();
+
+    // jasperfx#1368. Fluent type labels, in the order declared; a later label for the same type replaces an earlier one
+    private readonly List<(TypeDescriptor Type, string Label)> _labels = new();
     private string? _defaultDomain;
     private string? _defaultChapter;
     private TypeDescriptor? _defaultAggregate;
@@ -426,6 +429,105 @@ public class EventModelBuilder
     }
 
     /// <summary>
+    /// The text a canvas shows for <typeparamref name="T"/>, in the domain's own language, when the code is written
+    /// in another one: <c>model.Label&lt;ClaimReported&gt;("Schaden gemeldet")</c>. What
+    /// <see cref="EventModelLabelAttribute"/> says on the type, for a type that can't carry the attribute: one
+    /// generated from a schema, or one in a project this model doesn't own (jasperfx#1368).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Every copy of the type in the model this builder declares carries the label, whatever the type's attribute
+    /// says. A type the model holds nowhere else is carried on a shape of its own, with no fields, so the label still
+    /// reaches the type's cards from the other sources.
+    /// </para>
+    /// <para>
+    /// Across sources it settles as the attribute does: two different labels for a real type keep the first one
+    /// collected, in the label order of <see cref="EventModelDescriptor.MergeWithLabelOrder"/>, and the other is a
+    /// <see cref="HotspotOrigin.SourceDisagreement"/>. Calling it again for the same type replaces the label.
+    /// </para>
+    /// </remarks>
+    /// <param name="label">The text to show. Trimmed; it needs some.</param>
+    /// <typeparam name="T">The labelled type.</typeparam>
+    /// <returns>This builder for chaining.</returns>
+    public EventModelBuilder Label<T>(string label) => addLabel(TypeDescriptor.For(typeof(T)), label);
+
+    /// <summary>
+    /// <see cref="Label{T}"/> for a type that has no type yet, declared by name. Like any label declared by name, it
+    /// meets the real type once the code exists and wins over a different label the code gives it, since somebody
+    /// chose it (jasperfx#1368).
+    /// </summary>
+    /// <param name="typeName">The type's name, as the slices declare it.</param>
+    /// <param name="label">The text to show. Trimmed; it needs some.</param>
+    /// <returns>This builder for chaining.</returns>
+    public EventModelBuilder Label(string typeName, string label)
+        => addLabel(EventModelSliceBuilder.Declared(typeName), label);
+
+    private EventModelBuilder addLabel(TypeDescriptor type, string label)
+    {
+        if (string.IsNullOrWhiteSpace(label)) throw new ArgumentException("A label needs text", nameof(label));
+
+        type = type with { Label = label.Trim() };
+        var index = _labels.FindIndex(x => sameLabelled(x.Type, type));
+        if (index < 0) _labels.Add((type, type.Label!));
+        else _labels[index] = (type, type.Label!);
+
+        return this;
+    }
+
+    // A real type's label goes on its real copies, a label declared by name on the declarations of that name. Where
+    // the two meet is the model merge's business, which weighs them differently (EventModelLabelIndex).
+    private static bool sameLabelled(TypeDescriptor labelled, TypeDescriptor type)
+    {
+        var declared = string.IsNullOrEmpty(labelled.AssemblyName);
+        if (declared != string.IsNullOrEmpty(type.AssemblyName)) return false;
+
+        return declared
+            ? string.Equals(labelled.Name, type.Name, StringComparison.Ordinal)
+            : string.Equals(labelled.FullName, type.FullName, StringComparison.Ordinal);
+    }
+
+    private TypeDescriptor labelled(TypeDescriptor type, EventModelProvenance _)
+    {
+        foreach (var (labelledType, label) in _labels)
+        {
+            if (!sameLabelled(labelledType, type)) continue;
+            return string.Equals(type.Label, label, StringComparison.Ordinal) ? type : type with { Label = label };
+        }
+
+        return type;
+    }
+
+    // The model with every fluent label on every copy of its type, and a bare shape for a labelled type it holds
+    // nowhere else
+    private EventModelDescriptor withLabels(EventModelDescriptor model)
+    {
+        model = EventModelTypeMap.Map(model, labelled);
+
+        List<TypeShapeDescriptor>? carriers = null;
+        foreach (var (type, _) in _labels)
+        {
+            var finder = new LabelledTypeFinder(type);
+            EventModelTypeMap.Walk(model, ref finder);
+            if (finder.Found) continue;
+
+            carriers ??= model.Shapes.ToList();
+            carriers.Add(new TypeShapeDescriptor(type, Array.Empty<FieldDescriptor>()));
+        }
+
+        return carriers is null ? model : model with { Shapes = carriers };
+    }
+
+    private struct LabelledTypeFinder(TypeDescriptor labelled) : IEventModelTypeVisitor
+    {
+        public bool Found { get; private set; }
+
+        public void Visit(TypeDescriptor type, EventModelProvenance rung)
+        {
+            if (!Found && sameLabelled(labelled, type)) Found = true;
+        }
+    }
+
+    /// <summary>
     /// The slice name a type-first verb gives a type: its short name, or its short name in code for a
     /// generic — the same rule Wolverine uses when it derives the slice, so the two merge by name.
     /// </summary>
@@ -463,7 +565,9 @@ public class EventModelBuilder
     /// </summary>
     /// <returns>A read-only list of slice descriptors in declaration order.</returns>
     public IReadOnlyList<EventModelSliceDescriptor> BuildSlices()
-        => _slices.Select(x => x.Build()).ToList();
+        => _labels.Count == 0
+            ? _slices.Select(x => x.Build()).ToList()
+            : _slices.Select(x => EventModelTypeMap.Map(x.Build(), labelled)).ToList();
 
     /// <summary>
     /// Snapshot the whole overlay as an <see cref="EventModelDescriptor"/>, model-level hotspots
@@ -471,7 +575,8 @@ public class EventModelBuilder
     /// </summary>
     /// <param name="fallbackName">Name used when <see cref="Name"/> is unset.</param>
     public EventModelDescriptor Build(string fallbackName)
-        => new(Name ?? fallbackName, BuildSlices())
+    {
+        var model = new EventModelDescriptor(Name ?? fallbackName, _slices.Select(x => x.Build()).ToList())
         {
             Hotspots = _hotspots.ToList(),
             Aggregates = _aggregates.ToList(),
@@ -479,4 +584,7 @@ public class EventModelBuilder
             Tags = buildTags(),
             Shapes = _shapes.Select(x => x.Build()).ToList(),
         };
+
+        return _labels.Count == 0 ? model : withLabels(model);
+    }
 }

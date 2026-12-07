@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Reflection;
 using JasperFx;
+using TypeDescriptor = JasperFx.Descriptors.TypeDescriptor;
 using JasperFx.Events.EventModeling;
 using Shouldly;
 
@@ -38,6 +39,14 @@ public class EventModelLabelTests
     [EventModelLabel("Schadenart")]
     public enum ClaimKind { Liability, Property }
 
+    public enum ClaimStatus
+    {
+        [EventModelLabel("Offen")] Open,
+        [EventModelLabel("  In Prüfung  ")] InReview,
+        [EventModelLabel("   ")] Settled,
+        Closed,
+    }
+
     [EventModelLabel("Schadenbetrag")]
     public readonly record struct ClaimAmount(decimal Value);
 
@@ -63,6 +72,19 @@ public class EventModelLabelTests
     [OwnKernel.EventModelLabel("   ")]
     public record ClaimArchived;
 
+    [OwnKernelWithCulture.EventModelLabel("de-DE", "Schaden übertragen")]
+    public record ClaimTransferred([OwnKernelWithCulture.EventModelLabel("de-DE", "Empfänger")] string Recipient);
+
+    [OwnKernelWithTwoTexts.EventModelLabel("de-DE", "Schaden geteilt")]
+    public record ClaimSplit;
+
+    [OwnKernelWithOrder.EventModelLabel(2, "Schaden zusammengeführt")]
+    public record ClaimMerged;
+
+    // JasperFx's own attribute given blank text: no label, and nothing throws reading it
+    [EventModelLabel("  ")]
+    public record ClaimLeftBlank([property: EventModelLabel("")] string Reference, [EventModelLabel(" ")] string Handler);
+
     public class AttributeTests
     {
         [Fact]
@@ -75,9 +97,30 @@ public class EventModelLabelTests
         [InlineData(null)]
         [InlineData("")]
         [InlineData("   ")]
-        public void the_attribute_refuses_a_label_without_text(string? label)
+        [InlineData("\t\n")]
+        public void the_attribute_takes_blank_text_as_no_label(string? label)
         {
-            Should.Throw<ArgumentException>(() => new EventModelLabelAttribute(label!));
+            new EventModelLabelAttribute(label!).Label.ShouldBeNull();
+        }
+
+        [Fact]
+        public void reading_every_attribute_of_a_type_labelled_with_blank_text_does_not_throw()
+        {
+            // An unfiltered GetCustomAttributes() constructs every attribute, as Wolverine's field shapes do
+            var attributes = typeof(ClaimLeftBlank).GetCustomAttributes(false);
+
+            attributes.OfType<EventModelLabelAttribute>().Single().Label.ShouldBeNull();
+            typeof(ClaimLeftBlank).GetProperty(nameof(ClaimLeftBlank.Reference))!.GetCustomAttributes(false)
+                .OfType<EventModelLabelAttribute>().Single().Label.ShouldBeNull();
+        }
+
+        [Fact]
+        public void a_type_labelled_with_blank_text_has_no_label()
+        {
+            EventModelLabels.Of(typeof(ClaimLeftBlank)).ShouldBeNull();
+            EventModelLabels.Of(typeof(ClaimLeftBlank).GetProperty(nameof(ClaimLeftBlank.Reference))!).ShouldBeNull();
+            EventModelLabels.Of(typeof(ClaimLeftBlank).GetConstructors().Single().GetParameters()
+                .Single(x => x.Name == nameof(ClaimLeftBlank.Handler))).ShouldBeNull();
         }
 
         [Fact]
@@ -188,6 +231,44 @@ public class EventModelLabelTests
         }
     }
 
+    public class ReadingEnumMembers
+    {
+        [Fact]
+        public void an_enums_members_have_their_labels_by_member_name_trimmed()
+        {
+            EventModelLabels.OfMembers(typeof(ClaimStatus))!
+                .ShouldBe(new Dictionary<string, string> { ["Open"] = "Offen", ["InReview"] = "In Prüfung" }, ignoreOrder: true);
+        }
+
+        [Fact]
+        public void an_enum_without_labelled_members_and_a_type_that_is_no_enum_have_none()
+        {
+            // ClaimKind is labelled itself; its members are not
+            EventModelLabels.OfMembers(typeof(ClaimKind)).ShouldBeNull();
+            EventModelLabels.OfMembers(typeof(ClaimReported)).ShouldBeNull();
+            EventModelLabels.OfMembers(typeof(ClaimStatus?)).ShouldBeNull();
+        }
+
+        [Fact]
+        public void a_type_descriptor_carries_the_member_labels_of_an_enum()
+        {
+            var status = TypeDescriptor.For(typeof(ClaimStatus));
+
+            status.MemberLabels!["Open"].ShouldBe("Offen");
+            status.MemberLabels.ContainsKey(nameof(ClaimStatus.Closed)).ShouldBeFalse();
+            TypeDescriptor.For(typeof(ClaimKind)).MemberLabels.ShouldBeNull();
+            TypeDescriptor.For(typeof(ClaimReported)).MemberLabels.ShouldBeNull();
+        }
+
+        [Fact]
+        public void member_labels_take_no_part_in_equality()
+        {
+            var status = TypeDescriptor.For(typeof(ClaimStatus));
+
+            (status with { MemberLabels = null }).ShouldBe(status);
+        }
+    }
+
     public class ReadingAnAttributeDeclaredElsewhere
     {
         // A domain project that references no framework declares its own attribute of the same name.
@@ -207,6 +288,27 @@ public class EventModelLabelTests
         public void an_attribute_of_the_same_name_without_text_is_no_label()
         {
             EventModelLabels.Of(typeof(ClaimArchived)).ShouldBeNull();
+        }
+
+        [Fact]
+        public void the_constructor_parameter_named_label_is_the_label_wherever_it_sits()
+        {
+            EventModelLabels.Of(typeof(ClaimTransferred)).ShouldBe("Schaden übertragen");
+            EventModelLabels.Of(typeof(ClaimTransferred).GetConstructors().Single().GetParameters().Single())
+                .ShouldBe("Empfänger");
+        }
+
+        [Fact]
+        public void a_constructor_with_two_strings_and_no_label_parameter_gives_no_label()
+        {
+            // Taking the first string would show the culture as the label
+            EventModelLabels.Of(typeof(ClaimSplit)).ShouldBeNull();
+        }
+
+        [Fact]
+        public void the_only_string_argument_is_the_label_whatever_else_the_constructor_takes()
+        {
+            EventModelLabels.Of(typeof(ClaimMerged)).ShouldBe("Schaden zusammengeführt");
         }
 
         [Fact]

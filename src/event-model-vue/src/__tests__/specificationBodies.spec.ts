@@ -4,6 +4,7 @@ import EventModelView from '../EventModelView.vue'
 import { EXAMPLES_HEIGHT, layoutEventModel } from '../layout'
 import { actText, exampleText, examplesOf, hasExamples, outcomeText, scenarioOf, stepsOf, valuesText } from '../specifications'
 import { labelsOf } from '../labels'
+import type { EventModelDescriptor, TypeDescriptor } from '../types'
 import { enrolmentModel, examplesModel, labelledModel } from './fixtures'
 
 /**
@@ -201,5 +202,100 @@ describe('specification bodies in the domain language (event-model labels)', () 
 
     expect(example.findAll('.em-step').map((s) => s.text())).toContain('givenStudierende eingeschrieben { Kurs: c-1, Studierende: s-1 }')
     expect(example.attributes('title')).toContain('then Stundenplan exactly 1 row')
+  })
+})
+
+/**
+ * jasperfx#1369: an enum value in a specification body reads by its member's `[EventModelLabel]`, which the
+ * producer sends as `memberLabels` on the enum's type descriptor. The field's type comes from the model's shapes.
+ */
+describe('enum values in specification bodies (event-model labels)', () => {
+  const status: TypeDescriptor = {
+    name: 'ClaimStatus',
+    fullName: 'Claims.ClaimStatus',
+    assemblyName: 'Claims',
+    memberLabels: { Open: 'Offen', Closed: 'Geschlossen' }
+  }
+  const peril: TypeDescriptor = {
+    name: 'Peril',
+    fullName: 'Claims.Peril',
+    assemblyName: 'Claims',
+    memberLabels: { Fire: 'Feuer', Water: 'Wasser' }
+  }
+  const claimFiled: TypeDescriptor = { name: 'ClaimFiled', fullName: 'Claims.ClaimFiled', assemblyName: 'Claims', label: 'Schaden erfasst' }
+  const fileClaim: TypeDescriptor = { name: 'FileClaim', fullName: 'Claims.FileClaim', assemblyName: 'Claims' }
+
+  function claimsModel(): EventModelDescriptor {
+    return {
+      name: 'Claims',
+      slices: [
+        {
+          name: 'FileClaim',
+          pattern: 'Command',
+          elements: [
+            { id: 'FileClaim/Command/Claims.FileClaim', kind: 'Command', lane: 'Command', label: 'FileClaim', type: fileClaim },
+            { id: 'FileClaim/Event/Claims.ClaimFiled', kind: 'Event', lane: 'EventStream', label: 'Schaden erfasst', type: claimFiled }
+          ],
+          specifications: [
+            {
+              identity: 'File Claim/Files an open claim',
+              body: {
+                givenEvents: [{ event: 'ClaimFiled', values: { ClaimId: 'c-1', Status: 'Closed', Perils: 'Fire, Water' } }],
+                act: { kind: 'MessageReceived', subject: 'FileClaim', values: { ClaimId: 'c-2', Status: 'Open' } },
+                outcomes: [
+                  { kind: 'EventEmitted', subject: 'ClaimFiled', values: { ClaimId: 'c-2', Status: 'Open', Perils: 'Fire, Hail' } },
+                  { kind: 'EventEmitted', subject: 'ClaimFiled', values: { ClaimId: 'c-3', Status: 'Archived', Note: 'Open' } }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      shapes: [
+        {
+          type: claimFiled,
+          fields: [
+            { name: 'ClaimId', type: { name: 'Guid', fullName: 'System.Guid', assemblyName: 'System.Private.CoreLib' } },
+            { name: 'Status', type: status },
+            { name: 'Perils', type: peril },
+            { name: 'Note', type: { name: 'String', fullName: 'System.String', assemblyName: 'System.Private.CoreLib' } }
+          ]
+        },
+        { type: fileClaim, fields: [{ name: 'ClaimId', type: { name: 'Guid' } }, { name: 'Status', type: status }] }
+      ]
+    }
+  }
+
+  it('shows an enum value by its member’s label, a flags combination by each member’s, and anything else as written', () => {
+    const model = claimsModel()
+    const body = examplesOf(model.slices![0])[0].body
+
+    expect(stepsOf(body, labelsOf(model)).map((s) => `${s.keyword} ${s.text}`)).toEqual([
+      'given Schaden erfasst { ClaimId: c-1, Status: Geschlossen, Perils: Feuer, Wasser }',
+      'when FileClaim { ClaimId: c-2, Status: Offen } received',
+      // Hail has no label, so the combination stays as written rather than half translated
+      'then Schaden erfasst { ClaimId: c-2, Status: Offen, Perils: Fire, Hail }',
+      // Archived has no label; Note is a string that happens to say Open
+      'then Schaden erfasst { ClaimId: c-3, Status: Archived, Note: Open }'
+    ])
+  })
+
+  it('reads every value as written without labels', () => {
+    const model = claimsModel()
+    const body = examplesOf(model.slices![0])[0].body
+
+    expect(stepsOf(body).map((s) => s.text)).toEqual([
+      'ClaimFiled { ClaimId: c-1, Status: Closed, Perils: Fire, Water }',
+      'FileClaim { ClaimId: c-2, Status: Open } received',
+      'ClaimFiled { ClaimId: c-2, Status: Open, Perils: Fire, Hail }',
+      'ClaimFiled { ClaimId: c-3, Status: Archived, Note: Open }'
+    ])
+  })
+
+  it('draws the labelled values in the examples strip', () => {
+    const wrapper = mount(EventModelView, { props: { descriptor: claimsModel() } })
+    const example = wrapper.find('.em-slice[data-slice="FileClaim"] .em-example')
+
+    expect(example.findAll('.em-step').map((s) => s.text())).toContain('whenFileClaim { ClaimId: c-2, Status: Offen } received')
   })
 })

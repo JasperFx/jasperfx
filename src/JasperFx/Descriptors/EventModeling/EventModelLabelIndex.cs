@@ -24,7 +24,7 @@ namespace JasperFx.Events.EventModeling;
 /// on the slices that hold the type.
 /// </para>
 /// </remarks>
-internal sealed class EventModelLabelIndex
+internal sealed class EventModelLabelIndex : IEventModelTypeVisitor
 {
     private sealed record Entry(string Label, EventModelProvenance Rung);
 
@@ -87,10 +87,20 @@ internal sealed class EventModelLabelIndex
     }
 
     /// <summary>Collect every type <paramref name="model"/> holds.</summary>
-    public void Collect(EventModelDescriptor model) => EventModelTypeMap.Map(model, observe);
+    public void Collect(EventModelDescriptor model)
+    {
+        var self = this;
+        EventModelTypeMap.Walk(model, ref self);
+    }
 
     /// <summary>Collect every type <paramref name="slice"/> holds.</summary>
-    public void Collect(EventModelSliceDescriptor slice) => EventModelTypeMap.Map(slice, observe);
+    public void Collect(EventModelSliceDescriptor slice)
+    {
+        var self = this;
+        EventModelTypeMap.Walk(slice, ref self);
+    }
+
+    void IEventModelTypeVisitor.Visit(TypeDescriptor type, EventModelProvenance rung) => observe(type, rung);
 
     /// <summary>The model with the winning label on every copy of each labelled type, or the model itself when there are none.</summary>
     public EventModelDescriptor Stamp(EventModelDescriptor model)
@@ -115,10 +125,21 @@ internal sealed class EventModelLabelIndex
     public static EventModelSliceDescriptor Carry(EventModelSliceDescriptor merged, EventModelSliceDescriptor first,
         EventModelSliceDescriptor second)
     {
+        // Most merges carry no label at all: settle that without building an index (jasperfx#1367)
+        if (!HasLabel(first) && !HasLabel(second)) return merged;
+
         var index = new EventModelLabelIndex();
         index.Collect(first);
         index.Collect(second);
         return index.Stamp(merged);
+    }
+
+    /// <summary>Whether any type <paramref name="slice"/> holds carries a label. Allocates nothing.</summary>
+    public static bool HasLabel(EventModelSliceDescriptor slice)
+    {
+        var finder = new LabelFinder();
+        EventModelTypeMap.Walk(slice, ref finder);
+        return finder.Found;
     }
 
     /// <summary>The label of <paramref name="type"/> in this model, or null when it has none.</summary>
@@ -138,7 +159,7 @@ internal sealed class EventModelLabelIndex
             : null;
     }
 
-    private TypeDescriptor observe(TypeDescriptor type, EventModelProvenance rung)
+    private void observe(TypeDescriptor type, EventModelProvenance rung)
     {
         // A new real type can make a name ambiguous, so resolution starts over
         _resolved = false;
@@ -153,13 +174,11 @@ internal sealed class EventModelLabelIndex
             fullNames.Add(type.FullName);
         }
 
-        if (string.IsNullOrWhiteSpace(type.Label)) return type;
+        if (string.IsNullOrWhiteSpace(type.Label)) return;
 
         var label = type.Label.Trim();
         if (isDeclaration(type)) add(_declared, real: false, type.Name, type.Name, label, rung);
         else add(_real, real: true, type.FullName, type.Name, label, rung);
-
-        return type;
     }
 
     private void add(Dictionary<string, Entry> entries, bool real, string key, string name, string label,
@@ -196,25 +215,46 @@ internal sealed class EventModelLabelIndex
         _disagreements.Add(new Disagreement(real, id, HotspotDescriptor.LabelDisagreement(name, claim(winner), claim(loser))));
     }
 
-    // One key per type as the canvas shows it: a declaration that meets exactly one real type is that type
-    private string keyOf(TypeDescriptor type)
-        => !isDeclaration(type) ? "T:" + type.FullName
-            : onlyRealTypeNamed(type.Name) is { } fullName ? "T:" + fullName : "N:" + type.Name;
+    // One key per type as the canvas shows it: a real type by full name, and a declaration that meets exactly one
+    // real type is that type; any other declaration by name
+    private (bool Real, string Id) keyOf(TypeDescriptor type)
+        => !isDeclaration(type) ? (true, type.FullName)
+            : onlyRealTypeNamed(type.Name) is { } fullName ? (true, fullName) : (false, type.Name);
 
-    private string keyOf(Disagreement disagreement)
-        => disagreement.Real ? "T:" + disagreement.Id
-            : onlyRealTypeNamed(disagreement.Id) is { } fullName ? "T:" + fullName : "N:" + disagreement.Id;
+    private (bool Real, string Id) keyOf(Disagreement disagreement)
+        => disagreement.Real ? (true, disagreement.Id)
+            : onlyRealTypeNamed(disagreement.Id) is { } fullName ? (true, fullName) : (false, disagreement.Id);
 
-    private bool holds(EventModelSliceDescriptor slice, string key)
+    private bool holds(EventModelSliceDescriptor slice, (bool Real, string Id) key)
     {
-        var found = false;
-        EventModelTypeMap.Map(slice, (type, _) =>
-        {
-            if (!found && keyOf(type) == key) found = true;
-            return type;
-        });
+        var finder = new TypeFinder(this, key);
+        EventModelTypeMap.Walk(slice, ref finder);
+        return finder.Found;
+    }
 
-        return found;
+    // Whether a slice holds the type of a key; a struct, so the walk allocates nothing
+    private struct TypeFinder(EventModelLabelIndex index, (bool Real, string Id) key) : IEventModelTypeVisitor
+    {
+        public bool Found { get; private set; }
+
+        public void Visit(TypeDescriptor type, EventModelProvenance rung)
+        {
+            if (Found) return;
+
+            var (real, id) = index.keyOf(type);
+            if (real == key.Real && string.Equals(id, key.Id, StringComparison.Ordinal)) Found = true;
+        }
+    }
+
+    // Whether any type carries a label
+    private struct LabelFinder : IEventModelTypeVisitor
+    {
+        public bool Found { get; private set; }
+
+        public void Visit(TypeDescriptor type, EventModelProvenance rung)
+        {
+            if (!Found && !string.IsNullOrWhiteSpace(type.Label)) Found = true;
+        }
     }
 
     private static EventModelClaim claim(Entry entry) => new(entry.Rung, EventModelLabels.Quoted(entry.Label));
@@ -237,7 +277,13 @@ internal sealed class EventModelLabelIndex
     }
 
     private string? onlyRealTypeNamed(string name)
-        => _realNames.TryGetValue(name, out var fullNames) && fullNames.Count == 1 ? fullNames.First() : null;
+    {
+        if (!_realNames.TryGetValue(name, out var fullNames) || fullNames.Count != 1) return null;
+
+        // The set's own struct enumerator: First() would box one
+        foreach (var fullName in fullNames) return fullName;
+        return null;
+    }
 
     private TypeDescriptor stamp(TypeDescriptor type)
     {

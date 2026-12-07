@@ -461,10 +461,11 @@ A label is display text and nothing more:
 - **A card** shows the type's label in place of its short name, on every slice the type appears in.
 - **A slice header** shows a label when the slice is named after a labelled type: its command, its trigger type or one of its read models, checked in that order. The type's name is replaced as a whole word, so `ReportClaim` reads *Schaden melden* and `ReportClaim (Billing)` reads *Schaden melden (Billing)*. A slice named for its route, or after a type it only emits, keeps its name.
 - **A field** shows its label in the type's shape.
+- **An enum value** in a specification body shows its member's label. `[EventModelLabel("Offen")]` on `ClaimStatus.Open` makes `Status: Open` read `Status: Offen` wherever the field's type is `ClaimStatus`. The labels ride on the enum's `TypeDescriptor` as `MemberLabels`, by member name.
 
 Everything that joins on a name keeps the code's name: slice names, element ids, merge keys, links, specification bindings and type identity. So labelling a type changes nothing a merge, a link or a specification depends on. Hotspot texts stay in code names too, because they are findings for the developers. A model with no labels serializes exactly as it did before labels existed.
 
-The attribute goes on a class, record, struct, enum or interface, and on a property, a field or a positional record parameter. It labels the type it's written on, not the types derived from it. The source generator writes field labels into the manifest with the rest of the shape.
+The attribute goes on a class, record, struct, enum or interface, on a property, a field or a positional record parameter, and on an enum member. It labels the type it's written on, not the types derived from it. The source generator writes field labels into the manifest with the rest of the shape.
 
 **One label per type.** The model settles labels across all of its sources, so a type labelled in one of them shows its label on every card, including the slices of a source that sent none. Two different labels for one type, say after a rename that one source hasn't been rebuilt with, keep the first one collected: the newest source's when the caller knows it, as the Bobcat console does. The other becomes a source disagreement on every slice that holds the type:
 
@@ -474,13 +475,13 @@ A field's label keeps the declared one, else the higher rung's, and its disagree
 
 ### Without a reference to JasperFx
 
-A domain kernel kept free of frameworks can't use the JasperFx attribute, and doesn't need to. Any attribute class named `EventModelLabelAttribute` counts, in any namespace, when it takes the label as its constructor's string argument or as a named argument called `Label`:
+A domain kernel kept free of frameworks can't use the JasperFx attribute, and doesn't need to. Any attribute class named `EventModelLabelAttribute` counts, in any namespace, when it takes the label as a constructor parameter named `label`, as its constructor's only string argument, or as a named argument called `Label`. A constructor that takes another string as well, such as `(culture, label)`, works as long as the parameter is named `label`:
 
 <!-- snippet: sample_own_event_model_label_attribute -->
 <a id='snippet-sample_own_event_model_label_attribute'></a>
 ```cs
-// Recognised by its name, in any namespace. The label is the constructor's string argument, or a named
-// argument called Label
+// Recognised by its name, in any namespace. The label is the constructor parameter named label (or the
+// constructor's only string argument), or a named argument called Label
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Enum | AttributeTargets.Interface |
                 AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter,
     Inherited = false)]
@@ -537,9 +538,46 @@ public class ClaimsModel : EventModelDefinition
 <sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/LabelSamples.cs#L36-L70' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_field_labels' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
-The declared label travels onto the code's field of that name like a mapping or a description, and it wins over a different label from the code, recorded as above. A type's label always comes from the attribute; a partial declaration of a generated type can carry it, as here.
+The declared label travels onto the code's field of that name like a mapping or a description, and it wins over a different label from the code, recorded as above. A type's label comes from the attribute, which a partial declaration of a generated type can carry, as here, or from the model definition, as the next section shows.
 
 A field label needs a field the code has. The merge keeps the code's fields, so a declared field the code lacks leaves the shape, label and all, and becomes the `Fields of …` disagreement from [Fields](#fields). That holds for every field declared on a memberless stub as soon as Wolverine or the source generator derives the stub's shape, which has no fields: the board's word for a field shows from the moment the code has the field. A model built from declarations alone, with no derived shapes, shows each declared field with its label.
+
+### Labels on types, from the model definition
+
+A type that can't take the attribute at all, one owned by a project that references no JasperFx and has no partial declaration to put it on, takes its label from the model definition. `Label<T>("…")` labels a type, and `Label("Name", "…")` labels a type declared by name:
+
+<!-- snippet: sample_labelling_types_fluently -->
+<a id='snippet-sample_labelling_types_fluently'></a>
+```cs
+// Generated from the claims schema, or owned by a project that references no JasperFx: no attribute to write on
+public record RejectClaim(Guid ClaimId, string Reason);
+
+public record ClaimRejected(Guid ClaimId, string Reason);
+
+public class ClaimRejectionModel : EventModelDefinition
+{
+    public override string Name => "Claims";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        model.Command<RejectClaim>().Emits<ClaimRejected>();
+
+        // The board's words for the types, from the model definition instead of an attribute
+        model.Label<RejectClaim>("Schaden ablehnen");
+        model.Label<ClaimRejected>("Schaden abgelehnt");
+
+        // A type that doesn't exist yet takes its label by name
+        model.Command("ReopenClaim").Emits("ClaimReopened");
+        model.Label("ClaimReopened", "Schaden wiedereröffnet");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/LabelSamples.cs#L72-L97' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_labelling_types_fluently' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+In the model the definition declares, every copy of the type carries the label, whatever the type's attribute says. A type the definition labels but holds nowhere else rides on a shape of its own with no fields, so a definition that only labels types still names the cards that come from the code.
+
+Across sources, `Label<T>` settles exactly like the attribute: two different labels for a real type keep the first in the label order, and the other is a disagreement. A label by name is a declared label, so it wins over the attribute once the code exists.
 
 ### Importing a board in the domain's language
 
@@ -580,6 +618,8 @@ The lookup doesn't care which board format the title came from. An eventmodelers
 | `NotLabelled` | Nothing the lookup knows carries a label | Infers a name from the title, exactly as before labels, with no callout |
 
 `ResolveField(type, title)` does the same for a field title against the fields of a type, and calls a title out only when that type has at least one labelled field, so a new type's fields stay quiet.
+
+The lookup reads labels off the assembled model, so a label from `Label<T>("…")` or `Label("Name", "…")` in a model definition counts like one from the attribute.
 
 <!-- Jeremy to review -->
 

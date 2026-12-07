@@ -23,6 +23,15 @@ public class LabelWireTests
 
     public record ClaimRejected;
 
+    public enum ClaimStatus
+    {
+        [EventModelLabel("Offen")] Open,
+        [EventModelLabel("Geschlossen")] Closed,
+        Archived,
+    }
+
+    public enum Priority { High, Low }
+
     private static TypeDescriptor T<TType>() => TypeDescriptor.For(typeof(TType));
 
     private static readonly JsonSerializerOptions CamelCaseWire = new()
@@ -103,6 +112,74 @@ public class LabelWireTests
         var shape = back.Shapes.Single();
         shape.Type.Label.ShouldBe("Schaden gemeldet");
         shape.Fields.Select(x => x.Label).ShouldBe(new string?[] { "Schadennummer", "Schadenhöhe", null });
+    }
+
+    // jasperfx#1369: an enum's member labels ride on its TypeDescriptor, written only when there are any
+    public static IEnumerable<object[]> MemberLabelWires() =>
+    [
+        [CamelCaseWire, "memberLabels"],
+        [new JsonSerializerOptions(), "MemberLabels"],
+    ];
+
+    [Theory]
+    [MemberData(nameof(MemberLabelWires))]
+    public void an_enum_with_labelled_members_writes_them_by_member_name(JsonSerializerOptions options, string property)
+    {
+        var json = JsonNode.Parse(JsonSerializer.Serialize(T<ClaimStatus>(), options))!.AsObject();
+
+        var members = json[property]!.AsObject();
+        members.Select(x => (x.Key, x.Value!.GetValue<string>()))
+            .ShouldBe([("Open", "Offen"), ("Closed", "Geschlossen")], ignoreOrder: true);
+    }
+
+    [Theory]
+    [MemberData(nameof(MemberLabelWires))]
+    public void an_enum_without_labelled_members_and_any_other_type_write_no_member_labels(JsonSerializerOptions options, string property)
+    {
+        JsonNode.Parse(JsonSerializer.Serialize(T<Priority>(), options))!.AsObject().ContainsKey(property).ShouldBeFalse();
+        JsonNode.Parse(JsonSerializer.Serialize(T<ClaimReported>(), options))!.AsObject().ContainsKey(property).ShouldBeFalse();
+    }
+
+    [Theory]
+    [MemberData(nameof(MemberLabelWires))]
+    public void enum_member_labels_survive_the_round_trip_on_a_field_and_in_a_merge(JsonSerializerOptions options, string _)
+    {
+        var model = labelledModel() with
+        {
+            Shapes =
+            [
+                new TypeShapeDescriptor(T<ClaimReported>(),
+                [
+                    new FieldDescriptor("ClaimId", T<Guid>()) { Identity = true },
+                    new FieldDescriptor("Status", T<ClaimStatus>()),
+                    new FieldDescriptor("Priority", T<Priority>()),
+                ]),
+            ],
+        };
+
+        var back = JsonSerializer.Deserialize<EventModelDescriptor>(JsonSerializer.Serialize(model, options), options)!;
+        var merged = EventModelDescriptor.Merge("Claims", [back]);
+
+        foreach (var shape in new[] { back.Shapes.Single(), merged.Shapes.Single() })
+        {
+            shape.Find("Status")!.Type.MemberLabels!
+                .ShouldBe(new Dictionary<string, string> { ["Open"] = "Offen", ["Closed"] = "Geschlossen" }, ignoreOrder: true);
+            shape.Find("Priority")!.Type.MemberLabels.ShouldBeNull();
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(MemberLabelWires))]
+    public void member_labels_from_a_payload_are_read_even_when_the_enum_is_not_loaded(JsonSerializerOptions options, string property)
+    {
+        var elsewhere = new TypeDescriptor("PolicyState", "Elsewhere.PolicyState", "Elsewhere");
+        var json = JsonNode.Parse(JsonSerializer.Serialize(elsewhere, options))!.AsObject();
+        json[property] = new JsonObject { ["Active"] = "Aktiv" };
+
+        var back = JsonSerializer.Deserialize<TypeDescriptor>(json.ToJsonString(), options)!;
+
+        back.MemberLabels!["Active"].ShouldBe("Aktiv");
+        back.ShouldBe(elsewhere);
     }
 
     [Theory]

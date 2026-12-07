@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
@@ -10,8 +11,10 @@ namespace JasperFx.Events.EventModeling;
 /// <remarks>
 /// <para>
 /// Matches the attribute by name, in any namespace, so a project that references no JasperFx can declare its own. The
-/// label is the attribute's first string constructor argument, else a named argument called <c>Label</c>. It is
-/// trimmed, and an attribute without text is no label.
+/// label is the constructor argument for the parameter named <c>label</c>; without one, the constructor's only string
+/// argument; else a named argument called <c>Label</c>. A constructor taking two strings and no <c>label</c>, such as
+/// <c>(culture, text)</c>, gives no label from its arguments. The label is trimmed, and an attribute without text is
+/// no label.
 /// </para>
 /// <para>
 /// Reads attribute data rather than attribute instances, so a same-named attribute is never constructed. A label names
@@ -28,14 +31,32 @@ public static class EventModelLabels
     /// <summary>The named argument a same-named attribute may carry its label in.</summary>
     public const string LabelArgument = "Label";
 
+    /// <summary>The constructor parameter a same-named attribute takes its label in, when it takes more than one string.</summary>
+    public const string LabelParameter = "label";
+
     // Weakly keyed, so a collectible assembly's types can still be unloaded
     private static readonly ConditionalWeakTable<Type, StrongBox<string?>> _types = new();
+
+    private static readonly ConditionalWeakTable<Type, StrongBox<IReadOnlyDictionary<string, string>?>> _members = new();
 
     /// <summary>The label of <paramref name="type" />, or null when it has none.</summary>
     public static string? Of(Type type)
     {
         ArgumentNullException.ThrowIfNull(type);
         return _types.GetValue(type, static t => new StrongBox<string?>(read(t))).Value;
+    }
+
+    /// <summary>
+    /// The labels of an enum's members, by member name, or null when <paramref name="type" /> is no enum or none of its
+    /// members carries a label (jasperfx#1369). What a specification body shows for an enum value instead of the code's
+    /// name. A label on a member names that member only, as on a type.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string>? OfMembers(Type type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        if (!type.IsEnum) return null;
+
+        return _members.GetValue(type, static t => new StrongBox<IReadOnlyDictionary<string, string>?>(readMembers(t))).Value;
     }
 
     /// <summary>
@@ -99,10 +120,7 @@ public static class EventModelLabels
 
     private static string? textOf(CustomAttributeData attribute)
     {
-        foreach (var argument in attribute.ConstructorArguments)
-        {
-            if (argument.Value is string text) return text;
-        }
+        if (constructorTextOf(attribute) is { } fromConstructor) return fromConstructor;
 
         foreach (var named in attribute.NamedArguments)
         {
@@ -114,6 +132,55 @@ public static class EventModelLabels
         }
 
         return null;
+    }
+
+    // The constructor argument for the parameter named label, else the only string argument there is. A home-made
+    // attribute taking (culture, label) must not have its culture read as the label.
+    private static string? constructorTextOf(CustomAttributeData attribute)
+    {
+        var arguments = attribute.ConstructorArguments;
+        if (arguments.Count == 0) return null;
+
+        var parameters = attribute.Constructor.GetParameters();
+        for (var i = 0; i < parameters.Length && i < arguments.Count; i++)
+        {
+            if (string.Equals(parameters[i].Name, LabelParameter, StringComparison.OrdinalIgnoreCase))
+            {
+                return arguments[i].Value as string;
+            }
+        }
+
+        string? single = null;
+        foreach (var argument in arguments)
+        {
+            if (argument.ArgumentType != typeof(string)) continue;
+            if (single is not null) return null;
+            single = argument.Value as string ?? string.Empty;
+        }
+
+        return single;
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2070",
+        Justification = "Labels are cosmetic. An enum member the trimmer removed has no name to show either, and one " +
+                        "whose attributes were removed shows its code name, as an unlabelled member does.")]
+    private static IReadOnlyDictionary<string, string>? readMembers(Type type)
+    {
+        try
+        {
+            Dictionary<string, string>? labels = null;
+            foreach (var member in type.GetFields(BindingFlags.Public | BindingFlags.Static))
+            {
+                if (read(member) is { } label) (labels ??= new Dictionary<string, string>(StringComparer.Ordinal))[member.Name] = label;
+            }
+
+            return labels;
+        }
+        catch (Exception)
+        {
+            // Cosmetic, like every other label: an enum whose members can't be read has none
+            return null;
+        }
     }
 
     private static string? read(MemberInfo member)

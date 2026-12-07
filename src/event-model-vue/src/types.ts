@@ -207,6 +207,12 @@ export interface TypeDescriptor {
    * when the type has none, and from any producer below the JasperFx release that added it.
    */
   label?: string | null
+  /**
+   * For an enum, the labels of its members by member name (`[EventModelLabel]` on an enum member in JasperFx,
+   * jasperfx#1369): what a specification body shows for that value. Absent when no member has one, and from any
+   * producer below the JasperFx release that added it.
+   */
+  memberLabels?: Record<string, string> | null
 }
 
 /**

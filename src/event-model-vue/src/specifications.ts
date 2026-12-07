@@ -21,7 +21,8 @@ import type { ModelLabels } from './labels'
  * A body names types and fields by the code's short names, because a specification is written against the
  * code. Given the model's labels ({@link labelsOf}), the lines show a subject, a stream and the keys of its
  * values by their `[EventModelLabel]` instead, wherever the short name is the model's one type of that name.
- * Tags, values, routes and refusal reasons stay as written.
+ * A value stays as written too, except a value of a field whose type is an enum with labelled members
+ * (jasperfx#1369), which shows by its member's label. Tags, routes and refusal reasons stay as written.
  */
 
 /** One line of an example: its keyword, the kind of step it lowers, and the text after the keyword. */
@@ -55,12 +56,17 @@ export function scenarioOf(specification: SpecificationDescriptor): string {
 
 /**
  * `{ CourseId: c-1, StudentId: s-1 }`, or nothing when there are no values. The one rule for values. `key`
- * shows a key as the reader should see it, a field's label for instance; the key itself without one.
+ * shows a key as the reader should see it, a field's label for instance; the key itself without one. `show`
+ * does the same for a value, an enum member's label for instance, and is given the key in code.
  */
-export function valuesText(values: ExampleValues | null | undefined, key: (name: string) => string = (name) => name): string {
+export function valuesText(
+  values: ExampleValues | null | undefined,
+  key: (name: string) => string = (name) => name,
+  show: (name: string, value: string) => string = (_, value) => value
+): string {
   const entries = Object.entries(values ?? {})
   if (entries.length === 0) return ''
-  return ` { ${entries.map(([name, value]) => `${key(name)}: ${value}`).join(', ')} }`
+  return ` { ${entries.map(([name, value]) => `${key(name)}: ${show(name, value)}`).join(', ')} }`
 }
 
 function rowsText(rows: ExampleValues[] | null | undefined): string {
@@ -79,10 +85,20 @@ function keysOf(labels: ModelLabels | undefined, type: string | null | undefined
   return (name) => (labels && type ? labels.field(type, name) : undefined) ?? name
 }
 
+/** A type's values, as the reader sees them: an enum value by its member's label where it has one (jasperfx#1369). */
+function shownOf(labels: ModelLabels | undefined, type: string | null | undefined): (name: string, value: string) => string {
+  return (name, value) => (labels && type && typeof value === 'string' ? labels.value?.(type, name, value) : undefined) ?? value
+}
+
+/** `valuesText` for the values of `type`, keys and values as the reader sees them. */
+function labelledValues(labels: ModelLabels | undefined, type: string | null | undefined, values: ExampleValues | null | undefined): string {
+  return valuesText(values, keysOf(labels, type), shownOf(labels, type))
+}
+
 /** The text after `when`, by act kind. With the model's `labels`, the subject and its keys go by their labels. */
 export function actText(act: SpecificationActDescriptor, labels?: ModelLabels): string {
   const subject = typeText(labels, act.subject)
-  const values = valuesText(act.values, keysOf(labels, act.subject))
+  const values = labelledValues(labels, act.subject, act.values)
   switch (act.kind) {
     case 'MessageReceived':
       return `${subject}${values} received`
@@ -107,7 +123,7 @@ export function actText(act: SpecificationActDescriptor, labels?: ModelLabels): 
 export function outcomeText(outcome: SpecificationOutcomeDescriptor, labels?: ModelLabels): string {
   const subject = typeText(labels, outcome.subject)
   const key = keysOf(labels, outcome.subject)
-  const values = valuesText(outcome.values, key)
+  const values = labelledValues(labels, outcome.subject, outcome.values)
   switch (outcome.kind) {
     case 'EventEmitted': {
       const ignored = (outcome.ignoredMembers ?? []).length > 0 ? ` ignoring ${outcome.ignoredMembers!.map(key).join(', ')}` : ''
@@ -163,7 +179,7 @@ export function stepsOf(body: SpecificationBody | null | undefined, labels?: Mod
     steps.push({
       keyword: 'given',
       kind: 'GivenEvent',
-      text: `${typeText(labels, given.event)}${valuesText(given.values, keysOf(labels, given.event))}${stream}${tags}`
+      text: `${typeText(labels, given.event)}${labelledValues(labels, given.event, given.values)}${stream}${tags}`
     })
   }
 
@@ -174,7 +190,7 @@ export function stepsOf(body: SpecificationBody | null | undefined, labels?: Mod
       kind: 'Context',
       text: context.rows
         ? `${readModel} with ${rowsText(context.rows)}`
-        : `${readModel}${valuesText(context.values, keysOf(labels, context.readModel))}`
+        : `${readModel}${labelledValues(labels, context.readModel, context.values)}`
     })
   }
 
