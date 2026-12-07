@@ -39,6 +39,7 @@
     <Project Path="src/JasperFx.AotCliSmoke/JasperFx.AotCliSmoke.csproj" />
     <Project Path="src/JasperFx.AotRootsSmoke/JasperFx.AotRootsSmoke.csproj" />
     <Project Path="src/JasperFx.AotSmoke/JasperFx.AotSmoke.csproj" />
+    <Project Path="src/JasperFx.EventModelAotSmoke/JasperFx.EventModelAotSmoke.csproj" />
     <Project Path="src/WebServiceTarget/WebServiceTarget.csproj" />
   </Folder>
   <Folder Name="/Widgets/">

@@ -95,8 +95,10 @@ public static class EventModelServiceCollectionExtensions
     /// <remarks>
     /// <para>
     /// The manifest is emitted by <c>JasperFx.SourceGenerator</c> into every assembly that references
-    /// JasperFx.Events, empty when there are no definitions. An assembly built without the generator has
-    /// none, and falls back to the same reflective scan as <see cref="AddEventModelsFromAssembly"/>.
+    /// JasperFx.Events, empty when there are no definitions, together with a <c>[ModuleInitializer]</c>
+    /// whose <c>[DynamicDependency]</c> keeps it in a Native AOT image (jasperfx#1364). An assembly built
+    /// without the generator has none, and falls back to the same reflective scan as
+    /// <see cref="AddEventModelsFromAssembly"/>.
     /// </para>
     /// <para>
     /// The scan is not trim-safe, so under Native AOT a missing manifest throws an
@@ -108,7 +110,7 @@ public static class EventModelServiceCollectionExtensions
     /// Under Native AOT, when <paramref name="assembly"/> has no manifest.
     /// </exception>
     [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
-        Justification = "The reflective scan runs only for an assembly without the source-generated DiscoveredEventModels manifest, and only under the JIT: under Native AOT a missing manifest throws before it (jasperfx#1366).")]
+        Justification = "The reflective scan runs only for an assembly without the source-generated DiscoveredEventModels manifest, and only under the JIT: under Native AOT a missing manifest throws before it (jasperfx#1366). The generator roots the manifest for ILC with a [ModuleInitializer] + [DynamicDependency] (jasperfx#1364), so an AOT app that references it keeps it.")]
     public static IServiceCollection AddDiscoveredEventModels(this IServiceCollection services, Assembly assembly)
         => services.AddEventModelsFromAssembly(assembly);
 
@@ -117,11 +119,11 @@ public static class EventModelServiceCollectionExtensions
     /// has none. The lookup is by name because the manifest is <c>internal</c> to the assembly it lists.
     /// </summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
-        Justification = "JasperFx.Generated.DiscoveredEventModels is emitted by JasperFx.SourceGenerator into the consuming assembly as ordinary code; when it has been trimmed away the lookup degrades to 'no manifest'.")]
+        Justification = "JasperFx.Generated.DiscoveredEventModels is emitted by JasperFx.SourceGenerator into the consuming assembly together with DiscoveredEventModelsRoots, a [ModuleInitializer] whose [DynamicDependency(All)] keeps the manifest and its members in a trimmed or Native AOT image (jasperfx#1364). Nothing references the manifest by type, so without those roots it would be trimmed; a trimmed manifest is NOT harmless, and under Native AOT the caller throws rather than scan (jasperfx#1366).")]
     [UnconditionalSuppressMessage("Trimming", "IL2075:DynamicallyAccessedMembers",
-        Justification = "Same as IL2026: DefinitionTypes is a generated public static property of the manifest type.")]
+        Justification = "Same as IL2026: DefinitionTypes is a generated public static property of the manifest type, kept by the roots' [DynamicDependency(All)].")]
     [UnconditionalSuppressMessage("Trimming", "IL2072:DynamicallyAccessedMembers",
-        Justification = "The manifest roots each listed type's public constructors with [DynamicDependency], which is what EventModelDefinitionSource.For needs.")]
+        Justification = "The manifest roots each listed type's public constructors with [DynamicDependency] on its _definitionTypes field, which is what EventModelDefinitionSource.For needs. That field is kept because the roots keep the whole manifest (jasperfx#1364).")]
     internal static bool TryReadDefinitionManifest(Assembly assembly,
         [NotNullWhen(true)] out IReadOnlyList<Type>? definitionTypes)
     {
@@ -145,9 +147,9 @@ public static class EventModelServiceCollectionExtensions
     /// list's is: the manifest is <c>internal</c> to the assembly it describes.
     /// </summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
-        Justification = "JasperFx.Generated.DiscoveredEventModels is emitted by JasperFx.SourceGenerator into the consuming assembly as ordinary code; when it has been trimmed away the lookup degrades to 'no shapes'.")]
+        Justification = "JasperFx.Generated.DiscoveredEventModels is emitted by JasperFx.SourceGenerator into the consuming assembly together with DiscoveredEventModelsRoots, whose [DynamicDependency(All)] keeps the manifest and its Shapes property in a trimmed or Native AOT image (jasperfx#1364). An assembly built without the generator, or by a generator that predates shapes, has none, and contributes no shapes.")]
     [UnconditionalSuppressMessage("Trimming", "IL2075:DynamicallyAccessedMembers",
-        Justification = "Same as IL2026: Shapes is a generated public static property of the manifest type.")]
+        Justification = "Same as IL2026: Shapes is a generated public static property of the manifest type, kept by the roots' [DynamicDependency(All)].")]
     internal static IReadOnlyDictionary<Type, IReadOnlyList<TypeShapeDescriptor>>? ReadShapeManifest(Assembly assembly)
     {
         if (assembly.IsDynamic) return null;
