@@ -120,6 +120,43 @@ public sealed record EventModelFieldMatch(string Type, string Title, EventModelT
     };
 }
 
+/// <summary>What an enum value's title resolved to: the member of the enum to use, or why there is none (jasperfx#1375).</summary>
+/// <param name="Type">The enum the value belongs to, as the lookup was asked.</param>
+/// <param name="Title">The board's value, as the board gave it.</param>
+/// <param name="Resolution">How it resolved.</param>
+/// <param name="Candidates">
+/// The matching member for <see cref="EventModelTitleResolution.Label"/> and <see cref="EventModelTitleResolution.Name"/>;
+/// every member carrying the label for <see cref="EventModelTitleResolution.Ambiguous"/>; otherwise empty.
+/// </param>
+public sealed record EventModelMemberMatch(string Type, string Title, EventModelTitleResolution Resolution, IReadOnlyList<string> Candidates)
+{
+    /// <summary>The enum member the title names, or null when the import takes the value from the title.</summary>
+    public string? Member => IsResolved ? Candidates[0] : null;
+
+    /// <summary>Whether the title names a known member, by its label or by its name.</summary>
+    public bool IsResolved => Resolution is EventModelTitleResolution.Label or EventModelTitleResolution.Name;
+
+    /// <summary>The callout code an import reports for this title (<see cref="EventModelTitleCallouts"/>), or null for none.</summary>
+    public string? CalloutCode => Resolution switch
+    {
+        EventModelTitleResolution.Unmatched => EventModelTitleCallouts.NoLabel,
+        EventModelTitleResolution.Ambiguous => EventModelTitleCallouts.Ambiguous,
+        _ => null,
+    };
+
+    /// <summary>The callout's text, naming the enum and the title, or null for none.</summary>
+    public string? Callout => Resolution switch
+    {
+        EventModelTitleResolution.Unmatched =>
+            $"No member of {Type} is labelled {EventModelLabels.Quoted(Title)}, so the value comes from the title. If the " +
+            $"member exists under another name, give it [EventModelLabel({EventModelLabels.Quoted(Title)})] and import again.",
+        EventModelTitleResolution.Ambiguous =>
+            $"{EventModelLabels.Quoted(Title)} is the label of {EventModelLabelLookup.Join(Candidates.Select(x => $"{Type}.{x}"))}, " +
+            "so the import does not choose one and the value comes from the title. Give each member its own label.",
+        _ => null,
+    };
+}
+
 /// <summary>
 /// Resolves the titles on a board written in the domain's language to the code types and members that carry those
 /// titles as their Event Model labels (jasperfx#1370), so an import of a German board into English code uses
@@ -147,6 +184,16 @@ public sealed record EventModelFieldMatch(string Type, string Title, EventModelT
 /// digits are the same, ignoring case. A label wins over a name.
 /// </para>
 /// <para>
+/// <b>Enum values.</b> <see cref="ResolveMember(TypeDescriptor, string)"/> resolves a value written on the board
+/// ("Status: Abgeschlossen") to the enum member labelled with it (jasperfx#1375), with the same outcomes, callouts and
+/// matching. A descriptor carries only the labelled members (<see cref="TypeDescriptor.MemberLabels"/>); a CLR enum
+/// added with <see cref="AddType(Type)"/> brings every member, so its unlabelled members resolve by name too. An enum
+/// that is only the type of a shape's field is no card: <see cref="ResolveType"/> never offers it. A
+/// <c>[Flags]</c> value is resolved one member at a time: the lookup never splits a title such as
+/// <c>Lesen, Schreiben</c>, because how a board writes a combination depends on its format, so the importer splits it
+/// and resolves each part.
+/// </para>
+/// <para>
 /// <b>Without labels nothing changes.</b> When nothing the lookup knows carries a label, a title that is no known name
 /// resolves to <see cref="EventModelTitleResolution.NotLabelled"/>, with no callout, and the import infers as before.
 /// </para>
@@ -165,6 +212,12 @@ public sealed class EventModelLabelLookup
 
         // Member name -> its labels. A member with no label is still known, for matching by name
         public Dictionary<string, HashSet<string>> Fields { get; } = new(StringComparer.Ordinal);
+
+        // Enum member name -> its labels, the same way (jasperfx#1375)
+        public Dictionary<string, HashSet<string>> Members { get; } = new(StringComparer.Ordinal);
+
+        // A type a card can stand for. An enum known only as the type of a shape's field holds members and is no card
+        public bool Card { get; set; }
     }
 
     private readonly struct Collector(EventModelLabelLookup lookup) : IEventModelTypeVisitor
@@ -179,15 +232,16 @@ public sealed class EventModelLabelLookup
     /// <summary>A lookup of every type <paramref name="model"/> stores, with its label, and the fields of its shapes.</summary>
     public static EventModelLabelLookup For(EventModelDescriptor model) => new EventModelLabelLookup().Add(model);
 
-    /// <summary>Whether any type or field the lookup knows carries a label.</summary>
-    public bool HasLabels => entries().Any(x => x.Labels.Count > 0 || x.Fields.Values.Any(f => f.Count > 0));
+    /// <summary>Whether any type, field or enum member the lookup knows carries a label.</summary>
+    public bool HasLabels => entries().Any(x =>
+        x.Labels.Count > 0 || x.Fields.Values.Any(f => f.Count > 0) || x.Members.Values.Any(m => m.Count > 0));
 
     /// <summary>Every type the lookup knows, with the label it carries if any.</summary>
-    public IReadOnlyList<TypeDescriptor> Types => resolvedEntries().Select(x => x.Type).ToList();
+    public IReadOnlyList<TypeDescriptor> Types => cards().Select(x => x.Type).ToList();
 
     /// <summary>
-    /// Every type <paramref name="model"/> stores, with its label (slices, aggregates, tags and shapes), and every
-    /// field of its shapes, with its label.
+    /// Every type <paramref name="model"/> stores, with its label (slices, aggregates, tags and shapes), every field of
+    /// its shapes, with its label, and the labelled members of every enum among them.
     /// </summary>
     public EventModelLabelLookup Add(EventModelDescriptor model)
     {
@@ -202,12 +256,16 @@ public sealed class EventModelLabelLookup
         return this;
     }
 
-    /// <summary>A type, with its <see cref="TypeDescriptor.Label"/> if it has one.</summary>
+    /// <summary>
+    /// A type, with its <see cref="TypeDescriptor.Label"/> if it has one, and for an enum, its labelled members
+    /// (<see cref="TypeDescriptor.MemberLabels"/>).
+    /// </summary>
     public EventModelLabelLookup AddType(TypeDescriptor type)
     {
         ArgumentNullException.ThrowIfNull(type);
-        var entry = entryFor(type);
+        var entry = entryFor(type, card: true);
         addLabel(entry.Labels, type.Label);
+        addMemberLabels(type);
         return this;
     }
 
@@ -229,7 +287,8 @@ public sealed class EventModelLabelLookup
 
     /// <summary>
     /// A CLR type, with its label, and its public properties and fields with theirs; a positional record parameter's
-    /// label counts for the property of its name, as the field shapes read it.
+    /// label counts for the property of its name, as the field shapes read it. For an enum, every member instead, with
+    /// its label if any, so an unlabelled member resolves by name.
     /// </summary>
     public EventModelLabelLookup AddType(
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties |
@@ -241,6 +300,17 @@ public sealed class EventModelLabelLookup
 
         var descriptor = TypeDescriptor.For(type);
         AddType(descriptor);
+
+        if (type.IsEnum)
+        {
+            // The members are the public static fields; the instance field value__ is no member a board names
+            foreach (var member in type.GetFields(BindingFlags.Public | BindingFlags.Static))
+            {
+                AddMember(descriptor, member.Name, descriptor.MemberLabels?.GetValueOrDefault(member.Name));
+            }
+
+            return this;
+        }
 
         var parameters = type.GetConstructors().SelectMany(x => x.GetParameters()).ToList();
         var members = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
@@ -261,12 +331,20 @@ public sealed class EventModelLabelLookup
         return this;
     }
 
-    /// <summary>A shape's type and every field of it, with their labels.</summary>
+    /// <summary>
+    /// A shape's type and every field of it, with their labels, and the labelled members of a field's enum type. The
+    /// field's type is no card.
+    /// </summary>
     public EventModelLabelLookup AddShape(TypeShapeDescriptor shape)
     {
         ArgumentNullException.ThrowIfNull(shape);
         AddType(shape.Type);
-        foreach (var field in shape.Fields) AddField(shape.Type, field.Name, field.Label);
+        foreach (var field in shape.Fields)
+        {
+            AddField(shape.Type, field.Name, field.Label);
+            addMemberLabels(field.Type);
+        }
+
         return this;
     }
 
@@ -276,14 +354,7 @@ public sealed class EventModelLabelLookup
         ArgumentNullException.ThrowIfNull(type);
         if (string.IsNullOrWhiteSpace(member)) throw new ArgumentException("A field needs a name", nameof(member));
 
-        var entry = entryFor(type);
-        if (!entry.Fields.TryGetValue(member.Trim(), out var labels))
-        {
-            labels = new HashSet<string>(StringComparer.Ordinal);
-            entry.Fields[member.Trim()] = labels;
-        }
-
-        addLabel(labels, label);
+        addLabel(labelsOf(entryFor(type, card: true).Fields, member), label);
         return this;
     }
 
@@ -295,13 +366,33 @@ public sealed class EventModelLabelLookup
     }
 
     /// <summary>
+    /// A member of the enum <paramref name="type"/>, with its label if any (jasperfx#1375): what an import finds in the
+    /// files it scans. Adding the member alone makes the enum no card.
+    /// </summary>
+    public EventModelLabelLookup AddMember(TypeDescriptor type, string member, string? label)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        if (string.IsNullOrWhiteSpace(member)) throw new ArgumentException("An enum member needs a name", nameof(member));
+
+        addLabel(labelsOf(entryFor(type, card: false).Members, member), label);
+        return this;
+    }
+
+    /// <summary>A member of the enum declared in source as <paramref name="type"/>, with its label if any.</summary>
+    public EventModelLabelLookup AddMember(string type, string member, string? label)
+    {
+        if (string.IsNullOrWhiteSpace(type)) throw new ArgumentException("An enum member needs its enum's name", nameof(type));
+        return AddMember(new TypeDescriptor(type.Trim(), type.Trim(), string.Empty), member, label);
+    }
+
+    /// <summary>
     /// The code type a card titled <paramref name="title"/> stands for: the one type labelled with it, else the type
     /// of that name. See <see cref="EventModelTitleResolution"/> for what an import does with each outcome.
     /// </summary>
     public EventModelTypeMatch ResolveType(string title)
     {
         ArgumentNullException.ThrowIfNull(title);
-        var all = resolvedEntries();
+        var all = cards();
 
         var labelled = matchLabel(title, all, x => x.Labels);
         if (labelled.Count == 1) return new EventModelTypeMatch(title, EventModelTitleResolution.Label, [labelled[0].Type]);
@@ -361,6 +452,46 @@ public sealed class EventModelLabelLookup
         return ResolveField(new TypeDescriptor(type.Trim(), type.Trim(), string.Empty), title);
     }
 
+    /// <summary>
+    /// The member of the enum <paramref name="type"/> a value titled <paramref name="title"/> stands for: the one member
+    /// labelled with it, else the member of that name (jasperfx#1375). An enum whose members carry no label never calls
+    /// a title out. One title is one member: a <c>[Flags]</c> combination is split by the caller.
+    /// </summary>
+    public EventModelMemberMatch ResolveMember(TypeDescriptor type, string title)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        ArgumentNullException.ThrowIfNull(title);
+
+        var entry = find(type);
+        if (entry is null) return new EventModelMemberMatch(type.Name, title, EventModelTitleResolution.NotLabelled, []);
+
+        var members = entry.Members.Select(x => (Member: x.Key, Labels: x.Value)).ToList();
+        var labelled = matchLabel(title, members, x => x.Labels);
+        if (labelled.Count == 1) return new EventModelMemberMatch(entry.Type.Name, title, EventModelTitleResolution.Label, [labelled[0].Member]);
+        if (labelled.Count > 1)
+        {
+            return new EventModelMemberMatch(entry.Type.Name, title, EventModelTitleResolution.Ambiguous,
+                labelled.Select(x => x.Member).OrderBy(x => x, StringComparer.Ordinal).ToList());
+        }
+
+        var key = nameKey(title);
+        if (key.Length > 0)
+        {
+            var named = members.FirstOrDefault(x => nameKey(x.Member) == key);
+            if (named.Member is not null) return new EventModelMemberMatch(entry.Type.Name, title, EventModelTitleResolution.Name, [named.Member]);
+        }
+
+        return new EventModelMemberMatch(entry.Type.Name, title,
+            members.Any(x => x.Labels.Count > 0) ? EventModelTitleResolution.Unmatched : EventModelTitleResolution.NotLabelled, []);
+    }
+
+    /// <summary>The member of the enum named <paramref name="type"/> a value titled <paramref name="title"/> stands for.</summary>
+    public EventModelMemberMatch ResolveMember(string type, string title)
+    {
+        if (string.IsNullOrWhiteSpace(type)) throw new ArgumentException("An enum member needs its enum's name", nameof(type));
+        return ResolveMember(new TypeDescriptor(type.Trim(), type.Trim(), string.Empty), title);
+    }
+
     internal static string Join(IEnumerable<string> names)
     {
         var list = names.ToList();
@@ -372,7 +503,24 @@ public sealed class EventModelLabelLookup
         };
     }
 
-    private Entry entryFor(TypeDescriptor type)
+    private void addMemberLabels(TypeDescriptor type)
+    {
+        if (type.MemberLabels is not { Count: > 0 } labels) return;
+        foreach (var (member, label) in labels) AddMember(type, member, label);
+    }
+
+    private static HashSet<string> labelsOf(Dictionary<string, HashSet<string>> map, string member)
+    {
+        if (!map.TryGetValue(member.Trim(), out var labels))
+        {
+            labels = new HashSet<string>(StringComparer.Ordinal);
+            map[member.Trim()] = labels;
+        }
+
+        return labels;
+    }
+
+    private Entry entryFor(TypeDescriptor type, bool card)
     {
         var real = !string.IsNullOrEmpty(type.AssemblyName);
         var map = real ? _real : _declared;
@@ -388,6 +536,7 @@ public sealed class EventModelLabelLookup
             entry.Type = entry.Type with { Label = type.Label };
         }
 
+        entry.Card |= card;
         return entry;
     }
 
@@ -410,6 +559,8 @@ public sealed class EventModelLabelLookup
     }
 
     private IEnumerable<Entry> entries() => _real.Values.Concat(_declared.Values);
+
+    private List<Entry> cards() => resolvedEntries().Where(x => x.Card).ToList();
 
     /// <summary>
     /// Every type once: a declaration folds into the real type of its name when there is exactly one, so a type
@@ -440,7 +591,7 @@ public sealed class EventModelLabelLookup
 
     private static Entry combine(Entry real, Entry declaration)
     {
-        var combined = new Entry(real.Type);
+        var combined = new Entry(real.Type) { Card = real.Card || declaration.Card };
         combined.Labels.UnionWith(real.Labels);
         combined.Labels.UnionWith(declaration.Labels);
         if (string.IsNullOrWhiteSpace(combined.Type.Label) && !string.IsNullOrWhiteSpace(declaration.Type.Label))
@@ -450,16 +601,8 @@ public sealed class EventModelLabelLookup
 
         foreach (var source in new[] { real, declaration })
         {
-            foreach (var (member, labels) in source.Fields)
-            {
-                if (!combined.Fields.TryGetValue(member, out var into))
-                {
-                    into = new HashSet<string>(StringComparer.Ordinal);
-                    combined.Fields[member] = into;
-                }
-
-                into.UnionWith(labels);
-            }
+            foreach (var (member, labels) in source.Fields) labelsOf(combined.Fields, member).UnionWith(labels);
+            foreach (var (member, labels) in source.Members) labelsOf(combined.Members, member).UnionWith(labels);
         }
 
         return combined;
