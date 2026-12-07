@@ -27,17 +27,19 @@ namespace JasperFx;
     Inherited = false)]
 public sealed class EventModelLabelAttribute : Attribute
 {
-    /// <param name="label">The text to show, in the language of the people who read the model.</param>
+    /// <param name="label">
+    ///     The text to show, in the language of the people who read the model. Blank or whitespace text is no label:
+    ///     the type or field keeps its name, as if it carried no attribute.
+    /// </param>
+    /// <remarks>
+    ///     Never throws. An attribute is constructed by anything that reads a type's attributes without a filter, so
+    ///     refusing blank text here would crash every such read of a labelled type, not just the Event Model's.
+    /// </remarks>
     public EventModelLabelAttribute(string label)
     {
-        if (string.IsNullOrWhiteSpace(label))
-        {
-            throw new ArgumentException("An Event Model label needs text.", nameof(label));
-        }
-
-        Label = label.Trim();
+        Label = string.IsNullOrWhiteSpace(label) ? null : label.Trim();
     }
 
-    /// <summary>The text to show, trimmed.</summary>
-    public string Label { get; }
+    /// <summary>The text to show, trimmed, or null when the attribute was given blank text and so is no label.</summary>
+    public string? Label { get; }
 }

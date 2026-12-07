@@ -63,6 +63,10 @@ public class EventModelLabelTests
     [OwnKernel.EventModelLabel("   ")]
     public record ClaimArchived;
 
+    // JasperFx's own attribute given blank text: no label, and nothing throws reading it
+    [EventModelLabel("  ")]
+    public record ClaimLeftBlank([property: EventModelLabel("")] string Reference, [EventModelLabel(" ")] string Handler);
+
     public class AttributeTests
     {
         [Fact]
@@ -75,9 +79,30 @@ public class EventModelLabelTests
         [InlineData(null)]
         [InlineData("")]
         [InlineData("   ")]
-        public void the_attribute_refuses_a_label_without_text(string? label)
+        [InlineData("\t\n")]
+        public void the_attribute_takes_blank_text_as_no_label(string? label)
         {
-            Should.Throw<ArgumentException>(() => new EventModelLabelAttribute(label!));
+            new EventModelLabelAttribute(label!).Label.ShouldBeNull();
+        }
+
+        [Fact]
+        public void reading_every_attribute_of_a_type_labelled_with_blank_text_does_not_throw()
+        {
+            // An unfiltered GetCustomAttributes() constructs every attribute, as Wolverine's field shapes do
+            var attributes = typeof(ClaimLeftBlank).GetCustomAttributes(false);
+
+            attributes.OfType<EventModelLabelAttribute>().Single().Label.ShouldBeNull();
+            typeof(ClaimLeftBlank).GetProperty(nameof(ClaimLeftBlank.Reference))!.GetCustomAttributes(false)
+                .OfType<EventModelLabelAttribute>().Single().Label.ShouldBeNull();
+        }
+
+        [Fact]
+        public void a_type_labelled_with_blank_text_has_no_label()
+        {
+            EventModelLabels.Of(typeof(ClaimLeftBlank)).ShouldBeNull();
+            EventModelLabels.Of(typeof(ClaimLeftBlank).GetProperty(nameof(ClaimLeftBlank.Reference))!).ShouldBeNull();
+            EventModelLabels.Of(typeof(ClaimLeftBlank).GetConstructors().Single().GetParameters()
+                .Single(x => x.Name == nameof(ClaimLeftBlank.Handler))).ShouldBeNull();
         }
 
         [Fact]
