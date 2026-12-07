@@ -3,11 +3,13 @@ import type {
   EventModelElement,
   EventModelSliceDescriptor,
   FieldDescriptor,
+  FieldMappingDescriptor,
   HotspotDescriptor,
   ScheduleDescriptor,
   TypeDescriptor,
   TypeShapeDescriptor
 } from './types'
+import { isLabelled, typeLabel } from './labels'
 
 /**
  * Field shapes (jasperfx#1299) and the trail a field leaves across a slice: select a field on a card and
@@ -104,11 +106,45 @@ export function fieldTrail(
   }
 }
 
-/** A field as a one-line signature: `Total: Decimal`, `Lines: OrderLine[]`, `Note: String?`. */
+/**
+ * A field as a one-line signature: `Total: Decimal`, `Lines: OrderLine[]`, `Note: String?`. The field and its
+ * type go by their labels where they have one (`Schadennummer: Guid`), else by their names.
+ */
 export function fieldLabel(field: FieldDescriptor): string {
-  const many = field.cardinality === 'Many' ? '[]' : ''
-  const optional = field.optional ? '?' : ''
-  return `${field.name}: ${field.type?.name ?? '?'}${many}${optional}`
+  const name = field.label?.trim() ? field.label : field.name
+  return `${name}: ${field.type ? typeLabel(field.type) : '?'}${suffixOf(field)}`
+}
+
+/** The same signature in the code's names, whatever the labels: `ClaimId: Guid`. */
+function codeSignature(field: FieldDescriptor): string {
+  return `${field.name}: ${field.type?.name ?? '?'}${suffixOf(field)}`
+}
+
+function suffixOf(field: FieldDescriptor): string {
+  return `${field.cardinality === 'Many' ? '[]' : ''}${field.optional ? '?' : ''}`
+}
+
+/**
+ * The hover of a field in the fields panel: the signature in the code's names when the panel shows a label
+ * (`[EventModelLabel]`), then the description. Undefined when there is neither, as before labels.
+ */
+export function fieldTitle(field: FieldDescriptor): string | undefined {
+  const parts: string[] = []
+  if (field.label?.trim() || isLabelled(field.type)) parts.push(codeSignature(field))
+  if (field.description) parts.push(field.description)
+  return parts.length > 0 ? parts.join('\n') : undefined
+}
+
+/**
+ * Where a mapped field's value comes from, as a reader sees it: the source type's label and the source
+ * field's label, from the model's shapes, each falling back to its name. `StudentEnrolled.CourseId` without
+ * labels.
+ */
+export function mappingLabel(descriptor: EventModelDescriptor | null | undefined, mapping: FieldMappingDescriptor): string {
+  const shape = shapeOf(descriptor, mapping.source)
+  const source = isLabelled(mapping.source) ? mapping.source : (shape?.type ?? mapping.source)
+  const field = (shape?.fields ?? []).find((f) => sameField(f.name, mapping.field))
+  return `${typeLabel(source)}.${field?.label?.trim() ? field.label : mapping.field}`
 }
 
 /**

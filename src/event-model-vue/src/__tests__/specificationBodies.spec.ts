@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest'
 import EventModelView from '../EventModelView.vue'
 import { EXAMPLES_HEIGHT, layoutEventModel } from '../layout'
 import { actText, exampleText, examplesOf, hasExamples, outcomeText, scenarioOf, stepsOf, valuesText } from '../specifications'
-import { enrolmentModel, examplesModel } from './fixtures'
+import { labelsOf } from '../labels'
+import { enrolmentModel, examplesModel, labelledModel } from './fixtures'
 
 /**
  * jasperfx#1300 — a specification's body on the descriptor: the given / when / then lines a slice column
@@ -149,5 +150,56 @@ describe('specification bodies (jasperfx#1300)', () => {
   it('renders a model with no bodies exactly as before', () => {
     const wrapper = mount(EventModelView, { props: { descriptor: enrolmentModel() } })
     expect(wrapper.find('[data-testid="slice-examples"]').exists()).toBe(false)
+  })
+})
+
+/**
+ * Event Model labels: a specification body names types and fields by the code's short names, because the spec
+ * is written against the code. The lines a stakeholder reads show them through the model's labels instead,
+ * wherever the short name is the model's one type of that name; anything else stays as written.
+ */
+describe('specification bodies in the domain language (event-model labels)', () => {
+  it('shows subjects, streams and the keys of their values by the labels', () => {
+    const model = labelledModel()
+    const body = examplesOf(model.slices![0])[0].body
+
+    expect(stepsOf(body, labelsOf(model)).map((s) => `${s.keyword} ${s.text}`)).toEqual([
+      'given actor Student',
+      'given Kurs eröffnet { CourseId: c-1, Seats: 2 } on Kursbelegung tagged { courseId: c-1 }',
+      'given Studierende eingeschrieben { Kurs: c-1, Studierende: s-1 }',
+      'given Stundenplan { Id: s-2 }',
+      'when POST /courses/{courseId}/enrol Studierende einschreiben { Studierende: s-2 }',
+      'then Studierende eingeschrieben { Kurs: c-1, Studierende: s-2 } on Kursbelegung ignoring Eingeschrieben am',
+      'then Stundenplan exactly 1 row',
+      'then SendWelcome { StudentId: s-2 } scheduled'
+    ])
+  })
+
+  it('labels the act and the outcomes of every kind, and the example’s tooltip', () => {
+    const model = labelledModel()
+    const labels = labelsOf(model)
+    const refusal = examplesOf(model.slices![0])[1]
+
+    expect(actText(refusal.body.act!, labels)).toBe('Studierende einschreiben { Kurs: c-1, Studierende: s-2 } received')
+    expect(outcomeText({ kind: 'ReadModel', subject: 'StudentSchedule', shape: 'None' }, labels)).toBe('no Stundenplan')
+    expect(outcomeText({ kind: 'ReadModel', subject: 'StudentSchedule', shape: 'Single' }, labels)).toBe('Stundenplan exists')
+    expect(exampleText(refusal, labels)).toContain('when Studierende einschreiben { Kurs: c-1, Studierende: s-2 } received')
+  })
+
+  it('reads as written without labels, and for a model that has none', () => {
+    const plain = stepsOf(examplesOf(examplesModel().slices![0])[0].body).map((s) => s.text)
+
+    expect(stepsOf(examplesOf(labelledModel().slices![0])[0].body).map((s) => s.text)).toEqual(plain)
+    expect(
+      stepsOf(examplesOf(examplesModel().slices![0])[0].body, labelsOf(examplesModel())).map((s) => s.text)
+    ).toEqual(plain)
+  })
+
+  it('draws the labelled lines in the examples strip', () => {
+    const wrapper = mount(EventModelView, { props: { descriptor: labelledModel() } })
+    const example = wrapper.find('.em-slice[data-slice="EnrolStudent"] .em-example')
+
+    expect(example.findAll('.em-step').map((s) => s.text())).toContain('givenStudierende eingeschrieben { Kurs: c-1, Studierende: s-1 }')
+    expect(example.attributes('title')).toContain('then Stundenplan exactly 1 row')
   })
 })

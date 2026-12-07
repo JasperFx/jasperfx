@@ -78,7 +78,11 @@ public enum EventModelLane
 /// </param>
 /// <param name="Kind">Element kind → canonical colour.</param>
 /// <param name="Lane">Swim lane the element renders in.</param>
-/// <param name="Label">Display text — the CLR type's short name, or the free-form label for typeless triggers / hotspots.</param>
+/// <param name="Label">
+///     Display text — the CLR type's Event Model label (<see cref="TypeDescriptor.Label"/>) when it has one, else its
+///     short name; or the free-form label for typeless triggers / hotspots. Display only: the id and
+///     <see cref="Type"/> keep the type's names.
+/// </param>
 /// <param name="Type">The CLR type identity underneath the element, when there is one. Null for labelled triggers, external systems and hotspots.</param>
 public sealed record EventModelElement(
     string Id,
@@ -93,9 +97,13 @@ public sealed record EventModelElement(
     public static string IdFor(string sliceName, EventModelElementKind kind, string identity)
         => $"{sliceName}/{kind}/{identity}";
 
-    /// <summary>Build the element for a CLR-typed role.</summary>
+    /// <summary>
+    /// Build the element for a CLR-typed role. It shows the type's Event Model label when it has one, its short name
+    /// otherwise; the id is built from the full name either way.
+    /// </summary>
     public static EventModelElement ForType(string sliceName, EventModelElementKind kind, TypeDescriptor type)
-        => new(IdFor(sliceName, kind, type.FullName), kind, LaneFor(kind), type.Name, type);
+        => new(IdFor(sliceName, kind, type.FullName), kind, LaneFor(kind),
+            string.IsNullOrWhiteSpace(type.Label) ? type.Name : type.Label, type);
 
     /// <summary>Build the element for a labelled, typeless role (a trigger label, an external system, a hotspot).</summary>
     public static EventModelElement ForLabel(string sliceName, EventModelElementKind kind, string label)

@@ -83,5 +83,26 @@ describe('host hooks', () => {
       })
       expect(wrapper.find('.em-slice-name .em-route-method').text()).toBe('POST')
     })
+
+    it("reads the producer's label when the host gives none (event-model labels)", () => {
+      const model = withdrawFundsModel()
+      model.slices![0].label = 'Geld abheben'
+      const wrapper = mount(EventModelView, { props: { descriptor: model } })
+      expect(wrapper.find('.em-slice[data-slice="WithdrawFunds"] .em-slice-name').text()).toBe('Geld abheben')
+    })
+
+    it("lets the host's label win over the producer's (event-model labels)", () => {
+      const model = withdrawFundsModel()
+      model.slices![0].label = 'Geld abheben'
+      const wrapper = mount(EventModelView, {
+        props: {
+          descriptor: model,
+          sliceLabel: (s: EventModelSliceDescriptor) => (s.name === 'WithdrawFunds' ? 'Abhebung' : '')
+        }
+      })
+      expect(wrapper.find('.em-slice[data-slice="WithdrawFunds"] .em-slice-name').text()).toBe('Abhebung')
+      // A host that has nothing to say for a slice leaves the producer's label, else the name
+      expect(wrapper.find('.em-slice[data-slice="AccountBalance"] .em-slice-name').text()).toBe('AccountBalance')
+    })
   })
 })

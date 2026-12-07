@@ -719,3 +719,74 @@ export function inferredHintModel(): EventModelDescriptor {
 
   return model
 }
+
+/**
+ * Event Model labels: the text a model shows for a type or a field in the domain's own language, while the
+ * code stays in another one (`[EventModelLabel]` in JasperFx). Stamps a model the way a producer sends it:
+ * every copy of a labelled type carries its label, and every card of one shows it. Slice and field labels are
+ * the caller's to add, as the producer computes them separately. Names, ids and edges are left alone.
+ */
+export function withLabels(model: EventModelDescriptor, labels: Record<string, string>): EventModelDescriptor {
+  const stamp = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      node.forEach(stamp)
+      return
+    }
+    if (!node || typeof node !== 'object') return
+
+    const record = node as Record<string, unknown>
+    if (typeof record.name === 'string' && typeof record.fullName === 'string' && labels[record.fullName]) {
+      record.label = labels[record.fullName]
+    }
+    for (const value of Object.values(record)) stamp(value)
+  }
+
+  stamp(model)
+  for (const slice of model.slices ?? []) {
+    for (const element of slice.elements ?? []) {
+      if (element.type?.label) element.label = element.type.label
+    }
+  }
+  return model
+}
+
+/** The labels of {@link labelledModel}'s types, by full name: the enrolment domain in German. */
+export const ENROLMENT_LABELS: Record<string, string> = {
+  'School.EnrolStudent': 'Studierende einschreiben',
+  'School.StudentEnrolled': 'Studierende eingeschrieben',
+  'School.StudentSchedule': 'Stundenplan',
+  'School.CourseEnrolment': 'Kursbelegung',
+  'School.CourseOpened': 'Kurs eröffnet',
+  'School.StudentWithdrew': 'Studierende abgemeldet',
+  'School.EnrolmentReport': 'Belegungsbericht',
+  'Payments.PaymentCaptured': 'Zahlung erfasst'
+}
+
+/**
+ * {@link examplesModel} with labels, as a producer sends it once the code carries `[EventModelLabel]`: the
+ * types above, the fields of the command, the event and the schedule, and the header of each slice named after
+ * a labelled command or read model. `SendWeeklyDigest` and `RecordPayment` stay unlabelled, as a model only
+ * partly labelled does; the specification bodies still name the code's types and fields.
+ */
+export function labelledModel(): EventModelDescriptor {
+  const model = withLabels(examplesModel(), ENROLMENT_LABELS)
+
+  const fieldLabels: Record<string, string> = {
+    'EnrolStudent.CourseId': 'Kurs',
+    'EnrolStudent.StudentId': 'Studierende',
+    'StudentEnrolled.CourseId': 'Kurs',
+    'StudentEnrolled.StudentId': 'Studierende',
+    'StudentEnrolled.EnrolledAt': 'Eingeschrieben am',
+    'StudentSchedule.Courses': 'Kurse'
+  }
+  for (const shape of model.shapes ?? []) {
+    for (const field of shape.fields ?? []) {
+      const label = fieldLabels[`${shape.type.name}.${field.name}`]
+      if (label) field.label = label
+    }
+  }
+
+  model.slices!.find((s) => s.name === 'EnrolStudent')!.label = 'Studierende einschreiben'
+  model.slices!.find((s) => s.name === 'StudentSchedule')!.label = 'Stundenplan'
+  return model
+}

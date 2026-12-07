@@ -14,6 +14,12 @@ namespace JasperFx.Events.EventModeling;
 /// <see cref="FieldDescriptor.Tag"/> and <see cref="FieldDescriptor.Description"/> travel onto the derived field,
 /// as a stream lane travels onto a derived event.
 /// </para>
+/// <para>
+/// <b>Labels.</b> A field's <see cref="FieldDescriptor.Label"/> survives a merge from either side. Two different
+/// labels keep the declared one, else the higher rung's, else the first, and the loser is a
+/// <see cref="HotspotOrigin.SourceDisagreement"/> on <see cref="EventModelRole.Fields"/>
+/// (<see cref="HotspotDescriptor.LabelDisagreement"/>).
+/// </para>
 /// </remarks>
 /// <param name="Type">The modelled type.</param>
 /// <param name="Fields">Its fields, in declaration order.</param>
@@ -56,6 +62,14 @@ public sealed record TypeShapeDescriptor(TypeDescriptor Type, IReadOnlyList<Fiel
             ? other.Type
             : Type;
 
+        // The type's Event Model label survives whichever side's type was kept. The model merge settles two
+        // different ones across every copy of the type.
+        if (string.IsNullOrWhiteSpace(type.Label))
+        {
+            var label = ReferenceEquals(type, Type) ? other.Type.Label : Type.Label;
+            if (!string.IsNullOrWhiteSpace(label)) type = type with { Label = label };
+        }
+
         if (mine == theirs)
         {
             var fields = Fields.ToList();
@@ -63,7 +77,7 @@ public sealed record TypeShapeDescriptor(TypeDescriptor Type, IReadOnlyList<Fiel
             {
                 var index = fields.FindIndex(x => string.Equals(x.Name, field.Name, StringComparison.OrdinalIgnoreCase));
                 if (index < 0) fields.Add(field);
-                else fields[index] = carryOver(fields[index], field);
+                else fields[index] = carryOver(type, fields[index], mine, field, theirs, disagreement);
             }
 
             return this with { Type = type, Fields = fields, Provenance = Provenance ?? other.Provenance };
@@ -85,7 +99,7 @@ public sealed record TypeShapeDescriptor(TypeDescriptor Type, IReadOnlyList<Fiel
                 continue;
             }
 
-            merged[index] = carryOver(merged[index], field);
+            merged[index] = carryOver(type, merged[index], winnerRung, field, loserRung, disagreement);
         }
 
         if (missing.Count > 0 && disagreement is not null)
@@ -106,9 +120,10 @@ public sealed record TypeShapeDescriptor(TypeDescriptor Type, IReadOnlyList<Fiel
 
     /// <summary>
     /// The declared-only detail a lower-rung field carries onto the one that won: a mapping, a tag, a
-    /// description — nothing the code could have said.
+    /// description — nothing the code could have said. And its Event Model label, settled as labels are.
     /// </summary>
-    private static FieldDescriptor carryOver(FieldDescriptor kept, FieldDescriptor from)
+    private static FieldDescriptor carryOver(TypeDescriptor type, FieldDescriptor kept, EventModelProvenance keptRung,
+        FieldDescriptor from, EventModelProvenance fromRung, Action<HotspotDescriptor>? disagreement)
         => kept with
         {
             Mapping = kept.Mapping ?? from.Mapping,
@@ -116,7 +131,32 @@ public sealed record TypeShapeDescriptor(TypeDescriptor Type, IReadOnlyList<Fiel
             Description = richer(kept.Description, from.Description),
             Generated = kept.Generated || from.Generated,
             Pii = kept.Pii || from.Pii,
+            Label = label(type, kept, keptRung, from, fromRung, disagreement),
         };
+
+    /// <summary>
+    /// A field's label after a merge: whichever side has one, and of two different ones the declared label, else the
+    /// higher rung's, else the first (<see cref="EventModelLabels.WinsOver"/>), with the loser recorded on
+    /// <see cref="EventModelRole.Fields"/>.
+    /// </summary>
+    private static string? label(TypeDescriptor type, FieldDescriptor kept, EventModelProvenance keptRung,
+        FieldDescriptor from, EventModelProvenance fromRung, Action<HotspotDescriptor>? disagreement)
+    {
+        if (string.IsNullOrWhiteSpace(kept.Label)) return string.IsNullOrWhiteSpace(from.Label) ? kept.Label : from.Label;
+        if (string.IsNullOrWhiteSpace(from.Label) || string.Equals(kept.Label, from.Label, StringComparison.Ordinal))
+        {
+            return kept.Label;
+        }
+
+        var keptClaim = new EventModelClaim(keptRung, EventModelLabels.Quoted(kept.Label));
+        var fromClaim = new EventModelClaim(fromRung, EventModelLabels.Quoted(from.Label));
+        var fromWins = EventModelLabels.WinsOver(fromRung, keptRung);
+
+        disagreement?.Invoke(HotspotDescriptor.LabelDisagreement($"{type.Name}.{kept.Name}",
+            fromWins ? fromClaim : keptClaim, fromWins ? keptClaim : fromClaim, EventModelRole.Fields));
+
+        return fromWins ? from.Label : kept.Label;
+    }
 
     private static string? richer(string? first, string? second)
     {

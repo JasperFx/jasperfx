@@ -27,7 +27,8 @@ public class EventModelWireRoundTripTests
         [Defaults],
     ];
 
-    private static EventModelDescriptor fullModel() => new("Orders", new[]
+    // internal so the label tests can pin this model's wire exactly as it was before labels existed
+    internal static EventModelDescriptor fullModel() => new("Orders", new[]
     {
         new EventModelSliceDescriptor("PlaceOrder", "User clicks Place Order", T<PlaceOrderRequest>(), T<PlaceOrder>(), T<OrderHandler>(),
             new[] { T<OrderPlaced>() }, new[] { T<OrderProjection>() }, new[] { T<OrderSummary>() })

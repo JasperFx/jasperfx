@@ -371,6 +371,7 @@ public record IncidentEscalatedToAgent(
 | `Optional` | A nullable type, unless `[Required]` or the `required` modifier says otherwise |
 | `Cardinality` | `Many` for an array or anything enumerable, with the element type as the field's type |
 | `Description` | The member's `<summary>`, or the record's `<param>` for a positional parameter |
+| `Label` | `[EventModelLabel("…")]` (JasperFx, or any attribute of that name) on the member or the positional parameter -- see [Labels in the Domain Language](#labels-in-the-domain-language) |
 
 Nothing is inferred from a method body. Tags on fields come from the store's registry, on Wolverine's side.
 
@@ -413,14 +414,132 @@ public class HelpdeskShapes : EventModelDefinition
 <sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/RoundTwoSamples.cs#L107-L140' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_field_shapes' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
-`Shape<T>()` opens a shape on the model; each `Field(name)` takes a type (`OfType<T>()`, default `string`), a cardinality (`Many()`), and the flags (`Optional()`, `Identity()`, `Tagged<TTag>()`, `Generated()`, `Pii()`). `From<TSource>(x => x.Member)` is the board's *mapping*: where the value comes from when the names differ, which is what the information-completeness check follows. Example values stay on the scenario, never on the field.
+`Shape<T>()` opens a shape on the model; each `Field(name)` takes a type (`OfType<T>()`, default `string`), a cardinality (`Many()`), and the flags (`Optional()`, `Identity()`, `Tagged<TTag>()`, `Generated()`, `Pii()`), plus `Label("…")` for the text a reader sees ([Labels in the Domain Language](#labels-in-the-domain-language)). `From<TSource>(x => x.Member)` is the board's *mapping*: where the value comes from when the names differ, which is what the information-completeness check follows. Example values stay on the scenario, never on the field.
 
 Two rules decide what happens when the code shows up:
 
-- **A declared field the code lacks is a disagreement; a derived field the declaration lacks is not.** The merge keeps the code's fields per type and records every declared field with no counterpart as a model-level `SourceDisagreement` on `Fields`. Code may carry more than the board knew, so the other direction is silent. A declared field's mapping, tag and description travel onto the derived field, as a stream lane travels onto a derived event.
+- **A declared field the code lacks is a disagreement; a derived field the declaration lacks is not.** The merge keeps the code's fields per type and records every declared field with no counterpart as a model-level `SourceDisagreement` on `Fields`. Code may carry more than the board knew, so the other direction is silent. A declared field's mapping, tag, description and label travel onto the derived field, as a stream lane travels onto a derived event.
 - **A field from nowhere is a question.** Once the slices and shapes are merged, the model asks where each view field and each emitted-event field comes from -- see [A field from nowhere is a question](/event-modeling/hotspots#a-field-from-nowhere-is-a-question). Only for a slice with a declared or specified rung: a purely derived model gets none.
 
 An empty stub record is a type. Its derived shape has no fields, so every field the board declares on it is a disagreement until the stub is typed -- which is the to-do list, on purpose. `critterstack import-event-model` writes typed stubs from the board's fields, so an imported model starts with none of these; a stub you wrote by hand picks them up as you fill it in.
+
+## Labels in the Domain Language
+
+A team often writes its code in English while the people who own the domain speak another language. A German claims department says *Schaden gemeldet*, not `ClaimReported`, and some of its terms have no exact English counterpart. A canvas of English type names is then a canvas they can't check. `[EventModelLabel]` puts their words on the model and leaves the code alone:
+
+<!-- snippet: sample_event_model_labels -->
+<a id='snippet-sample_event_model_labels'></a>
+```cs
+// The card reads "Schaden melden". The type, the slice's name and every link keep ReportClaim
+[EventModelLabel("Schaden melden")]
+public record ReportClaim(
+    // On a positional parameter the attribute stays on the parameter, and the shapes read it there...
+    [EventModelLabel("Schadennummer")] Guid ClaimId,
+    // ...or target the property, as for any other attribute that should land on the member
+    [property: EventModelLabel("Versicherungsscheinnummer")] string PolicyNumber,
+    DateOnly OccurredOn);
+
+[EventModelLabel("Schaden gemeldet")]
+public record ClaimReported(
+    [EventModelLabel("Schadennummer")] Guid ClaimId,
+    [EventModelLabel("Schadentag")] DateOnly OccurredOn);
+
+[EventModelLabel("Offene Schäden")]
+public class OpenClaims
+{
+    public Guid Id { get; set; }
+
+    [EventModelLabel("Gemeldet am")]
+    public DateOnly ReportedOn { get; set; }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/LabelSamples.cs#L9-L34' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_event_model_labels' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+A label is display text and nothing more:
+
+- **A card** shows the type's label in place of its short name, on every slice the type appears in.
+- **A slice header** shows a label when the slice is named after a labelled type: its command, its trigger type or one of its read models, checked in that order. The type's name is replaced as a whole word, so `ReportClaim` reads *Schaden melden* and `ReportClaim (Billing)` reads *Schaden melden (Billing)*. A slice named for its route, or after a type it only emits, keeps its name.
+- **A field** shows its label in the type's shape.
+
+Everything that joins on a name keeps the code's name: slice names, element ids, merge keys, links, specification bindings and type identity. So labelling a type changes nothing a merge, a link or a specification depends on. Hotspot texts stay in code names too, because they are findings for the developers. A model with no labels serializes exactly as it did before labels existed.
+
+The attribute goes on a class, record, struct, enum or interface, and on a property, a field or a positional record parameter. It labels the type it's written on, not the types derived from it. The source generator writes field labels into the manifest with the rest of the shape.
+
+**One label per type.** The model settles labels across all of its sources, so a type labelled in one of them shows its label on every card, including the slices of a source that sent none. Two different labels for one type, say after a rename that one source hasn't been rebuilt with, keep the first one collected: the newest source's when the caller knows it, as the Bobcat console does. The other becomes a source disagreement on every slice that holds the type:
+
+> ⚠ `Label of ClaimReported: Derived claims "Schadenmeldung"; Declared claims "Schaden gemeldet"`
+
+A field's label keeps the declared one, else the higher rung's, and its disagreement sits on the model, on `Fields` (`Label of ClaimReported.ClaimId: …`). A model speaks one language: a type or a field has one label. [Two labels for one type](/event-modeling/hotspots#two-labels-for-one-type) has the details.
+
+### Without a reference to JasperFx
+
+A domain kernel kept free of frameworks can't use the JasperFx attribute, and doesn't need to. Any attribute class named `EventModelLabelAttribute` counts, in any namespace, when it takes the label as its constructor's string argument or as a named argument called `Label`:
+
+<!-- snippet: sample_own_event_model_label_attribute -->
+<a id='snippet-sample_own_event_model_label_attribute'></a>
+```cs
+// Recognised by its name, in any namespace. The label is the constructor's string argument, or a named
+// argument called Label
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Enum | AttributeTargets.Interface |
+                AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter,
+    Inherited = false)]
+public sealed class EventModelLabelAttribute(string label) : Attribute
+{
+    public string Label { get; } = label;
+}
+
+[EventModelLabel("Schaden abgeschlossen")]
+public record ClaimClosed([EventModelLabel("Schadennummer")] Guid ClaimId);
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/LabelKernelSamples.cs#L4-L19' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_own_event_model_label_attribute' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+### Labels on declared fields
+
+The attribute needs a member to sit on, and some members can't keep one: a type generated from a schema loses an attribute on its members the next time it is generated. `Label("…")` on a declared field carries the word from the model definition instead:
+
+<!-- snippet: sample_declaring_field_labels -->
+<a id='snippet-sample_declaring_field_labels'></a>
+```cs
+// Generated from the claims schema: an attribute written on a member is gone after the next generation
+public partial record ClaimAssessed(Guid ClaimId, decimal Amount);
+
+// A partial declaration of your own still gives the generated type its label
+[EventModelLabel("Schaden bewertet")]
+public partial record ClaimAssessed;
+
+[EventModelLabel("Schaden bewerten")]
+public record AssessClaim(Guid ClaimId, decimal Amount);
+
+public class ClaimsModel : EventModelDefinition
+{
+    public override string Name => "Claims";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        // The header reads "Schaden melden": the slice is named after its command, which carries a label
+        model.Command<ReportClaim>().Emits<ClaimReported>();
+
+        // The header reads "Offene Schäden", after the slice's read model
+        model.View<OpenClaims>().From<ClaimReported>();
+
+        model.Command<AssessClaim>().Emits<ClaimAssessed>();
+
+        // The generated members can't keep an attribute, so the board's words go on the declared fields. Each
+        // label lands on the code's field of that name and wins over a different one from the code
+        model.Shape<ClaimAssessed>()
+            .Field("ClaimId").OfType<Guid>().Label("Schadennummer")
+            .Field("Amount").OfType<decimal>().Label("Schadenhöhe");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/LabelSamples.cs#L36-L70' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_field_labels' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+The declared label travels onto the code's field of that name like a mapping or a description, and it wins over a different label from the code, recorded as above. A type's label always comes from the attribute; a partial declaration of a generated type can carry it, as here.
+
+A field label needs a field the code has. The merge keeps the code's fields, so a declared field the code lacks leaves the shape, label and all, and becomes the `Fields of …` disagreement from [Fields](#fields). That holds for every field declared on a memberless stub as soon as Wolverine or the source generator derives the stub's shape, which has no fields: the board's word for a field shows from the moment the code has the field. A model built from declarations alone, with no derived shapes, shows each declared field with its label.
 
 ## Rules and Questions
 

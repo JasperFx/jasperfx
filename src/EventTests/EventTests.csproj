@@ -51,4 +51,9 @@
         <Compile Include="..\JasperFx.Events.ComplianceTests\RecordingAggregateWriteCache.cs"
                  Link="ComplianceTests\RecordingAggregateWriteCache.cs" />
     </ItemGroup>
+
+    <ItemGroup>
+        <!-- The wire of an unlabelled model as it was before Event Model labels, pinned byte for byte. -->
+        <None Update="EventModeling\Labels\Pins\*.json" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
 </Project>

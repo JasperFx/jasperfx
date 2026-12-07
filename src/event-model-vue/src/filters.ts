@@ -55,8 +55,9 @@ export interface SliceFilter {
   actors?: ReadonlySet<string>
 
   /**
-   * Case-insensitive substring of the slice name. Last resort, and deliberately last: a reader
-   * who knows the name does not need a canvas, but one who half-remembers it does.
+   * Case-insensitive substring of the slice name or of its label. Last resort, and deliberately last: a
+   * reader who knows the name does not need a canvas, but one who half-remembers it does. The label is what
+   * the header shows a reader (`[EventModelLabel]`), and the name what a developer knows, so either finds it.
    */
   search?: string
 }
@@ -138,7 +139,9 @@ export function matchesFilter(slice: EventModelSliceDescriptor, filter: SliceFil
   }
 
   if (filter.search && filter.search.trim().length > 0) {
-    if (!slice.name.toLowerCase().includes(filter.search.trim().toLowerCase())) return false
+    const search = filter.search.trim().toLowerCase()
+    const found = [slice.name, slice.label].some((text) => !!text && text.toLowerCase().includes(search))
+    if (!found) return false
   }
 
   return true

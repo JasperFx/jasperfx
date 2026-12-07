@@ -30,8 +30,11 @@ export {
 export { consistencyBoundaryFor, isDcbSlice, tagsOf } from './boundary'
 export type { ConsistencyBoundary, ResolvedBoundaryRead, ResolvedBoundaryTerm } from './boundary'
 // jasperfx#1299 — field shapes and the trail a field leaves across a slice.
-export { fieldTrail, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
+export { fieldLabel, fieldTitle, fieldTrail, mappingLabel, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
 export type { FieldTrail } from './fields'
+// Event Model labels: a type, a field or a slice in the domain's own language ([EventModelLabel] in JasperFx).
+export { isLabelled, labelsOf, sliceLabelOf, typeLabel } from './labels'
+export type { ModelLabels } from './labels'
 // jasperfx#1300 — the example a bound specification states, as given / when / then lines.
 export { actText, exampleText, examplesOf, hasExamples, outcomeText, scenarioOf, stepsOf, valuesText } from './specifications'
 export type { SpecificationStep } from './specifications'

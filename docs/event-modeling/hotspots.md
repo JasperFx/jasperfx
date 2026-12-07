@@ -148,9 +148,21 @@ So when one side's origin is `Declared`, or exactly one side's is `Observed`, th
 
 A command reachable both over HTTP and as a message folds into one slice from two `Derived` sources, by design. Nothing is wrong with either source and there's nothing to fix, so that fold raises no hotspot on `TriggerKind`, `HandlerType` or `Origin`. The slice keeps the HTTP side and carries the message handler on `AdditionalEntryPoints`; see [Two entry points to one command](/event-modeling/descriptors#two-entry-points-to-one-command).
 
+### Two labels for one type
+
+An [Event Model label](/event-modeling/declaring#labels-in-the-domain-language) belongs to a type wherever the type appears, so the model keeps one. Two different labels for a type of the code mean that one source was built from older code: every source reads the label from the same attribute, so the rung says nothing about which label is current. The first label the merge collects wins, newest first when the caller knows which source is newest ([Labels](/event-modeling/descriptors#labels)). The other is recorded once, with no `Role`, on every slice that holds the type:
+
+> ⚠ `Label of ClaimReported: Derived claims "Schadenmeldung"; Declared claims "Schaden gemeldet"`
+
+The first claim is the label the model kept: here a newer build of the code gave the event a new label, and the specifications pushed before that still carry the old one. The badge goes away when the older source catches up. A type that only the shapes hold keeps its disagreement on the model.
+
+A label declared by name, with no type behind it, settles by rung like any other claim, and so does a field's label. A field's disagreement stays on the model, with `Role = Fields`: `Label of ClaimReported.ClaimId: …`.
+
+A source that sends no label for a type another source labelled hasn't disagreed with it: the label goes on every card of the type.
+
 ### How the canvas draws a disagreement
 
-`@jasperfx/event-model-vue` (0.16.0 and later) draws a source disagreement as a small muted **≠** on the card that renders the disputed role, not as a red sticky of its own. A disagreement is often benign, for example two sources naming one handler differently, and a canvas of red stickies teaches operators to ignore all of them. The handler card carries a `HandlerType` disagreement, the event cards an `EmittedEvents` one, and a role with no card (`Origin`, `TriggerKind`, `Pattern`, …) badges the slice header. Both claims go on the tooltip. The other hotspot kinds are findings and keep their stickies. A host that wants the old rendering passes `disagreement-presentation="sticky"`.
+`@jasperfx/event-model-vue` (0.16.0 and later) draws a source disagreement as a small muted **≠** on the card that renders the disputed role, not as a red sticky of its own. A disagreement is often benign, for example two sources naming one handler differently, and a canvas of red stickies teaches operators to ignore all of them. The handler card carries a `HandlerType` disagreement, the event cards an `EmittedEvents` one, and a role with no card (`Origin`, `TriggerKind`, `Pattern`, …) badges the slice header, as does a label disagreement, which has no role. Both claims go on the tooltip. The other hotspot kinds are findings and keep their stickies. A host that wants the old rendering passes `disagreement-presentation="sticky"`.
 
 ## A collapsed model set is a hotspot
 

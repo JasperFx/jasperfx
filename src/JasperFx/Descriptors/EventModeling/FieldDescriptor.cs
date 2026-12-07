@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using JasperFx.Descriptors;
 
 namespace JasperFx.Events.EventModeling;
@@ -39,7 +40,8 @@ public sealed record FieldMappingDescriptor(TypeDescriptor Source, string Field)
 /// <para>
 /// The flags reflection cannot see come from attributes: <c>[Generated]</c> and <c>[Pii]</c> in JasperFx,
 /// <c>[Identity]</c> or <c>[Key]</c> for <see cref="Identity"/>, and <c>[Required]</c> to override
-/// <see cref="Optional"/>. Tags come from the registry.
+/// <see cref="Optional"/>. Tags come from the registry. <c>[EventModelLabel]</c> gives the field its
+/// <see cref="Label"/>, on the member or on the positional record parameter.
 /// </para>
 /// </remarks>
 /// <param name="Name">The field's name.</param>
@@ -72,6 +74,15 @@ public sealed record FieldDescriptor(string Name, TypeDescriptor Type)
 
     /// <summary>Plain text or markdown describing the field (jasperfx#1298). Null when none.</summary>
     public string? Description { get; init; }
+
+    /// <summary>
+    /// The text a shape shows beside the field, in the domain's own language, when the code is written in another
+    /// one: <c>[EventModelLabel("Schadennummer")]</c>. Null when none, and then not written, so an unlabelled field
+    /// goes on the wire as it always has.
+    /// </summary>
+    /// <remarks>Display only: the <see cref="Name"/> stays what mappings and the completeness check join on.</remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Label { get; init; }
 
     /// <summary>Display form: <c>Total: Decimal</c>, with <c>[]</c> for many and <c>?</c> for optional.</summary>
     public override string ToString()

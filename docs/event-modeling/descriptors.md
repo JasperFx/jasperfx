@@ -10,7 +10,8 @@ One slice. The positional constructor is the original 2.x shape and is kept sour
 
 | Slot | Filled by | Holds |
 |------|-----------|-------|
-| `Name` | Both | Display name; also the merge key across sources |
+| `Name` | Both | Display name, unless `Label` gives one in the domain's language; also the merge key across sources |
+| `Label` | Computed | The name with the labelled type the slice is named after replaced by its label, or null. Display only, computed on every read like `Elements`. See [Labels](#labels) |
 | `Pattern` | Derived | `Command`, `View`, `Automation`, `Translation` or `Query` |
 | `TriggerKind` | Derived | `Http`, `Grpc`, `MessageHandler`, `JobScheduler`, `Human`, `External` — on a merged slice, *how* the code receives the trigger |
 | `TriggeredBy` | Merge | *Who* triggers the slice when that differs from how — `Human` beside a derived `Http`, `Grpc` or `MessageHandler`. See [Who and how](#who-triggers-a-slice-and-how-the-code-receives-it) |
@@ -190,11 +191,11 @@ The catalogue lives on `EventModelDescriptor.Tags` as `EventTagDescriptor`s: `Na
 
 ### Shapes
 
-`EventModelDescriptor.Shapes` is one `TypeShapeDescriptor` per modelled type: the `Type`, its `Fields` and a `Provenance`. A `FieldDescriptor` is a `Name` and a `Type` (the element type when `Cardinality` is `Many`), plus `Optional`, `Identity`, `Tag`, `Generated`, `Pii`, an optional `Mapping` (`FieldMappingDescriptor`: the source type and field the value comes from) and a `Description`. `ShapeOf(type)` finds one; `shape.Find(name)` finds a field, case-insensitively.
+`EventModelDescriptor.Shapes` is one `TypeShapeDescriptor` per modelled type: the `Type`, its `Fields` and a `Provenance`. A `FieldDescriptor` is a `Name` and a `Type` (the element type when `Cardinality` is `Many`), plus `Optional`, `Identity`, `Tag`, `Generated`, `Pii`, an optional `Mapping` (`FieldMappingDescriptor`: the source type and field the value comes from), a `Description` and a `Label` (see [Labels](#labels)). `ShapeOf(type)` finds one; `shape.Find(name)` finds a field, case-insensitively.
 
 The source generator writes shapes into the `DiscoveredEventModels` manifest under `Shapes`, keyed by definition type, and `AddDiscoveredEventModels(assembly)` attaches them to each definition's source on the `Derived` rung (`EventModelDefinitionSource.WithShapes`). An assembly built with an older generator has no `Shapes` member and contributes none.
 
-`Merge` keeps the higher rung's fields per type, carries a lower-rung field's mapping, tag and description onto the matching field, and records every lower-rung field with no counterpart as a `SourceDisagreement` on `Fields`:
+`Merge` keeps the higher rung's fields per type, carries a lower-rung field's mapping, tag, description and label onto the matching field, and records every lower-rung field with no counterpart as a `SourceDisagreement` on `Fields`:
 
 > ⚠ `Fields of OrderPlaced: Derived claims OrderId, Total, PlacedAt; Declared also declares Note, which Derived lacks`
 
@@ -206,7 +207,7 @@ Computed on the model, like `PatternViolations` is on a slice: one `IncompleteIn
 
 `Elements`, `Edges` and `Links` are **computed from the typed roles on every read**. They are not stored and cannot disagree with the roles underneath them; a deserializer simply ignores whatever arrived and recomputes.
 
-Each element carries a deterministic id — `{slice}/{kind}/{type full name or label}` — a kind, a lane, a label, and the CLR type identity when it has one. Edges reference elements by that id.
+Each element carries a deterministic id — `{slice}/{kind}/{type full name}`, or the free text of a typeless trigger, external system or hotspot in place of the type — a kind, a lane, a label, and the CLR type identity when it has one. The label is the type's [Event Model label](#labels) when it has one, else its short name; the id never uses it. Edges reference elements by that id.
 
 ### `PatternViolations`
 
@@ -269,6 +270,70 @@ foreach (var edge in slice.Edges)
 | `Message` | EventStream | `#5B9BD5` blue, dashed |
 | `Projection` | ReadModel | `#7ED321` green, outlined |
 | `ReadModel` | ReadModel | `#7ED321` green |
+
+### Labels
+
+An [Event Model label](/event-modeling/declaring#labels-in-the-domain-language) is the text a reader sees for a type, a field or a slice, in the domain's own language. It reaches the wire in four places, all display only:
+
+| Member | Holds |
+|--------|-------|
+| `TypeDescriptor.Label` | The type's label. Not part of `TypeDescriptor` equality or its hash code, so a labelled and an unlabelled copy of a type are the same type |
+| `FieldDescriptor.Label` | The field's label, from the member, the positional record parameter or a declared `Label("…")` |
+| `EventModelSliceDescriptor.Label` | Computed: the slice's `Name` with the labelled type it's named after (its command, trigger type or a read model, as a whole word) replaced by the type's label. Null when there is none |
+| `EventModelElement.Label` | The type's label, else its short name. The id keeps the full name |
+
+Each is written only when it's set, so a model without labels serializes byte for byte as before, and a reader that knows nothing of labels skips them. A slice's `Label` is recomputed on every read, like `Elements`, so a deserializer ignores whatever arrived:
+
+```json
+"commandType": {
+  "name": "ReportClaim",
+  "fullName": "Claims.ReportClaim",
+  "assemblyName": "Claims",
+  "label": "Schaden melden"
+}
+```
+
+`EventModelDescriptor.Merge` collects the labels of every source before any slice merge can drop a losing copy of a type, then puts them back on every copy, so a type labelled by one source shows its label in the slices of a source that sent none.
+
+Two different labels for a type of the code mean that one source was built from older code. Every source reads the label from the same attribute, so a rung says nothing about which label is current, and the first label collected wins. `Merge` collects in the order it merges. A caller that knows which source is newest passes that order separately, and the slices keep the merge order, so a canvas doesn't reorder when the newest source changes:
+
+```cs
+// The Bobcat console: the slices in the order the sources first arrived, the labels newest push first
+var merged = EventModelDescriptor.MergeWithLabelOrder(name, sources, sourcesNewestFirst);
+```
+
+A source the label order leaves out still lends its labels, after the others. A label declared by name, with no type behind it, is somebody's choice rather than an attribute's: it keeps the declared one, else the higher rung's, else the first. So does a field's label.
+
+The losing label becomes a `SourceDisagreement` (`HotspotDescriptor.LabelDisagreement`), one per type and pair of labels. A type's has no `Role` and goes on every slice that holds the type, so a canvas badges the slice header; a type no slice holds keeps it on the model. A field's has `Role = Fields` and stays on the model. See [Two labels for one type](/event-modeling/hotspots#two-labels-for-one-type).
+
+A viewer reads the label where it shows a name and keeps joining on the name:
+
+<!-- snippet: sample_reading_event_model_labels -->
+<a id='snippet-sample_reading_event_model_labels'></a>
+```cs
+foreach (var slice in model.Slices)
+{
+    // The header: the label when the slice is named after a labelled type. Name stays the merge key
+    Console.WriteLine(slice.Label ?? slice.Name);
+
+    // A card: the type's label, else its short name. The id is built from the full name either way
+    foreach (var element in slice.Elements)
+    {
+        Console.WriteLine($"  {element.Label} [{element.Id}]");
+    }
+}
+
+foreach (var shape in model.Shapes)
+{
+    Console.WriteLine(shape.Type.Label ?? shape.Type.Name);
+    foreach (var field in shape.Fields)
+    {
+        Console.WriteLine($"  {field.Label ?? field.Name}: {field.Type.Name}");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/LabelSamples.cs#L76-L99' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_reading_event_model_labels' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
 
 ## Discovery and assembly
 

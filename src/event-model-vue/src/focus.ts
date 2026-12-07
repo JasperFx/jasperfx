@@ -1,5 +1,6 @@
 import { CANVAS_PADDING, GUTTER_GAP, GUTTER_WIDTH, canvasSize, type EventModelGraph } from './layout'
 import type { EventModelDescriptor } from './types'
+import { sliceLabelOf } from './labels'
 
 /**
  * Navigating a model rather than magnifying it (issue #296).
@@ -279,7 +280,8 @@ export function breadcrumbFor(
   } else if (slice?.domain) {
     crumbs.push({ label: slice.domain, target: { kind: 'domain', name: slice.domain } })
   }
-  crumbs.push({ label: target.name, target })
+  // The slice as its header names it ([EventModelLabel]); the target still names it by its key
+  crumbs.push({ label: slice ? sliceLabelOf(slice) : target.name, target })
   return crumbs
 }
 

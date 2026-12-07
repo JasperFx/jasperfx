@@ -47,7 +47,8 @@ import { TRIGGER_ICON, TRIGGER_KIND_LABEL, parseRoute } from './icons'
 import { colorFor, inkFor, DASHED_KINDS, OUTLINED_KINDS } from './palette'
 import { actorsOf, chaptersOf, domainsOf, hiddenSliceNames, hotspotsOf, isEmptyFilter, type SliceFilter } from './filters'
 import { consistencyBoundaryFor, isDcbSlice, queryTermText, tagsOf } from './boundary'
-import { fieldLabel, fieldTrail, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
+import { fieldLabel, fieldTitle, fieldTrail, mappingLabel, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
+import { isLabelled, labelsOf, sliceLabelOf, typeLabel } from './labels'
 import { examplesOf, exampleText, scenarioOf, stepsOf } from './specifications'
 import { hasRules, isSplitCandidate, openQuestionsOf, ruleGroupsOf, ruleVerdictOf } from './rules'
 import {
@@ -529,7 +530,17 @@ const focus = ref<FocusTarget | null>(null)
 const beforeFocus = ref<{ zoom: number; x: number; y: number } | null>(null)
 
 const focusedSlices = computed(() => focusedSliceNames(props.descriptor, focus.value))
-const crumbs = computed(() => breadcrumbFor(props.descriptor, focus.value))
+// The focused slice's crumb says what its header says, the host's label included
+const crumbs = computed(() =>
+  breadcrumbFor(props.descriptor, focus.value).map((crumb) => {
+    if (crumb.target?.kind !== 'slice') return crumb
+    const slice = (props.descriptor?.slices ?? []).find((s) => s.name === crumb.target!.name)
+    return slice ? { ...crumb, label: labelOf(slice) } : crumb
+  })
+)
+
+/** The model's labels by short name, for the lines of a specification body ([EventModelLabel]). */
+const modelLabels = computed(() => labelsOf(props.descriptor))
 
 /** The attribute the stylesheet switches on — no re-layout, identical in both consoles. */
 const lod = computed(() => lodFor(zoom.value))
@@ -757,10 +768,14 @@ function hotspotFor(node: { element: EventModelElement; sliceName: string }): Ho
 /**
  * Tooltip text. The type's full name stays the headline where there is one; the ladder rung and a
  * disagreement's two claims are appended, because both are exactly the kind of thing you want on
- * hover rather than crowding the card.
+ * hover rather than crowding the card. A labelled card ([EventModelLabel]) leads with its label, which
+ * the card may have clamped, and gives the full name under it.
  */
 function titleFor(node: { id: string; element: EventModelElement; sliceName: string }): string {
-  const parts: string[] = [node.element.type?.fullName ?? node.element.label]
+  const type = node.element.type
+  const parts: string[] = isLabelled(type)
+    ? [node.element.label, type!.fullName ?? type!.name]
+    : [type?.fullName ?? node.element.label]
 
   const provenance = node.element.provenance
   if (provenance) parts.push(PROVENANCE_LABEL[provenance] ?? provenance)
@@ -848,11 +863,29 @@ function actorTitle(slice: EventModelSliceDescriptor): string | null {
   return roles.length > 0 ? `${actor.name} — requires ${roles.join(', ')}` : actor.name
 }
 
-/** The slice header's tooltip: the name, then its description when it has one. */
+/**
+ * The slice header's tooltip: what the header says, then the slice's name when that is the producer's label
+ * ([EventModelLabel]), then its description when it has one. A host's own label is the host's business, so
+ * it gets no second line.
+ */
 function sliceTitle(slice: EventModelSliceDescriptor): string {
-  const parts = [labelOf(slice)]
+  const shown = labelOf(slice)
+  const parts = [shown]
+  if (shown !== slice.name && shown === slice.label) parts.push(slice.name)
   if (slice.description) parts.push(slice.description)
   return parts.join('\n')
+}
+
+/**
+ * A stream row's tooltip: its caption, and the aggregate's full name under it when the caption is a label
+ * ([EventModelLabel]) rather than the full name's last part.
+ */
+function streamRowTitle(row: { key: string | null; label: string | null }): string {
+  if (row.key === null || row.label === null) {
+    return row.label ?? 'On no aggregate stream — published messages, and events of a slice that writes no aggregate'
+  }
+  const shortName = row.key.split(/[.+]/).pop()
+  return row.label === shortName || row.label === row.key ? row.label : `${row.label}\n${row.key}`
 }
 
 // ------------------------------------------------------------------- jasperfx#1299: field trails
@@ -995,9 +1028,9 @@ function sliceRouteFor(slice: EventModelSliceDescriptor) {
   return parseRoute(labelOf(slice))
 }
 
-/** What the header says: the host's label, else the name. */
+/** What the header says: the host's label, else the producer's ([EventModelLabel]), else the name. */
 function labelOf(slice: EventModelSliceDescriptor): string {
-  return props.sliceLabel?.(slice) || slice.name
+  return props.sliceLabel?.(slice) || sliceLabelOf(slice)
 }
 
 /**
@@ -1105,14 +1138,17 @@ function examplesFor(slice: EventModelSliceDescriptor) {
   return examplesOf(slice).map(exampleOf)
 }
 
-/** One bound specification as the strip draws it. A specification with no body is its name and nothing under it. */
+/**
+ * One bound specification as the strip draws it. A specification with no body is its name and nothing under it.
+ * The lines name types and fields by the model's labels ([EventModelLabel]) where it has them.
+ */
 function exampleOf(specification: SpecificationDescriptor) {
   return {
     specification,
     name: scenarioOf(specification),
     status: specification.body?.status ?? 'Normal',
-    steps: stepsOf(specification.body),
-    title: exampleText(specification)
+    steps: stepsOf(specification.body, modelLabels.value),
+    title: exampleText(specification, modelLabels.value)
   }
 }
 
@@ -1412,7 +1448,7 @@ function outcomeFor(sliceName: string): string | null {
               class="em-stream-row-label"
               :data-unassigned="row.key === null ? 'true' : undefined"
               :data-empty="row.empty ? 'true' : undefined"
-              :title="row.label ?? 'On no aggregate stream — published messages, and events of a slice that writes no aggregate'"
+              :title="streamRowTitle(row)"
               :style="{ top: `${row.y}px`, height: `${row.height}px` }"
             >
               {{ row.label ?? '—' }}
@@ -1875,8 +1911,8 @@ function outcomeFor(sliceName: string): string | null {
           </thead>
           <tbody>
             <tr v-for="(read, index) in boundary.reads" :key="`${read.tag}-${index}`" class="em-boundary-read" :data-kind="read.kind">
-              <td><span class="em-boundary-kind">{{ read.kind }}</span> {{ read.type.name }}</td>
-              <td>{{ read.folded.map((t) => t.name).join(', ') || '—' }}</td>
+              <td><span class="em-boundary-kind">{{ read.kind }}</span> {{ typeLabel(read.type) }}</td>
+              <td>{{ read.folded.map(typeLabel).join(', ') || '—' }}</td>
               <td><span class="em-tag" :data-tag="read.tag">{{ read.tag }}</span></td>
               <td>{{ read.member ? `command.${read.member}` : 'by convention' }}</td>
             </tr>
@@ -1888,7 +1924,7 @@ function outcomeFor(sliceName: string): string | null {
         </div>
         <div v-if="boundary.untagged.length > 0" class="em-boundary-untagged" data-testid="boundary-untagged">
           <span class="em-panel-caption">Outside the boundary</span>
-          {{ boundary.untagged.map((t) => t.name).join(', ') }}
+          {{ boundary.untagged.map(typeLabel).join(', ') }}
         </div>
         <div v-if="boundary.refusals.length > 0" class="em-boundary-refusals" data-testid="boundary-refusals">
           <span class="em-panel-caption">Refuses when</span>
@@ -1909,14 +1945,14 @@ function outcomeFor(sliceName: string): string | null {
             :data-selected="selectedField === field.name ? 'true' : undefined"
             :data-unmatched="selectedUnmatched.has(field.name) ? 'true' : undefined"
           >
-            <button type="button" class="em-field-pick" :title="field.description ?? undefined" @click="pickField(field.name)">
+            <button type="button" class="em-field-pick" :title="fieldTitle(field)" @click="pickField(field.name)">
               <span class="em-field-name">{{ fieldLabel(field) }}</span>
               <span v-if="field.identity" class="em-field-flag" data-flag="identity">id</span>
               <span v-if="field.tag" class="em-tag" :data-tag="field.tag">{{ field.tag }}</span>
               <span v-if="field.generated" class="em-field-flag" data-flag="generated">generated</span>
               <span v-if="field.pii" class="em-field-flag" data-flag="pii">pii</span>
               <span v-if="field.mapping" class="em-field-mapping"
-                >← {{ field.mapping.source.name }}.{{ field.mapping.field }}</span
+                >← {{ mappingLabel(descriptor, field.mapping) }}</span
               >
               <span v-if="selectedUnmatched.has(field.name)" class="em-field-unmatched" title="Nothing in the model supplies this field">?</span>
             </button>

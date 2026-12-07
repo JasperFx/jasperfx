@@ -279,6 +279,10 @@ public sealed record HotspotDescriptor(
     /// The role two sources disagreed about, when <see cref="Origin"/> is
     /// <see cref="HotspotOrigin.SourceDisagreement"/>; otherwise null (jasperfx#704).
     /// </summary>
+    /// <remarks>
+    /// Also null on a disagreement about a type's Event Model label (<see cref="LabelDisagreement"/>): a label is
+    /// the type's wherever it appears, not one role's.
+    /// </remarks>
     public EventModelRole? Role { get; init; }
 
     /// <summary>
@@ -504,11 +508,36 @@ public sealed record HotspotDescriptor(
             LosingClaim = loser,
         };
 
+    /// <summary>
+    /// A hotspot for two sources giving one type, or one field, different Event Model labels.
+    /// <paramref name="winner"/> is the label the merge kept, and every copy of the type now shows it.
+    /// </summary>
+    /// <remarks>
+    /// A <see cref="HotspotOrigin.SourceDisagreement"/> like any other, so a canvas lists it with the rest. A type's
+    /// label disagreement has no <see cref="Role"/>, since the label is the type's wherever it appears; a field's
+    /// carries <see cref="EventModelRole.Fields"/>, like the other disagreements about a type's fields.
+    /// </remarks>
+    /// <param name="element">What carries the label: a type's name, or <c>Type.Field</c>.</param>
+    /// <param name="winner">The label kept, quoted.</param>
+    /// <param name="loser">The label dropped, quoted.</param>
+    /// <param name="role"><see cref="EventModelRole.Fields"/> for a field's label; null for a type's.</param>
+    public static HotspotDescriptor LabelDisagreement(string element, EventModelClaim winner, EventModelClaim loser,
+        EventModelRole? role = null)
+        => new(HotspotOrigin.SourceDisagreement, TextFor($"Label of {element}", winner, loser))
+        {
+            Role = role,
+            WinningClaim = winner,
+            LosingClaim = loser,
+        };
+
     private static string TextFor(EventModelRole role, EventModelClaim winner, EventModelClaim loser)
+        => TextFor(role.ToString(), winner, loser);
+
+    private static string TextFor(string subject, EventModelClaim winner, EventModelClaim loser)
     {
         if (winner.Claimant != loser.Claimant)
         {
-            return $"{role}: {winner.Claimant} claims {winner.Value}; {loser.Claimant} claims {loser.Value}";
+            return $"{subject}: {winner.Claimant} claims {winner.Value}; {loser.Claimant} claims {loser.Value}";
         }
 
         // The same claimant on both halves. Named, that really is one source contradicting itself.
@@ -516,8 +545,8 @@ public sealed record HotspotDescriptor(
         // rendering THAT as "Declared claims X; Declared claims Y" is the message jasperfx#859
         // records as unactionable.
         return winner.Source is null
-            ? $"{role}: two {winner.Provenance} sources disagree — kept {winner.Value}, dropped {loser.Value}"
-            : $"{role}: {winner.Source} contradicts itself — kept {winner.Value}, dropped {loser.Value}";
+            ? $"{subject}: two {winner.Provenance} sources disagree — kept {winner.Value}, dropped {loser.Value}"
+            : $"{subject}: {winner.Source} contradicts itself — kept {winner.Value}, dropped {loser.Value}";
     }
 
     /// <summary>

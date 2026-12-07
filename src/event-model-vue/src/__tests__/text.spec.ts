@@ -105,3 +105,30 @@ describe('parseRoute', () => {
     expect(parseRoute('get /api/plans')).toEqual({ method: 'GET', path: '/api/plans' })
   })
 })
+
+/**
+ * Event Model labels: a card shows a label in the domain's own language, so the text is a phrase with spaces
+ * and letters beyond ASCII rather than a PascalCase name.
+ */
+describe('labels in the domain language (event-model labels)', () => {
+  it('breaks a label with spaces between its words', () => {
+    expect(segmentLabel('Studierende eingeschrieben')).toEqual(['Studierende ', 'eingeschrieben'])
+  })
+
+  it('breaks at a hump whose capital is not ASCII', () => {
+    expect(segmentLabel('SchadenÜbersicht')).toEqual(['Schaden', 'Übersicht'])
+    expect(segmentLabel('größeÄnderung')).toEqual(['größe', 'Änderung'])
+  })
+
+  it('keeps a long compound word whole: there is no hump to break it at', () => {
+    expect(segmentLabel('Schadenregulierungsvereinbarung')).toEqual(['Schadenregulierungsvereinbarung'])
+  })
+
+  it('estimates an accented capital as wide as its plain one', () => {
+    for (const [accented, plain] of [['Ä', 'A'], ['Ö', 'O'], ['Ü', 'U'], ['É', 'E'], ['Ñ', 'N']]) {
+      expect(estimateTextWidth(accented, LABEL_FONT_SIZE)).toBe(estimateTextWidth(plain, LABEL_FONT_SIZE))
+    }
+    expect(estimateTextWidth('ä', LABEL_FONT_SIZE)).toBe(estimateTextWidth('a', LABEL_FONT_SIZE))
+    expect(estimateTextWidth('ß', LABEL_FONT_SIZE)).toBe(estimateTextWidth('s', LABEL_FONT_SIZE))
+  })
+})

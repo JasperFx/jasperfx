@@ -1,4 +1,5 @@
 import { requiredContentWidth } from './text'
+import { typeLabel } from './labels'
 import { disagreementElementIds, type DisagreementPresentation } from './disagreements'
 import { hasExamples } from './specifications'
 import { hasRules } from './rules'
@@ -117,7 +118,7 @@ export interface LaidOutNode {
 export interface LaidOutLaneRow {
   /** Type identity of the aggregate whose stream this row is. `null` for the unlabelled row. */
   key: string | null
-  /** Caption for the gutter — the aggregate's short name. `null` for the unlabelled row. */
+  /** Caption for the gutter — the aggregate's label, else its short name. `null` for the unlabelled row. */
   label: string | null
   /** Absolute plot-space top of the row. */
   y: number
@@ -362,7 +363,10 @@ function typeKey(type: TypeDescriptor | null | undefined): string | null {
   return type?.fullName ?? type?.name ?? null
 }
 
-/** The aggregates a slice writes through, in declaration order, as `{ key, label }`. */
+/**
+ * The aggregates a slice writes through, in declaration order, as `{ key, label }`. The label is what the
+ * row's caption shows: the aggregate's `[EventModelLabel]`, else its short name.
+ */
 function aggregatesOf(slice: EventModelSliceDescriptor): { key: string; label: string }[] {
   const found: { key: string; label: string }[] = []
 
@@ -370,14 +374,14 @@ function aggregatesOf(slice: EventModelSliceDescriptor): { key: string; label: s
   // the same claim projected into cards, and are all a descriptor below JasperFx.Events 2.60 has.
   for (const type of slice.aggregateTypes ?? []) {
     const key = typeKey(type)
-    if (key) found.push({ key, label: type.name ?? key })
+    if (key) found.push({ key, label: typeLabel(type) || key })
   }
   if (found.length > 0) return found
 
   for (const element of slice.elements ?? []) {
     if (element.kind !== 'Aggregate') continue
     const key = typeKey(element.type) ?? element.label
-    if (key) found.push({ key, label: element.type?.name ?? element.label })
+    if (key) found.push({ key, label: element.type ? typeLabel(element.type) : element.label })
   }
   return found
 }
@@ -436,7 +440,7 @@ export function streamRowPlan(
   }
   for (const aggregate of descriptor?.aggregates ?? []) {
     const key = typeKey(aggregate.type)
-    if (key) take(key, aggregate.type?.name ?? key)
+    if (key) take(key, typeLabel(aggregate.type) || key)
   }
   for (const entry of perSlice) for (const aggregate of entry.aggregates) take(aggregate.key, aggregate.label)
 

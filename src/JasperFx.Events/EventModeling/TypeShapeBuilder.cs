@@ -12,7 +12,8 @@ namespace JasperFx.Events.EventModeling;
 /// Everything declared here sits on the <see cref="EventModelProvenance.Declared"/> rung. Once the type exists,
 /// the fields the source generator or reflection derive from it win, and a declared field the code lacks is a
 /// model-level <see cref="HotspotOrigin.SourceDisagreement"/> on <see cref="EventModelRole.Fields"/>. A field's
-/// <c>From</c> mapping, tag and description are declared-only detail and travel onto the derived field.
+/// <c>From</c> mapping, tag and description are declared-only detail and travel onto the derived field. So does its
+/// <see cref="FieldBuilder.Label"/>, which also wins over a different label the code gives the field.
 /// </remarks>
 public sealed class TypeShapeBuilder
 {
@@ -68,6 +69,7 @@ public sealed class FieldBuilder
     private bool _pii;
     private FieldMappingDescriptor? _mapping;
     private string? _description;
+    private string? _label;
 
     internal FieldBuilder(TypeShapeBuilder shape, string name)
     {
@@ -175,6 +177,18 @@ public sealed class FieldBuilder
         return this;
     }
 
+    /// <summary>
+    /// The text a shape shows beside the field, in the domain's own language, when the code is written in another
+    /// one: <c>Field("ClaimId").Label("Schadennummer")</c>. What <c>[EventModelLabel]</c> on the member says once the
+    /// code exists; a declared label wins over a different one from the code, and the difference is recorded.
+    /// </summary>
+    public FieldBuilder Label(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("A label needs text", nameof(text));
+        _label = text.Trim();
+        return this;
+    }
+
     /// <summary>Open the next field of the same shape.</summary>
     public FieldBuilder Field(string name) => _shape.Field(name);
 
@@ -192,5 +206,6 @@ public sealed class FieldBuilder
             Pii = _pii,
             Mapping = _mapping,
             Description = _description,
+            Label = _label,
         };
 }

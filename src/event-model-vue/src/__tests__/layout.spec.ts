@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { CHAPTER_BAND_HEIGHT, COLLAPSED_WIDTH, EMPTY_LANE_HEIGHT, TRACK_INSET, TRACK_SPACING, layoutEventModel, streamRowPlan } from '../layout'
 import { LANE_ORDER } from '../types'
-import { chapteredModel, largeModel, linkedThreeSliceModel, twoAggregateModel, withdrawFundsModel } from './fixtures'
+import {
+  chapteredModel,
+  examplesModel,
+  labelledModel,
+  largeModel,
+  linkedThreeSliceModel,
+  twoAggregateModel,
+  withdrawFundsModel,
+  withLabels
+} from './fixtures'
 
 /** The withdrawal model with one label replaced — the #180 sizing cases in one place. */
 function longLabelModel(label: string) {
@@ -607,5 +616,43 @@ describe('empty lanes (jasperfx#1333)', () => {
     expect(graph.lanes.map((l) => l.height)).toEqual([120, 120, 120, 120])
     // Still reported as empty, so a viewer can mark the band either way.
     expect(graph.lanes.map((l) => l.empty)).toEqual([true, false, true, true])
+  })
+})
+
+/**
+ * Event Model labels: a labelled model lays out by the same names. Only the text changes, so only what the
+ * text sizes (a column's width, and the x of what follows it) may move.
+ */
+describe('layout of a labelled model (event-model labels)', () => {
+  const GERMAN = { 'Bank.Account': 'Konto', 'Bank.Wallet': 'Geldbörse' }
+
+  it('captions a stream row by its aggregate’s label and keys it by the type, as before', () => {
+    const plan = streamRowPlan(withLabels(twoAggregateModel(), GERMAN))
+    expect(plan.rows.map((r) => r.label)).toEqual(['Konto', 'Geldbörse', null])
+    expect(plan.rows.map((r) => r.key)).toEqual(['Bank.Account', 'Bank.Wallet', null])
+  })
+
+  it('captions a stream row by the label of an Aggregate card when the slice states no aggregate types', () => {
+    const model = withLabels(twoAggregateModel(), GERMAN)
+    for (const slice of model.slices ?? []) delete slice.aggregateTypes
+    expect(streamRowPlan(model).rows.map((r) => r.label)).toEqual(['Konto', 'Geldbörse', null])
+  })
+
+  it('keeps every id, edge, slice and row of the unlabelled model', () => {
+    const plain = layoutEventModel(examplesModel())
+    const labelled = layoutEventModel(labelledModel())
+
+    expect(labelled.nodes.map((n) => n.id)).toEqual(plain.nodes.map((n) => n.id))
+    expect(labelled.edges.map((e) => `${e.fromId} → ${e.toId}`)).toEqual(plain.edges.map((e) => `${e.fromId} → ${e.toId}`))
+    expect(labelled.slices.map((s) => s.name)).toEqual(plain.slices.map((s) => s.name))
+    expect(labelled.lanes.map((l) => l.rows.map((r) => r.key))).toEqual(plain.lanes.map((l) => l.rows.map((r) => r.key)))
+  })
+
+  it('widens a column for a long compound word, which has no hump to wrap at, up to the cap', () => {
+    const model = longLabelModel('Schadenregulierungsvereinbarungsübersicht')
+    const width = layoutEventModel(model).slices[0].cardWidth
+    expect(width).toBeGreaterThan(180)
+    expect(width).toBeLessThanOrEqual(320)
+    expect(layoutEventModel(model, { maxCardWidth: 200 }).slices[0].cardWidth).toBe(200)
   })
 })

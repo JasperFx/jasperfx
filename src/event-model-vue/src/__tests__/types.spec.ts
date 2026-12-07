@@ -12,6 +12,8 @@ import {
   type SlicePattern,
   type TriggerKind,
   type PublisherOrigin,
+  type FieldDescriptor,
+  type TypeDescriptor,
   type EventModelSliceDescriptor
 } from '../types'
 
@@ -156,5 +158,19 @@ describe('the descriptor contract, as of JasperFx.Events 2.56.0', () => {
     expect(slice.readsFrom!.map((x) => x.name)).toEqual(['OrderSummary'])
     expect(slice.triggeredBy).toBe('Human')
     expect(slice.handlerMethod).toBe('Get')
+  })
+
+  it('declares the labels a producer sends for types, fields and slices (event-model labels)', () => {
+    // Compile-time first: vue-tsc fails the build when one of these members is missing. Each is optional
+    // and nullable, because a producer without labels, or below the JasperFx release that added them,
+    // sends none.
+    const type: TypeDescriptor = { name: 'ClaimReported', fullName: 'Claims.ClaimReported', label: 'Schaden gemeldet' }
+    const field: FieldDescriptor = { name: 'ClaimId', type: { name: 'Guid' }, label: 'Schadennummer' }
+    const slice: EventModelSliceDescriptor = { name: 'ReportClaim', label: 'Schaden melden' }
+    const unlabelled: TypeDescriptor = { name: 'Claim', label: null }
+
+    expect([type.label, field.label, slice.label, unlabelled.label]).toEqual([
+      'Schaden gemeldet', 'Schadennummer', 'Schaden melden', null
+    ])
   })
 })

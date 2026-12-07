@@ -41,6 +41,12 @@ namespace JasperFx.SourceGenerator;
 /// <c>[Generated]</c> / <c>[DatabaseGenerated]</c>, <c>[Pii]</c>, <c>[Required]</c> or <c>required</c> against
 /// nullability for optional. Nothing is inferred from a method body.
 /// </para>
+/// <para>
+/// <b>Labels.</b> An <c>[EventModelLabel]</c> on a property, a field or a record's positional parameter is
+/// written into the manifest as the field's <c>Label</c>, the member's own before the parameter's. A type's label
+/// comes with <c>TypeDescriptor.For</c>, except for a type the manifest names by name, which carries it in the
+/// generated code. As at run time, any attribute class of that name counts, in any namespace.
+/// </para>
 /// </remarks>
 [Generator]
 public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
@@ -342,6 +348,9 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         // A property's own <summary>, else the <param> the record's doc comment wrote for its positional parameter.
         var description = SummaryOf(member) ?? (parameter is null ? null : ParamDocOf(owner, parameter.Name));
 
+        // The member's attributes come first, so [property: EventModelLabel] wins over the parameter's, as at run time
+        var label = LabelOf(attributes);
+
         sb.Append("                    new global::JasperFx.Events.EventModeling.FieldDescriptor(");
         sb.Append(Literal(member.Name));
         sb.Append(", ");
@@ -355,6 +364,7 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         if (generated) initializers.Add("Generated = true");
         if (pii) initializers.Add("Pii = true");
         if (description is not null) initializers.Add($"Description = {Literal(description)}");
+        if (label is not null) initializers.Add($"Label = {Literal(label)}");
 
         if (initializers.Count > 0)
         {
@@ -382,7 +392,8 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
 
     /// <summary>
     /// <c>TypeDescriptor.For(typeof(X))</c> when <c>typeof</c> can name the type from this assembly, else a
-    /// descriptor by name — the same marker a declaration leaves, so the merge still matches it by name.
+    /// descriptor by name — the same marker a declaration leaves, so the merge still matches it by name. A type
+    /// by name carries its <c>[EventModelLabel]</c> here, since <c>For</c> isn't there to read it.
     /// </summary>
     private static string TypeDescriptorCode(ITypeSymbol type)
     {
@@ -400,8 +411,42 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
 
         var simple = type.Name;
         var full = type.ToDisplayString();
-        return $"new global::JasperFx.Descriptors.TypeDescriptor({Literal(simple)}, {Literal(full)}, \"\")";
+        var byName = $"new global::JasperFx.Descriptors.TypeDescriptor({Literal(simple)}, {Literal(full)}, \"\")";
+
+        return LabelOf(type.GetAttributes()) is { } label ? $"{byName} {{ Label = {Literal(label)} }}" : byName;
     }
+
+    /// <summary>
+    /// The text of the first <c>[EventModelLabel]</c> among <paramref name="attributes"/>, trimmed, or null when none
+    /// has text. Read as <c>EventModelLabels</c> reads it at run time: the attribute matched by class name in any
+    /// namespace, so a domain project can declare its own; the label its first string constructor argument, else a
+    /// named argument <c>Label</c>.
+    /// </summary>
+    private static string? LabelOf(IEnumerable<AttributeData> attributes)
+    {
+        foreach (var attribute in attributes)
+        {
+            if (!string.Equals(attribute.AttributeClass?.Name, LabelAttributeName, StringComparison.Ordinal)) continue;
+
+            var text = attribute.ConstructorArguments
+                           .Where(x => x.Kind == TypedConstantKind.Primitive)
+                           .Select(x => x.Value)
+                           .OfType<string>()
+                           .FirstOrDefault()
+                       ?? attribute.NamedArguments
+                           .Where(x => string.Equals(x.Key, LabelArgument, StringComparison.Ordinal) && x.Value.Kind == TypedConstantKind.Primitive)
+                           .Select(x => x.Value.Value)
+                           .OfType<string>()
+                           .FirstOrDefault();
+
+            if (!string.IsNullOrWhiteSpace(text)) return text!.Trim();
+        }
+
+        return null;
+    }
+
+    private const string LabelAttributeName = "EventModelLabelAttribute";
+    private const string LabelArgument = "Label";
 
     /// <summary>The <c>&lt;summary&gt;</c> of a member's XML doc comment, whitespace collapsed, or null.</summary>
     private static string? SummaryOf(ISymbol symbol)
@@ -442,8 +487,48 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         }
     }
 
+    /// <summary>
+    /// A C# string literal for any text. Quotes, backslashes, control characters, the characters C# reads as a line
+    /// break (U+2028, U+2029) and unpaired surrogates are escaped; every other character is kept as written, so a
+    /// label in any language stays readable in the generated code.
+    /// </summary>
+    private const char LineSeparator = (char)0x2028;
+    private const char ParagraphSeparator = (char)0x2029;
+
     private static string Literal(string value)
-        => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n") + "\"";
+    {
+        var sb = new StringBuilder(value.Length + 2).Append('"');
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            switch (c)
+            {
+                case '\\': sb.Append("\\\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\t': sb.Append("\\t"); break;
+                default:
+                    if (char.IsHighSurrogate(c) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+                    {
+                        sb.Append(c).Append(value[++i]);
+                    }
+                    else if (char.IsControl(c) || c == LineSeparator || c == ParagraphSeparator || char.IsSurrogate(c))
+                    {
+                        sb.Append("\\u").Append(((int)c).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                    else
+                    {
+                        sb.Append(c);
+                    }
+
+                    break;
+            }
+        }
+
+        return sb.Append('"').ToString();
+    }
 
     // ------------------------------------------------------------------ emission
 

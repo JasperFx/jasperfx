@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using JasperFx.Descriptors;
 
 namespace JasperFx.Events.EventModeling;
@@ -872,6 +873,55 @@ public sealed record EventModelSliceDescriptor(
         => Provenance is null ? this with { Provenance = provenance } : this;
 
     /// <summary>
+    /// The slice's name in the domain's own language, for its header: when the slice is named after one of its own
+    /// types and that type has an Event Model label, the name with the type's name replaced by its label —
+    /// <c>ClaimReported (Billing)</c> reads <c>Schaden gemeldet (Billing)</c>. Null otherwise, and then not written,
+    /// so a viewer shows <see cref="Name"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The types a slice is named after, in order: its command, its trigger type, its read models. The first whose
+    /// short name the slice's name starts with, as a whole word, decides; a slice named for its route, or after a
+    /// type it only emits, keeps its name.
+    /// </para>
+    /// <para>
+    /// Display only, and computed from the types on every read like <see cref="Elements"/>, so a deserializer ignores
+    /// it and recomputes. <see cref="Name"/> stays the slice's identity and merge key.
+    /// </para>
+    /// </remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Label => labelFromSubject();
+
+    private string? labelFromSubject()
+    {
+        foreach (var subject in subjects())
+        {
+            if (!isNamedAfter(subject)) continue;
+
+            return string.IsNullOrWhiteSpace(subject.Label) ? null : subject.Label + Name.Substring(subject.Name.Length);
+        }
+
+        return null;
+    }
+
+    private IEnumerable<TypeDescriptor> subjects()
+    {
+        if (CommandType is not null) yield return CommandType;
+        if (TriggerType is not null) yield return TriggerType;
+        foreach (var readModel in ReadModelTypes) yield return readModel;
+    }
+
+    // The name begins with the type's short name as a whole word: "ClaimReported (Billing)", not "ClaimReportedV2"
+    private bool isNamedAfter(TypeDescriptor type)
+    {
+        if (string.IsNullOrEmpty(type.Name) || !Name.StartsWith(type.Name, StringComparison.Ordinal)) return false;
+        if (Name.Length == type.Name.Length) return true;
+
+        var next = Name[type.Name.Length];
+        return !char.IsLetterOrDigit(next) && next != '_';
+    }
+
+    /// <summary>
     /// The rendering contract — every element of the slice with a stable id, a kind (→ colour)
     /// and a lane. Computed from the typed roles on each read.
     /// </summary>
@@ -1591,7 +1641,7 @@ public sealed record EventModelSliceDescriptor(
                 entryPointKey);
         }
 
-        return new EventModelSliceDescriptor(Name, triggerLabel, triggerType, commandType, handlerType,
+        var merged = new EventModelSliceDescriptor(Name, triggerLabel, triggerType, commandType, handlerType,
             emittedEvents, projectionTypes, readModelTypes)
         {
             Pattern = pattern,
@@ -1630,6 +1680,10 @@ public sealed record EventModelSliceDescriptor(
             Provenance = higher(Provenance, other.Provenance),
             ClaimedBy = claimedBy,
         };
+
+        // Event Model labels are display text, not claims: whichever side won a role, the type keeps the label
+        // either side gave it. Two different labels are settled, and recorded, by the model merge.
+        return EventModelLabelIndex.Carry(merged, this, other);
     }
 
     /// <summary>The longer of two texts, or whichever is set. What a description merge keeps (jasperfx#1298).</summary>
@@ -2268,16 +2322,51 @@ public sealed record EventModelDescriptor(
     /// first appearance.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Event Model labels are settled across the whole model (<see cref="TypeDescriptor.Label"/>): every copy of a
+    /// labelled type carries its label afterwards, whichever source sent it. Every source reads a real type's label
+    /// from its attribute, so two different ones mean a source is out of date: the first in the label order wins,
+    /// whatever the rungs (<see cref="MergeWithLabelOrder"/>). A label declared by name keeps a declared one, else the
+    /// higher rung's. The loser becomes a <see cref="HotspotOrigin.SourceDisagreement"/>
+    /// (<see cref="HotspotDescriptor.LabelDisagreement"/>) on every slice that holds the type, or on the model when
+    /// no slice does.
+    /// </para>
+    /// <para>
     /// ⚠️ Before jasperfx#703 this was first-wins for every role, and callers registered derived
     /// sources ahead of overlays to make derived roles beat declared ones. Registration order is no
     /// longer the mechanism: stamp the sources instead, through
     /// <see cref="IEventModelDefinitionSource.Provenance"/> or
     /// <see cref="EventModelSliceDescriptor.WithProvenance"/>. Unstamped sources all sit on
     /// <see cref="EventModelProvenance.Declared"/>, tie, and merge exactly as they did before.
+    /// </para>
     /// </remarks>
     /// <param name="name">Name of the assembled model.</param>
     /// <param name="descriptors">Descriptors to fold. Order breaks ties within a rung.</param>
     public static EventModelDescriptor Merge(string name, IEnumerable<EventModelDescriptor> descriptors)
+        => merge(name, descriptors, labelOrder: null);
+
+    /// <summary>
+    /// <see cref="Merge"/>, with the order in which the descriptors' Event Model labels count.
+    /// </summary>
+    /// <remarks>
+    /// Every source reads a real type's label from the type's attribute, so two different labels mean that one source
+    /// was built from older code. A caller that knows when each source was produced passes the newest first, and the
+    /// newest label wins. Bobcat's console does that with the push times of a model's halves. The slices still come in
+    /// the order of <paramref name="descriptors"/>, so the canvas keeps its layout whichever source pushed last.
+    /// </remarks>
+    /// <param name="name">Name of the assembled model.</param>
+    /// <param name="descriptors">Descriptors to fold. Order breaks ties within a rung, and orders the slices.</param>
+    /// <param name="labelOrder">
+    /// The same descriptors in the order their labels count, the newest first. A descriptor left out lends its labels
+    /// after the others, in the order of <paramref name="descriptors"/>.
+    /// </param>
+    public static EventModelDescriptor MergeWithLabelOrder(string name, IEnumerable<EventModelDescriptor> descriptors,
+        IEnumerable<EventModelDescriptor> labelOrder)
+        => merge(name, descriptors, labelOrder ?? throw new ArgumentNullException(nameof(labelOrder)));
+
+    // Merge and MergeWithLabelOrder; a null label order counts the labels in the merge order
+    private static EventModelDescriptor merge(string name, IEnumerable<EventModelDescriptor> descriptors,
+        IEnumerable<EventModelDescriptor>? labelOrder)
     {
         var slices = new List<EventModelSliceDescriptor>();
         var indexByName = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -2289,6 +2378,14 @@ public sealed record EventModelDescriptor(
         var tags = new List<EventTagDescriptor>();
         var shapes = new List<TypeShapeDescriptor>();
 
+        // Event Model labels, from every source before any merge drops a losing copy of a type. The label order
+        // counts first; a descriptor it leaves out is collected after, in the loop below (again is harmless)
+        var labels = new EventModelLabelIndex();
+        if (labelOrder is not null)
+        {
+            foreach (var descriptor in labelOrder) labels.Collect(descriptor);
+        }
+
         void record(HotspotDescriptor hotspot)
         {
             if (hotspotKeys.Add($"{hotspot.Origin}:{hotspot.Text}")) hotspots.Add(hotspot);
@@ -2296,6 +2393,7 @@ public sealed record EventModelDescriptor(
 
         foreach (var descriptor in descriptors)
         {
+            labels.Collect(descriptor);
             assignments.AddRange(descriptor.DomainAssignments);
 
             // jasperfx#1297. The catalogue unions by name. A real tag type replaces a declaration, and two
@@ -2383,11 +2481,19 @@ public sealed record EventModelDescriptor(
 
         placeSnapshotsOfDeclaredAggregates(slices, declaredAggregates);
 
-        return new EventModelDescriptor(name, slices)
+        // A label disagreement goes on the slices that show the type, where a canvas draws it; the model keeps
+        // only those about a type no slice holds
+        foreach (var disagreement in labels.PlaceDisagreements(slices)) record(disagreement);
+
+        var model = new EventModelDescriptor(name, slices)
         {
             Aggregates = aggregates, Hotspots = hotspots, DomainAssignments = domainAssignments,
             Tags = tags, Shapes = shapes,
         };
+
+        // One label per type across the canvas: every copy of a labelled type shows it, whichever source sent it.
+        // A model whose sources carried no label comes back exactly as merged.
+        return labels.Stamp(model);
     }
 
     /// <summary>
