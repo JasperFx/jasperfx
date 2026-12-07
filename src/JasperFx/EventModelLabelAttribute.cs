@@ -11,6 +11,10 @@ namespace JasperFx;
 ///         and links all keep using it, so labelling a type changes nothing that joins on a name.
 ///     </para>
 ///     <para>
+///         On an enum member, the label is what a specification body shows for that value
+///         (<see cref="Descriptors.TypeDescriptor.MemberLabels" />).
+///     </para>
+///     <para>
 ///         Read by <see cref="Events.EventModeling.EventModelLabels" />, which
 ///         <see cref="Descriptors.TypeDescriptor.For(System.Type)" /> and the field shapes use. A label names the type it
 ///         is written on, not the types derived from it. On a positional record parameter it stays on the parameter

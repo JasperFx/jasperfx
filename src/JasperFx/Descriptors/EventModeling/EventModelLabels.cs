@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
@@ -36,11 +37,26 @@ public static class EventModelLabels
     // Weakly keyed, so a collectible assembly's types can still be unloaded
     private static readonly ConditionalWeakTable<Type, StrongBox<string?>> _types = new();
 
+    private static readonly ConditionalWeakTable<Type, StrongBox<IReadOnlyDictionary<string, string>?>> _members = new();
+
     /// <summary>The label of <paramref name="type" />, or null when it has none.</summary>
     public static string? Of(Type type)
     {
         ArgumentNullException.ThrowIfNull(type);
         return _types.GetValue(type, static t => new StrongBox<string?>(read(t))).Value;
+    }
+
+    /// <summary>
+    /// The labels of an enum's members, by member name, or null when <paramref name="type" /> is no enum or none of its
+    /// members carries a label (jasperfx#1369). What a specification body shows for an enum value instead of the code's
+    /// name. A label on a member names that member only, as on a type.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string>? OfMembers(Type type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        if (!type.IsEnum) return null;
+
+        return _members.GetValue(type, static t => new StrongBox<IReadOnlyDictionary<string, string>?>(readMembers(t))).Value;
     }
 
     /// <summary>
@@ -143,6 +159,28 @@ public static class EventModelLabels
         }
 
         return single;
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2070",
+        Justification = "Labels are cosmetic. An enum member the trimmer removed has no name to show either, and one " +
+                        "whose attributes were removed shows its code name, as an unlabelled member does.")]
+    private static IReadOnlyDictionary<string, string>? readMembers(Type type)
+    {
+        try
+        {
+            Dictionary<string, string>? labels = null;
+            foreach (var member in type.GetFields(BindingFlags.Public | BindingFlags.Static))
+            {
+                if (read(member) is { } label) (labels ??= new Dictionary<string, string>(StringComparer.Ordinal))[member.Name] = label;
+            }
+
+            return labels;
+        }
+        catch (Exception)
+        {
+            // Cosmetic, like every other label: an enum whose members can't be read has none
+            return null;
+        }
     }
 
     private static string? read(MemberInfo member)

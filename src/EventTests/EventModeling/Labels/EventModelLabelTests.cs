@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Reflection;
 using JasperFx;
+using TypeDescriptor = JasperFx.Descriptors.TypeDescriptor;
 using JasperFx.Events.EventModeling;
 using Shouldly;
 
@@ -37,6 +38,14 @@ public class EventModelLabelTests
 
     [EventModelLabel("Schadenart")]
     public enum ClaimKind { Liability, Property }
+
+    public enum ClaimStatus
+    {
+        [EventModelLabel("Offen")] Open,
+        [EventModelLabel("  In Prüfung  ")] InReview,
+        [EventModelLabel("   ")] Settled,
+        Closed,
+    }
 
     [EventModelLabel("Schadenbetrag")]
     public readonly record struct ClaimAmount(decimal Value);
@@ -219,6 +228,44 @@ public class EventModelLabelTests
         {
             MemberInfo member = typeof(ClaimReported);
             EventModelLabels.Of(member).ShouldBe("Schaden gemeldet");
+        }
+    }
+
+    public class ReadingEnumMembers
+    {
+        [Fact]
+        public void an_enums_members_have_their_labels_by_member_name_trimmed()
+        {
+            EventModelLabels.OfMembers(typeof(ClaimStatus))!
+                .ShouldBe(new Dictionary<string, string> { ["Open"] = "Offen", ["InReview"] = "In Prüfung" }, ignoreOrder: true);
+        }
+
+        [Fact]
+        public void an_enum_without_labelled_members_and_a_type_that_is_no_enum_have_none()
+        {
+            // ClaimKind is labelled itself; its members are not
+            EventModelLabels.OfMembers(typeof(ClaimKind)).ShouldBeNull();
+            EventModelLabels.OfMembers(typeof(ClaimReported)).ShouldBeNull();
+            EventModelLabels.OfMembers(typeof(ClaimStatus?)).ShouldBeNull();
+        }
+
+        [Fact]
+        public void a_type_descriptor_carries_the_member_labels_of_an_enum()
+        {
+            var status = TypeDescriptor.For(typeof(ClaimStatus));
+
+            status.MemberLabels!["Open"].ShouldBe("Offen");
+            status.MemberLabels.ContainsKey(nameof(ClaimStatus.Closed)).ShouldBeFalse();
+            TypeDescriptor.For(typeof(ClaimKind)).MemberLabels.ShouldBeNull();
+            TypeDescriptor.For(typeof(ClaimReported)).MemberLabels.ShouldBeNull();
+        }
+
+        [Fact]
+        public void member_labels_take_no_part_in_equality()
+        {
+            var status = TypeDescriptor.For(typeof(ClaimStatus));
+
+            (status with { MemberLabels = null }).ShouldBe(status);
         }
     }
 

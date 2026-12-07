@@ -413,7 +413,32 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
         var full = type.ToDisplayString();
         var byName = $"new global::JasperFx.Descriptors.TypeDescriptor({Literal(simple)}, {Literal(full)}, \"\")";
 
-        return LabelOf(type.GetAttributes()) is { } label ? $"{byName} {{ Label = {Literal(label)} }}" : byName;
+        var initializers = new List<string>();
+        if (LabelOf(type.GetAttributes()) is { } label) initializers.Add($"Label = {Literal(label)}");
+        if (MemberLabelsCode(type) is { } members) initializers.Add($"MemberLabels = {members}");
+
+        return initializers.Count == 0 ? byName : $"{byName} {{ {string.Join(", ", initializers)} }}";
+    }
+
+    /// <summary>
+    /// For an enum, a dictionary of its members' <c>[EventModelLabel]</c>s by member name, as
+    /// <c>TypeDescriptor.For</c> reads them at run time (jasperfx#1369); null for any other type or an enum without
+    /// labelled members.
+    /// </summary>
+    private static string? MemberLabelsCode(ITypeSymbol type)
+    {
+        if (type.TypeKind != TypeKind.Enum) return null;
+
+        var entries = new List<string>();
+        foreach (var member in type.GetMembers().OfType<IFieldSymbol>())
+        {
+            if (!member.HasConstantValue) continue;
+            if (LabelOf(member.GetAttributes()) is { } label) entries.Add($"[{Literal(member.Name)}] = {Literal(label)}");
+        }
+
+        return entries.Count == 0
+            ? null
+            : $"new global::System.Collections.Generic.Dictionary<string, string> {{ {string.Join(", ", entries)} }}";
     }
 
     /// <summary>

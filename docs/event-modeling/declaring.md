@@ -461,10 +461,11 @@ A label is display text and nothing more:
 - **A card** shows the type's label in place of its short name, on every slice the type appears in.
 - **A slice header** shows a label when the slice is named after a labelled type: its command, its trigger type or one of its read models, checked in that order. The type's name is replaced as a whole word, so `ReportClaim` reads *Schaden melden* and `ReportClaim (Billing)` reads *Schaden melden (Billing)*. A slice named for its route, or after a type it only emits, keeps its name.
 - **A field** shows its label in the type's shape.
+- **An enum value** in a specification body shows its member's label. `[EventModelLabel("Offen")]` on `ClaimStatus.Open` makes `Status: Open` read `Status: Offen` wherever the field's type is `ClaimStatus`. The labels ride on the enum's `TypeDescriptor` as `MemberLabels`, by member name.
 
 Everything that joins on a name keeps the code's name: slice names, element ids, merge keys, links, specification bindings and type identity. So labelling a type changes nothing a merge, a link or a specification depends on. Hotspot texts stay in code names too, because they are findings for the developers. A model with no labels serializes exactly as it did before labels existed.
 
-The attribute goes on a class, record, struct, enum or interface, and on a property, a field or a positional record parameter. It labels the type it's written on, not the types derived from it. The source generator writes field labels into the manifest with the rest of the shape.
+The attribute goes on a class, record, struct, enum or interface, on a property, a field or a positional record parameter, and on an enum member. It labels the type it's written on, not the types derived from it. The source generator writes field labels into the manifest with the rest of the shape.
 
 **One label per type.** The model settles labels across all of its sources, so a type labelled in one of them shows its label on every card, including the slices of a source that sent none. Two different labels for one type, say after a rename that one source hasn't been rebuilt with, keep the first one collected: the newest source's when the caller knows it, as the Bobcat console does. The other becomes a source disagreement on every slice that holds the type:
 

@@ -566,6 +566,57 @@ public class EventModelShapesGeneratorTests
     }
 
     [Fact]
+    public void an_enum_field_type_carries_its_member_labels_whether_named_by_typeof_or_by_name()
+    {
+        var (manifest, output, errors) = Run(Preamble + """
+            [EventModelLabel("Schadenstatus")]
+            public enum ClaimStatus
+            {
+                [EventModelLabel("Offen")] Open,
+                [EventModelLabel("  Geschlossen  ")] Closed,
+                Archived,
+            }
+
+            public enum Plain { One, Two }
+
+            public class Outer
+            {
+                // Goes by name: the member labels are written into the manifest
+                protected internal enum Priority
+                {
+                    [EventModelLabel("Hoch")] High,
+                    [EventModelLabel("Sagt \"Niedrig\"")] Low,
+                }
+
+                internal record ClaimFiled(ClaimStatus Status, Priority Priority, Plain Plain, ClaimStatus? Maybe);
+
+                public class Model : EventModelDefinition
+                {
+                    public override void Configure(EventModelBuilder model)
+                    {
+                        model.Slice("File").Emits<ClaimFiled>();
+                    }
+                }
+            }
+            """);
+
+        errors.ShouldBeEmpty();
+        var filed = LoadShapes(output).Values.Single().Single(x => x.Type.Name == "ClaimFiled");
+
+        var status = filed.Find("Status")!.Type;
+        status.Label.ShouldBe("Schadenstatus");
+        status.MemberLabels!.ShouldBe(new Dictionary<string, string> { ["Open"] = "Offen", ["Closed"] = "Geschlossen" }, ignoreOrder: true);
+        filed.Find("Maybe")!.Type.MemberLabels!.Count.ShouldBe(2);
+
+        var priority = filed.Find("Priority")!.Type;
+        priority.AssemblyName.ShouldBe("");
+        priority.MemberLabels!.ShouldBe(new Dictionary<string, string> { ["High"] = "Hoch", ["Low"] = "Sagt \"Niedrig\"" }, ignoreOrder: true);
+        manifest.ShouldContain("MemberLabels = new global::System.Collections.Generic.Dictionary<string, string> { [\"High\"] = \"Hoch\", [\"Low\"] = \"Sagt \\\"Niedrig\\\"\" }");
+
+        filed.Find("Plain")!.Type.MemberLabels.ShouldBeNull();
+    }
+
+    [Fact]
     public async Task labels_reach_the_described_model_through_the_registration_path()
     {
         var (_, output, _) = Run(Claims);

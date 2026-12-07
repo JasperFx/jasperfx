@@ -16,7 +16,8 @@ public record TypeDescriptor(string Name, string FullName, string AssemblyName)
     public static TypeDescriptor For(Type type) =>
         new TypeDescriptor(type.Name, type.FullName ?? type.Name, type.Assembly.GetName().Name ?? string.Empty)
         {
-            Label = EventModelLabels.Of(type)
+            Label = EventModelLabels.Of(type),
+            MemberLabels = EventModelLabels.OfMembers(type)
         };
 
     /// <summary>
@@ -31,7 +32,19 @@ public record TypeDescriptor(string Name, string FullName, string AssemblyName)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Label { get; init; }
 
-    /// <summary>Equal when the names are: the <see cref="Label" /> is display only.</summary>
+    /// <summary>
+    /// For an enum, the labels of its members by member name: <c>[EventModelLabel("Offen")] Open</c> gives
+    /// <c>{ "Open": "Offen" }</c>. A specification body shows an enum value by its member's label. Null when the type
+    /// is no enum or none of its members has a label (jasperfx#1369).
+    /// </summary>
+    /// <remarks>
+    /// Display only, like <see cref="Label" />: no part of equality, and written only when set, so a descriptor without
+    /// member labels goes on the wire as it always has.
+    /// </remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, string>? MemberLabels { get; init; }
+
+    /// <summary>Equal when the names are: the <see cref="Label" /> and <see cref="MemberLabels" /> are display only.</summary>
     public virtual bool Equals(TypeDescriptor? other)
     {
         if (ReferenceEquals(this, other)) return true;
