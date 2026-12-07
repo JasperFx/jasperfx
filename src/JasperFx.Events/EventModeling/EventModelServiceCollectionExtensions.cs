@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace JasperFx.Events.EventModeling;
@@ -13,25 +14,50 @@ public static class EventModelServiceCollectionExtensions
 {
     /// <summary>
     /// Register an <see cref="EventModelDefinition"/> subclass as an overlay source. The type is
-    /// resolved from DI at discovery time (or constructed with its dependencies from DI).
+    /// resolved from DI at discovery time (or constructed with its dependencies from DI). The field
+    /// shapes the source generator wrote for it into its assembly's manifest are attached, as
+    /// <see cref="AddDiscoveredEventModels"/> attaches them (jasperfx#1365).
     /// </summary>
     public static IServiceCollection AddEventModel<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TDefinition>(
         this IServiceCollection services)
         where TDefinition : EventModelDefinition
-        => services.AddEventModelSource(EventModelDefinitionSource.For<TDefinition>());
+        => services.AddEventModelSource(
+            EventModelDefinitionSource.For<TDefinition>().WithGeneratedShapes(typeof(TDefinition), typeof(TDefinition).Assembly));
 
     /// <summary>
-    /// Register a discovered <see cref="EventModelDefinition"/> subclass as an overlay source.
+    /// Register a discovered <see cref="EventModelDefinition"/> subclass as an overlay source, with the
+    /// field shapes the source generator wrote for it (jasperfx#1365).
     /// </summary>
     public static IServiceCollection AddEventModel(
         this IServiceCollection services,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type definitionType)
-        => services.AddEventModelSource(EventModelDefinitionSource.For(definitionType));
+        => services.AddEventModelSource(
+            EventModelDefinitionSource.For(definitionType).WithGeneratedShapes(definitionType, definitionType.Assembly));
 
-    /// <summary>Register a ready definition instance as an overlay source.</summary>
+    /// <summary>
+    /// Register a ready definition instance as an overlay source, with the field shapes the source
+    /// generator wrote for its type (jasperfx#1365).
+    /// </summary>
     public static IServiceCollection AddEventModel(this IServiceCollection services, EventModelDefinition definition)
-        => services.AddEventModelSource(EventModelDefinitionSource.For(definition));
+    {
+        var type = definition.GetType();
+        return services.AddEventModelSource(EventModelDefinitionSource.For(definition).WithGeneratedShapes(type, type.Assembly));
+    }
+
+    /// <summary>
+    /// Attach the shapes <paramref name="assembly"/>'s generated manifest holds for
+    /// <paramref name="definitionType"/>, if it has any. The assembly is a parameter so a test can hand in
+    /// a manifest without generating one.
+    /// </summary>
+    internal static EventModelDefinitionSource WithGeneratedShapes(this EventModelDefinitionSource source,
+        Type definitionType, Assembly assembly)
+    {
+        var shapes = ReadShapeManifest(assembly);
+        return shapes is not null && shapes.TryGetValue(definitionType, out var generated)
+            ? source.WithShapes(generated)
+            : source;
+    }
 
     /// <summary>Register an inline overlay.</summary>
     /// <param name="services">The service collection.</param>
@@ -45,8 +71,20 @@ public static class EventModelServiceCollectionExtensions
     /// <paramref name="assembly"/>. Reads the source-generated manifest when the assembly has one, as
     /// <see cref="AddDiscoveredEventModels"/> does, and scans <c>ExportedTypes</c> otherwise.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// Under Native AOT, when <paramref name="assembly"/> has no manifest: the scan cannot work there (jasperfx#1366).
+    /// </exception>
     [RequiresUnreferencedCode("Enumerates Assembly.ExportedTypes to find EventModelDefinition subclasses when the assembly has no source-generated manifest. AOT-publishing apps should use AddDiscoveredEventModels(assembly) with JasperFx.SourceGenerator, or register each definition with AddEventModel<T>().")]
     public static IServiceCollection AddEventModelsFromAssembly(this IServiceCollection services, Assembly assembly)
+        => AddEventModelsFromAssemblyCore(services, assembly, RuntimeFeature.IsDynamicCodeSupported);
+
+    /// <summary>
+    /// <see cref="AddEventModelsFromAssembly(IServiceCollection, Assembly)"/>, with whether this is a JIT
+    /// runtime as a parameter so a test can take the Native AOT path.
+    /// </summary>
+    [RequiresUnreferencedCode("Enumerates Assembly.ExportedTypes to find EventModelDefinition subclasses when the assembly has no source-generated manifest.")]
+    internal static IServiceCollection AddEventModelsFromAssemblyCore(IServiceCollection services, Assembly assembly,
+        bool dynamicCodeSupported)
     {
         if (TryReadDefinitionManifest(assembly, out var definitionTypes))
         {
@@ -60,6 +98,10 @@ public static class EventModelServiceCollectionExtensions
 
             return services;
         }
+
+        // jasperfx#1366. Under Native AOT the scan can find a definition but not its constructor, which only the
+        // manifest roots, so it would fail later and far from here. Say what is missing and how to fix it now.
+        if (!dynamicCodeSupported) throw new InvalidOperationException(MissingManifestMessage(assembly));
 
         foreach (var type in assembly.GetExportedTypes())
         {
@@ -76,14 +118,24 @@ public static class EventModelServiceCollectionExtensions
     /// type enumeration (jasperfx#993).
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The manifest is emitted by <c>JasperFx.SourceGenerator</c> into every assembly that references
-    /// JasperFx.Events, empty when there are no definitions. An assembly built without the generator has
-    /// none, and falls back to the same reflective scan as <see cref="AddEventModelsFromAssembly"/> —
-    /// which is not trim-safe, so an AOT app has to reference the generator in each assembly that
-    /// declares definitions.
+    /// JasperFx.Events, empty when there are no definitions, together with a <c>[ModuleInitializer]</c>
+    /// whose <c>[DynamicDependency]</c> keeps it in a Native AOT image (jasperfx#1364). An assembly built
+    /// without the generator has none, and falls back to the same reflective scan as
+    /// <see cref="AddEventModelsFromAssembly"/>.
+    /// </para>
+    /// <para>
+    /// The scan is not trim-safe, so under Native AOT a missing manifest throws an
+    /// <see cref="InvalidOperationException"/> naming the assembly instead (jasperfx#1366): an AOT app
+    /// references the generator in each assembly that declares definitions.
+    /// </para>
     /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Under Native AOT, when <paramref name="assembly"/> has no manifest.
+    /// </exception>
     [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
-        Justification = "The reflective scan is reached only for an assembly without the source-generated DiscoveredEventModels manifest. Trim/AOT apps reference JasperFx.SourceGenerator, which emits the manifest as ordinary code in each consuming assembly; an app that omits it has opted into the scan.")]
+        Justification = "The reflective scan runs only for an assembly without the source-generated DiscoveredEventModels manifest, and only under the JIT: under Native AOT a missing manifest throws before it (jasperfx#1366). The generator roots the manifest for ILC with a [ModuleInitializer] + [DynamicDependency] (jasperfx#1364), so an AOT app that references it keeps it.")]
     public static IServiceCollection AddDiscoveredEventModels(this IServiceCollection services, Assembly assembly)
         => services.AddEventModelsFromAssembly(assembly);
 
@@ -92,11 +144,11 @@ public static class EventModelServiceCollectionExtensions
     /// has none. The lookup is by name because the manifest is <c>internal</c> to the assembly it lists.
     /// </summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
-        Justification = "JasperFx.Generated.DiscoveredEventModels is emitted by JasperFx.SourceGenerator into the consuming assembly as ordinary code; when it has been trimmed away the lookup degrades to 'no manifest'.")]
+        Justification = "JasperFx.Generated.DiscoveredEventModels is emitted by JasperFx.SourceGenerator into the consuming assembly together with DiscoveredEventModelsRoots, a [ModuleInitializer] whose [DynamicDependency(All)] keeps the manifest and its members in a trimmed or Native AOT image (jasperfx#1364). Nothing references the manifest by type, so without those roots it would be trimmed; a trimmed manifest is NOT harmless, and under Native AOT the caller throws rather than scan (jasperfx#1366).")]
     [UnconditionalSuppressMessage("Trimming", "IL2075:DynamicallyAccessedMembers",
-        Justification = "Same as IL2026: DefinitionTypes is a generated public static property of the manifest type.")]
+        Justification = "Same as IL2026: DefinitionTypes is a generated public static property of the manifest type, kept by the roots' [DynamicDependency(All)].")]
     [UnconditionalSuppressMessage("Trimming", "IL2072:DynamicallyAccessedMembers",
-        Justification = "The manifest roots each listed type's public constructors with [DynamicDependency], which is what EventModelDefinitionSource.For needs.")]
+        Justification = "The manifest roots each listed type's public constructors with [DynamicDependency] on its _definitionTypes field, which is what EventModelDefinitionSource.For needs. That field is kept because the roots keep the whole manifest (jasperfx#1364).")]
     internal static bool TryReadDefinitionManifest(Assembly assembly,
         [NotNullWhen(true)] out IReadOnlyList<Type>? definitionTypes)
     {
@@ -120,9 +172,9 @@ public static class EventModelServiceCollectionExtensions
     /// list's is: the manifest is <c>internal</c> to the assembly it describes.
     /// </summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
-        Justification = "JasperFx.Generated.DiscoveredEventModels is emitted by JasperFx.SourceGenerator into the consuming assembly as ordinary code; when it has been trimmed away the lookup degrades to 'no shapes'.")]
+        Justification = "JasperFx.Generated.DiscoveredEventModels is emitted by JasperFx.SourceGenerator into the consuming assembly together with DiscoveredEventModelsRoots, whose [DynamicDependency(All)] keeps the manifest and its Shapes property in a trimmed or Native AOT image (jasperfx#1364). An assembly built without the generator, or by a generator that predates shapes, has none, and contributes no shapes.")]
     [UnconditionalSuppressMessage("Trimming", "IL2075:DynamicallyAccessedMembers",
-        Justification = "Same as IL2026: Shapes is a generated public static property of the manifest type.")]
+        Justification = "Same as IL2026: Shapes is a generated public static property of the manifest type, kept by the roots' [DynamicDependency(All)].")]
     internal static IReadOnlyDictionary<Type, IReadOnlyList<TypeShapeDescriptor>>? ReadShapeManifest(Assembly assembly)
     {
         if (assembly.IsDynamic) return null;
@@ -131,6 +183,18 @@ public static class EventModelServiceCollectionExtensions
         var property = manifestType?.GetProperty("Shapes", BindingFlags.Public | BindingFlags.Static);
 
         return property?.GetValue(null) as IReadOnlyDictionary<Type, IReadOnlyList<TypeShapeDescriptor>>;
+    }
+
+    /// <summary>The failure for a missing manifest under Native AOT (jasperfx#1366).</summary>
+    internal static string MissingManifestMessage(Assembly assembly)
+    {
+        var name = assembly.GetName().Name ?? assembly.FullName ?? "the assembly";
+        return $"Assembly '{name}' has no source-generated Event Model manifest (JasperFx.Generated.DiscoveredEventModels), " +
+               "and the reflective scan that stands in for it cannot run under Native AOT: it would find the " +
+               "EventModelDefinition subclasses but not their constructors. Reference the JasperFx.SourceGenerator " +
+               $"package from '{name}' (<PackageReference Include=\"JasperFx.SourceGenerator\" PrivateAssets=\"all\" />) " +
+               "so it generates the manifest, or register each definition with services.AddEventModel<T>(). " +
+               "See https://github.com/JasperFx/jasperfx/issues/1366.";
     }
 
     /// <summary>
