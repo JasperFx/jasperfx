@@ -194,6 +194,17 @@ public class StreamAndProjectionShapeTests
     }
 
     [Fact]
+    public void a_shape_declared_by_name_counts_for_the_type_of_that_name()
+    {
+        var declared = new TypeShapeDescriptor(new TypeDescriptor(nameof(ShapedAccountOpened), "ShapedAccountOpened", ""),
+            [new FieldDescriptor("Owner", T<string>())]) { Provenance = EventModelProvenance.Declared };
+
+        var model = TypeShapes.WithMissingShapes(modelNaming() with { Shapes = [declared] });
+
+        model.Shapes.Count(x => x.Type.Name == nameof(ShapedAccountOpened)).ShouldBe(1);
+    }
+
+    [Fact]
     public void a_caller_can_supply_the_shapes()
     {
         var asked = new List<TypeDescriptor>();

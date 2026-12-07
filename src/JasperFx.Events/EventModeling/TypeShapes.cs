@@ -104,12 +104,13 @@ public static class TypeShapes
             shapeFor = type => find(type, generated);
         }
 
-        var shaped = new HashSet<TypeDescriptor>(model.Shapes.Select(x => x.Type));
+        // Matched as the model matches types, so a shape declared by name counts for the type of that name
+        var shaped = model.Shapes.Select(x => x.Type).ToList();
         var added = new List<TypeShapeDescriptor>();
 
         foreach (var type in StreamAndProjectionTypesOf(model))
         {
-            if (shaped.Contains(type)) continue;
+            if (shaped.Any(x => EventModelSliceDescriptor.SameType(x, type))) continue;
             if (shapeFor(type) is not { } shape) continue;
 
             shaped.Add(type);
