@@ -332,6 +332,25 @@ public class TitleResolutionTests
     }
 
     [Fact]
+    public void labels_from_the_model_definition_count_like_the_attribute()
+    {
+        var builder = new EventModelBuilder();
+        builder.Command<CloseClaim>().Emits<ClaimClosed>();
+        builder.Label<CloseClaim>("Schaden schließen");
+        builder.Command("ReopenClaim").Emits("ClaimReopened");
+        builder.Label("ClaimReopened", "Schaden wiedereröffnet");
+
+        var lookup = EventModelLabelLookup.For(builder.Build("Claims"));
+
+        lookup.ResolveType("Schaden schließen").Type.ShouldBe(T<CloseClaim>());
+        var reopened = lookup.ResolveType("Schaden wiedereröffnet");
+        reopened.Resolution.ShouldBe(EventModelTitleResolution.Label);
+        reopened.Type!.Name.ShouldBe("ClaimReopened");
+    }
+
+    public record CloseClaim(Guid ClaimId);
+
+    [Fact]
     public void a_lookup_of_a_model_without_labels_never_calls_out()
     {
         var model = new EventModelDescriptor("Plain",

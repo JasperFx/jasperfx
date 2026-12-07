@@ -167,6 +167,11 @@ public sealed class EventModelLabelLookup
         public Dictionary<string, HashSet<string>> Fields { get; } = new(StringComparer.Ordinal);
     }
 
+    private readonly struct Collector(EventModelLabelLookup lookup) : IEventModelTypeVisitor
+    {
+        public void Visit(TypeDescriptor type, EventModelProvenance rung) => lookup.AddType(type);
+    }
+
     // Real types by full name, declarations by name
     private readonly Dictionary<string, Entry> _real = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Entry> _declared = new(StringComparer.Ordinal);
@@ -189,11 +194,8 @@ public sealed class EventModelLabelLookup
         ArgumentNullException.ThrowIfNull(model);
 
         // The shapes' field types are value types and the like, not cards: only the shape's own type is added
-        EventModelTypeMap.Map(model with { Shapes = Array.Empty<TypeShapeDescriptor>() }, (type, _) =>
-        {
-            AddType(type);
-            return type;
-        });
+        var collector = new Collector(this);
+        EventModelTypeMap.Walk(model with { Shapes = Array.Empty<TypeShapeDescriptor>() }, ref collector);
 
         foreach (var shape in model.Shapes) AddShape(shape);
 
