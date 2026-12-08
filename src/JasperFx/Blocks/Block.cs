@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading.Channels;
 using JasperFx.Core;
@@ -26,6 +27,14 @@ public class Block<T> : BlockBase<T>
     private bool _latched;
     private uint _count = 0;
     private Exception? _failure;
+
+    // An unbounded block with several readers hands items over through a queue of its own instead of the channel
+    // (wolverine#6183); null otherwise. See WorkQueue for why.
+    private readonly WorkQueue? _queue;
+
+    // How long the searching reader of a WorkQueue keeps looking before it parks: 20 microseconds. Measured on
+    // wolverine#6183 against no spin (a single publisher lost up to 40% on send-local) and 50 microseconds (no better)
+    private static readonly long SpinTicks = Stopwatch.Frequency / 50_000;
 
     public Block(Func<T, CancellationToken, Task> action) : this(1, action)
     {
@@ -89,10 +98,17 @@ public class Block<T> : BlockBase<T>
                 FullMode = BoundedChannelFullMode.Wait
             });
 
+        if (boundedCapacity == Unbounded && parallelCount > 1)
+        {
+            _queue = new WorkQueue(parallelCount);
+        }
+
         _tasks = new Task[parallelCount];
         for (int i = 0; i < parallelCount; i++)
         {
-            _tasks[i] = Task.Run(processAsync, _cancellation.Token);
+            _tasks[i] = _queue == null
+                ? Task.Run(processAsync, _cancellation.Token)
+                : Task.Run(processQueueAsync, _cancellation.Token);
         }
     }
 
@@ -132,6 +148,36 @@ public class Block<T> : BlockBase<T>
         // Producers learn about the fault from Post/PostAsync; teardown paths calling this method
         // should still complete quietly.
         if (_failure != null) return;
+
+        if (_queue != null)
+        {
+            // The readers stopped at the latch; whatever they left behind is drained here, as the channel's is below
+            while (!Cancellation.IsCancellationRequested && _queue.TryDequeue(out var queued))
+            {
+                try
+                {
+                    await _action(queued, Cancellation);
+                }
+                catch (Exception e)
+                {
+                    try
+                    {
+                        _onError(queued, e);
+                    }
+                    catch (Exception exception)
+                    {
+                        Debug.WriteLine("Unable to apply error handling on channel");
+                        Debug.WriteLine(exception);
+                    }
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _count);
+                }
+            }
+
+            return;
+        }
 
         while (!Cancellation.IsCancellationRequested && _count > 0)
         {
@@ -213,46 +259,145 @@ public class Block<T> : BlockBase<T>
         }
     }
 
+    /// <summary>
+    /// Run the action for one item. False when the error callback itself failed and the block faulted, which
+    /// ends the reader
+    /// </summary>
+    private async ValueTask<bool> executeAsync(T item)
+    {
+        detachAmbientActivity();
+
+        try
+        {
+            await _action(item, _cancellation.Token);
+        }
+        catch (Exception e)
+        {
+            // The error callback itself must never be able to kill the consumer loop.
+            // If it throws, error handling is terminally broken and the only honest
+            // move is to fault the whole block (jasperfx#506)
+            try
+            {
+                _onError(item, e);
+            }
+            catch (Exception handlerException)
+            {
+                Interlocked.Decrement(ref _count);
+                fault(new AggregateException(e, handlerException));
+                return false;
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _count);
+        }
+
+        return true;
+    }
+
     private async Task processAsync()
     {
+        var reader = _channel.Reader;
+
         try
         {
             while (!_cancellation.IsCancellationRequested)
             {
-                var isData = await _channel.Reader.WaitToReadAsync(_cancellation.Token);
-                if (!isData) return;
-
-                if (_channel.Reader.TryRead(out var item))
+                // ReadAsync, not WaitToReadAsync + TryRead (wolverine#6183). A write wakes EVERY reader parked in
+                // WaitToReadAsync, so with several readers idle one item scheduled all of them on the thread pool,
+                // one won it and the rest went back to the channel's lock to park again, against the writer's next
+                // write. A reader parked in ReadAsync is handed the item by the write that wakes it: one item wakes
+                // one reader. While items are waiting, ReadAsync takes one without the channel's lock.
+                T item;
+                try
                 {
-                    detachAmbientActivity();
+                    item = await reader.ReadAsync(_cancellation.Token);
+                }
+                catch (ChannelClosedException)
+                {
+                    // Completed (or faulted, which already recorded its failure) and drained
+                    return;
+                }
 
-                    try
+                if (!await executeAsync(item)) return;
+
+                if (_latched) return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal block shutdown
+        }
+        catch (ObjectDisposedException)
+        {
+            // The block itself was disposed out from under the consumer loop
+        }
+        catch (Exception e)
+        {
+            // The consumer loop died on something other than shutdown. The old behavior was to
+            // exit permanently while Post/PostAsync kept accepting items that would never be
+            // processed (jasperfx#506) -- instead, fault the block so producers find out
+            fault(e);
+        }
+    }
+
+    private async Task processQueueAsync()
+    {
+        var queue = _queue!;
+
+        // True while this reader is the one looking for work: it took the search slot, or a writer or another reader
+        // woke it to look
+        var searching = false;
+
+        try
+        {
+            while (!_cancellation.IsCancellationRequested && !_latched)
+            {
+                if (!queue.TryDequeue(out var item))
+                {
+                    searching = searching || queue.TryStartSearching();
+
+                    if (!(searching && queue.TrySpinDequeue(SpinTicks, this, out item)))
                     {
-                        await _action(item, _cancellation.Token);
-                    }
-                    catch (Exception e)
-                    {
-                        // The error callback itself must never be able to kill the consumer loop.
-                        // If it throws, error handling is terminally broken and the only honest
-                        // move is to fault the whole block (jasperfx#506)
-                        try
+                        if (searching)
                         {
-                            _onError(item, e);
+                            queue.StopSearching();
+                            searching = false;
                         }
-                        catch (Exception handlerException)
+
+                        if (_latched) return;
+
+                        // Register as parked BEFORE the last look, so a write that lands after the look sees this
+                        // reader and wakes it, and a write that landed before it is found by the look
+                        queue.Park();
+                        if (queue.TryDequeue(out item))
                         {
-                            Interlocked.Decrement(ref _count);
-                            fault(new AggregateException(e, handlerException));
-                            return;
+                            queue.Unpark();
                         }
-                    }
-                    finally
-                    {
-                        Interlocked.Decrement(ref _count);
+                        else
+                        {
+                            await queue.WaitAsync(_cancellation.Token);
+                            searching = true;
+                            continue;
+                        }
                     }
                 }
 
-                if (_latched) return;
+                if (searching)
+                {
+                    // Found work while searching: hand the search to a parked reader before running the item, as
+                    // the thread pool does, so the next write finds someone looking instead of waking one itself
+                    queue.HandOffSearch();
+                    searching = false;
+                }
+                else
+                {
+                    // More waiting than this reader can take: get another reader going, from here rather than from
+                    // the writer
+                    queue.WakeIfBacklogged();
+                }
+
+                if (!await executeAsync(item)) return;
             }
         }
         catch (OperationCanceledException)
@@ -282,6 +427,7 @@ public class Block<T> : BlockBase<T>
         // for capacity in Post/PostAsync with a ChannelClosedException instead of hanging forever
         // against a consumer that will never drain the channel
         _channel.Writer.TryComplete(failure);
+        _queue?.WakeAll();
 
         try
         {
@@ -310,6 +456,12 @@ public class Block<T> : BlockBase<T>
         if (_latched) return;
 
         Interlocked.Increment(ref _count);
+
+        if (_queue != null)
+        {
+            _queue.Enqueue(item);
+            return;
+        }
 
         if (_channel.Writer.TryWrite(item))
         {
@@ -353,6 +505,12 @@ public class Block<T> : BlockBase<T>
         if (_latched) return;
 
         Interlocked.Increment(ref _count);
+
+        if (_queue != null)
+        {
+            _queue.Enqueue(item);
+            return;
+        }
 
         try
         {
@@ -409,7 +567,133 @@ public class Block<T> : BlockBase<T>
         _latched = true;
 
         _channel.Writer.TryComplete();
-    }
-    
 
+        // Parked readers wake, see the latch and stop, as readers of a completed channel do
+        _queue?.WakeAll();
+    }
+
+    /// <summary>
+    /// How an unbounded block with several readers hands items to them (wolverine#6183). A channel hands every write
+    /// to a parked reader when there is one, so a fast publisher feeding fast readers woke a reader through the
+    /// thread pool on every item, on its own thread. Here, as in the thread pool's own dispatch, at most one reader at
+    /// a time is "searching": spinning briefly on the queue before it parks, or woken and on its way. A write wakes a
+    /// parked reader only when nobody is searching, and a reader that takes an item while more are waiting wakes the
+    /// next, so a burst from one publisher costs the publisher at most one wake and the readers pass the rest along.
+    /// </summary>
+    private sealed class WorkQueue
+    {
+        private readonly ConcurrentQueue<T> _items = new();
+        private readonly SemaphoreSlim _signal = new(0);
+        private readonly int _readers;
+
+        // Readers registered as parked that no wake has claimed yet
+        private int _parked;
+
+        // 1 while a reader is looking for work, or a wake is on its way to one
+        private int _searching;
+
+        public WorkQueue(int readers)
+        {
+            _readers = readers;
+        }
+
+        public bool TryDequeue(out T item) => _items.TryDequeue(out item!);
+
+        public void Enqueue(T item)
+        {
+            _items.Enqueue(item);
+            wakeOne();
+        }
+
+        public void WakeIfBacklogged()
+        {
+            if (!_items.IsEmpty)
+            {
+                wakeOne();
+            }
+        }
+
+        public bool TryStartSearching()
+            => Volatile.Read(ref _searching) == 0 && Interlocked.CompareExchange(ref _searching, 1, 0) == 0;
+
+        public void StopSearching() => Interlocked.Exchange(ref _searching, 0);
+
+        public void HandOffSearch()
+        {
+            if (tryClaimParked())
+            {
+                // The woken reader inherits the search
+                _signal.Release();
+                return;
+            }
+
+            Interlocked.Exchange(ref _searching, 0);
+            WakeIfBacklogged();
+        }
+
+        public bool TrySpinDequeue(long spinTicks, Block<T> block, out T item)
+        {
+            item = default!;
+            if (spinTicks <= 0) return false;
+
+            var until = Stopwatch.GetTimestamp() + spinTicks;
+            do
+            {
+                Thread.SpinWait(16);
+                if (_items.TryDequeue(out item!)) return true;
+                if (Volatile.Read(ref block._latched) || block._cancellation.IsCancellationRequested) return false;
+            } while (Stopwatch.GetTimestamp() < until);
+
+            return false;
+        }
+
+        public void Park() => Interlocked.Increment(ref _parked);
+
+        // A parked reader that found an item on its last look takes its registration back. When a wake already
+        // claimed it, the wake's release is left for the next reader to park, which takes it at once and searches
+        public void Unpark() => tryClaimParked();
+
+        public Task WaitAsync(CancellationToken token) => _signal.WaitAsync(token);
+
+        public void WakeAll() => _signal.Release(_readers);
+
+        private void wakeOne()
+        {
+            while (true)
+            {
+                // Someone is looking already, or a wake is on its way: they take the item and pass the rest along
+                if (Volatile.Read(ref _searching) != 0) return;
+
+                // Every reader is busy and comes back to the queue when it finishes
+                if (Volatile.Read(ref _parked) == 0) return;
+
+                if (Interlocked.CompareExchange(ref _searching, 1, 0) != 0) return;
+
+                if (tryClaimParked())
+                {
+                    // The woken reader inherits the search
+                    _signal.Release();
+                    return;
+                }
+
+                // The parked readers took work on their last look before parking. Let go of the search, and look
+                // again: a write that saw the search held in the meantime did not wake anyone
+                Interlocked.Exchange(ref _searching, 0);
+                if (_items.IsEmpty) return;
+            }
+        }
+
+        private bool tryClaimParked()
+        {
+            var parked = Volatile.Read(ref _parked);
+            while (parked > 0)
+            {
+                var seen = Interlocked.CompareExchange(ref _parked, parked - 1, parked);
+                if (seen == parked) return true;
+                parked = seen;
+            }
+
+            return false;
+        }
+    }
 }
