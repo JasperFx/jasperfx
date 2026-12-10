@@ -130,6 +130,31 @@ For a host:
 - New exports: `TECHNICAL_KINDS` and `bridgedEdges(slice, hiddenKinds)`, the slice's edges as the layout
   draws them with those kinds hidden, which is the descriptor's own list when nothing is hidden.
 
+## An example is a pill, its steps in a panel (0.24.0, jasperfx#1389)
+
+The examples strip under a column printed each example's given / when / then lines. A 112px strip held one or
+two examples that way, and cut every line at the column's edge.
+
+- **Each example is a pill** (`button.em-example`): a dot and the scenario name, the name cut to the column. The
+  dot says how the example ran, from `sliceOutcomes`: filled in the passed colour for passed and in the failed
+  colour for failed, a ring in the drift colour for not run (the colour the header gives not run), a plain ring
+  where the host gave no evidence. A failed example's pill takes a wash of the failed colour as well. The pill's
+  colours are theme properties: `--em-pill`, `--em-pill-edge`, `--em-example-strip` and
+  `--em-example-dot-ring`, with `--em-status-passed`, `--em-status-failed` and `--em-status-drift` for the dot. A pending or informational one reads muted, with
+  its status after the name. Under a rule, the pills sit under the rule's heading as the blocks did.
+- **The given / when / then are on the pill's tooltip, and in a panel below the canvas on a click**
+  (`data-testid="example-panel"`), beside the Fields and Consistency boundary panels: the example's name and
+  status, how it ran, its slice and the rule it claims, then its steps under GIVEN / WHEN / THEN with the lines
+  uncut (`.em-gwt-step`, with `data-keyword` and `data-kind`), and its note. A specification bound by its name
+  alone says so. The lines go by the model's labels, as the strip's did.
+- **A second click of the pill closes the panel**, and so do its × and Esc (Esc closes the panel before it
+  steps out of a focus or a selection). Clicking another pill shows that example instead. The open pill has
+  `aria-expanded="true"` and a ring in the ink colour.
+- **Opening an example selects nothing and emits nothing.** It is the reader's own business: in a host whose
+  answer to a selected slice is a drawer over the canvas, opening an example must not open the drawer.
+- Markup a host's tests may use: `.em-example` keeps `data-spec`, `data-status` and now `data-outcome` in every
+  strip, not only under a rule; `.em-example-name` is unchanged. The strip no longer holds `.em-step` lines.
+
 ## Theming: custom properties and a dark palette (jasperfx#1378)
 
 Every colour the canvas draws is a CSS custom property, with today's value as its default, so **a light
@@ -189,6 +214,10 @@ page, and every sticky's ink is at WCAG AA (4.5:1) or better. `theme.spec.ts` pi
 | `--em-dcb-rule` | `#e0c84a` | `#d8ca7a` | the dotted rule of a column inside a consistency boundary |
 | `--em-dcb-wash` | `rgba(255, 242, 168, 0.12)` | `rgba(216, 202, 122, 0.1)` | the wash over such a column |
 | `--em-screen-frame` | `#1f2933` | `#c9d1d9` | a Screen card's inner frame |
+| `--em-example-strip` | `rgba(15, 23, 42, 0.02)` | `rgba(255, 255, 255, 0.015)` | the wash under the example pills of a column |
+| `--em-pill` | `#ffffff` | `#1d1f23` | the fill of a pill |
+| `--em-pill-edge` | `#d5d1c7` | `#3a3e45` | the border of a pill |
+| `--em-example-dot-ring` | `#c9cdd3` | `#50555e` | the ring of the dot of an example the host gave no run evidence for |
 | `--em-canvas-bg` | unset (transparent) | unset | the canvas background |
 | `--em-ink` | unset (inherited) | unset | the canvas's text, lines, captions and outlines (everything drawn in `currentColor`) |
 
@@ -336,7 +365,8 @@ its part of it: one block per specification with a body (`data-testid="slice-exa
 name over its `given` / `when` / `then` lines with the field values inline. The strip scrolls rather than
 grows, so a slice with twelve examples is as tall as one with one, and it hides at the compact and
 overview levels with the rest of the card text. A pending or informational example is written muted with
-its status after the name. The whole example is on the tooltip.
+its status after the name. The whole example is on the tooltip. (Since 0.24.0 an example is a pill and its
+lines are in a panel below the canvas; see *An example is a pill* above.)
 
 **The verdict badge is untouched.** A body says what the example states, never how it ran; `sliceOutcomes`
 still colours the header and the `n specs` badge exactly as before, and a spec bound by identity alone

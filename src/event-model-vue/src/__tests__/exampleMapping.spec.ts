@@ -206,11 +206,10 @@ describe('rules and questions (jasperfx#1307)', () => {
         ['Bound by identity alone']
       ])
 
-      // an example with a body keeps its lines; one bound by identity alone is its name
-      expect(rules[0].findAll('.em-example')[1].findAll('.em-step').map((s) => s.attributes('data-keyword'))).toEqual([
-        'given', 'when', 'then', 'then'
-      ])
-      expect(rules[2].findAll('.em-step')).toHaveLength(0)
+      // an example with a body carries its lines on its tooltip (and in the example panel, specPills.spec.ts); one
+      // bound by identity alone is its name
+      expect(rules[0].findAll('.em-example')[1].attributes('title')).toContain('then nothing emitted')
+      expect(rules[2].findAll('.em-example')[0].attributes('title')).toBe('Refuses a waitlisted student')
       // every example is under a rule or under "No rule", never both and never loose in the strip
       expect(strip.findAll('.em-example')).toHaveLength(4)
       expect(strip.findAll(':scope > .em-example')).toHaveLength(0)

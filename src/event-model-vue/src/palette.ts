@@ -147,5 +147,9 @@ export const EVENT_MODEL_THEME_TOKENS: readonly EventModelThemeToken[] = [
   { name: '--em-query-wash', light: 'rgba(126, 211, 33, 0.06)', dark: 'rgba(109, 181, 28, 0.1)', paints: 'the wash over a Query column' },
   { name: '--em-dcb-rule', light: '#e0c84a', dark: '#d8ca7a', paints: 'the dotted rule of a column inside a consistency boundary' },
   { name: '--em-dcb-wash', light: 'rgba(255, 242, 168, 0.12)', dark: 'rgba(216, 202, 122, 0.1)', paints: 'the wash over a column inside a consistency boundary' },
-  { name: '--em-screen-frame', light: '#1f2933', dark: '#c9d1d9', paints: 'the inner frame of a Screen card' }
+  { name: '--em-screen-frame', light: '#1f2933', dark: '#c9d1d9', paints: 'the inner frame of a Screen card' },
+  { name: '--em-example-strip', light: 'rgba(15, 23, 42, 0.02)', dark: 'rgba(255, 255, 255, 0.015)', paints: 'the wash under the example pills of a column' },
+  { name: '--em-pill', light: '#ffffff', dark: '#1d1f23', paints: 'the fill of a pill' },
+  { name: '--em-pill-edge', light: '#d5d1c7', dark: '#3a3e45', paints: 'the border of a pill' },
+  { name: '--em-example-dot-ring', light: '#c9cdd3', dark: '#50555e', paints: 'the ring of the dot of an example the host gave no run evidence for' }
 ]
