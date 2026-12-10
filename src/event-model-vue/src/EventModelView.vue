@@ -15,6 +15,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   CANVAS_PADDING,
   CARD_PADDING_X,
+  CARD_PADDING_Y,
   GUTTER_GAP,
   GUTTER_WIDTH,
   canvasSize,
@@ -44,24 +45,27 @@ import {
 } from './focus'
 import { hasRoomForName, segmentLabel } from './text'
 import { TRIGGER_ICON, TRIGGER_KIND_LABEL, parseRoute } from './icons'
-import { kindColorVar, kindInkVar, DASHED_KINDS, OUTLINED_KINDS, type EventModelTheme } from './palette'
+import { captionFor, kindColorVar, DASHED_KINDS, OUTLINED_KINDS, type EventModelTheme } from './palette'
 import { actorsOf, chaptersOf, domainsOf, hiddenSliceNames, hotspotsOf, isEmptyFilter, type SliceFilter } from './filters'
 import { consistencyBoundaryFor, isDcbSlice, queryTermText, tagsOf } from './boundary'
 import { fieldLabel, fieldTitle, fieldTrail, mappingLabel, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
 import { isLabelled, labelsOf, sliceLabelOf, typeLabel } from './labels'
-import { examplesOf, exampleText, scenarioOf, stepsOf } from './specifications'
-import { hasRules, isSplitCandidate, openQuestionsOf, ruleGroupsOf, ruleVerdictOf } from './rules'
+import { examplesOf, exampleText, scenarioOf, stepsOf, type SpecificationStep } from './specifications'
+import { claimedRuleOf, hasRules, isSplitCandidate, openQuestionsOf, ruleGroupsOf, ruleVerdictOf } from './rules'
 import {
   disagreementLines,
   placeDisagreements,
   type DisagreementPlacement,
   type DisagreementPresentation
 } from './disagreements'
+import { TECHNICAL_KINDS } from './technical'
 import {
   LANE_LABEL,
   PROVENANCE_LABEL,
   type EventModelDescriptor,
   type EventModelElement,
+  type EventModelElementKind,
+  type EventModelLink,
   type EventModelSliceDescriptor,
   type HotspotDescriptor,
   type SpecificationDescriptor
@@ -118,6 +122,18 @@ const props = withDefaults(
      * host can set (see the README).
      */
     theme?: EventModelTheme
+    /**
+     * Draw the implementation: handlers, aggregates, messages and projections, with the consistency tags
+     * and boundaries. On by default, which is the canvas exactly as before. Off, the canvas is the
+     * behaviour view, an Event Modeling board: screens, commands, events and read models, with the arrows
+     * still joining them.
+     *
+     * The starting view. The reader flips it with the toolbar's Hide/Show implementation button, a
+     * viewport a link carried (`initialViewport.technicalDetail`) wins over it, and a change to it later
+     * flips the canvas.
+     * Reported with the viewport, so a host can keep it as it keeps the rest.
+     */
+    technicalDetail?: boolean
   }>(),
   {
     descriptor: null,
@@ -129,7 +145,8 @@ const props = withDefaults(
     initialViewport: null,
     disagreementPresentation: 'badge',
     sliceLabel: undefined,
-    theme: undefined
+    theme: undefined,
+    technicalDetail: true
   }
 )
 
@@ -231,12 +248,29 @@ function toggleCollapsed(name: string) {
   collapsedByReader.value = next
 }
 
+// ------------------------------------------------- behaviour and implementation views
+//
+// The behaviour view is an Event Modeling board without the cards that say how the code does it. Like a
+// filter, the decision is data handed to the layout (`hiddenKinds`): the layout never learns what
+// "implementation" means, and a path through a hidden card is still drawn there, as one edge past it.
+
+/** Whether the implementation's cards, tags and boundaries are drawn. A link's viewport wins over the host's default. */
+const technical = ref<boolean>(props.initialViewport?.technicalDetail ?? props.technicalDetail)
+
+/** The kinds the layout draws no card for: the host's own, plus the implementation's in the behaviour view. */
+const hiddenKinds = computed<ReadonlySet<EventModelElementKind>>(() => {
+  const kinds = new Set<EventModelElementKind>(props.layout?.hiddenKinds ?? [])
+  if (!technical.value) for (const kind of TECHNICAL_KINDS) kinds.add(kind)
+  return kinds
+})
+
 const graph = computed(() =>
   layoutEventModel(props.descriptor, {
     disagreements: props.disagreementPresentation,
     ...props.layout,
     collapsedSlices: effectiveCollapsed.value,
-    hiddenSlices: hidden.value
+    hiddenSlices: hidden.value,
+    hiddenKinds: hiddenKinds.value
   })
 )
 
@@ -246,7 +280,7 @@ const disagreementPlacements = computed(() => {
   const placements = new Map<string, DisagreementPlacement>()
   if (props.disagreementPresentation !== 'badge') return placements
   for (const slice of graph.value.slices) {
-    if (!slice.collapsed) placements.set(slice.name, placeDisagreements(slice.descriptor))
+    if (!slice.collapsed) placements.set(slice.name, placeDisagreements(slice.descriptor, hiddenKinds.value))
   }
   return placements
 })
@@ -302,6 +336,35 @@ const litLinks = computed(() => {
   }
   return lit
 })
+
+/**
+ * Edges the selection lights up: the ones touching the selected card, or every edge of a selected slice. A link
+ * lights by slice instead (above), because its ends are seldom the card the reader clicked: the slice is what a link
+ * connects. With anything selected, the lines that do not light fade, so the lit ones stand out.
+ */
+const litEdges = computed(() => {
+  const picked = selection.value
+  const lit = new Set<string>()
+  if (!picked) return lit
+
+  const sliceOf = picked.kind === 'slice' ? new Map(graph.value.nodes.map((n) => [n.id, n.sliceName])) : null
+  for (const edge of graph.value.edges) {
+    const touches = picked.kind === 'element'
+      ? edge.fromId === picked.id || edge.toId === picked.id
+      : sliceOf!.get(edge.fromId) === picked.name || sliceOf!.get(edge.toId) === picked.name
+    if (touches) lit.add(`${edge.fromId}->${edge.toId}`)
+  }
+  return lit
+})
+
+/** The arrowheads a line can end in: the neutral one for an edge, one per link kind, and the lit one. */
+const LINK_KINDS: readonly string[] = ['EventTriggers', 'MessageTriggers', 'EventConsumed', 'ReadModelRead']
+
+/** A link's arrowhead: the lit one, its kind's, or the neutral one for a kind this canvas has no colour for. */
+function linkMarker(link: EventModelLink) {
+  if (litLinks.value.has(`${link.fromElementId}=>${link.toElementId}`)) return 'url(#em-arrow-lit)'
+  return LINK_KINDS.includes(link.kind) ? `url(#em-arrow-${link.kind})` : 'url(#em-arrow)'
+}
 
 /**
  * The origin chevron an element carries when it is the far end of a link (#295).
@@ -366,7 +429,10 @@ const streamRows = computed(() =>
  * each — replacing all of that with "No slices to render" tells the reader their model vanished.
  * Filtering everything out genuinely does leave nothing, and still reports empty.
  */
-const isEmpty = computed(() => graph.value.slices.length === 0)
+/** The model has no slices at all: nothing to draw, filter or zoom. */
+const isEmpty = computed(() => totalSlices.value === 0)
+/** The model has slices and the reader's filter hides every one. The controls stay, so the filter can change. */
+const noMatch = computed(() => !isEmpty.value && graph.value.slices.length === 0)
 
 // ------------------------------------------------------------------ zoom & pan (bobcat#182)
 //
@@ -575,9 +641,38 @@ function reportViewport() {
     x: scrollState.value.x,
     y: scrollState.value.y,
     focus: focus.value,
-    selection: selectionToKey(selection.value)
+    selection: selectionToKey(selection.value),
+    technicalDetail: technical.value
   })
 }
+
+/**
+ * A selected card the behaviour view does not draw hands the selection to its slice: the slice's panels
+ * still say what the reader was looking at, and Focus still has something to frame.
+ */
+function keepSelectionDrawn() {
+  const picked = selection.value
+  if (picked?.kind !== 'element') return
+  const slice = (props.descriptor?.slices ?? []).find((s) => s.name === picked.sliceName)
+  const element = (slice?.elements ?? []).find((e) => e.id === picked.id)
+  if (element && hiddenKinds.value.has(element.kind)) selection.value = { kind: 'slice', name: picked.sliceName }
+}
+
+function setTechnical(on: boolean) {
+  if (technical.value === on) return
+  technical.value = on
+  keepSelectionDrawn()
+  reportViewport()
+}
+
+function toggleTechnical() {
+  setTechnical(!technical.value)
+}
+
+watch(
+  () => props.technicalDetail,
+  (on) => setTechnical(on)
+)
 
 function applyViewport(next: { zoom: number; x: number; y: number }) {
   const element = viewport.value
@@ -662,7 +757,7 @@ function dimmed(sliceName: string): boolean {
 }
 
 /**
- * Esc steps out — the focus first, then the selection.
+ * Esc steps out — an open example first, then the focus, then the selection.
  *
  * On `window` rather than on the viewport: the canvas is a scroller nobody clicks into, so keying
  * it would mean Esc worked only after a click that was already ambiguous. Ignored while a text
@@ -672,7 +767,10 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
   const active = (event.target as HTMLElement | null)?.tagName
   if (active === 'INPUT' || active === 'TEXTAREA') return
-  if (focus.value) {
+  if (openExample.value) {
+    event.preventDefault()
+    closeExample()
+  } else if (focus.value) {
     event.preventDefault()
     clearFocus()
   } else if (selection.value) {
@@ -714,6 +812,7 @@ function onMinimapGoto(point: { x: number; y: number }) {
 function restore(state: Partial<ViewportState> | null | undefined) {
   if (!state) return
   selection.value = selectionFromKey(props.descriptor, state.selection)
+  keepSelectionDrawn()
 
   if (state.focus) {
     focusOn(state.focus)
@@ -746,20 +845,19 @@ watch(
   }
 )
 
-// jasperfx#1378 — a card's colours are three private custom properties on the card, `--_em-card-fill`,
-// `--_em-card-ink` and `--_em-card-edge`, which `.em-card` paints. Each is the kind's `--em-kind-*`
-// with the palette's hex as the last fallback, so a host (or the dark palette) recolours a kind
-// without this function knowing about themes. The border keeps only its width and style inline: an
-// inline `border` shorthand would reset the colour the stylesheet gives it.
+// jasperfx#1378 — a card's colours are three private custom properties, `--_em-card-fill`, `--_em-card-ink`
+// and `--_em-card-edge`, which `.em-card` paints. A card is a tint of its kind's colour: the card hands the
+// stylesheet its kind's `--em-kind-*` as `--_em-card-kind`, and an outlined kind a tint of none, so it keeps the
+// plain card ground, and the stylesheet mixes the three from it. A host, or the dark palette, recolours a kind
+// and its tint follows, without this function knowing about themes. The border keeps only its width and style
+// inline: an inline `border` shorthand would reset the colour the stylesheet gives it.
 function styleFor(element: EventModelElement) {
-  const fill = kindColorVar(element.kind)
   const outlined = OUTLINED_KINDS.includes(element.kind)
   const dashed = DASHED_KINDS.includes(element.kind)
   return {
-    '--_em-card-fill': outlined ? 'transparent' : fill,
-    '--_em-card-ink': outlined ? fill : kindInkVar(element.kind),
-    '--_em-card-edge': fill,
-    borderWidth: `${outlined || dashed ? 2 : 1}px`,
+    '--_em-card-kind': kindColorVar(element.kind),
+    ...(outlined ? { '--_em-card-tint': '0%' } : {}),
+    borderWidth: outlined || dashed ? '2px' : '1.25px',
     borderStyle: dashed ? 'dashed' : 'solid'
   }
 }
@@ -824,15 +922,19 @@ function titleFor(node: { id: string; element: EventModelElement; sliceName: str
 
 // ------------------------------------------------------------ jasperfx#1297: consistency boundaries
 
-/** The tags an event card carries, from its slice's `eventTags`. Empty for every other kind. */
+// Tags and boundaries say how the code stays consistent, not what the domain says, so they are drawn
+// only in the implementation view.
+
+/** The tags an event card carries, from its slice's `eventTags`. Empty for every other kind, and in the behaviour view. */
 function cardTags(node: { element: EventModelElement; sliceName: string }): string[] {
+  if (!technical.value) return []
   const slice = sliceOf(node)
   return slice ? tagsOf(slice, node.element) : []
 }
 
-/** A column sits inside a Dynamic Consistency Boundary when its slice reads anything by tag. */
+/** A column sits inside a Dynamic Consistency Boundary when its slice reads anything by tag. Unmarked in the behaviour view. */
 function isDcb(slice: EventModelSliceDescriptor): boolean {
-  return isDcbSlice(slice)
+  return technical.value && isDcbSlice(slice)
 }
 
 /**
@@ -848,11 +950,11 @@ const selectedSlice = computed<EventModelSliceDescriptor | null>(() => {
 /**
  * The consistency boundary of the selected slice, resolved against the whole model: each read (model or
  * projection, by which tag, from which command member), the event types it folds, and the resulting query
- * in the dcb.events shape. Null when the selection is not a DCB slice.
+ * in the dcb.events shape. Null when the selection is not a DCB slice, and in the behaviour view.
  */
 const boundary = computed(() => {
   const slice = selectedSlice.value
-  return slice ? consistencyBoundaryFor(props.descriptor, slice) : null
+  return slice && technical.value ? consistencyBoundaryFor(props.descriptor, slice) : null
 })
 
 function termText(term: { tag: string; member: string | null; eventTypes: { name: string }[] }): string {
@@ -1054,7 +1156,7 @@ function labelOf(slice: EventModelSliceDescriptor): string {
  * and its counter-scaled `overview` rule). Here so the room for a name is estimated at the size it is
  * drawn at.
  */
-const SLICE_NAME_FONT_SIZE = { detail: 11, compact: 11, overview: 40 } as const
+const SLICE_NAME_FONT_SIZE = { detail: 15, compact: 15, overview: 40 } as const
 
 /**
  * What the header's other controls take from a column at `detail` and `compact`: the collapse and
@@ -1167,6 +1269,60 @@ function exampleOf(specification: SpecificationDescriptor) {
     title: exampleText(specification, modelLabels.value)
   }
 }
+
+// ------------------------------------------------------------------- the example panel
+
+/**
+ * The example the reader opened from its pill, by its slice and its identity. A pill shows a name and how it
+ * ran; its given / when / then are on its tooltip and, opened, in a panel below the canvas, where a line is not
+ * cut at the column's edge. Opening one is the reader's own business: it does not select the slice or tell the
+ * host, whose answer to a selected slice may be a drawer over the canvas.
+ */
+const openExampleKey = ref<{ slice: string; identity: string } | null>(null)
+
+function isOpenExample(sliceName: string, identity: string): boolean {
+  const open = openExampleKey.value
+  return open?.slice === sliceName && open.identity === identity
+}
+
+/** A second click of the open pill closes it; a click of another pill opens that one instead. */
+function toggleExample(sliceName: string, identity: string) {
+  openExampleKey.value = isOpenExample(sliceName, identity) ? null : { slice: sliceName, identity }
+}
+
+function closeExample() {
+  openExampleKey.value = null
+}
+
+const VERDICT_TEXT: Record<string, string> = { passed: 'passed', failed: 'failed', notRun: 'not run' }
+
+/** The open example, or nothing when its slice is not drawn any more (filtered out, collapsed, gone). */
+const openExample = computed(() => {
+  const key = openExampleKey.value
+  if (!key) return null
+  const slice = graph.value.slices.find((s) => s.name === key.slice && !s.collapsed)
+  const specification = (slice?.descriptor.specifications ?? []).find((s) => s.identity === key.identity)
+  if (!slice || !specification) return null
+
+  const example = exampleOf(specification)
+  // The steps under their keyword, a keyword once per run of steps: given … / when … / then …
+  const groups: { keyword: SpecificationStep['keyword']; steps: SpecificationStep[] }[] = []
+  for (const step of example.steps) {
+    const last = groups[groups.length - 1]
+    if (last?.keyword === step.keyword) last.steps.push(step)
+    else groups.push({ keyword: step.keyword, steps: [step] })
+  }
+  const outcome = props.sliceOutcomes?.[specification.identity] ?? null
+  return {
+    ...example,
+    slice: slice.descriptor,
+    rule: claimedRuleOf(specification),
+    note: specification.body?.note ?? null,
+    outcome,
+    verdict: outcome ? VERDICT_TEXT[outcome] : null,
+    groups
+  }
+})
 
 // ------------------------------------------------------------------- jasperfx#1307: rules and questions
 
@@ -1284,6 +1440,23 @@ function outcomeFor(sliceName: string): string | null {
         >
           ⇢ {{ linkMode }}
         </button>
+        <!-- The implementation: the handlers, aggregates, messages and projections, with the consistency
+             tags and boundaries. Hidden, the canvas is the behaviour view, the Event Modeling board a domain
+             expert reads. The label names what a click does, so the button carries no pressed state. Beside
+             the link control because both change how the canvas reads, where the filter bar picks slices. -->
+        <button
+          type="button"
+          class="em-zoom em-implementation"
+          data-testid="implementation-toggle"
+          :title="
+            technical
+              ? 'Hide the handlers, aggregates, messages, projections and consistency boundaries: show only what happens'
+              : 'Show how the code does it: handlers, aggregates, messages, projections, consistency boundaries'
+          "
+          @click="toggleTechnical"
+        >
+          {{ technical ? 'Hide implementation' : 'Show implementation' }}
+        </button>
         <button
           type="button"
           class="em-zoom em-zoom-out"
@@ -1313,118 +1486,148 @@ function outcomeFor(sliceName: string): string | null {
       <!-- issue #194 — zoom cannot make 106 slices navigable, so narrow the model instead.
            Every control here resolves to `hiddenSliceNames`, a pure function; the layout is
            handed a set of names and never learns a filter exists. -->
+      <!-- Each kind of chip is a labelled row of its own: the groups follow different orders (domains
+           A to Z, chapters and actors the board's), and unlabelled in one stream they read as one
+           shuffled list. The label is the group's accessible name, so it is hidden from a screen
+           reader rather than read twice. -->
       <div v-if="filterable" class="em-filterbar" data-testid="event-model-filter">
-        <input
-          class="em-filter-search"
-          type="search"
-          placeholder="Find a slice…"
-          data-testid="filter-search"
-          :value="filter.search ?? ''"
-          @input="updateFilter({ search: ($event.target as HTMLInputElement).value })"
-        />
-
-        <div v-if="availableDomains.length > 0" class="em-filter-domains">
+        <div class="em-filter-top">
+          <input
+            class="em-filter-search"
+            type="search"
+            placeholder="Find a slice…"
+            data-testid="filter-search"
+            :value="filter.search ?? ''"
+            @input="updateFilter({ search: ($event.target as HTMLInputElement).value })"
+          />
+          <!-- Always shown, not only while filtering: a canvas that silently renders a subset is
+               how a reader concludes a slice does not exist. -->
+          <span class="em-filter-count" data-testid="filter-count">
+            {{ shownSlices }} of {{ totalSlices }}
+          </span>
           <button
-            v-for="domain in availableDomains"
-            :key="domain"
+            v-if="filtering"
             type="button"
-            class="em-filter-chip"
-            :data-domain="domain"
-            :data-on="filter.domains?.has(domain) ? 'true' : undefined"
-            :aria-pressed="filter.domains?.has(domain) ? 'true' : 'false'"
-            @click="toggleDomain(domain)"
+            class="em-filter-clear"
+            data-testid="filter-clear"
+            @click="clearFilter"
           >
-            {{ domain }}
+            clear
           </button>
         </div>
 
-        <!-- #298 — chapter chips beside the domain chips, in the model's own order: a chapter is
-             a span of the timeline, so alphabetising them would shuffle the story. -->
-        <div v-if="availableChapters.length > 0" class="em-filter-domains em-filter-chapters">
-          <button
-            v-for="chapter in availableChapters"
-            :key="chapter"
-            type="button"
-            class="em-filter-chip em-filter-chip-chapter"
-            :data-chapter="chapter"
-            :data-on="filter.chapters?.has(chapter) ? 'true' : undefined"
-            :aria-pressed="filter.chapters?.has(chapter) ? 'true' : 'false'"
-            @click="toggleChapter(chapter)"
-          >
-            {{ chapter }}
-          </button>
-        </div>
+        <template v-if="availableDomains.length > 0">
+          <span class="em-filter-label" aria-hidden="true" title="Domains, A to Z">Domain</span>
+          <div class="em-filter-domains" role="group" aria-label="Domain">
+            <button
+              v-for="domain in availableDomains"
+              :key="domain"
+              type="button"
+              class="em-filter-chip"
+              :data-domain="domain"
+              :data-on="filter.domains?.has(domain) ? 'true' : undefined"
+              :aria-pressed="filter.domains?.has(domain) ? 'true' : 'false'"
+              @click="toggleDomain(domain)"
+            >
+              {{ domain }}
+            </button>
+          </div>
+        </template>
+
+        <!-- #298 — chapter chips in the model's own order: a chapter is a span of the timeline, so
+             alphabetising them would shuffle the story, and they would no longer match the bands. -->
+        <template v-if="availableChapters.length > 0">
+          <span class="em-filter-label" aria-hidden="true" title="Chapters, in the order of the board">Chapter</span>
+          <div class="em-filter-domains em-filter-chapters" role="group" aria-label="Chapter">
+            <button
+              v-for="chapter in availableChapters"
+              :key="chapter"
+              type="button"
+              class="em-filter-chip em-filter-chip-chapter"
+              :data-chapter="chapter"
+              :data-on="filter.chapters?.has(chapter) ? 'true' : undefined"
+              :aria-pressed="filter.chapters?.has(chapter) ? 'true' : 'false'"
+              @click="toggleChapter(chapter)"
+            >
+              {{ chapter }}
+            </button>
+          </div>
+        </template>
 
         <!-- jasperfx#1298 — actor chips: the grouping an actor lane gives a board, as a filter. In
              first-appearance order like chapters, because the actors appear along the timeline. -->
-        <div v-if="availableActors.length > 0" class="em-filter-domains em-filter-actors" data-testid="filter-actors">
-          <button
-            v-for="actor in availableActors"
-            :key="actor"
-            type="button"
-            class="em-filter-chip em-filter-chip-actor"
-            :data-actor="actor"
-            :data-on="filter.actors?.has(actor) ? 'true' : undefined"
-            :aria-pressed="filter.actors?.has(actor) ? 'true' : 'false'"
-            @click="toggleActor(actor)"
+        <template v-if="availableActors.length > 0">
+          <span class="em-filter-label" aria-hidden="true" title="Actors, in the order of the board">Actor</span>
+          <div
+            class="em-filter-domains em-filter-actors"
+            role="group"
+            aria-label="Actor"
+            data-testid="filter-actors"
           >
-            {{ actor }}
-          </button>
-        </div>
+            <button
+              v-for="actor in availableActors"
+              :key="actor"
+              type="button"
+              class="em-filter-chip em-filter-chip-actor"
+              :data-actor="actor"
+              :data-on="filter.actors?.has(actor) ? 'true' : undefined"
+              :aria-pressed="filter.actors?.has(actor) ? 'true' : 'false'"
+              @click="toggleActor(actor)"
+            >
+              {{ actor }}
+            </button>
+          </div>
+        </template>
 
         <!-- The drift view. `unbound` is the one that earns its place: on the measured model 125
              of 125 slices had no spec, and "which ones do" is the whole question. -->
-        <button
-          type="button"
-          class="em-filter-chip"
-          data-testid="filter-unbound"
-          :data-on="filter.specs === 'unbound' ? 'true' : undefined"
-          :aria-pressed="filter.specs === 'unbound' ? 'true' : 'false'"
-          title="Only slices with no bound specification"
-          @click="updateFilter({ specs: filter.specs === 'unbound' ? 'any' : 'unbound' })"
-        >
-          no spec
-        </button>
-        <button
-          type="button"
-          class="em-filter-chip"
-          data-testid="filter-bound"
-          :data-on="filter.specs === 'bound' ? 'true' : undefined"
-          :aria-pressed="filter.specs === 'bound' ? 'true' : 'false'"
-          title="Only slices with at least one bound specification"
-          @click="updateFilter({ specs: filter.specs === 'bound' ? 'any' : 'bound' })"
-        >
-          has spec
-        </button>
-        <button
-          type="button"
-          class="em-filter-chip"
-          data-testid="filter-hotspots"
-          :data-on="filter.hotspotsOnly ? 'true' : undefined"
-          :aria-pressed="filter.hotspotsOnly ? 'true' : 'false'"
-          title="Only slices carrying a hotspot"
-          @click="updateFilter({ hotspotsOnly: !filter.hotspotsOnly })"
-        >
-          hotspots
-        </button>
-
-        <!-- Always shown, not only while filtering: a canvas that silently renders a subset is
-             how a reader concludes a slice does not exist. -->
-        <span class="em-filter-count" data-testid="filter-count">
-          {{ shownSlices }} of {{ totalSlices }}
-        </span>
-        <button
-          v-if="filtering"
-          type="button"
-          class="em-filter-clear"
-          data-testid="filter-clear"
-          @click="clearFilter"
-        >
-          clear
-        </button>
+        <span class="em-filter-label" aria-hidden="true" title="Only the slices that match">Show</span>
+        <div class="em-filter-domains em-filter-status" role="group" aria-label="Show">
+          <button
+            type="button"
+            class="em-filter-chip"
+            data-testid="filter-unbound"
+            :data-on="filter.specs === 'unbound' ? 'true' : undefined"
+            :aria-pressed="filter.specs === 'unbound' ? 'true' : 'false'"
+            title="Only slices with no bound specification"
+            @click="updateFilter({ specs: filter.specs === 'unbound' ? 'any' : 'unbound' })"
+          >
+            no spec
+          </button>
+          <button
+            type="button"
+            class="em-filter-chip"
+            data-testid="filter-bound"
+            :data-on="filter.specs === 'bound' ? 'true' : undefined"
+            :aria-pressed="filter.specs === 'bound' ? 'true' : 'false'"
+            title="Only slices with at least one bound specification"
+            @click="updateFilter({ specs: filter.specs === 'bound' ? 'any' : 'bound' })"
+          >
+            has spec
+          </button>
+          <button
+            type="button"
+            class="em-filter-chip"
+            data-testid="filter-hotspots"
+            :data-on="filter.hotspotsOnly ? 'true' : undefined"
+            :aria-pressed="filter.hotspotsOnly ? 'true' : 'false'"
+            title="Only slices carrying a hotspot"
+            @click="updateFilter({ hotspotsOnly: !filter.hotspotsOnly })"
+          >
+            hotspots
+          </button>
+        </div>
       </div>
 
+      <!-- Every slice filtered out: said in place of the canvas, below the controls that did it, so the
+           reader can change or clear the filter rather than reload. "No slices to render" would say the
+           model is empty. -->
+      <p v-if="noMatch" class="em-no-match" data-testid="event-model-no-match">
+        <span class="em-no-match-text">No slice matches the filter.</span>
+        <button type="button" class="em-filter-clear" @click="clearFilter">clear filter</button>
+      </p>
       <div
+        v-else
         ref="viewport"
         class="em-viewport"
         :data-panning="panning ? 'true' : undefined"
@@ -1667,11 +1870,12 @@ function outcomeFor(sliceName: string): string | null {
                   >split?</span
                 >
               </div>
-              <!-- jasperfx#1300 — the examples a slice's specifications state, as given / when / then lines,
-                   under the lanes. Only where a bound specification carries a body, which the layout made
-                   room for (`examplesHeight`); the verdict badge in the header is unchanged. Scrolls inside
-                   its strip rather than growing the column, so a slice with twelve examples is as tall as
-                   one with one. -->
+              <!-- jasperfx#1300 — the examples a slice's specifications state, under the lanes: one pill
+                   each, its dot saying how it ran, its given / when / then on the tooltip and, on a click, in
+                   the example panel below the canvas. Only where a bound specification carries a body, which
+                   the layout made room for (`examplesHeight`); the verdict badge in the header is unchanged.
+                   Scrolls inside its strip rather than growing the column, so a slice with twelve examples is
+                   as tall as one with one. -->
               <!-- jasperfx#1307 — a slice with rules lists them in the same strip, each over the
                    specifications that claim it; the specifications that claim none come last. A rule the
                    descriptor raised a hotspot about says which (`data-finding`), and one the host has run
@@ -1703,51 +1907,44 @@ function outcomeFor(sliceName: string): string | null {
                     :title="rule.title"
                   >
                     <span class="em-rule-text">{{ rule.text ?? 'No rule' }}</span>
-                    <div
+                    <button
                       v-for="example in rule.examples"
                       :key="example.specification.identity"
+                      type="button"
                       class="em-example"
                       :data-spec="example.specification.identity"
                       :data-status="example.status"
                       :data-outcome="sliceOutcomes?.[example.specification.identity] ?? undefined"
+                      :aria-expanded="isOpenExample(slice.name, example.specification.identity) ? 'true' : 'false'"
                       :title="example.title"
+                      @click.stop="toggleExample(slice.name, example.specification.identity)"
                     >
+                      <span class="em-example-dot" aria-hidden="true" />
                       <span class="em-example-name">{{ example.name }}</span>
-                      <span
-                        v-for="(step, index) in example.steps"
-                        :key="index"
-                        class="em-step"
-                        :data-keyword="step.keyword"
-                        :data-kind="step.kind"
-                        ><span class="em-step-keyword">{{ step.keyword }}</span>{{ step.text }}</span
-                      >
-                    </div>
+                    </button>
                   </div>
                 </template>
-                <div
+                <button
                   v-for="example in hasRules(slice.descriptor) ? [] : examplesFor(slice.descriptor)"
                   :key="example.specification.identity"
+                  type="button"
                   class="em-example"
                   :data-spec="example.specification.identity"
                   :data-status="example.status"
+                  :data-outcome="sliceOutcomes?.[example.specification.identity] ?? undefined"
+                  :aria-expanded="isOpenExample(slice.name, example.specification.identity) ? 'true' : 'false'"
                   :title="example.title"
+                  @click.stop="toggleExample(slice.name, example.specification.identity)"
                 >
+                  <span class="em-example-dot" aria-hidden="true" />
                   <span class="em-example-name">{{ example.name }}</span>
-                  <span
-                    v-for="(step, index) in example.steps"
-                    :key="index"
-                    class="em-step"
-                    :data-keyword="step.keyword"
-                    :data-kind="step.kind"
-                    ><span class="em-step-keyword">{{ step.keyword }}</span>{{ step.text }}</span
-                  >
-                </div>
+                </button>
               </div>
             </div>
 
             <!-- bobcat#181 — the edges the descriptor already computes, which the canvas used to drop
                  on the floor. Behind the cards in DOM order and pointer-inert, so a line never eats a
-                 card's click; `currentColor` so it inherits the host's ink in either theme. -->
+                 card's click. Their colours are theme properties (see the README). -->
             <svg
               class="em-edges"
               :width="graph.width"
@@ -1755,17 +1952,45 @@ function outcomeFor(sliceName: string): string | null {
               :viewBox="`0 0 ${graph.width} ${graph.height}`"
               aria-hidden="true"
             >
+              <!-- A marker cannot take the colour of the line it ends, so there is one per colour a line can
+                   have. Sized in canvas pixels rather than in stroke widths, so a lit line's head does not swell
+                   with its stroke. Every canvas on a page defines the same ids with the same look, so which
+                   one the browser resolves an id to does not matter. -->
               <defs>
                 <marker
                   id="em-arrow"
-                  markerWidth="6"
-                  markerHeight="6"
-                  refX="5"
-                  refY="3"
+                  markerWidth="9"
+                  markerHeight="9"
+                  refX="8"
+                  refY="4.5"
                   orient="auto"
-                  markerUnits="strokeWidth"
+                  markerUnits="userSpaceOnUse"
                 >
-                  <path d="M0,0 L6,3 L0,6 z" fill="currentColor" />
+                  <path class="em-arrow-head" d="M0,0 L9,4.5 L0,9 z" />
+                </marker>
+                <marker
+                  id="em-arrow-lit"
+                  markerWidth="11"
+                  markerHeight="11"
+                  refX="10"
+                  refY="5.5"
+                  orient="auto"
+                  markerUnits="userSpaceOnUse"
+                >
+                  <path class="em-arrow-head" data-lit="true" d="M0,0 L11,5.5 L0,11 z" />
+                </marker>
+                <marker
+                  v-for="kind in LINK_KINDS"
+                  :id="`em-arrow-${kind}`"
+                  :key="kind"
+                  markerWidth="9"
+                  markerHeight="9"
+                  refX="8"
+                  refY="4.5"
+                  orient="auto"
+                  markerUnits="userSpaceOnUse"
+                >
+                  <path class="em-arrow-head" :data-kind="kind" d="M0,0 L9,4.5 L0,9 z" />
                 </marker>
               </defs>
               <polyline
@@ -1774,27 +1999,29 @@ function outcomeFor(sliceName: string): string | null {
                 class="em-edge"
                 :data-from="edge.fromId"
                 :data-to="edge.toId"
+                :data-lit="litEdges.has(`${edge.fromId}->${edge.toId}`) ? 'true' : undefined"
+                :data-dimmed="selection && !litEdges.has(`${edge.fromId}->${edge.toId}`) ? 'true' : undefined"
                 :points="pointsFor(edge)"
-                marker-end="url(#em-arrow)"
+                :marker-end="litEdges.has(`${edge.fromId}->${edge.toId}`) ? 'url(#em-arrow-lit)' : 'url(#em-arrow)'"
               />
 
               <!-- #295 — the cross-slice links, in their own <g> so the toolbar can hide the lot
                    without touching the intra-slice edges, which are a different kind of claim.
-                   Thinner and fainter than an edge at rest: at 106 slices these are the lines that
-                   would otherwise dominate a picture whose subject is the slices. -->
+                   Dashed and coloured by kind, so a link never reads as one slice's own edge. -->
               <g v-if="linkMode !== 'none'" class="em-links" :data-mode="linkMode">
                 <polyline
                   v-for="link in visibleLinks"
                   :key="`${link.fromElementId}=>${link.toElementId}`"
                   class="em-link"
                   :data-lit="litLinks.has(`${link.fromElementId}=>${link.toElementId}`) ? 'true' : undefined"
+                  :data-dimmed="selection && !litLinks.has(`${link.fromElementId}=>${link.toElementId}`) ? 'true' : undefined"
                   :data-kind="link.kind"
                   :data-from="link.fromElementId"
                   :data-to="link.toElementId"
                   :data-from-slice="link.fromSlice"
                   :data-to-slice="link.toSlice"
                   :points="pointsFor(link)"
-                  marker-end="url(#em-arrow)"
+                  :marker-end="linkMarker(link)"
                 />
               </g>
             </svg>
@@ -1820,7 +2047,7 @@ function outcomeFor(sliceName: string): string | null {
                 top: `${node.y}px`,
                 width: `${node.width}px`,
                 height: `${node.height}px`,
-                padding: `6px ${CARD_PADDING_X}px`,
+                padding: `${CARD_PADDING_Y}px ${CARD_PADDING_X}px`,
                 fontSize: `${LABEL_FONT_SIZE}px`,
                 lineHeight: `${LABEL_LINE_HEIGHT}`,
                 '--em-label-lines': MAX_LABEL_LINES,
@@ -1828,28 +2055,44 @@ function outcomeFor(sliceName: string): string | null {
               }"
               @click="selectElement(node)"
             >
-              <!-- #295 — the origin chevron. A span rather than a nested <button>, which is
-                   invalid inside one: the card's own click selects, and this one's stopPropagation
-                   makes it jump instead. -->
+              <!-- The head line: the card's kind, named by the stylesheet from `data-caption` so the
+                   card's text stays its label, with what else belongs on top beside it. A hotspot has
+                   no kind name; its origin, over its text, already says what it is. -->
               <span
-                v-if="originOf(node.id)"
-                class="em-origin"
-                role="button"
-                tabindex="0"
-                :title="`From ${originOf(node.id)!.slice} — click to jump there`"
-                @click.stop="jumpToOrigin(node.id)"
-                @keydown.enter.stop.prevent="jumpToOrigin(node.id)"
-                >◂ {{ originOf(node.id)!.slice }}</span
+                class="em-card-head"
+                :data-caption="node.element.kind === 'Hotspot' ? undefined : captionFor(node.element.kind)"
               >
-              <!-- jasperfx#1084 — the sources disagree about what this card renders. Muted, because a
-                   disagreement is often benign; the claims are on the card's tooltip. -->
-              <span
-                v-if="cardDisagreements(node).length > 0"
-                class="em-disagreement"
-                data-testid="card-disagreement"
-                :data-count="cardDisagreements(node).length"
-                aria-hidden="true"
-              />
+                <!-- #295 — the origin chevron. A span rather than a nested <button>, which is
+                     invalid inside one: the card's own click selects, and this one's stopPropagation
+                     makes it jump instead. -->
+                <span
+                  v-if="originOf(node.id)"
+                  class="em-origin"
+                  role="button"
+                  tabindex="0"
+                  :title="`From ${originOf(node.id)!.slice} — click to jump there`"
+                  @click.stop="jumpToOrigin(node.id)"
+                  @keydown.enter.stop.prevent="jumpToOrigin(node.id)"
+                  >◂ {{ originOf(node.id)!.slice }}</span
+                >
+                <!-- jasperfx#1298 — who triggers the slice, on its trigger card. -->
+                <span
+                  v-if="actorFor(node)"
+                  class="em-actor"
+                  data-testid="card-actor"
+                  :title="actorTitle(sliceOf(node)!) ?? undefined"
+                  >{{ actorFor(node) }}</span
+                >
+                <!-- jasperfx#1084 — the sources disagree about what this card renders. Muted, because a
+                     disagreement is often benign; the claims are on the card's tooltip. -->
+                <span
+                  v-if="cardDisagreements(node).length > 0"
+                  class="em-disagreement"
+                  data-testid="card-disagreement"
+                  :data-count="cardDisagreements(node).length"
+                  aria-hidden="true"
+                />
+              </span>
               <span
                 v-if="$slots['card-badge'] && sliceOf(node)"
                 class="em-card-badge"
@@ -1896,14 +2139,6 @@ function outcomeFor(sliceName: string): string | null {
               <span v-if="cardTags(node).length > 0" class="em-tags" data-testid="card-tags">
                 <span v-for="tag in cardTags(node)" :key="tag" class="em-tag" :data-tag="tag">{{ tag }}</span>
               </span>
-              <!-- jasperfx#1298 — who triggers the slice, on its trigger card. -->
-              <span
-                v-if="actorFor(node)"
-                class="em-actor"
-                data-testid="card-actor"
-                :title="actorTitle(sliceOf(node)!) ?? undefined"
-                >{{ actorFor(node) }}</span
-              >
             </button>
             </div>
           </div>
@@ -1964,7 +2199,7 @@ function outcomeFor(sliceName: string): string | null {
             <button type="button" class="em-field-pick" :title="fieldTitle(field)" @click="pickField(field.name)">
               <span class="em-field-name">{{ fieldLabel(field) }}</span>
               <span v-if="field.identity" class="em-field-flag" data-flag="identity">id</span>
-              <span v-if="field.tag" class="em-tag" :data-tag="field.tag">{{ field.tag }}</span>
+              <span v-if="field.tag && technical" class="em-tag" :data-tag="field.tag">{{ field.tag }}</span>
               <span v-if="field.generated" class="em-field-flag" data-flag="generated">generated</span>
               <span v-if="field.pii" class="em-field-flag" data-flag="pii">pii</span>
               <span v-if="field.mapping" class="em-field-mapping"
@@ -1974,6 +2209,61 @@ function outcomeFor(sliceName: string): string | null {
             </button>
           </li>
         </ul>
+      </section>
+
+      <!-- The example opened from its pill in a column's strip: its steps under their keywords, uncut. -->
+      <section
+        v-if="openExample"
+        class="em-panel em-example-panel"
+        data-testid="example-panel"
+        :data-outcome="openExample.outcome ?? undefined"
+      >
+        <div class="em-example-head">
+          <h4 class="em-panel-title">
+            <span class="em-example-dot" aria-hidden="true" />
+            Example — {{ openExample.name
+            }}<span v-if="openExample.status !== 'Normal'" class="em-example-status">
+              · {{ openExample.status.toLowerCase() }}</span
+            >
+          </h4>
+          <span v-if="openExample.verdict" class="em-example-verdict">{{ openExample.verdict }}</span>
+          <button
+            type="button"
+            class="em-panel-close"
+            data-testid="example-panel-close"
+            title="Close the example"
+            aria-label="Close the example"
+            @click="closeExample"
+          >
+            ×
+          </button>
+        </div>
+        <p class="em-example-line">
+          <span class="em-panel-caption">Slice</span>{{ labelOf(openExample.slice) }}
+        </p>
+        <p v-if="openExample.rule" class="em-example-line" data-testid="example-rule">
+          <span class="em-panel-caption">Rule</span>{{ openExample.rule }}
+        </p>
+        <div v-if="openExample.groups.length > 0" class="em-gwt">
+          <template v-for="(group, index) in openExample.groups" :key="index">
+            <span class="em-gwt-key">{{ group.keyword }}</span>
+            <ul class="em-gwt-steps">
+              <li
+                v-for="(step, stepIndex) in group.steps"
+                :key="stepIndex"
+                class="em-gwt-step"
+                :data-keyword="step.keyword"
+                :data-kind="step.kind"
+              >
+                {{ step.text }}
+              </li>
+            </ul>
+          </template>
+        </div>
+        <p v-else class="em-example-line em-example-empty" data-testid="example-no-steps">
+          No steps in the model: this specification is bound by its name alone.
+        </p>
+        <p v-if="openExample.note" class="em-example-line em-example-note">{{ openExample.note }}</p>
       </section>
 
       <!-- issue #296 — the same graph again, as rects, so a reader can see where they are on a
@@ -2027,14 +2317,26 @@ function outcomeFor(sliceName: string): string | null {
 
 /* issue #194 — the filter bar. Same ink-and-opacity idiom as the zoom controls, so it reads as
    one toolbar in either host's theme rather than as a widget bolted on. */
+/* Two columns: the group labels, lined up, then each group's chips wrapping in a row of their own,
+   so a group never starts halfway along another's line. The search row spans both. */
 .em-filterbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 8px;
   padding: 4px 12px 0;
   font-size: 11px;
   line-height: 16px;
+}
+.em-filter-top {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.em-filter-label {
+  opacity: 0.55;
+  cursor: default;
 }
 .em-filter-search {
   min-width: 120px;
@@ -2072,17 +2374,14 @@ function outcomeFor(sliceName: string): string | null {
 .em-filter-chip:hover {
   opacity: 1;
 }
-/* An active chip inverts rather than merely brightening: at 106 slices a reader needs to see
-   what is ON at a glance, and "slightly less faded" is not a state anyone can read. */
+/* An active chip must read as ON at a glance (at 106 slices "slightly less faded" is not a
+   state anyone can read), in a host theme the canvas does not know. So it does not invert: a
+   `currentColor` fill drew its text in the colour of its own background. Full ink, a wash of
+   its own colour, and a second ring drawn inside, so the chip keeps its width. */
 .em-filter-chip[data-on='true'] {
   opacity: 1;
-  background: currentColor;
-}
-.em-filter-chip[data-on='true'] {
-  color: inherit;
-}
-.em-filter-chip[data-on='true']::after {
-  content: '';
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 .em-filter-count {
   margin-left: auto;
@@ -2214,11 +2513,27 @@ function outcomeFor(sliceName: string): string | null {
   position: relative;
   flex: 0 0 auto;
 }
+/* A lane is a faint tint of what it holds, under a hairline rule. The alpha is in the colours, not in
+   `opacity` on the band, so the tint is not faded a second time. */
 .em-lane-band {
   position: absolute;
   left: 0;
-  border-top: 1px solid currentColor;
-  opacity: 0.12;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  background: var(--_em-lane-tint, transparent);
+}
+.em-lane-band[data-lane='Wireframe'] {
+  --_em-lane-tint: var(--em-lane-wireframe, var(--_em-lane-wireframe, rgba(120, 113, 108, 0.035)));
+}
+.em-lane-band[data-lane='Command'],
+.em-lane-band[data-lane='ReadModel'] {
+  --_em-lane-tint: var(--em-lane-command, var(--_em-lane-command, rgba(59, 130, 246, 0.03)));
+}
+.em-lane-band[data-lane='EventStream'] {
+  --_em-lane-tint: var(--em-lane-event, var(--_em-lane-event, rgba(245, 159, 0, 0.045)));
+}
+/* An empty lane is a thin line with no tint. After the lanes' own rules, which it has to win over. */
+.em-lane-band[data-empty] {
+  --_em-lane-tint: transparent;
 }
 .em-stream-band {
   position: absolute;
@@ -2230,8 +2545,8 @@ function outcomeFor(sliceName: string): string | null {
   opacity: 0.035;
 }
 /* #298 — the wide arrow over a chapter's slices. Clipped to an arrowhead on the right because the
-   timeline runs left to right and the band is a span of it, not a box around it. `currentColor` at
-   low alpha so it reads in both consoles' palettes without a colour of its own.
+   timeline runs left to right and the band is a span of it, not a box around it. A wash of the
+   accent colour, with the chapter's name in small capitals in the accent itself.
 
    ⚠️ The alpha is in the FILL (color-mix), never `opacity` on the band. Opacity applies to the
    whole subtree, so the band's own name was painted at 10% too and could not be read: no child
@@ -2243,11 +2558,11 @@ function outcomeFor(sliceName: string): string | null {
   box-sizing: border-box;
   padding: 0 10px 2px 10px;
   border: none;
-  background: color-mix(in srgb, currentColor 10%, transparent);
+  background: color-mix(in srgb, var(--em-accent, var(--_em-accent, #4f46e5)) 12%, transparent);
   color: inherit;
   font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 650;
   line-height: 1;
   text-align: left;
   cursor: pointer;
@@ -2256,17 +2571,19 @@ function outcomeFor(sliceName: string): string | null {
 }
 .em-chapter-band:hover,
 .em-chapter-band[data-focused='true'] {
-  background: color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, var(--em-accent, var(--_em-accent, #4f46e5)) 24%, transparent);
 }
 .em-chapter-band[data-dimmed='true'] {
-  background: color-mix(in srgb, currentColor 5%, transparent);
+  background: color-mix(in srgb, var(--em-accent, var(--_em-accent, #4f46e5)) 5%, transparent);
 }
 .em-chapter-band[data-dimmed='true'] .em-chapter-name {
   opacity: 0.45;
 }
 .em-chapter-name {
   position: relative;
-  color: inherit;
+  color: var(--em-accent, var(--_em-accent, #4f46e5));
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -2276,26 +2593,25 @@ function outcomeFor(sliceName: string): string | null {
 .em-viewport[data-lod='overview'] .em-chapter-band {
   font-size: 24px;
 }
+/* The column's rule is faint, the column itself is not: the alpha is in the rule's colour, so the
+   header in it (the slice's name, its counts) reads at full strength. As with the chapter band,
+   `opacity` here would fade every child with it. */
 .em-slice {
   position: absolute;
   top: 0;
-  border-left: 1px dashed currentColor;
-  opacity: 0.45;
+  border-left: 1px dashed color-mix(in srgb, currentColor 45%, transparent);
   pointer-events: none;
 }
 .em-slice[data-outcome='failed'] {
   border-left-color: var(--em-status-failed, var(--_em-status-failed, #e5484d));
-  opacity: 1;
 }
 .em-slice[data-outcome='passed'] {
   border-left-color: var(--em-status-passed, var(--_em-status-passed, #46a758));
-  opacity: 1;
 }
 /* notRun IS the drift colour — a bound spec that has not run is a claim without evidence, and it
    should read that way on the canvas itself in every viewer, not only in a host's own chrome. */
 .em-slice[data-outcome='notRun'] {
   border-left-color: var(--em-status-drift, var(--_em-status-drift, #e8930c));
-  opacity: 1;
 }
 /* The overlay itself stays pointer-inert so cards keep their clicks; the name is the one
    interactive part — the slice's drill-down handle. */
@@ -2329,7 +2645,11 @@ function outcomeFor(sliceName: string): string | null {
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 11px;
+  /* The 24px above a column's first card holds this one line; a second line would need a header
+     strip in the layout, which would move every card down. */
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 18px;
   white-space: nowrap;
   /* A long slice name used to run across its neighbour's column. It now ends in an ellipsis
      inside its own column, with the full name on the title (#180). The max-width is what holds that
@@ -2340,6 +2660,9 @@ function outcomeFor(sliceName: string): string | null {
   text-overflow: ellipsis;
   cursor: pointer;
   pointer-events: auto;
+}
+.em-slice-name:hover {
+  color: var(--em-accent, var(--_em-accent, #4f46e5));
 }
 .em-slice-specs {
   flex: 0 0 auto;
@@ -2408,38 +2731,69 @@ function outcomeFor(sliceName: string): string | null {
   overflow: visible;
   pointer-events: none;
 }
+/* An edge: one slice's own wiring, in a neutral grey. */
 .em-edge {
   fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
+  stroke: var(--em-edge, var(--_em-edge, #8c919a));
+  stroke-width: 1.9;
   stroke-linejoin: round;
-  opacity: 0.45;
+}
+.em-arrow-head {
+  fill: var(--em-edge, var(--_em-edge, #8c919a));
 }
 
-/* #295 — cross-slice links. Thinner and fainter than an edge at rest: an edge is a statement
-   about ONE slice's internals and belongs with its cards, while these cross the whole board, and
-   at 106 slices they would otherwise become the picture. */
+/* #295 — cross-slice links: dashed, and coloured by kind, so a link never reads as one slice's own
+   edge. The colour is set once per kind, as --_em-line, for the line and its arrowhead alike. */
 .em-link {
   fill: none;
-  stroke: currentColor;
-  stroke-width: 1;
+  stroke: var(--_em-line, var(--em-edge, var(--_em-edge, #8c919a)));
+  stroke-width: 2;
+  stroke-dasharray: 6 5;
   stroke-linejoin: round;
-  opacity: 0.28;
+  opacity: 0.85;
 }
-/* One glyph per kind, no labels — the far end's own label already says what travelled. */
+.em-arrow-head[data-kind] {
+  fill: var(--_em-line, var(--em-edge, var(--_em-edge, #8c919a)));
+}
+.em-link[data-kind='EventTriggers'],
+.em-arrow-head[data-kind='EventTriggers'] {
+  --_em-line: var(--em-link-event-triggers, var(--_em-link-event-triggers, #d97706));
+}
+.em-link[data-kind='MessageTriggers'],
+.em-arrow-head[data-kind='MessageTriggers'] {
+  --_em-line: var(--em-link-message-triggers, var(--_em-link-message-triggers, #7b5be4));
+}
+.em-link[data-kind='EventConsumed'],
+.em-arrow-head[data-kind='EventConsumed'] {
+  --_em-line: var(--em-link-event-consumed, var(--_em-link-event-consumed, #f29d0c));
+}
+.em-link[data-kind='ReadModelRead'],
+.em-arrow-head[data-kind='ReadModelRead'] {
+  --_em-line: var(--em-link-read-model-read, var(--_em-link-read-model-read, #2f9e5b));
+}
+/* A glyph per kind as well as a colour: an amber link and an orange one are hard to tell apart, and
+   for some readers impossible. */
 .em-link[data-kind='EventConsumed'] {
-  stroke-dasharray: 1 3;
+  stroke-dasharray: 1.5 4;
+  stroke-linecap: round;
 }
 .em-link[data-kind='ReadModelRead'] {
-  stroke-dasharray: 6 3;
+  stroke-dasharray: 11 4;
 }
-/* Lit by the selection: its links and their far ends come up, the rest stays where it was. */
+
+/* The selection's lines: in the accent colour and thicker, while every other line fades. */
+.em-edge[data-lit],
 .em-link[data-lit] {
-  opacity: 0.9;
-  stroke-width: 1.75;
+  stroke: var(--em-accent, var(--_em-accent, #4f46e5));
+  stroke-width: 2.6;
+  opacity: 1;
 }
-.em-links[data-mode='selected'] .em-link {
-  opacity: 0.9;
+.em-arrow-head[data-lit] {
+  fill: var(--em-accent, var(--_em-accent, #4f46e5));
+}
+.em-edge[data-dimmed],
+.em-link[data-dimmed] {
+  opacity: 0.18;
 }
 
 /* The host's badge, bottom right: the origin chevron holds the top left and a disagreement the top
@@ -2460,38 +2814,41 @@ function outcomeFor(sliceName: string): string | null {
 .em-card-badge:empty {
   display: none;
 }
-/* The origin chevron. Top-left of the card, small, and quiet until hovered — it is a navigation
-   affordance on a card whose subject is its own label. */
+/* The origin chevron. On the head line, right of the kind's name, small, and quiet until hovered —
+   it is a navigation affordance on a card whose subject is its own label. */
 .em-origin {
-  position: absolute;
-  top: 2px;
-  left: 4px;
-  max-width: calc(100% - 8px);
+  min-width: 0;
+  margin-left: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 9px;
-  line-height: 1.1;
+  letter-spacing: 0;
+  text-transform: none;
   opacity: 0.55;
   cursor: pointer;
 }
 /* jasperfx#1084 — a source disagreement, drawn on the card it disputes rather than as a sticky of its
    own. Muted on purpose: two sources naming one handler differently is often benign, and a canvas
-   of red stickies taught operators to ignore every one of them. Top-right, clear of the origin
-   chevron; `currentColor` so it takes the card's own ink. The glyph is generated content so the card's
+   of red stickies taught operators to ignore every one of them. Last on the head line, at the card's
+   top right; `currentColor` so it takes the card's own ink. The glyph is generated content so the card's
    text stays exactly its label; the claims are on the card's tooltip. */
 .em-disagreement::before {
   content: '≠';
 }
 .em-disagreement {
-  position: absolute;
-  top: 1px;
-  right: 4px;
+  flex: 0 0 auto;
+  margin-left: auto;
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
   opacity: 0.6;
   pointer-events: none;
+}
+/* Pushed right by the origin or the actor before it, it sits beside them instead. */
+.em-origin ~ .em-disagreement,
+.em-actor ~ .em-disagreement {
+  margin-left: 0;
 }
 .em-slice-header .em-disagreement {
   position: static;
@@ -2509,23 +2866,70 @@ function outcomeFor(sliceName: string): string | null {
   display: none;
 }
 
+/* A card is a tint of its kind's colour, edged and inked in the same hue (mixed below from the kind's
+   --em-kind-* colour), with its kind named on a head line over its label. Left-aligned
+   and top-down, so the head line and the label read as one note. */
 .em-card {
   position: absolute;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  /* jasperfx#1378 — the kind's colours, set on the card by `styleFor` as custom properties. */
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 4px;
+  box-sizing: border-box;
+  /* jasperfx#1378 — a tint of the kind's colour (`--_em-card-kind`, set on the card by `styleFor`) over the card
+     ground, inked and edged in the same hue mixed toward the card text. */
+  --_em-card-fill: color-mix(in srgb, var(--_em-card-kind) var(--_em-card-tint, 16%), var(--em-card-ground, var(--_em-card-ground, #ffffff)));
+  --_em-card-ink: color-mix(in srgb, var(--_em-card-kind) 25%, var(--em-card-text, var(--_em-card-text, #1f2933)));
+  --_em-card-edge: color-mix(in srgb, var(--_em-card-kind) 75%, var(--em-card-text, var(--_em-card-text, #1f2933)));
   background: var(--_em-card-fill);
   color: var(--_em-card-ink);
   border-color: var(--_em-card-edge);
-  border-radius: 4px;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px var(--em-card-shadow, var(--_em-card-shadow, rgba(17, 24, 39, 0.08)));
   font: inherit;
-  text-align: center;
+  font-weight: 600;
+  text-align: left;
   cursor: pointer;
   overflow: hidden;
   /* padding, font-size and line-height come from layout.ts as inline style: the column width was
      computed from that type scale, and a stylesheet holding a second opinion about it is a
      clipped label with no traceable symptom (#180). */
+}
+/* A heavier edge under the pointer, drawn inside so nothing on the card moves. */
+.em-card:hover {
+  box-shadow:
+    inset 0 0 0 0.75px var(--_em-card-edge),
+    0 1px 2px var(--em-card-shadow, var(--_em-card-shadow, rgba(17, 24, 39, 0.08)));
+}
+/* The head line: a dot in the card's edge colour and the kind's name, then the origin chevron, the
+   actor and a disagreement where the card has them. Its height is CARD_HEAD_HEIGHT less the gap. */
+.em-card-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 12px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 12px;
+}
+.em-card-head::before {
+  content: attr(data-caption);
+  flex: 0 0 auto;
+  padding-left: 11px;
+  background: radial-gradient(circle at 3.5px 50%, var(--_em-card-edge) 3.5px, transparent 4px) no-repeat;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+/* A hotspot's head line has no name, and is gone when nothing else is on it. */
+.em-card-head:not([data-caption]):empty {
+  display: none;
+}
+.em-card-head:not([data-caption])::before {
+  content: none;
 }
 /* Wrap at the `<wbr>` opportunities, then clamp — a name too long even for the widened column
    ends in an ellipsis with its full text on the card's tooltip, rather than being cut mid-glyph
@@ -2616,6 +3020,17 @@ function outcomeFor(sliceName: string): string | null {
   padding: 24px;
   opacity: 0.6;
 }
+/* Only the sentence is quiet: faded as a whole, the clear button inside would fade twice. */
+.em-no-match {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 24px;
+}
+.em-no-match-text {
+  opacity: 0.6;
+}
 
 /* ------------------------------------------------------------------ #296: focus, LOD, minimap */
 
@@ -2679,70 +3094,115 @@ function outcomeFor(sliceName: string): string | null {
 .em-slice[data-dimmed='true'] {
   opacity: 0.12;
 }
-.em-viewport[data-focused='true'] .em-edge {
+.em-viewport[data-focused='true'] .em-edge:not([data-lit]) {
   opacity: 0.2;
 }
+/* The accent marks what the reader picked. */
 .em-card[data-selected='true'] {
-  outline: 2px solid currentColor;
+  outline: 2px solid var(--em-accent, var(--_em-accent, #4f46e5));
   outline-offset: 2px;
 }
 .em-slice[data-selected='true'] {
   border-left-style: solid;
-  opacity: 1;
+  border-left-color: var(--em-accent, var(--_em-accent, #4f46e5));
+}
+.em-slice[data-selected='true'] .em-slice-name {
+  color: var(--em-accent, var(--_em-accent, #4f46e5));
 }
 
-/* jasperfx#1300 — the examples strip under a column's lanes: one block per bound specification with a
-   body, each a scenario name over its given / when / then lines. Text, not cards: an example is prose
-   about the slice, and giving it stickies would put a second element vocabulary on the canvas. It
-   scrolls inside its fixed strip, and hides at the compact and overview levels along with the other
-   text the cards lose there. */
+/* jasperfx#1300 — the examples strip under a column's lanes: one pill per bound specification with a
+   body, its dot saying how it ran. The given / when / then are on the pill's tooltip and, on a click, in
+   the example panel below the canvas: printed in the strip, a 112px strip held one or two examples and
+   cut every line at the column's edge. Not cards: an example is prose about the slice, and giving it
+   stickies would put a second element vocabulary on the canvas. It scrolls inside its fixed strip, and
+   hides at the compact and overview levels along with the other text the cards lose there. */
 .em-slice-examples {
   position: absolute;
   bottom: 0;
   left: 0;
   box-sizing: border-box;
-  padding: 4px 4px 2px 8px;
+  padding: 6px 6px 2px 8px;
   overflow-y: auto;
   overflow-x: hidden;
-  border-top: 1px dotted currentColor;
+  border-top: 1px dotted color-mix(in srgb, currentColor 45%, transparent);
+  background: var(--em-example-strip, var(--_em-example-strip, rgba(15, 23, 42, 0.02)));
   font-size: 10px;
   line-height: 14px;
   text-align: left;
   pointer-events: auto;
-  cursor: help;
 }
 .em-example {
-  margin-bottom: 5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 20px;
+  margin: 0 0 4px;
+  padding: 0 9px 0 7px;
+  border: 1px solid var(--em-pill-edge, var(--_em-pill-edge, #d5d1c7));
+  border-radius: 999px;
+  background: var(--em-pill, var(--_em-pill, #ffffff));
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+/* A failed example is the one to look at: its pill takes a red tint, as well as its dot. */
+.em-example[data-outcome='failed'] {
+  background: color-mix(in srgb, var(--em-status-failed, var(--_em-status-failed, #e5484d)) 10%, transparent);
+  border-color: color-mix(in srgb, var(--em-status-failed, var(--_em-status-failed, #e5484d)) 45%, transparent);
+}
+.em-example:hover {
+  border-color: color-mix(in srgb, currentColor 55%, transparent);
+}
+.em-example[aria-expanded='true'] {
+  border-color: currentColor;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+/* The dot: filled green or red from the host's run evidence, a ring in the drift colour for not run (as
+   the header counts it), and a plain ring where the host gave no evidence. */
+.em-example-dot {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--em-example-dot-ring, var(--_em-example-dot-ring, #c9cdd3));
+  border-radius: 50%;
+}
+.em-example[data-outcome='passed'] .em-example-dot,
+.em-example-panel[data-outcome='passed'] .em-example-dot {
+  border-color: transparent;
+  background: var(--em-status-passed, var(--_em-status-passed, #46a758));
+}
+.em-example[data-outcome='failed'] .em-example-dot,
+.em-example-panel[data-outcome='failed'] .em-example-dot {
+  border-color: transparent;
+  background: var(--em-status-failed, var(--_em-status-failed, #e5484d));
+}
+.em-example[data-outcome='notRun'] .em-example-dot,
+.em-example-panel[data-outcome='notRun'] .em-example-dot {
+  border-color: var(--em-status-drift, var(--_em-status-drift, #e8930c));
 }
 .em-example-name {
-  display: block;
+  min-width: 0;
   overflow: hidden;
-  font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 /* A pending or informational example is written skipped, and reads muted for it. */
-.em-example[data-status='Pending'] .em-example-name::after,
-.em-example[data-status='Informational'] .em-example-name::after {
-  content: ' · ' attr(data-status);
-  font-weight: 400;
+.em-example[data-status='Pending']::after,
+.em-example[data-status='Informational']::after {
+  content: '· ' attr(data-status);
+  flex: 0 0 auto;
+  font-size: 11px;
   opacity: 0.6;
 }
 .em-example[data-status='Pending'],
 .em-example[data-status='Informational'] {
   opacity: 0.7;
-}
-.em-step {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.em-step-keyword {
-  display: inline-block;
-  width: 34px;
-  font-style: italic;
-  opacity: 0.65;
 }
 .em-viewport[data-lod='compact'] .em-slice-examples,
 .em-viewport[data-lod='overview'] .em-slice-examples {
@@ -2771,7 +3231,8 @@ function outcomeFor(sliceName: string): string | null {
   opacity: 0.6;
 }
 .em-rule .em-example {
-  margin: 2px 0 3px 4px;
+  max-width: calc(100% - 4px);
+  margin: 3px 0 4px 4px;
 }
 .em-rule[data-verdict='done'] {
   border-left-color: var(--em-status-passed, var(--_em-status-passed, #46a758));
@@ -2798,19 +3259,22 @@ function outcomeFor(sliceName: string): string | null {
 .em-rule[data-finding='UndeclaredRule'] {
   border-left-style: dashed;
 }
-.em-rule .em-example[data-outcome='passed'] .em-example-name {
-  color: var(--em-status-passed, var(--_em-status-passed, #46a758));
-}
-.em-rule .em-example[data-outcome='failed'] .em-example-name {
-  color: var(--em-status-failed, var(--_em-status-failed, #e5484d));
-}
 
-/* The pattern, said once per column. Invisible until `overview`, where the cards have no text. */
+/* The pattern, said once per column, as a pill. Invisible until `overview`, where the cards have no
+   text, and on a Query slice: at detail a pill beside the name would leave a narrow column's name no
+   room. */
 .em-slice-pattern {
   display: none;
   flex: 0 0 auto;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--em-pill-edge, var(--_em-pill-edge, #d5d1c7));
+  border-radius: 999px;
+  background: var(--em-pill, var(--_em-pill, #ffffff));
+  color: var(--em-pill-ink, var(--_em-pill-ink, #61666f));
   font-size: 11px;
-  opacity: 0.6;
+  font-weight: 560;
+  line-height: 16px;
   /* Cut to the column like the name (jasperfx#1334). */
   max-width: 100%;
   overflow: hidden;
@@ -2834,7 +3298,7 @@ function outcomeFor(sliceName: string): string | null {
    level of detail. Fill colour stays the element kind's. */
 .em-slice[data-pattern='Query'] {
   border-left-style: dotted;
-  border-left-color: var(--em-query-rule, var(--_em-query-rule, #7ed321));
+  border-left-color: color-mix(in srgb, var(--em-query-rule, var(--_em-query-rule, #7ed321)) 60%, transparent);
   background: var(--em-query-wash, var(--_em-query-wash, rgba(126, 211, 33, 0.06)));
 }
 .em-slice[data-pattern='Query'] .em-slice-pattern {
@@ -2846,7 +3310,7 @@ function outcomeFor(sliceName: string): string | null {
    where the dotted green says what it reads. */
 .em-slice[data-dcb='true'] {
   border-left-style: dotted;
-  border-left-color: var(--em-dcb-rule, var(--_em-dcb-rule, #e0c84a));
+  border-left-color: color-mix(in srgb, var(--em-dcb-rule, var(--_em-dcb-rule, #e0c84a)) 60%, transparent);
   background: var(--em-dcb-wash, var(--_em-dcb-wash, rgba(255, 242, 168, 0.12)));
 }
 
@@ -2877,26 +3341,26 @@ function outcomeFor(sliceName: string): string | null {
   padding-bottom: 16px !important;
 }
 
-/* jasperfx#1298 — a named screen: white like the trigger, told apart by a double frame, since it is the
-   wireframe the trigger happens on. */
+/* jasperfx#1298 — a named screen: the trigger's tone, told apart by a double frame, since it is the
+   wireframe the trigger happens on. The inner frame is the card's own edge colour, so a dark host sees
+   it too. */
 .em-card[data-kind='Screen'] {
   outline: 1px solid var(--em-screen-frame, var(--_em-screen-frame, #1f2933));
   outline-offset: -4px;
   border-style: solid;
 }
 
-/* jasperfx#1298 — the actor on the trigger card, top left like the origin chevron. */
+/* jasperfx#1298 — the actor on the trigger card, on the head line right of the kind's name. */
 .em-actor {
-  position: absolute;
-  top: 2px;
-  left: 4px;
-  max-width: calc(100% - 8px);
+  min-width: 0;
+  margin-left: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 9px;
   font-weight: 600;
-  line-height: 1.1;
+  letter-spacing: 0;
+  text-transform: none;
   opacity: 0.7;
   pointer-events: none;
 }
@@ -2988,6 +3452,79 @@ function outcomeFor(sliceName: string): string | null {
   margin-right: 6px;
   font-weight: 600;
   opacity: 0.7;
+}
+
+/* The example opened from its pill: a head line with its dot, how it ran and a close button, then its
+   steps in a keyword column and a text column, the lines uncut. */
+.em-example-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.em-example-head .em-panel-title {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+.em-example-verdict {
+  flex: 0 0 auto;
+  font-weight: 700;
+}
+.em-example-panel[data-outcome='passed'] .em-example-verdict {
+  color: var(--em-status-passed, var(--_em-status-passed, #46a758));
+}
+.em-example-panel[data-outcome='failed'] .em-example-verdict {
+  color: var(--em-status-failed, var(--_em-status-failed, #e5484d));
+}
+.em-example-panel[data-outcome='notRun'] .em-example-verdict {
+  color: var(--em-status-drift, var(--_em-status-drift, #e8930c));
+}
+.em-panel-close {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.em-panel-close:hover {
+  opacity: 1;
+}
+.em-example-line {
+  margin: 2px 0;
+}
+.em-example-empty,
+.em-example-note {
+  font-style: italic;
+  opacity: 0.7;
+}
+.em-gwt {
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  gap: 4px 10px;
+  margin: 6px 0 2px;
+  font-size: 12px;
+  line-height: 17px;
+}
+.em-gwt-key {
+  padding-top: 1px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.55;
+}
+.em-gwt-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 .em-boundary-reads {
   width: 100%;
@@ -3102,8 +3639,9 @@ function outcomeFor(sliceName: string): string | null {
   font-weight: 700;
 }
 
-/* jasperfx#1307 — an Example Mapping question is the red card: the hotspot sticky in red rather than
-   magenta, with its question mark, so it reads as something to ask rather than something found. */
+/* jasperfx#1307 — an Example Mapping question is the red card: the hotspot's tone in red rather than
+   magenta, with its question mark, so it reads as something to ask rather than something found.
+   Important because the card's own tone arrives as inline style. */
 .em-card[data-question='true'] {
   background: var(--em-question, var(--_em-question, #d93025)) !important;
   color: var(--em-question-ink, var(--_em-question-ink, #fff)) !important;
@@ -3151,6 +3689,10 @@ function outcomeFor(sliceName: string): string | null {
   -webkit-line-clamp: 1;
   line-clamp: 1;
 }
+/* The kind's name is a 9.5px caption, under 7px here: the tint says the kind. */
+.em-viewport[data-lod='compact'] .em-card-head::before {
+  display: none;
+}
 
 /* overview (< 0.4): a card is a colour block. At 25% a 13px label renders at three pixels — it is
    not small text, it is texture — so the kind colour is the only thing still carrying meaning, and
@@ -3171,6 +3713,13 @@ function outcomeFor(sliceName: string): string | null {
 .em-viewport[data-lod='overview'] .em-slice-pattern {
   display: inline;
 }
+/* A colour block in the kind's strongest colour: a pale tint is too faint to carry the kind alone. */
+.em-viewport[data-lod='overview'] .em-card {
+  background: var(--_em-card-edge);
+}
+.em-viewport[data-lod='overview'] .em-card-head {
+  display: none;
+}
 /* Counter-scaled, and laid over the top of its own column rather than above it.
    The header is INSIDE the transform, so at the 25% floor an 11px name draws at under three
    pixels — texture, not text. 40px survives the scale at ~10px on screen, which is the whole
@@ -3188,13 +3737,16 @@ function outcomeFor(sliceName: string): string | null {
 .em-viewport[data-lod='overview'] .em-slice-name {
   font-size: 40px;
   line-height: 42px;
-  font-weight: 600;
+  font-weight: 650;
   opacity: 0.9;
 }
+/* The pill scaled with its text, so it still reads as one at the 25% floor. */
 .em-viewport[data-lod='overview'] .em-slice-pattern {
+  margin-top: 6px;
+  padding: 0 18px;
+  border-width: 3px;
   font-size: 28px;
-  line-height: 30px;
-  opacity: 0.55;
+  line-height: 40px;
 }
 </style>
 
@@ -3247,6 +3799,23 @@ function outcomeFor(sliceName: string): string | null {
   --_em-dcb-rule: #d8ca7a;
   --_em-dcb-wash: rgba(216, 202, 122, 0.1);
   --_em-screen-frame: #c9d1d9;
+  --_em-example-strip: rgba(255, 255, 255, 0.015);
+  --_em-pill: #1d1f23;
+  --_em-pill-edge: #3a3e45;
+  --_em-example-dot-ring: #50555e;
+  --_em-edge: #6f757e;
+  --_em-link-event-triggers: #f08a24;
+  --_em-link-message-triggers: #9b84ff;
+  --_em-link-event-consumed: #f5a524;
+  --_em-link-read-model-read: #3fbf74;
+  --_em-accent: #8f8aff;
+  --_em-card-ground: #1d1f23;
+  --_em-card-text: #e6edf3;
+  --_em-card-shadow: rgba(0, 0, 0, 0.35);
+  --_em-lane-wireframe: rgba(255, 255, 255, 0.02);
+  --_em-lane-command: rgba(96, 165, 250, 0.04);
+  --_em-lane-event: rgba(245, 165, 36, 0.045);
+  --_em-pill-ink: #a3a8b0;
 }
 @media (prefers-color-scheme: dark) {
   .em-canvas[data-em-theme='auto'] {
@@ -3286,6 +3855,23 @@ function outcomeFor(sliceName: string): string | null {
     --_em-dcb-rule: #d8ca7a;
     --_em-dcb-wash: rgba(216, 202, 122, 0.1);
     --_em-screen-frame: #c9d1d9;
+    --_em-example-strip: rgba(255, 255, 255, 0.015);
+    --_em-pill: #1d1f23;
+    --_em-pill-edge: #3a3e45;
+    --_em-example-dot-ring: #50555e;
+    --_em-edge: #6f757e;
+    --_em-link-event-triggers: #f08a24;
+    --_em-link-message-triggers: #9b84ff;
+    --_em-link-event-consumed: #f5a524;
+    --_em-link-read-model-read: #3fbf74;
+    --_em-accent: #8f8aff;
+    --_em-card-ground: #1d1f23;
+    --_em-card-text: #e6edf3;
+    --_em-card-shadow: rgba(0, 0, 0, 0.35);
+    --_em-lane-wireframe: rgba(255, 255, 255, 0.02);
+    --_em-lane-command: rgba(96, 165, 250, 0.04);
+    --_em-lane-event: rgba(245, 165, 36, 0.045);
+    --_em-pill-ink: #a3a8b0;
   }
 }
 .em-canvas[data-em-theme='light'] {

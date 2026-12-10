@@ -136,7 +136,7 @@ describe('structural elements (jasperfx#1298)', () => {
     expect(screen.text()).toBe('Course page')
     expect(screen.attributes('data-lane')).toBe('Wireframe')
     expect(screen.attributes('style')).toContain(
-      '--_em-card-fill: var(--em-kind-screen, var(--_em-kind-screen, #FFFFFF))'
+      '--_em-card-kind: var(--em-kind-screen, var(--_em-kind-screen, #FFFFFF))'
     )
   })
 

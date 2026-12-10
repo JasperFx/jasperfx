@@ -59,6 +59,168 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
+## The filter bar: labelled groups, and an active chip you can read (0.24.0, jasperfx#1387)
+
+The chips follow different orders: domains A to Z, chapters and actors in the order of the board, the status
+chips fixed. In one unlabelled stream they read as one shuffled list, a name that is both a domain and a chapter
+showed up twice with nothing to say why, and a group that did not fit beside the one before it left that line
+half empty.
+
+- **Each kind of chip is a labelled row: Domain, Chapter, Actor, Show.** The labels line up in a column of
+  their own and each group's chips wrap within their row. A group the model has no chips for has no row. The
+  search, the slice count and clear share the first row.
+- Each row is a `role="group"` named by its label (`aria-label="Domain"` and so on); the visible label is
+  `aria-hidden`, so a screen reader reads the name once. Hovering a label says how its chips are ordered.
+- **An active chip keeps its text readable in any host theme.** It was filled with `currentColor`, the colour
+  of its own text, so it showed as a blank pill. It now draws at full strength on a wash of its own colour,
+  with a second ring inside its border, so it keeps its width.
+- Markup a host's tests may use is unchanged: the chips keep their classes and `data-domain`, `data-chapter`,
+  `data-actor` and `data-testid` attributes. New are `.em-filter-top` (the search row), `.em-filter-label`
+  and `.em-filter-status` (the Show row).
+- **A filter that matches nothing keeps its controls.** The canvas used to give way to "No slices to render",
+  taking the toolbar and the filter bar with it, so the reader lost the search box and chips that had
+  emptied it. Now only the canvas gives way, to "No slice matches the filter." with a **clear filter**
+  button (`data-testid="event-model-no-match"`). A model with no slices at all still shows the
+  `event-model-empty` state, with nothing to filter.
+
+## Behaviour and implementation views: the board with or without how the code does it (0.24.0, jasperfx#1388)
+
+A descriptor an application derives from its code draws what the code does: a command reaches its events
+through its handler, which also writes the aggregate; events reach a read model through its projection; a
+handler sends messages on. A developer wants that. A domain expert reading the board wants screens,
+commands, events and read models. **The toolbar button switches between the two views.** Its label names
+what a click does: **Hide implementation** in the implementation view, the canvas as it always was and still
+the default, and **Show implementation** in the behaviour view. The button has no pressed state.
+
+- **The behaviour view draws no card of `TECHNICAL_KINDS`**: Handler, Aggregate, Message and Projection. A
+  hidden card is blended out, not taken away. **Every slice stays as wide as the implementation view draws
+  it**, so its name stays as readable and no slice moves sideways when the view flips: a command column three
+  cards wide (command, handler, aggregate) stays three cards wide, with the command at its left edge. A lane
+  left with nothing drawn is a thin line. Stream rows still follow the slices' aggregates: an event stays on
+  its aggregate's row, and the row's caption names it.
+- **Arrows pass through the hidden cards.** A path through them is drawn as one arrow between the cards at
+  its ends: Event → Projection → ReadModel as Event → ReadModel, Command → Handler → Event as Command → Event.
+  A path that ends at a hidden card (Handler → Aggregate) draws nothing. Arrows keep the descriptor's order,
+  each pair is drawn once, and a loop among hidden cards is followed once.
+- **A query's hidden handler answers its screen.** The descriptor draws a `Query` slice as the code runs it,
+  Trigger → Handler ← ReadModel; the behaviour view draws ReadModel → Trigger, the arrow the descriptor itself
+  draws for a query with no handler. Only a screen or a trigger a caller starts is answered, in a `Query`
+  slice only, never an external system or an automation.
+- **Consistency tags and boundaries are implementation too.** In the behaviour view an event card carries no
+  tag chips, a DCB column no rule and wash, the Fields panel no tag on a field, and selecting the slice shows
+  no Consistency boundary panel.
+- A link between slices whose end is a hidden card (a `MessageTriggers` link leaves a Message card) is not
+  drawn, as one into a hidden slice is not. Focus neighbourhoods still follow every link.
+- A selected card the behaviour view hides hands the selection to its slice, and a `SourceDisagreement` about a
+  hidden card (`HandlerType`, `AggregateTypes`, `PublishedMessages`, `ProjectionTypes`) badges the slice
+  header instead.
+
+For a host:
+
+- **`technical-detail`** (default `true`, the implementation view) is the starting view. A viewport a link
+  carried wins over it, and a later change flips the canvas.
+- **`viewport-change` reports `technicalDetail`**, and `viewportToQuery` writes `view=behaviour` for the
+  behaviour view and nothing for the implementation view, so every older link reads as before.
+  `viewportFromQuery` reads `view=behaviour` and `view=implementation`. A host that mirrors the viewport into
+  its URL clears `view` when `technicalDetail` is not `false`, as it clears `focus` and `sel`.
+- The button is `data-testid="implementation-toggle"`, for a host's own tests.
+- The layout takes **`hiddenKinds`** (empty by default), as it takes `hiddenSlices`; it never learns what
+  "implementation" means. `streamRowPlan` takes it too, so a hidden message leaves no unlabelled row behind, and
+  `placeDisagreements` takes it as an optional second argument.
+- New exports: `TECHNICAL_KINDS` and `bridgedEdges(slice, hiddenKinds)`, the slice's edges as the layout
+  draws them with those kinds hidden, which is the descriptor's own list when nothing is hidden.
+
+## An example is a pill, its steps in a panel (0.24.0, jasperfx#1389)
+
+The examples strip under a column printed each example's given / when / then lines. A 112px strip held one or
+two examples that way, and cut every line at the column's edge.
+
+- **Each example is a pill** (`button.em-example`): a dot and the scenario name, the name cut to the column. The
+  dot says how the example ran, from `sliceOutcomes`: filled in the passed colour for passed and in the failed
+  colour for failed, a ring in the drift colour for not run (the colour the header gives not run), a plain ring
+  where the host gave no evidence. A failed example's pill takes a wash of the failed colour as well. The pill's
+  colours are theme properties: `--em-pill`, `--em-pill-edge`, `--em-example-strip` and
+  `--em-example-dot-ring`, with `--em-status-passed`, `--em-status-failed` and `--em-status-drift` for the dot. A pending or informational one reads muted, with
+  its status after the name. Under a rule, the pills sit under the rule's heading as the blocks did.
+- **The given / when / then are on the pill's tooltip, and in a panel below the canvas on a click**
+  (`data-testid="example-panel"`), beside the Fields and Consistency boundary panels: the example's name and
+  status, how it ran, its slice and the rule it claims, then its steps under GIVEN / WHEN / THEN with the lines
+  uncut (`.em-gwt-step`, with `data-keyword` and `data-kind`), and its note. A specification bound by its name
+  alone says so. The lines go by the model's labels, as the strip's did.
+- **A second click of the pill closes the panel**, and so do its × and Esc (Esc closes the panel before it
+  steps out of a focus or a selection). Clicking another pill shows that example instead. The open pill has
+  `aria-expanded="true"` and a ring in the ink colour.
+- **Opening an example selects nothing and emits nothing.** It is the reader's own business: in a host whose
+  answer to a selected slice is a drawer over the canvas, opening an example must not open the drawer.
+- Markup a host's tests may use: `.em-example` keeps `data-spec`, `data-status` and now `data-outcome` in every
+  strip, not only under a rule; `.em-example-name` is unchanged. The strip no longer holds `.em-step` lines.
+
+## Lines: a colour per link, and the selection's lines lit (0.24.0, jasperfx#1390)
+
+Every line was drawn in the host's text colour, so a board read as boxes joined by threads that all looked the
+same. Now the lines carry the reading.
+
+**An edge inside a slice is a neutral grey line, 1.9px. A link between slices is dashed, 2px, and coloured by
+kind**, its arrowhead too: `EventTriggers` orange, `MessageTriggers` violet, `EventConsumed` amber,
+`ReadModelRead` green. `EventConsumed` stays dotted and `ReadModelRead` long-dashed, so the kinds still differ
+for a reader who cannot tell amber from orange.
+
+**Selecting a card lights its lines** in `--em-accent`, 2.6px, with an accent arrowhead, and fades every other
+line to 18%. An edge lights when it touches the selected card, or, for a selected slice, when it belongs to the
+slice. A link lights by slice, as it has since 0.11.0, because its ends are seldom the card the reader clicked.
+With nothing selected no line is lit or faded.
+
+- Lines carry `data-lit` and `data-dimmed`. The arrowheads are markers `em-arrow` (an edge), `em-arrow-lit`
+  and one `em-arrow-<kind>` per link kind; a link of a kind this version does not know takes `em-arrow`.
+- Markers are sized in canvas pixels, so a lit line's head does not grow with its stroke.
+- The colours are theme properties, each with a dark value: `--em-edge` for an edge, `--em-link-event-triggers`,
+  `--em-link-message-triggers`, `--em-link-event-consumed` and `--em-link-read-model-read` for the links, and
+  `--em-accent` for the selection (see Theming).
+
+## Cards and board: a tint of each kind's colour, and the board around them (0.24.0, jasperfx#1391)
+
+The canvas had one flat fill per kind, so a board read as a field of same-looking boxes. Now the kinds carry the
+reading.
+
+**A card is a tint of its kind's colour**, edged and inked in the same hue, with a rounded corner and a light
+shadow. A head line above the label names the kind (COMMAND, EVENT, READ MODEL …) beside a dot in the edge
+colour; the origin chevron, the actor and a disagreement badge sit on that line, to its right.
+
+- **The tint is mixed from the kind's theme colour** (`--em-kind-<kind>`, see Theming): the fill takes 16% of it
+  over `--em-card-ground`, the ink 25% and the edge 75% of it toward `--em-card-text`. A host or the dark palette
+  that recolours a kind recolours its tint with it, and every ink stays at WCAG AA on its fill in both palettes.
+  The card carries its kind's colour as `--_em-card-kind`, and `.em-card` still paints `--_em-card-fill`,
+  `--_em-card-ink` and `--_em-card-edge`. `EVENT_MODEL_PALETTE`, `colorFor` and `inkFor` are unchanged, and the
+  minimap still draws each kind's full colour.
+- **`--em-kind-<kind>-ink` no longer paints a card.** It is the ink for a full fill of the kind's colour, which no
+  card has now. A host that set a kind's ink to colour its cards' text sets `--em-card-text` instead, the one
+  text colour every card's ink is mixed toward.
+- An outlined kind (handler, projection) takes no tint: its fill is the plain card ground, edged in 2px of its
+  colour. A message takes the command's colour and a dashed edge, as before, and a question is still the solid
+  red card.
+- The head line is drawn by CSS from `data-caption` on `.em-card-head` (`captionFor(kind)`, exported), so a
+  card's text is still its label alone. A hotspot card has no caption.
+- **A label wraps to two lines, not three**, because the head line takes the room of the third. A label too long
+  for two lines at the widest card ends in an ellipsis; the card's tooltip carries the full name.
+  `MAX_LABEL_LINES` is 2, and the card height and padding are unchanged.
+- The selected card's ring is `--em-accent`, and the card's shadow `--em-card-shadow`.
+
+**The board around them:**
+
+- **A lane is a faint tint of what it holds:** the wireframe lane grey, the command and read-model lanes blue,
+  the event lane amber. The tints are theme properties, `--em-lane-wireframe`, `--em-lane-command` and
+  `--em-lane-event`; an empty lane has none and stays a thin line. The Query and DCB column rules are softened
+  to 60% of their colour.
+- **A chapter band is a wash of the accent colour**, with the chapter's name in small capitals in the accent
+  itself. The wash follows `--em-accent`, so a host that overrides the accent recolours the bands too.
+- **A slice's name reads at full strength, at 15px.** The column used to fade itself to 45%, and with it its
+  header. Now only its rule is faint, and the name turns the accent colour under the pointer or when the
+  slice is selected; a selected slice's rule is an accent line. The name still fits the 24px above a column's
+  first card, so no card moves.
+- **The pattern is a pill** in `--em-pill`, `--em-pill-edge` and `--em-pill-ink`. It shows where it did: at the
+  overview level, and on a Query slice. A pill beside the name at every level would need a header strip in the
+  layout, which would move every card down.
+
 ## Theming: custom properties and a dark palette (jasperfx#1378)
 
 Every colour the canvas draws is a CSS custom property, with today's value as its default, so **a light
@@ -80,9 +242,10 @@ The prop is written to the root element as `data-em-theme`, and is absent when t
 `prefers-color-scheme` is used only with `theme="auto"`, so a light-only host on a dark operating
 system keeps the light canvas.
 
-**Kind colours.** A card's fill is `--em-kind-<kind>` and its text `--em-kind-<kind>-ink`, where the kind
-is in kebab case (`kindToken`). The minimap uses the same fills. An outlined kind (handler, projection)
-draws its fill colour as its text and border.
+**Kind colours.** A card is a tint of `--em-kind-<kind>` (see Cards and board, 0.24.0), where the kind is
+in kebab case (`kindToken`). The minimap draws the same colours in full. `--em-kind-<kind>-ink` is the ink
+for a full fill of that colour (`kindInkVar`); no card has a full fill since 0.24.0, so the canvas paints
+nothing with it, and it stays for a host that draws a kind's full colour itself.
 
 | kind | fill property | light fill / ink | dark fill / ink |
 |------|---------------|------------------|-----------------|
@@ -118,10 +281,27 @@ page, and every sticky's ink is at WCAG AA (4.5:1) or better. `theme.spec.ts` pi
 | `--em-dcb-rule` | `#e0c84a` | `#d8ca7a` | the dotted rule of a column inside a consistency boundary |
 | `--em-dcb-wash` | `rgba(255, 242, 168, 0.12)` | `rgba(216, 202, 122, 0.1)` | the wash over such a column |
 | `--em-screen-frame` | `#1f2933` | `#c9d1d9` | a Screen card's inner frame |
+| `--em-example-strip` | `rgba(15, 23, 42, 0.02)` | `rgba(255, 255, 255, 0.015)` | the wash under the example pills of a column |
+| `--em-pill` | `#ffffff` | `#1d1f23` | the fill of a pill |
+| `--em-pill-edge` | `#d5d1c7` | `#3a3e45` | the border of a pill |
+| `--em-example-dot-ring` | `#c9cdd3` | `#50555e` | the ring of the dot of an example the host gave no run evidence for |
+| `--em-card-ground` | `#ffffff` | `#1d1f23` | the ground a card's tint is mixed over, and an outlined card's fill |
+| `--em-card-text` | `#1f2933` | `#e6edf3` | the text colour a card's ink and edge are mixed toward |
+| `--em-card-shadow` | `rgba(17, 24, 39, 0.08)` | `rgba(0, 0, 0, 0.35)` | a card's shadow |
+| `--em-accent` | `#4f46e5` | `#8f8aff` | the selection: its lit lines and their arrowheads, a selected card's ring and slice, and the chapter bands |
+| `--em-lane-wireframe` | `rgba(120, 113, 108, 0.035)` | `rgba(255, 255, 255, 0.02)` | the tint of the wireframe lane |
+| `--em-lane-command` | `rgba(59, 130, 246, 0.03)` | `rgba(96, 165, 250, 0.04)` | the tint of the command and read-model lanes |
+| `--em-lane-event` | `rgba(245, 159, 0, 0.045)` | `rgba(245, 165, 36, 0.045)` | the tint of the event lane |
+| `--em-pill-ink` | `#61666f` | `#a3a8b0` | the text of a slice pattern pill |
+| `--em-edge` | `#8c919a` | `#6f757e` | an edge inside a slice, and its arrowhead |
+| `--em-link-event-triggers` | `#d97706` | `#f08a24` | an EventTriggers link between slices, and its arrowhead |
+| `--em-link-message-triggers` | `#7b5be4` | `#9b84ff` | a MessageTriggers link between slices, and its arrowhead |
+| `--em-link-event-consumed` | `#f29d0c` | `#f5a524` | an EventConsumed link between slices, and its arrowhead |
+| `--em-link-read-model-read` | `#2f9e5b` | `#3fbf74` | a ReadModelRead link between slices, and its arrowhead |
 | `--em-canvas-bg` | unset (transparent) | unset | the canvas background |
 | `--em-ink` | unset (inherited) | unset | the canvas's text, lines, captions and outlines (everything drawn in `currentColor`) |
 
-Lines, captions, chips and panels are drawn in `currentColor`, so on a dark page they take the host's
+Captions, chips and panels are drawn in `currentColor`, so on a dark page they take the host's
 light text with no property set. Set `--em-canvas-bg` and `--em-ink` only to put the canvas on a ground
 of its own.
 
@@ -265,7 +445,8 @@ its part of it: one block per specification with a body (`data-testid="slice-exa
 name over its `given` / `when` / `then` lines with the field values inline. The strip scrolls rather than
 grows, so a slice with twelve examples is as tall as one with one, and it hides at the compact and
 overview levels with the rest of the card text. A pending or informational example is written muted with
-its status after the name. The whole example is on the tooltip.
+its status after the name. The whole example is on the tooltip. (Since 0.24.0 an example is a pill and its
+lines are in a panel below the canvas; see *An example is a pill* above.)
 
 **The verdict badge is untouched.** A body says what the example states, never how it ran; `sliceOutcomes`
 still colours the header and the `n specs` badge exactly as before, and a spec bound by identity alone
@@ -588,6 +769,9 @@ exactly as it was before this shipped.
 
 **One glyph per kind, no labels:** `EventTriggers` and `MessageTriggers` solid, `EventConsumed`
 dotted, `ReadModelRead` dashed. The far end's own label already says what travelled.
+
+Since 0.24.0 links are coloured by kind and dashed, and the selection's lines are lit in the accent colour
+while the rest fade; see *Cards and lines* above.
 
 `layoutEventModel` gains a fourth output beside `edges`: `links: LaidOutLink[]`, each with its
 `points`, its `track` and the `trackY` it runs along — pure and synchronous like everything else

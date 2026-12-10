@@ -3,11 +3,13 @@ import { typeLabel } from './labels'
 import { disagreementElementIds, type DisagreementPresentation } from './disagreements'
 import { hasExamples } from './specifications'
 import { hasRules } from './rules'
+import { bridgedEdges } from './technical'
 import {
   LANE_ORDER,
   type EventModelDescriptor,
   type EventModelEdge,
   type EventModelElement,
+  type EventModelElementKind,
   type EventModelLane,
   type EventModelLink,
   type EventModelSliceDescriptor,
@@ -95,6 +97,19 @@ export interface LayoutOptions {
    * the hotspot card out like any other element, as before.
    */
   disagreements?: DisagreementPresentation
+  /**
+   * Element kinds to lay out no card for: `TECHNICAL_KINDS` is the behaviour view, an Event Modeling board
+   * without the handlers, aggregates, messages and projections that say how the code does it. Empty by default,
+   * which is every card, exactly as before.
+   *
+   * A hidden card is blended out, not taken away: it keeps its room, so a slice stays as wide as it is with
+   * nothing hidden, its name keeps the room it had and no slice moves sideways. The cards the slice still draws
+   * pack from its left edge. A lane left with nothing drawn is thin. Its arrows are not simply dropped: a path through hidden cards is drawn as one edge between
+   * the cards at its ends (see `bridgedEdges`). A link between slices with a hidden end is dropped, as one with
+   * an end in a hidden slice is. Stream rows still follow the slices' aggregates, so an event stays on its
+   * aggregate's row and the row's caption names the aggregate whose card is hidden.
+   */
+  hiddenKinds?: ReadonlySet<EventModelElementKind>
 }
 
 export interface LaidOutNode {
@@ -242,10 +257,17 @@ export const COLLAPSED_WIDTH = 48
 export const LABEL_FONT_SIZE = 13
 export const LABEL_LINE_HEIGHT = 1.25
 export const CARD_PADDING_X = 8
+export const CARD_PADDING_Y = 6
+/** The head line above the label, which names the card's kind: its 12px line and the 4px gap under it. */
+export const CARD_HEAD_HEIGHT = 16
 /** Lines a column is *sized* for; see `requiredContentWidth`. */
 export const LABEL_TARGET_LINES = 2
-/** Lines a card will *render* before clamping with an ellipsis. 3 × 1.25 × 13px + padding < 72. */
-export const MAX_LABEL_LINES = 3
+/**
+ * Lines a card will *render* before clamping with an ellipsis: padding + head + 2 × 1.25 × 13px ≤ 72. Two, the
+ * lines a column is sized for, since the head line took the room of a third; a label too long for two lines at
+ * `maxCardWidth` ends in an ellipsis, with the full name on the card's tooltip.
+ */
+export const MAX_LABEL_LINES = 2
 
 /**
  * The canvas chrome around the plot, here for the same reason the type scale is (#182): the zoom
@@ -416,12 +438,18 @@ export interface StreamRowPlan {
 
 export function streamRowPlan(
   descriptor: EventModelDescriptor | null | undefined,
-  options: { collapsedSlices?: ReadonlySet<string>; hiddenSlices?: ReadonlySet<string> } = {}
+  options: {
+    collapsedSlices?: ReadonlySet<string>
+    hiddenSlices?: ReadonlySet<string>
+    /** Kinds that get no card, so they claim no row: a hidden message leaves no unlabelled row behind. */
+    hiddenKinds?: ReadonlySet<EventModelElementKind>
+  } = {}
 ): StreamRowPlan {
   const flat: StreamRowPlan = { rows: [{ key: null, label: null }], rowByElementId: new Map() }
 
   const collapsed = options.collapsedSlices ?? new Set<string>()
   const hidden = options.hiddenSlices ?? new Set<string>()
+  const hiddenKinds = options.hiddenKinds ?? new Set<EventModelElementKind>()
   const drawn = (descriptor?.slices ?? []).filter((s) => !hidden.has(s.name) && !collapsed.has(s.name))
 
   const perSlice = drawn.map((slice) => ({ slice, aggregates: aggregatesOf(slice) }))
@@ -462,7 +490,7 @@ export function streamRowPlan(
   let unlabelled = false
   for (const { slice, aggregates } of perSlice) {
     for (const element of slice.elements ?? []) {
-      if (element.lane !== STREAM_LANE) continue
+      if (element.lane !== STREAM_LANE || hiddenKinds.has(element.kind)) continue
 
       let key: string | null = null
       if (element.kind !== 'Message' && aggregates.length > 0) {
@@ -615,6 +643,7 @@ export function layoutEventModel(
   const collapsed = options.collapsedSlices ?? new Set<string>()
   const hidden = options.hiddenSlices ?? new Set<string>()
   const badgeDisagreements = (options.disagreements ?? 'badge') === 'badge'
+  const hiddenKinds = options.hiddenKinds ?? new Set<EventModelElementKind>()
 
   // A row, not a lane, is now the unit of vertical space: every lane is one row tall except an
   // EventStream lane the plan split, and the flat plan makes that case identical to the old one.
@@ -622,7 +651,7 @@ export function layoutEventModel(
   const plan =
     options.streamRows === false
       ? ({ rows: [{ key: null, label: null }], rowByElementId: new Map<string, number>() } as StreamRowPlan)
-      : streamRowPlan(descriptor, { collapsedSlices: collapsed, hiddenSlices: hidden })
+      : streamRowPlan(descriptor, { collapsedSlices: collapsed, hiddenSlices: hidden, hiddenKinds })
 
   // Chapters (#298): the bands need a strip above the first lane, and only when a drawn slice has
   // a chapter — otherwise every y is exactly what it was, which is what keeps `layout.spec.ts`'s
@@ -631,17 +660,35 @@ export function layoutEventModel(
   const chapterBandHeight = drawnSlices.some((s) => !!s.chapter) ? CHAPTER_BAND_HEIGHT : 0
 
   // The elements each slice actually draws, decided once: the lanes need it to know which rows
-  // are empty (jasperfx#1333) before a single card can be given a y.
+  // are empty (jasperfx#1333) before a single card can be given a y. Beside them, the elements a
+  // slice keeps room for: every card it would draw with no kind hidden, since a hidden kind is blended
+  // out, not taken away, and the slice stays as wide as the implementation view draws it.
   const drawnElements = new Map<string, EventModelElement[]>()
+  const roomElements = new Map<string, EventModelElement[]>()
   for (const slice of drawnSlices) {
     if (collapsed.has(slice.name)) {
       drawnElements.set(slice.name, [])
+      roomElements.set(slice.name, [])
       continue
     }
     // jasperfx#1084 — a disagreement drawn as a badge has no card of its own, so it takes no space.
     const badged = badgeDisagreements ? disagreementElementIds(slice) : null
-    drawnElements.set(slice.name, (slice.elements ?? []).filter((e) => !badged || !badged.has(e.id)))
+    const carded = (slice.elements ?? []).filter((e) => !badged || !badged.has(e.id))
+    roomElements.set(slice.name, carded)
+    drawnElements.set(
+      slice.name,
+      carded.filter((e) => !hiddenKinds.has(e.kind))
+    )
   }
+
+  // The rows the slices' widths are measured on: the plan with no kind hidden, so a hidden message,
+  // which claims no row of its own, still counts in the cell it takes in the implementation view.
+  const roomPlan =
+    hiddenKinds.size === 0 || options.streamRows === false
+      ? plan
+      : streamRowPlan(descriptor, { collapsedSlices: collapsed, hiddenSlices: hidden })
+  const roomRowOf = (element: EventModelElement) =>
+    element.lane === STREAM_LANE ? (roomPlan.rowByElementId.get(element.id) ?? 0) : 0
 
   const rowOf = (element: EventModelElement) =>
     element.lane === STREAM_LANE ? (plan.rowByElementId.get(element.id) ?? 0) : 0
@@ -708,9 +755,17 @@ export function layoutEventModel(
     // not per card: cards in a column line up under each other, and a lane of ragged widths reads
     // as a broken grid rather than as "this name is longer". Neighbouring columns may differ —
     // they are separated by a slice divider, which is where a width change is legible.
-    const cardWidth = isCollapsed ? minCardWidth : cardWidthFor(elements, minCardWidth, maxCardWidth)
+    // Both are measured on the cards the slice keeps room for, the hidden ones too: the behaviour view
+    // blends cards out of a slice and leaves the slice, and the name in its header, as wide as before.
+    const room = roomElements.get(slice.name) ?? []
+    const cardWidth = isCollapsed ? minCardWidth : cardWidthFor(room, minCardWidth, maxCardWidth)
 
-    const widest = Math.max(1, ...[...byCell.values()].map((c) => c.elements.length))
+    const roomCells = new Map<string, number>()
+    for (const element of room) {
+      const key = `${element.lane}#${roomRowOf(element)}`
+      roomCells.set(key, (roomCells.get(key) ?? 0) + 1)
+    }
+    const widest = Math.max(1, ...roomCells.values())
     const sliceWidth = isCollapsed
       ? COLLAPSED_WIDTH
       : widest * cardWidth + (widest - 1) * gapX
@@ -750,8 +805,10 @@ export function layoutEventModel(
     if (!isCollapsed) {
       // Edges reference elements by id and never cross a slice, so an edge whose endpoints are
       // not both present is dropped. A dangling edge is a producer bug; rendering it as a line
-      // to the origin would make it look like a modelling statement.
-      for (const edge of slice.edges ?? []) {
+      // to the origin would make it look like a modelling statement. A path through a card of a hidden
+      // kind is first drawn as one edge past it (`bridgedEdges`), which is the descriptor's own list
+      // when no kind is hidden.
+      for (const edge of bridgedEdges(slice, hiddenKinds)) {
         const from = placed.get(edge.fromId)
         const to = placed.get(edge.toId)
         // An element in an unknown lane was dropped above, so "placed" — not "declared" — is the

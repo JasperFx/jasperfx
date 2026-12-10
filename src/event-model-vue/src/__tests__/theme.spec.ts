@@ -156,7 +156,7 @@ describe('kind tokens (jasperfx#1378)', () => {
 })
 
 describe('the component wires the tokens (jasperfx#1378)', () => {
-  it('puts every card colour on the card as a custom property over the kind token', () => {
+  it('puts the kind token on the card as a custom property, the tint the stylesheet mixes from', () => {
     const wrapper = mount(EventModelView, { props: { descriptor: withdrawFundsModel() } })
     const cards = wrapper.findAll('.em-card')
     expect(cards.length).toBeGreaterThan(0)
@@ -164,13 +164,11 @@ describe('the component wires the tokens (jasperfx#1378)', () => {
       const kind = card.attributes('data-kind') as EventModelElementKind
       const style = card.attributes('style')!
       const outlined = OUTLINED_KINDS.includes(kind)
-      expect(style, kind).toContain(`--_em-card-edge: ${kindColorVar(kind)}`)
-      expect(style, kind).toContain(
-        `--_em-card-fill: ${outlined ? 'transparent' : kindColorVar(kind)}`
-      )
-      expect(style, kind).toContain(
-        `--_em-card-ink: ${outlined ? kindColorVar(kind) : kindInkVar(kind)}`
-      )
+      // A card is a tint of its kind's colour: `.em-card` mixes `--_em-card-fill`, `-ink` and `-edge` from it,
+      // and an outlined kind takes a tint of none, the plain card ground.
+      expect(style, kind).toContain(`--_em-card-kind: ${kindColorVar(kind)}`)
+      if (outlined) expect(style, kind).toContain('--_em-card-tint: 0%')
+      else expect(style, kind).not.toContain('--_em-card-tint')
       expect(style, kind).toContain(`border-style: ${DASHED_KINDS.includes(kind) ? 'dashed' : 'solid'}`)
       // No colour literal reaches the card except as the last fallback of its token.
       expect(style.replace(/var\([^;]*\)\)/g, ''), kind).not.toMatch(/#[0-9a-f]{3,8}\b/i)
