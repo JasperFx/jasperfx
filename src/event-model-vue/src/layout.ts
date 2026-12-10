@@ -102,8 +102,9 @@ export interface LayoutOptions {
    * without the handlers, aggregates, messages and projections that say how the code does it. Empty by default,
    * which is every card, exactly as before.
    *
-   * A hidden card takes no room, so a column narrows to the cards it still draws and a lane left with nothing
-   * drawn is thin. Its arrows are not simply dropped: a path through hidden cards is drawn as one edge between
+   * A hidden card is blended out, not taken away: it keeps its room, so a slice stays as wide as it is with
+   * nothing hidden, its name keeps the room it had and no slice moves sideways. The cards the slice still draws
+   * pack from its left edge. A lane left with nothing drawn is thin. Its arrows are not simply dropped: a path through hidden cards is drawn as one edge between
    * the cards at its ends (see `bridgedEdges`). A link between slices with a hidden end is dropped, as one with
    * an end in a hidden slice is. Stream rows still follow the slices' aggregates, so an event stays on its
    * aggregate's row and the row's caption names the aggregate whose card is hidden.
@@ -652,20 +653,35 @@ export function layoutEventModel(
   const chapterBandHeight = drawnSlices.some((s) => !!s.chapter) ? CHAPTER_BAND_HEIGHT : 0
 
   // The elements each slice actually draws, decided once: the lanes need it to know which rows
-  // are empty (jasperfx#1333) before a single card can be given a y.
+  // are empty (jasperfx#1333) before a single card can be given a y. Beside them, the elements a
+  // slice keeps room for: every card it would draw with no kind hidden, since a hidden kind is blended
+  // out, not taken away, and the slice stays as wide as the implementation view draws it.
   const drawnElements = new Map<string, EventModelElement[]>()
+  const roomElements = new Map<string, EventModelElement[]>()
   for (const slice of drawnSlices) {
     if (collapsed.has(slice.name)) {
       drawnElements.set(slice.name, [])
+      roomElements.set(slice.name, [])
       continue
     }
     // jasperfx#1084 — a disagreement drawn as a badge has no card of its own, so it takes no space.
     const badged = badgeDisagreements ? disagreementElementIds(slice) : null
+    const carded = (slice.elements ?? []).filter((e) => !badged || !badged.has(e.id))
+    roomElements.set(slice.name, carded)
     drawnElements.set(
       slice.name,
-      (slice.elements ?? []).filter((e) => (!badged || !badged.has(e.id)) && !hiddenKinds.has(e.kind))
+      carded.filter((e) => !hiddenKinds.has(e.kind))
     )
   }
+
+  // The rows the slices' widths are measured on: the plan with no kind hidden, so a hidden message,
+  // which claims no row of its own, still counts in the cell it takes in the implementation view.
+  const roomPlan =
+    hiddenKinds.size === 0 || options.streamRows === false
+      ? plan
+      : streamRowPlan(descriptor, { collapsedSlices: collapsed, hiddenSlices: hidden })
+  const roomRowOf = (element: EventModelElement) =>
+    element.lane === STREAM_LANE ? (roomPlan.rowByElementId.get(element.id) ?? 0) : 0
 
   const rowOf = (element: EventModelElement) =>
     element.lane === STREAM_LANE ? (plan.rowByElementId.get(element.id) ?? 0) : 0
@@ -732,9 +748,17 @@ export function layoutEventModel(
     // not per card: cards in a column line up under each other, and a lane of ragged widths reads
     // as a broken grid rather than as "this name is longer". Neighbouring columns may differ —
     // they are separated by a slice divider, which is where a width change is legible.
-    const cardWidth = isCollapsed ? minCardWidth : cardWidthFor(elements, minCardWidth, maxCardWidth)
+    // Both are measured on the cards the slice keeps room for, the hidden ones too: the behaviour view
+    // blends cards out of a slice and leaves the slice, and the name in its header, as wide as before.
+    const room = roomElements.get(slice.name) ?? []
+    const cardWidth = isCollapsed ? minCardWidth : cardWidthFor(room, minCardWidth, maxCardWidth)
 
-    const widest = Math.max(1, ...[...byCell.values()].map((c) => c.elements.length))
+    const roomCells = new Map<string, number>()
+    for (const element of room) {
+      const key = `${element.lane}#${roomRowOf(element)}`
+      roomCells.set(key, (roomCells.get(key) ?? 0) + 1)
+    }
+    const widest = Math.max(1, ...roomCells.values())
     const sliceWidth = isCollapsed
       ? COLLAPSED_WIDTH
       : widest * cardWidth + (widest - 1) * gapX

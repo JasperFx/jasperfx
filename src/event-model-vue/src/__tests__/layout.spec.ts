@@ -677,18 +677,25 @@ describe('hidden kinds: the behaviour view without the implementation cards', ()
     )
   })
 
-  it('narrows a command column to the cards it still draws', () => {
-    // Implementation: command, handler and aggregate share the Command lane, three cards wide. Behaviour: the
-    // trigger and the external system it ends up telling are the widest cell, two cards.
-    const width = (options = {}) => {
-      const slice = layoutEventModel(technicalModel(), options).slices.find((s) => s.name === 'OpenCourse')!
-      return { width: slice.width, card: slice.cardWidth }
-    }
-    const implementation = width()
-    const narrow = width(behaviour)
+  it('keeps every slice as wide as the implementation view draws it, so its name has the same room', () => {
+    // Hiding blends the cards out; it does not narrow the slices. A command column the implementation view
+    // draws three cards wide (command, handler, aggregate) stays three cards wide, with the command alone in it,
+    // and no slice moves sideways, so a reader who flips the view keeps their place on the board.
+    const geometry = (options = {}) =>
+      layoutEventModel(technicalModel(), options).slices.map((s) => ({ name: s.name, x: s.x, width: s.width, card: s.cardWidth }))
+    const implementation = geometry()
 
-    expect(implementation.width).toBe(3 * implementation.card + 2 * 24)
-    expect(narrow.width).toBe(2 * narrow.card + 24)
+    expect(geometry(behaviour)).toEqual(implementation)
+    const openCourse = implementation.find((s) => s.name === 'OpenCourse')!
+    expect(openCourse.width).toBe(3 * openCourse.card + 2 * 24)
+  })
+
+  it('packs the cards a slice still draws from its left edge', () => {
+    const graph = layoutEventModel(technicalModel(), behaviour)
+    const slice = graph.slices.find((s) => s.name === 'OpenCourse')!
+    const command = graph.nodes.find((n) => n.id === 'OpenCourse/Command/School.OpenCourse')!
+
+    expect(command.x).toBe(slice.x)
   })
 
   it('draws the arrows past the hidden cards, routed like any other', () => {

@@ -48,6 +48,20 @@ describe('EventModelView behaviour and implementation views', () => {
     expect(toggle(wrapper).attributes('aria-pressed')).toBeUndefined()
   })
 
+  it('moves and narrows no slice when the view flips, so a slice name keeps its room', async () => {
+    const wrapper = canvas(technicalModel())
+    const geometry = () =>
+      wrapper.findAll('.em-slice').map((s) => {
+        const style = (s.element as HTMLElement).style
+        return [s.attributes('data-slice'), style.left, style.width]
+      })
+    const implementation = geometry()
+
+    await toggle(wrapper).trigger('click')
+
+    expect(geometry()).toEqual(implementation)
+  })
+
   it('hides the implementation when clicked, and draws the arrows past the hidden cards', async () => {
     const wrapper = canvas(technicalModel())
 

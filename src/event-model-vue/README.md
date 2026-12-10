@@ -69,9 +69,11 @@ what a click does: **Hide implementation** in the implementation view, the canva
 the default, and **Show implementation** in the behaviour view. The button has no pressed state.
 
 - **The behaviour view draws no card of `TECHNICAL_KINDS`**: Handler, Aggregate, Message and Projection. A
-  hidden card takes no room, so a command column narrows from three cards (command, handler, aggregate) to
-  what it still draws, and a lane left with nothing drawn is a thin line. Stream rows still follow the
-  slices' aggregates: an event stays on its aggregate's row, and the row's caption names it.
+  hidden card is blended out, not taken away. **Every slice stays as wide as the implementation view draws
+  it**, so its name stays as readable and no slice moves sideways when the view flips: a command column three
+  cards wide (command, handler, aggregate) stays three cards wide, with the command at its left edge. A lane
+  left with nothing drawn is a thin line. Stream rows still follow the slices' aggregates: an event stays on
+  its aggregate's row, and the row's caption names it.
 - **Arrows pass through the hidden cards.** A path through them is drawn as one arrow between the cards at
   its ends: Event → Projection → ReadModel as Event → ReadModel, Command → Handler → Event as Command → Event.
   A path that ends at a hidden card (Handler → Aggregate) draws nothing. Arrows keep the descriptor's order,
