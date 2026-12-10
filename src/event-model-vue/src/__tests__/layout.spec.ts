@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { CHAPTER_BAND_HEIGHT, COLLAPSED_WIDTH, EMPTY_LANE_HEIGHT, TRACK_INSET, TRACK_SPACING, layoutEventModel, streamRowPlan } from '../layout'
+import { TECHNICAL_KINDS } from '../technical'
+import type { EventModelDescriptor } from '../types'
 import { LANE_ORDER } from '../types'
 import {
   chapteredModel,
@@ -7,6 +9,8 @@ import {
   labelledModel,
   largeModel,
   linkedThreeSliceModel,
+  TECHNICAL_QUERY,
+  technicalModel,
   twoAggregateModel,
   withdrawFundsModel,
   withLabels
@@ -654,5 +658,118 @@ describe('layout of a labelled model (event-model labels)', () => {
     expect(width).toBeGreaterThan(180)
     expect(width).toBeLessThanOrEqual(320)
     expect(layoutEventModel(model, { maxCardWidth: 200 }).slices[0].cardWidth).toBe(200)
+  })
+})
+
+describe('hidden kinds: the behaviour view without the implementation cards', () => {
+  const behaviour = { hiddenKinds: new Set(TECHNICAL_KINDS) }
+  const lane = (graph: ReturnType<typeof layoutEventModel>, name: string) => graph.lanes.find((l) => l.lane === name)!
+  const pairsIn = (graph: ReturnType<typeof layoutEventModel>, slice: string) =>
+    graph.edges.filter((e) => e.fromId.startsWith(`${slice}/`)).map((e) => [e.fromId, e.toId])
+
+  it('places no card of a hidden kind, and every other card', () => {
+    const technical = layoutEventModel(technicalModel())
+    const graph = layoutEventModel(technicalModel(), behaviour)
+
+    expect(graph.nodes.some((n) => TECHNICAL_KINDS.includes(n.element.kind))).toBe(false)
+    expect(graph.nodes.map((n) => n.id)).toEqual(
+      technical.nodes.filter((n) => !TECHNICAL_KINDS.includes(n.element.kind)).map((n) => n.id)
+    )
+  })
+
+  it('keeps every slice as wide as the implementation view draws it, so its name has the same room', () => {
+    // Hiding blends the cards out; it does not narrow the slices. A command column the implementation view
+    // draws three cards wide (command, handler, aggregate) stays three cards wide, with the command alone in it,
+    // and no slice moves sideways, so a reader who flips the view keeps their place on the board.
+    const geometry = (options = {}) =>
+      layoutEventModel(technicalModel(), options).slices.map((s) => ({ name: s.name, x: s.x, width: s.width, card: s.cardWidth }))
+    const implementation = geometry()
+
+    expect(geometry(behaviour)).toEqual(implementation)
+    const openCourse = implementation.find((s) => s.name === 'OpenCourse')!
+    expect(openCourse.width).toBe(3 * openCourse.card + 2 * 24)
+  })
+
+  it('packs the cards a slice still draws from its left edge', () => {
+    const graph = layoutEventModel(technicalModel(), behaviour)
+    const slice = graph.slices.find((s) => s.name === 'OpenCourse')!
+    const command = graph.nodes.find((n) => n.id === 'OpenCourse/Command/School.OpenCourse')!
+
+    expect(command.x).toBe(slice.x)
+  })
+
+  it('draws the arrows past the hidden cards, routed like any other', () => {
+    const graph = layoutEventModel(technicalModel(), behaviour)
+
+    expect(pairsIn(graph, 'CourseOverview')).toEqual([
+      ['CourseOverview/Event/School.CourseOpened', 'CourseOverview/ReadModel/School.CourseOverview'],
+      ['CourseOverview/Event/School.CourseCapacityChanged', 'CourseOverview/ReadModel/School.CourseOverview']
+    ])
+    expect(pairsIn(graph, TECHNICAL_QUERY)).toEqual([
+      [`${TECHNICAL_QUERY}/ReadModel/School.CourseOverview`, `${TECHNICAL_QUERY}/Trigger/${TECHNICAL_QUERY}`]
+    ])
+    expect(graph.edges.every((e) => e.points.length >= 2)).toBe(true)
+  })
+
+  it('draws every arrow as the descriptor gives it in the implementation view, exactly as before', () => {
+    const model = technicalModel()
+    const graph = layoutEventModel(model)
+    const declared = model.slices!.flatMap((s) => s.edges ?? []).map((e) => [e.fromId, e.toId])
+
+    expect(graph.edges.map((e) => [e.fromId, e.toId])).toEqual(declared)
+    expect(layoutEventModel(model, { hiddenKinds: new Set() })).toEqual(graph)
+  })
+
+  it('still drops an arrow to a card nobody drew', () => {
+    const model = technicalModel()
+    model.slices![0].edges!.push({ fromId: 'OpenCourse/Handler/School.OpenCourseEndpoint', toId: 'nope' })
+    const graph = layoutEventModel(model, behaviour)
+
+    expect(graph.edges.some((e) => e.toId === 'nope')).toBe(false)
+  })
+
+  it('thins a lane whose only cards are hidden', () => {
+    const model: EventModelDescriptor = {
+      name: 'Thin',
+      slices: [
+        {
+          name: 'Open',
+          elements: [
+            { id: 't', kind: 'Trigger', lane: 'Wireframe', label: 'POST /open' },
+            { id: 'h', kind: 'Handler', lane: 'Command', label: 'OpenHandler' },
+            { id: 'e', kind: 'Event', lane: 'EventStream', label: 'Opened' }
+          ],
+          edges: [
+            { fromId: 't', toId: 'h' },
+            { fromId: 'h', toId: 'e' }
+          ]
+        }
+      ]
+    }
+    const graph = layoutEventModel(model, behaviour)
+
+    expect(lane(graph, 'Command')).toMatchObject({ empty: true, height: EMPTY_LANE_HEIGHT })
+    expect(graph.edges.map((e) => [e.fromId, e.toId])).toEqual([['t', 'e']])
+  })
+
+  it('drops the stream lane’s row for what is on no stream when only hidden messages were on it', () => {
+    const model = twoAggregateModel()
+    // AccountBalance's event shares the unlabelled row with the message; move it onto a stream.
+    model.slices!.find((s) => s.name === 'AccountBalance')!.aggregateTypes = [{ name: 'Account', fullName: 'Bank.Account' }]
+
+    expect(streamRowPlan(model).rows.map((r) => r.label)).toEqual(['Account', 'Wallet', null])
+    expect(streamRowPlan(model, behaviour).rows.map((r) => r.label)).toEqual(['Account', 'Wallet'])
+    expect(lane(layoutEventModel(model, behaviour), 'EventStream').rows).toHaveLength(2)
+  })
+
+  it('keeps the stream rows, which name the hidden aggregates', () => {
+    expect(streamRowPlan(twoAggregateModel(), behaviour).rows.map((r) => r.label)).toEqual(['Account', 'Wallet', null])
+  })
+
+  it('drops a link from a hidden card and keeps the links between drawn ones', () => {
+    const kinds = (graph: ReturnType<typeof layoutEventModel>) => graph.links.map((l) => l.kind)
+
+    expect(kinds(layoutEventModel(technicalModel()))).toEqual(['EventConsumed', 'MessageTriggers', 'ReadModelRead'])
+    expect(kinds(layoutEventModel(technicalModel(), behaviour))).toEqual(['EventConsumed', 'ReadModelRead'])
   })
 })

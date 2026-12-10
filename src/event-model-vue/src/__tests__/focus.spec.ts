@@ -247,6 +247,19 @@ describe('viewport in the URL', () => {
     })
   })
 
+  it('writes the behaviour view as view=behaviour, and nothing for the implementation view, so older links read as before', () => {
+    expect(viewportToQuery({ zoom: 1, x: 0, y: 0, technicalDetail: false }).view).toBe('behaviour')
+    expect(viewportToQuery({ zoom: 1, x: 0, y: 0, technicalDetail: true })).not.toHaveProperty('view')
+    expect(viewportToQuery({ zoom: 1, x: 0, y: 0 })).not.toHaveProperty('view')
+  })
+
+  it('reads view=behaviour and view=implementation, and leaves anything else to the host’s default', () => {
+    expect(viewportFromQuery({ view: 'behaviour' }).technicalDetail).toBe(false)
+    expect(viewportFromQuery({ view: 'implementation' }).technicalDetail).toBe(true)
+    expect(viewportFromQuery({ view: 'banana' })).not.toHaveProperty('technicalDetail')
+    expect(viewportFromQuery({})).not.toHaveProperty('technicalDetail')
+  })
+
   it('rounds a continuous zoom to something a human can paste', () => {
     expect(viewportToQuery({ zoom: 0.6173469387755102, x: 0, y: 0 }).z).toBe('0.62')
   })

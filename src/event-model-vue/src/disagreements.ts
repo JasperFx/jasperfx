@@ -91,11 +91,16 @@ function mentions(element: EventModelElement, names: ReadonlySet<string>): boole
  * `EmittedEvents` disagreement), the badge goes on the cards either claim names, so the ones the
  * sources agree about stay clean; if neither claim names a card here, every card of the kind is
  * marked rather than none. A role with no card, or whose cards are not on the slice, marks the header.
+ * So does a role whose cards are all of a kind in `hiddenKinds`, the cards the behaviour view does not draw.
  */
-export function placeDisagreements(slice: EventModelSliceDescriptor): DisagreementPlacement {
+export function placeDisagreements(
+  slice: EventModelSliceDescriptor,
+  hiddenKinds: ReadonlySet<EventModelElementKind> = new Set()
+): DisagreementPlacement {
   const byElementId = new Map<string, HotspotDescriptor[]>()
   const header: HotspotDescriptor[] = []
-  const elements = slice.elements ?? []
+  // A card of a hidden kind is not drawn, so a badge on it would be a badge nobody sees.
+  const elements = (slice.elements ?? []).filter((e) => !hiddenKinds.has(e.kind))
 
   for (const hotspot of disagreementsOf(slice)) {
     const kinds = hotspot.role ? KINDS_BY_ROLE[hotspot.role] : undefined

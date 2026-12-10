@@ -83,6 +83,53 @@ half empty.
   button (`data-testid="event-model-no-match"`). A model with no slices at all still shows the
   `event-model-empty` state, with nothing to filter.
 
+## Behaviour and implementation views: the board with or without how the code does it (0.24.0, jasperfx#1388)
+
+A descriptor an application derives from its code draws what the code does: a command reaches its events
+through its handler, which also writes the aggregate; events reach a read model through its projection; a
+handler sends messages on. A developer wants that. A domain expert reading the board wants screens,
+commands, events and read models. **The toolbar button switches between the two views.** Its label names
+what a click does: **Hide implementation** in the implementation view, the canvas as it always was and still
+the default, and **Show implementation** in the behaviour view. The button has no pressed state.
+
+- **The behaviour view draws no card of `TECHNICAL_KINDS`**: Handler, Aggregate, Message and Projection. A
+  hidden card is blended out, not taken away. **Every slice stays as wide as the implementation view draws
+  it**, so its name stays as readable and no slice moves sideways when the view flips: a command column three
+  cards wide (command, handler, aggregate) stays three cards wide, with the command at its left edge. A lane
+  left with nothing drawn is a thin line. Stream rows still follow the slices' aggregates: an event stays on
+  its aggregate's row, and the row's caption names it.
+- **Arrows pass through the hidden cards.** A path through them is drawn as one arrow between the cards at
+  its ends: Event → Projection → ReadModel as Event → ReadModel, Command → Handler → Event as Command → Event.
+  A path that ends at a hidden card (Handler → Aggregate) draws nothing. Arrows keep the descriptor's order,
+  each pair is drawn once, and a loop among hidden cards is followed once.
+- **A query's hidden handler answers its screen.** The descriptor draws a `Query` slice as the code runs it,
+  Trigger → Handler ← ReadModel; the behaviour view draws ReadModel → Trigger, the arrow the descriptor itself
+  draws for a query with no handler. Only a screen or a trigger a caller starts is answered, in a `Query`
+  slice only, never an external system or an automation.
+- **Consistency tags and boundaries are implementation too.** In the behaviour view an event card carries no
+  tag chips, a DCB column no rule and wash, the Fields panel no tag on a field, and selecting the slice shows
+  no Consistency boundary panel.
+- A link between slices whose end is a hidden card (a `MessageTriggers` link leaves a Message card) is not
+  drawn, as one into a hidden slice is not. Focus neighbourhoods still follow every link.
+- A selected card the behaviour view hides hands the selection to its slice, and a `SourceDisagreement` about a
+  hidden card (`HandlerType`, `AggregateTypes`, `PublishedMessages`, `ProjectionTypes`) badges the slice
+  header instead.
+
+For a host:
+
+- **`technical-detail`** (default `true`, the implementation view) is the starting view. A viewport a link
+  carried wins over it, and a later change flips the canvas.
+- **`viewport-change` reports `technicalDetail`**, and `viewportToQuery` writes `view=behaviour` for the
+  behaviour view and nothing for the implementation view, so every older link reads as before.
+  `viewportFromQuery` reads `view=behaviour` and `view=implementation`. A host that mirrors the viewport into
+  its URL clears `view` when `technicalDetail` is not `false`, as it clears `focus` and `sel`.
+- The button is `data-testid="implementation-toggle"`, for a host's own tests.
+- The layout takes **`hiddenKinds`** (empty by default), as it takes `hiddenSlices`; it never learns what
+  "implementation" means. `streamRowPlan` takes it too, so a hidden message leaves no unlabelled row behind, and
+  `placeDisagreements` takes it as an optional second argument.
+- New exports: `TECHNICAL_KINDS` and `bridgedEdges(slice, hiddenKinds)`, the slice's edges as the layout
+  draws them with those kinds hidden, which is the descriptor's own list when nothing is hidden.
+
 ## Theming: custom properties and a dark palette (jasperfx#1378)
 
 Every colour the canvas draws is a CSS custom property, with today's value as its default, so **a light

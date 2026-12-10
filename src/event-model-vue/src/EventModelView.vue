@@ -57,11 +57,13 @@ import {
   type DisagreementPlacement,
   type DisagreementPresentation
 } from './disagreements'
+import { TECHNICAL_KINDS } from './technical'
 import {
   LANE_LABEL,
   PROVENANCE_LABEL,
   type EventModelDescriptor,
   type EventModelElement,
+  type EventModelElementKind,
   type EventModelSliceDescriptor,
   type HotspotDescriptor,
   type SpecificationDescriptor
@@ -118,6 +120,18 @@ const props = withDefaults(
      * host can set (see the README).
      */
     theme?: EventModelTheme
+    /**
+     * Draw the implementation: handlers, aggregates, messages and projections, with the consistency tags
+     * and boundaries. On by default, which is the canvas exactly as before. Off, the canvas is the
+     * behaviour view, an Event Modeling board: screens, commands, events and read models, with the arrows
+     * still joining them.
+     *
+     * The starting view. The reader flips it with the toolbar's Hide/Show implementation button, a
+     * viewport a link carried (`initialViewport.technicalDetail`) wins over it, and a change to it later
+     * flips the canvas.
+     * Reported with the viewport, so a host can keep it as it keeps the rest.
+     */
+    technicalDetail?: boolean
   }>(),
   {
     descriptor: null,
@@ -129,7 +143,8 @@ const props = withDefaults(
     initialViewport: null,
     disagreementPresentation: 'badge',
     sliceLabel: undefined,
-    theme: undefined
+    theme: undefined,
+    technicalDetail: true
   }
 )
 
@@ -231,12 +246,29 @@ function toggleCollapsed(name: string) {
   collapsedByReader.value = next
 }
 
+// ------------------------------------------------- behaviour and implementation views
+//
+// The behaviour view is an Event Modeling board without the cards that say how the code does it. Like a
+// filter, the decision is data handed to the layout (`hiddenKinds`): the layout never learns what
+// "implementation" means, and a path through a hidden card is still drawn there, as one edge past it.
+
+/** Whether the implementation's cards, tags and boundaries are drawn. A link's viewport wins over the host's default. */
+const technical = ref<boolean>(props.initialViewport?.technicalDetail ?? props.technicalDetail)
+
+/** The kinds the layout draws no card for: the host's own, plus the implementation's in the behaviour view. */
+const hiddenKinds = computed<ReadonlySet<EventModelElementKind>>(() => {
+  const kinds = new Set<EventModelElementKind>(props.layout?.hiddenKinds ?? [])
+  if (!technical.value) for (const kind of TECHNICAL_KINDS) kinds.add(kind)
+  return kinds
+})
+
 const graph = computed(() =>
   layoutEventModel(props.descriptor, {
     disagreements: props.disagreementPresentation,
     ...props.layout,
     collapsedSlices: effectiveCollapsed.value,
-    hiddenSlices: hidden.value
+    hiddenSlices: hidden.value,
+    hiddenKinds: hiddenKinds.value
   })
 )
 
@@ -246,7 +278,7 @@ const disagreementPlacements = computed(() => {
   const placements = new Map<string, DisagreementPlacement>()
   if (props.disagreementPresentation !== 'badge') return placements
   for (const slice of graph.value.slices) {
-    if (!slice.collapsed) placements.set(slice.name, placeDisagreements(slice.descriptor))
+    if (!slice.collapsed) placements.set(slice.name, placeDisagreements(slice.descriptor, hiddenKinds.value))
   }
   return placements
 })
@@ -578,9 +610,38 @@ function reportViewport() {
     x: scrollState.value.x,
     y: scrollState.value.y,
     focus: focus.value,
-    selection: selectionToKey(selection.value)
+    selection: selectionToKey(selection.value),
+    technicalDetail: technical.value
   })
 }
+
+/**
+ * A selected card the behaviour view does not draw hands the selection to its slice: the slice's panels
+ * still say what the reader was looking at, and Focus still has something to frame.
+ */
+function keepSelectionDrawn() {
+  const picked = selection.value
+  if (picked?.kind !== 'element') return
+  const slice = (props.descriptor?.slices ?? []).find((s) => s.name === picked.sliceName)
+  const element = (slice?.elements ?? []).find((e) => e.id === picked.id)
+  if (element && hiddenKinds.value.has(element.kind)) selection.value = { kind: 'slice', name: picked.sliceName }
+}
+
+function setTechnical(on: boolean) {
+  if (technical.value === on) return
+  technical.value = on
+  keepSelectionDrawn()
+  reportViewport()
+}
+
+function toggleTechnical() {
+  setTechnical(!technical.value)
+}
+
+watch(
+  () => props.technicalDetail,
+  (on) => setTechnical(on)
+)
 
 function applyViewport(next: { zoom: number; x: number; y: number }) {
   const element = viewport.value
@@ -717,6 +778,7 @@ function onMinimapGoto(point: { x: number; y: number }) {
 function restore(state: Partial<ViewportState> | null | undefined) {
   if (!state) return
   selection.value = selectionFromKey(props.descriptor, state.selection)
+  keepSelectionDrawn()
 
   if (state.focus) {
     focusOn(state.focus)
@@ -827,15 +889,19 @@ function titleFor(node: { id: string; element: EventModelElement; sliceName: str
 
 // ------------------------------------------------------------ jasperfx#1297: consistency boundaries
 
-/** The tags an event card carries, from its slice's `eventTags`. Empty for every other kind. */
+// Tags and boundaries say how the code stays consistent, not what the domain says, so they are drawn
+// only in the implementation view.
+
+/** The tags an event card carries, from its slice's `eventTags`. Empty for every other kind, and in the behaviour view. */
 function cardTags(node: { element: EventModelElement; sliceName: string }): string[] {
+  if (!technical.value) return []
   const slice = sliceOf(node)
   return slice ? tagsOf(slice, node.element) : []
 }
 
-/** A column sits inside a Dynamic Consistency Boundary when its slice reads anything by tag. */
+/** A column sits inside a Dynamic Consistency Boundary when its slice reads anything by tag. Unmarked in the behaviour view. */
 function isDcb(slice: EventModelSliceDescriptor): boolean {
-  return isDcbSlice(slice)
+  return technical.value && isDcbSlice(slice)
 }
 
 /**
@@ -851,11 +917,11 @@ const selectedSlice = computed<EventModelSliceDescriptor | null>(() => {
 /**
  * The consistency boundary of the selected slice, resolved against the whole model: each read (model or
  * projection, by which tag, from which command member), the event types it folds, and the resulting query
- * in the dcb.events shape. Null when the selection is not a DCB slice.
+ * in the dcb.events shape. Null when the selection is not a DCB slice, and in the behaviour view.
  */
 const boundary = computed(() => {
   const slice = selectedSlice.value
-  return slice ? consistencyBoundaryFor(props.descriptor, slice) : null
+  return slice && technical.value ? consistencyBoundaryFor(props.descriptor, slice) : null
 })
 
 function termText(term: { tag: string; member: string | null; eventTypes: { name: string }[] }): string {
@@ -1286,6 +1352,23 @@ function outcomeFor(sliceName: string): string | null {
           @click="cycleLinkMode"
         >
           ⇢ {{ linkMode }}
+        </button>
+        <!-- The implementation: the handlers, aggregates, messages and projections, with the consistency
+             tags and boundaries. Hidden, the canvas is the behaviour view, the Event Modeling board a domain
+             expert reads. The label names what a click does, so the button carries no pressed state. Beside
+             the link control because both change how the canvas reads, where the filter bar picks slices. -->
+        <button
+          type="button"
+          class="em-zoom em-implementation"
+          data-testid="implementation-toggle"
+          :title="
+            technical
+              ? 'Hide the handlers, aggregates, messages, projections and consistency boundaries: show only what happens'
+              : 'Show how the code does it: handlers, aggregates, messages, projections, consistency boundaries'
+          "
+          @click="toggleTechnical"
+        >
+          {{ technical ? 'Hide implementation' : 'Show implementation' }}
         </button>
         <button
           type="button"
@@ -1997,7 +2080,7 @@ function outcomeFor(sliceName: string): string | null {
             <button type="button" class="em-field-pick" :title="fieldTitle(field)" @click="pickField(field.name)">
               <span class="em-field-name">{{ fieldLabel(field) }}</span>
               <span v-if="field.identity" class="em-field-flag" data-flag="identity">id</span>
-              <span v-if="field.tag" class="em-tag" :data-tag="field.tag">{{ field.tag }}</span>
+              <span v-if="field.tag && technical" class="em-tag" :data-tag="field.tag">{{ field.tag }}</span>
               <span v-if="field.generated" class="em-field-flag" data-flag="generated">generated</span>
               <span v-if="field.pii" class="em-field-flag" data-flag="pii">pii</span>
               <span v-if="field.mapping" class="em-field-mapping"

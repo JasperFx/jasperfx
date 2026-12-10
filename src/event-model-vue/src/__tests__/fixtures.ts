@@ -1,4 +1,4 @@
-import type { EventModelDescriptor } from '../types'
+import type { EventModelDescriptor, EventModelElement } from '../types'
 
 /**
  * A two-slice model shaped like what the Bobcat generator will emit from a `.feature` (issue
@@ -789,4 +789,128 @@ export function labelledModel(): EventModelDescriptor {
   model.slices!.find((s) => s.name === 'EnrolStudent')!.label = 'Studierende einschreiben'
   model.slices!.find((s) => s.name === 'StudentSchedule')!.label = 'Stundenplan'
   return model
+}
+
+/**
+ * A model as an application's own export draws it: the arrows run through the implementation cards, because they
+ * are what the code does. A command reaches its event through its handler, which also writes the aggregate and
+ * sends a message on to an external system; the events reach the read model through its projection; and both
+ * arrows of the query lead into its handler, the request from the trigger and the read from the read model.
+ * The message triggers another slice, so the model has one link of each kind that can end on a drawn card.
+ */
+export const TECHNICAL_QUERY = 'GET /api/courses/{id}'
+
+export function technicalModel(): EventModelDescriptor {
+  const type = (name: string) => ({ name, fullName: `School.${name}`, assemblyName: 'School' })
+  const element = (slice: string, kind: EventModelElement['kind'], lane: EventModelElement['lane'], name: string): EventModelElement => ({
+    id: `${slice}/${kind}/School.${name}`,
+    kind,
+    lane,
+    label: name,
+    type: type(name)
+  })
+  const query = TECHNICAL_QUERY
+
+  return {
+    name: 'Courses',
+    aggregates: [{ type: type('Course'), kind: 'WriteAggregate', appliedEvents: [type('CourseOpened'), type('CourseCapacityChanged')] }],
+    slices: [
+      {
+        name: 'OpenCourse',
+        pattern: 'Command',
+        triggerKind: 'Http',
+        triggerOrigin: 'POST /api/courses',
+        aggregateTypes: [type('Course')],
+        handlerType: type('OpenCourseEndpoint'),
+        externalSystems: [{ name: 'Mailer', direction: 'Outbound' }],
+        elements: [
+          { id: 'OpenCourse/Trigger/POST /api/courses', kind: 'Trigger', lane: 'Wireframe', label: 'POST /api/courses' },
+          element('OpenCourse', 'Command', 'Command', 'OpenCourse'),
+          element('OpenCourse', 'Handler', 'Command', 'OpenCourseEndpoint'),
+          element('OpenCourse', 'Aggregate', 'Command', 'Course'),
+          element('OpenCourse', 'Event', 'EventStream', 'CourseOpened'),
+          element('OpenCourse', 'Message', 'EventStream', 'CourseAnnounced'),
+          { id: 'OpenCourse/ExternalSystem/Mailer', kind: 'ExternalSystem', lane: 'Wireframe', label: 'Mailer' }
+        ],
+        edges: [
+          { fromId: 'OpenCourse/Trigger/POST /api/courses', toId: 'OpenCourse/Command/School.OpenCourse' },
+          { fromId: 'OpenCourse/Command/School.OpenCourse', toId: 'OpenCourse/Handler/School.OpenCourseEndpoint' },
+          { fromId: 'OpenCourse/Handler/School.OpenCourseEndpoint', toId: 'OpenCourse/Aggregate/School.Course' },
+          { fromId: 'OpenCourse/Handler/School.OpenCourseEndpoint', toId: 'OpenCourse/Event/School.CourseOpened' },
+          { fromId: 'OpenCourse/Handler/School.OpenCourseEndpoint', toId: 'OpenCourse/Message/School.CourseAnnounced' },
+          { fromId: 'OpenCourse/Message/School.CourseAnnounced', toId: 'OpenCourse/ExternalSystem/Mailer' }
+        ]
+      },
+      {
+        name: 'CourseOverview',
+        pattern: 'View',
+        elements: [
+          element('CourseOverview', 'Event', 'EventStream', 'CourseOpened'),
+          element('CourseOverview', 'Event', 'EventStream', 'CourseCapacityChanged'),
+          element('CourseOverview', 'Projection', 'ReadModel', 'CourseOverviewProjection'),
+          element('CourseOverview', 'ReadModel', 'ReadModel', 'CourseOverview')
+        ],
+        edges: [
+          { fromId: 'CourseOverview/Event/School.CourseOpened', toId: 'CourseOverview/Projection/School.CourseOverviewProjection' },
+          { fromId: 'CourseOverview/Event/School.CourseCapacityChanged', toId: 'CourseOverview/Projection/School.CourseOverviewProjection' },
+          { fromId: 'CourseOverview/Projection/School.CourseOverviewProjection', toId: 'CourseOverview/ReadModel/School.CourseOverview' }
+        ]
+      },
+      {
+        name: query,
+        pattern: 'Query',
+        triggerKind: 'Http',
+        triggerOrigin: query,
+        handlerType: type('CourseOverviewEndpoint'),
+        readsFrom: [type('CourseOverview')],
+        elements: [
+          { id: `${query}/Trigger/${query}`, kind: 'Trigger', lane: 'Wireframe', label: query },
+          element(query, 'Handler', 'Command', 'CourseOverviewEndpoint'),
+          element(query, 'ReadModel', 'ReadModel', 'CourseOverview')
+        ],
+        edges: [
+          { fromId: `${query}/Trigger/${query}`, toId: `${query}/Handler/School.CourseOverviewEndpoint` },
+          { fromId: `${query}/ReadModel/School.CourseOverview`, toId: `${query}/Handler/School.CourseOverviewEndpoint` }
+        ]
+      },
+      {
+        name: 'NotifyStudents',
+        pattern: 'Automation',
+        triggerKind: 'MessageHandler',
+        elements: [
+          element('NotifyStudents', 'Command', 'Command', 'CourseAnnounced'),
+          element('NotifyStudents', 'Handler', 'Command', 'NotifyStudentsHandler')
+        ],
+        edges: [
+          { fromId: 'NotifyStudents/Command/School.CourseAnnounced', toId: 'NotifyStudents/Handler/School.NotifyStudentsHandler' }
+        ]
+      }
+    ],
+    links: [
+      {
+        fromSlice: 'OpenCourse',
+        fromElementId: 'OpenCourse/Event/School.CourseOpened',
+        toSlice: 'CourseOverview',
+        toElementId: 'CourseOverview/Event/School.CourseOpened',
+        kind: 'EventConsumed',
+        via: type('CourseOpened')
+      },
+      {
+        fromSlice: 'OpenCourse',
+        fromElementId: 'OpenCourse/Message/School.CourseAnnounced',
+        toSlice: 'NotifyStudents',
+        toElementId: 'NotifyStudents/Command/School.CourseAnnounced',
+        kind: 'MessageTriggers',
+        via: type('CourseAnnounced')
+      },
+      {
+        fromSlice: 'CourseOverview',
+        fromElementId: 'CourseOverview/ReadModel/School.CourseOverview',
+        toSlice: query,
+        toElementId: `${query}/ReadModel/School.CourseOverview`,
+        kind: 'ReadModelRead',
+        via: type('CourseOverview')
+      }
+    ]
+  }
 }
