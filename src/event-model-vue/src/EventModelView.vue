@@ -1054,7 +1054,7 @@ function labelOf(slice: EventModelSliceDescriptor): string {
  * and its counter-scaled `overview` rule). Here so the room for a name is estimated at the size it is
  * drawn at.
  */
-const SLICE_NAME_FONT_SIZE = { detail: 11, compact: 11, overview: 40 } as const
+const SLICE_NAME_FONT_SIZE = { detail: 15, compact: 15, overview: 40 } as const
 
 /**
  * What the header's other controls take from a column at `detail` and `compact`: the collapse and
@@ -2222,11 +2222,27 @@ function outcomeFor(sliceName: string): string | null {
   position: relative;
   flex: 0 0 auto;
 }
+/* A lane is a faint tint of what it holds, under a hairline rule. The alpha is in the colours, not in
+   `opacity` on the band, so the tint is not faded a second time. */
 .em-lane-band {
   position: absolute;
   left: 0;
-  border-top: 1px solid currentColor;
-  opacity: 0.12;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  background: var(--_em-lane-tint, transparent);
+}
+.em-lane-band[data-lane='Wireframe'] {
+  --_em-lane-tint: var(--em-lane-wireframe, var(--_em-lane-wireframe, rgba(120, 113, 108, 0.035)));
+}
+.em-lane-band[data-lane='Command'],
+.em-lane-band[data-lane='ReadModel'] {
+  --_em-lane-tint: var(--em-lane-command, var(--_em-lane-command, rgba(59, 130, 246, 0.03)));
+}
+.em-lane-band[data-lane='EventStream'] {
+  --_em-lane-tint: var(--em-lane-event, var(--_em-lane-event, rgba(245, 159, 0, 0.045)));
+}
+/* An empty lane is a thin line with no tint. After the lanes' own rules, which it has to win over. */
+.em-lane-band[data-empty] {
+  --_em-lane-tint: transparent;
 }
 .em-stream-band {
   position: absolute;
@@ -2238,8 +2254,8 @@ function outcomeFor(sliceName: string): string | null {
   opacity: 0.035;
 }
 /* #298 — the wide arrow over a chapter's slices. Clipped to an arrowhead on the right because the
-   timeline runs left to right and the band is a span of it, not a box around it. `currentColor` at
-   low alpha so it reads in both consoles' palettes without a colour of its own.
+   timeline runs left to right and the band is a span of it, not a box around it. A wash of the
+   accent colour, with the chapter's name in small capitals in the accent itself.
 
    ⚠️ The alpha is in the FILL (color-mix), never `opacity` on the band. Opacity applies to the
    whole subtree, so the band's own name was painted at 10% too and could not be read: no child
@@ -2251,11 +2267,11 @@ function outcomeFor(sliceName: string): string | null {
   box-sizing: border-box;
   padding: 0 10px 2px 10px;
   border: none;
-  background: color-mix(in srgb, currentColor 10%, transparent);
+  background: color-mix(in srgb, var(--em-accent, var(--_em-accent, #4f46e5)) 12%, transparent);
   color: inherit;
   font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 650;
   line-height: 1;
   text-align: left;
   cursor: pointer;
@@ -2264,17 +2280,19 @@ function outcomeFor(sliceName: string): string | null {
 }
 .em-chapter-band:hover,
 .em-chapter-band[data-focused='true'] {
-  background: color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, var(--em-accent, var(--_em-accent, #4f46e5)) 24%, transparent);
 }
 .em-chapter-band[data-dimmed='true'] {
-  background: color-mix(in srgb, currentColor 5%, transparent);
+  background: color-mix(in srgb, var(--em-accent, var(--_em-accent, #4f46e5)) 5%, transparent);
 }
 .em-chapter-band[data-dimmed='true'] .em-chapter-name {
   opacity: 0.45;
 }
 .em-chapter-name {
   position: relative;
-  color: inherit;
+  color: var(--em-accent, var(--_em-accent, #4f46e5));
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -2284,26 +2302,25 @@ function outcomeFor(sliceName: string): string | null {
 .em-viewport[data-lod='overview'] .em-chapter-band {
   font-size: 24px;
 }
+/* The column's rule is faint, the column itself is not: the alpha is in the rule's colour, so the
+   header in it (the slice's name, its counts) reads at full strength. As with the chapter band,
+   `opacity` here would fade every child with it. */
 .em-slice {
   position: absolute;
   top: 0;
-  border-left: 1px dashed currentColor;
-  opacity: 0.45;
+  border-left: 1px dashed color-mix(in srgb, currentColor 45%, transparent);
   pointer-events: none;
 }
 .em-slice[data-outcome='failed'] {
   border-left-color: var(--em-status-failed, var(--_em-status-failed, #e5484d));
-  opacity: 1;
 }
 .em-slice[data-outcome='passed'] {
   border-left-color: var(--em-status-passed, var(--_em-status-passed, #46a758));
-  opacity: 1;
 }
 /* notRun IS the drift colour — a bound spec that has not run is a claim without evidence, and it
    should read that way on the canvas itself in every viewer, not only in a host's own chrome. */
 .em-slice[data-outcome='notRun'] {
   border-left-color: var(--em-status-drift, var(--_em-status-drift, #e8930c));
-  opacity: 1;
 }
 /* The overlay itself stays pointer-inert so cards keep their clicks; the name is the one
    interactive part — the slice's drill-down handle. */
@@ -2337,7 +2354,11 @@ function outcomeFor(sliceName: string): string | null {
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 11px;
+  /* The 24px above a column's first card holds this one line; a second line would need a header
+     strip in the layout, which would move every card down. */
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 18px;
   white-space: nowrap;
   /* A long slice name used to run across its neighbour's column. It now ends in an ellipsis
      inside its own column, with the full name on the title (#180). The max-width is what holds that
@@ -2348,6 +2369,9 @@ function outcomeFor(sliceName: string): string | null {
   text-overflow: ellipsis;
   cursor: pointer;
   pointer-events: auto;
+}
+.em-slice-name:hover {
+  color: var(--em-accent, var(--_em-accent, #4f46e5));
 }
 .em-slice-specs {
   flex: 0 0 auto;
@@ -2747,7 +2771,10 @@ function outcomeFor(sliceName: string): string | null {
 }
 .em-slice[data-selected='true'] {
   border-left-style: solid;
-  opacity: 1;
+  border-left-color: var(--em-accent, var(--_em-accent, #4f46e5));
+}
+.em-slice[data-selected='true'] .em-slice-name {
+  color: var(--em-accent, var(--_em-accent, #4f46e5));
 }
 
 /* jasperfx#1300 — the examples strip under a column's lanes: one block per bound specification with a
@@ -2864,12 +2891,21 @@ function outcomeFor(sliceName: string): string | null {
   color: var(--em-status-failed, var(--_em-status-failed, #e5484d));
 }
 
-/* The pattern, said once per column. Invisible until `overview`, where the cards have no text. */
+/* The pattern, said once per column, as a pill. Invisible until `overview`, where the cards have no
+   text, and on a Query slice: at detail a pill beside the name would leave a narrow column's name no
+   room. */
 .em-slice-pattern {
   display: none;
   flex: 0 0 auto;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--em-pill-edge, var(--_em-pill-edge, #d5d1c7));
+  border-radius: 999px;
+  background: var(--em-pill, var(--_em-pill, #ffffff));
+  color: var(--em-pill-ink, var(--_em-pill-ink, #61666f));
   font-size: 11px;
-  opacity: 0.6;
+  font-weight: 560;
+  line-height: 16px;
   /* Cut to the column like the name (jasperfx#1334). */
   max-width: 100%;
   overflow: hidden;
@@ -2893,7 +2929,7 @@ function outcomeFor(sliceName: string): string | null {
    level of detail. Fill colour stays the element kind's. */
 .em-slice[data-pattern='Query'] {
   border-left-style: dotted;
-  border-left-color: var(--em-query-rule, var(--_em-query-rule, #7ed321));
+  border-left-color: color-mix(in srgb, var(--em-query-rule, var(--_em-query-rule, #7ed321)) 60%, transparent);
   background: var(--em-query-wash, var(--_em-query-wash, rgba(126, 211, 33, 0.06)));
 }
 .em-slice[data-pattern='Query'] .em-slice-pattern {
@@ -2905,7 +2941,7 @@ function outcomeFor(sliceName: string): string | null {
    where the dotted green says what it reads. */
 .em-slice[data-dcb='true'] {
   border-left-style: dotted;
-  border-left-color: var(--em-dcb-rule, var(--_em-dcb-rule, #e0c84a));
+  border-left-color: color-mix(in srgb, var(--em-dcb-rule, var(--_em-dcb-rule, #e0c84a)) 60%, transparent);
   background: var(--em-dcb-wash, var(--_em-dcb-wash, rgba(255, 242, 168, 0.12)));
 }
 
@@ -3259,13 +3295,16 @@ function outcomeFor(sliceName: string): string | null {
 .em-viewport[data-lod='overview'] .em-slice-name {
   font-size: 40px;
   line-height: 42px;
-  font-weight: 600;
+  font-weight: 650;
   opacity: 0.9;
 }
+/* The pill scaled with its text, so it still reads as one at the 25% floor. */
 .em-viewport[data-lod='overview'] .em-slice-pattern {
+  margin-top: 6px;
+  padding: 0 18px;
+  border-width: 3px;
   font-size: 28px;
-  line-height: 30px;
-  opacity: 0.55;
+  line-height: 40px;
 }
 </style>
 
@@ -3322,6 +3361,12 @@ function outcomeFor(sliceName: string): string | null {
   --_em-card-text: #e6edf3;
   --_em-card-shadow: rgba(0, 0, 0, 0.35);
   --_em-accent: #8f8aff;
+  --_em-lane-wireframe: rgba(255, 255, 255, 0.02);
+  --_em-lane-command: rgba(96, 165, 250, 0.04);
+  --_em-lane-event: rgba(245, 165, 36, 0.045);
+  --_em-pill: #1d1f23;
+  --_em-pill-edge: #3a3e45;
+  --_em-pill-ink: #a3a8b0;
 }
 @media (prefers-color-scheme: dark) {
   .em-canvas[data-em-theme='auto'] {
@@ -3365,6 +3410,12 @@ function outcomeFor(sliceName: string): string | null {
     --_em-card-text: #e6edf3;
     --_em-card-shadow: rgba(0, 0, 0, 0.35);
     --_em-accent: #8f8aff;
+    --_em-lane-wireframe: rgba(255, 255, 255, 0.02);
+    --_em-lane-command: rgba(96, 165, 250, 0.04);
+    --_em-lane-event: rgba(245, 165, 36, 0.045);
+    --_em-pill: #1d1f23;
+    --_em-pill-edge: #3a3e45;
+    --_em-pill-ink: #a3a8b0;
   }
 }
 .em-canvas[data-em-theme='light'] {

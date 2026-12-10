@@ -59,7 +59,7 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
-## Cards: a tint of each kind's colour (0.24.0, jasperfx#1391)
+## Cards and board: a tint of each kind's colour, and the board around them (0.24.0, jasperfx#1391)
 
 The canvas had one flat fill per kind, so a board read as a field of same-looking boxes. Now the kinds carry the
 reading.
@@ -86,6 +86,22 @@ colour; the origin chevron, the actor and a disagreement badge sit on that line,
   for two lines at the widest card ends in an ellipsis; the card's tooltip carries the full name.
   `MAX_LABEL_LINES` is 2, and the card height and padding are unchanged.
 - The selected card's ring is `--em-accent`, and the card's shadow `--em-card-shadow`.
+
+**The board around them:**
+
+- **A lane is a faint tint of what it holds:** the wireframe lane grey, the command and read-model lanes blue,
+  the event lane amber. The tints are theme properties, `--em-lane-wireframe`, `--em-lane-command` and
+  `--em-lane-event`; an empty lane has none and stays a thin line. The Query and DCB column rules are softened
+  to 60% of their colour.
+- **A chapter band is a wash of the accent colour**, with the chapter's name in small capitals in the accent
+  itself. The wash follows `--em-accent`, so a host that overrides the accent recolours the bands too.
+- **A slice's name reads at full strength, at 15px.** The column used to fade itself to 45%, and with it its
+  header. Now only its rule is faint, and the name turns the accent colour under the pointer or when the
+  slice is selected; a selected slice's rule is an accent line. The name still fits the 24px above a column's
+  first card, so no card moves.
+- **The pattern is a pill** in `--em-pill`, `--em-pill-edge` and `--em-pill-ink`. It shows where it did: at the
+  overview level, and on a Query slice. A pill beside the name at every level would need a header strip in the
+  layout, which would move every card down.
 
 ## Theming: custom properties and a dark palette (jasperfx#1378)
 
@@ -150,7 +166,13 @@ page, and every sticky's ink is at WCAG AA (4.5:1) or better. `theme.spec.ts` pi
 | `--em-card-ground` | `#ffffff` | `#1d1f23` | the ground a card's tint is mixed over, and an outlined card's fill |
 | `--em-card-text` | `#1f2933` | `#e6edf3` | the text colour a card's ink and edge are mixed toward |
 | `--em-card-shadow` | `rgba(17, 24, 39, 0.08)` | `rgba(0, 0, 0, 0.35)` | a card's shadow |
-| `--em-accent` | `#4f46e5` | `#8f8aff` | the selection: a selected card's ring |
+| `--em-accent` | `#4f46e5` | `#8f8aff` | the selection, a selected card's ring and slice, and the chapter bands |
+| `--em-lane-wireframe` | `rgba(120, 113, 108, 0.035)` | `rgba(255, 255, 255, 0.02)` | the tint of the wireframe lane |
+| `--em-lane-command` | `rgba(59, 130, 246, 0.03)` | `rgba(96, 165, 250, 0.04)` | the tint of the command and read-model lanes |
+| `--em-lane-event` | `rgba(245, 159, 0, 0.045)` | `rgba(245, 165, 36, 0.045)` | the tint of the event lane |
+| `--em-pill` | `#ffffff` | `#1d1f23` | the fill of a pill |
+| `--em-pill-edge` | `#d5d1c7` | `#3a3e45` | the border of a pill |
+| `--em-pill-ink` | `#61666f` | `#a3a8b0` | the text of a slice pattern pill |
 | `--em-canvas-bg` | unset (transparent) | unset | the canvas background |
 | `--em-ink` | unset (inherited) | unset | the canvas's text, lines, captions and outlines (everything drawn in `currentColor`) |
 
