@@ -44,7 +44,7 @@ import {
 } from './focus'
 import { hasRoomForName, segmentLabel } from './text'
 import { TRIGGER_ICON, TRIGGER_KIND_LABEL, parseRoute } from './icons'
-import { colorFor, inkFor, DASHED_KINDS, OUTLINED_KINDS } from './palette'
+import { kindColorVar, kindInkVar, DASHED_KINDS, OUTLINED_KINDS, type EventModelTheme } from './palette'
 import { actorsOf, chaptersOf, domainsOf, hiddenSliceNames, hotspotsOf, isEmptyFilter, type SliceFilter } from './filters'
 import { consistencyBoundaryFor, isDcbSlice, queryTermText, tagsOf } from './boundary'
 import { fieldLabel, fieldTitle, fieldTrail, mappingLabel, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
@@ -110,6 +110,14 @@ const props = withDefaults(
      * a band that names the service. Absent, the header reads the name, exactly as before.
      */
     sliceLabel?: (slice: EventModelSliceDescriptor) => string
+    /**
+     * Which palette to draw with (jasperfx#1378). Absent, the canvas follows the host: the dark
+     * palette when an ancestor carries the `dark` class or `data-theme="dark"`, the light one
+     * otherwise. `light` or `dark` pins one whatever the host's root says; `auto` follows the
+     * operating system's `prefers-color-scheme`. Every colour is also a `--em-*` custom property a
+     * host can set (see the README).
+     */
+    theme?: EventModelTheme
   }>(),
   {
     descriptor: null,
@@ -120,7 +128,8 @@ const props = withDefaults(
     minimap: true,
     initialViewport: null,
     disagreementPresentation: 'badge',
-    sliceLabel: undefined
+    sliceLabel: undefined,
+    theme: undefined
   }
 )
 
@@ -737,14 +746,21 @@ watch(
   }
 )
 
+// jasperfx#1378 — a card's colours are three private custom properties on the card, `--_em-card-fill`,
+// `--_em-card-ink` and `--_em-card-edge`, which `.em-card` paints. Each is the kind's `--em-kind-*`
+// with the palette's hex as the last fallback, so a host (or the dark palette) recolours a kind
+// without this function knowing about themes. The border keeps only its width and style inline: an
+// inline `border` shorthand would reset the colour the stylesheet gives it.
 function styleFor(element: EventModelElement) {
-  const fill = colorFor(element.kind)
+  const fill = kindColorVar(element.kind)
   const outlined = OUTLINED_KINDS.includes(element.kind)
   const dashed = DASHED_KINDS.includes(element.kind)
   return {
-    background: outlined ? 'transparent' : fill,
-    color: outlined ? fill : inkFor(element.kind),
-    border: `${outlined || dashed ? 2 : 1}px ${dashed ? 'dashed' : 'solid'} ${fill}`
+    '--_em-card-fill': outlined ? 'transparent' : fill,
+    '--_em-card-ink': outlined ? fill : kindInkVar(element.kind),
+    '--_em-card-edge': fill,
+    borderWidth: `${outlined || dashed ? 2 : 1}px`,
+    borderStyle: dashed ? 'dashed' : 'solid'
   }
 }
 
@@ -1205,7 +1221,7 @@ function outcomeFor(sliceName: string): string | null {
 </script>
 
 <template>
-  <div class="em-canvas" data-testid="event-model">
+  <div class="em-canvas" data-testid="event-model" :data-em-theme="theme">
     <p v-if="isEmpty" class="em-empty" data-testid="event-model-empty">
       No slices to render.
     </p>
@@ -1980,6 +1996,10 @@ function outcomeFor(sliceName: string): string | null {
 .em-canvas {
   position: relative;
   width: 100%;
+  /* jasperfx#1378 — both are the host's alone. Unset, the background stays transparent and the ink
+     (every `currentColor` line, caption and outline on the canvas) inherits from the host, as before. */
+  background: var(--em-canvas-bg, transparent);
+  color: var(--em-ink);
 }
 /* The scroller, and the pan surface. Grab-to-drag because at 55% a 121-slice model is still
    several screens wide, and a horizontal scrollbar is a poor way to travel that. */
@@ -2264,17 +2284,17 @@ function outcomeFor(sliceName: string): string | null {
   pointer-events: none;
 }
 .em-slice[data-outcome='failed'] {
-  border-left-color: #e5484d;
+  border-left-color: var(--em-status-failed, var(--_em-status-failed, #e5484d));
   opacity: 1;
 }
 .em-slice[data-outcome='passed'] {
-  border-left-color: #46a758;
+  border-left-color: var(--em-status-passed, var(--_em-status-passed, #46a758));
   opacity: 1;
 }
 /* notRun IS the drift colour — a bound spec that has not run is a claim without evidence, and it
    should read that way on the canvas itself in every viewer, not only in a host's own chrome. */
 .em-slice[data-outcome='notRun'] {
-  border-left-color: #e8930c;
+  border-left-color: var(--em-status-drift, var(--_em-status-drift, #e8930c));
   opacity: 1;
 }
 /* The overlay itself stays pointer-inert so cards keep their clicks; the name is the one
@@ -2337,18 +2357,18 @@ function outcomeFor(sliceName: string): string | null {
   pointer-events: auto;
 }
 .em-slice-specs[data-outcome='passed'] {
-  color: #46a758;
+  color: var(--em-status-passed, var(--_em-status-passed, #46a758));
   opacity: 1;
 }
 .em-slice-specs[data-outcome='failed'] {
-  color: #e5484d;
+  color: var(--em-status-failed, var(--_em-status-failed, #e5484d));
   opacity: 1;
 }
 /* notRun and none share the drift colour on purpose: a claim with no evidence and a claim with
    nothing to produce evidence are the same problem at different stages. */
 .em-slice-specs[data-outcome='notRun'],
 .em-slice-specs[data-outcome='none'] {
-  color: #e8930c;
+  color: var(--em-status-drift, var(--_em-status-drift, #e8930c));
   opacity: 1;
 }
 /* jasperfx#703 — the ladder, as a SECOND channel. Fill colour is spoken for: it means the element
@@ -2374,7 +2394,7 @@ function outcomeFor(sliceName: string): string | null {
    "two sources, one of them dropped" at a glance, and the two claims are on the tooltip. */
 .em-card[data-hotspot-origin='SourceDisagreement'],
 .em-card[data-hotspot-origin='SliceCollision'] {
-  outline: 2px solid #e91e63;
+  outline: 2px solid var(--em-finding, var(--_em-finding, #e91e63));
   outline-offset: 2px;
   font-weight: 600;
 }
@@ -2494,6 +2514,10 @@ function outcomeFor(sliceName: string): string | null {
   display: flex;
   align-items: center;
   justify-content: center;
+  /* jasperfx#1378 — the kind's colours, set on the card by `styleFor` as custom properties. */
+  background: var(--_em-card-fill);
+  color: var(--_em-card-ink);
+  border-color: var(--_em-card-edge);
   border-radius: 4px;
   font: inherit;
   text-align: center;
@@ -2750,20 +2774,20 @@ function outcomeFor(sliceName: string): string | null {
   margin: 2px 0 3px 4px;
 }
 .em-rule[data-verdict='done'] {
-  border-left-color: #46a758;
+  border-left-color: var(--em-status-passed, var(--_em-status-passed, #46a758));
 }
 .em-rule[data-verdict='inProgress'] {
-  border-left-color: #e5484d;
+  border-left-color: var(--em-status-failed, var(--_em-status-failed, #e5484d));
 }
 /* The two gaps the descriptor raises a hotspot for, marked where the rule is drawn rather than as a
    sticky: a rule with no example under it, and a rule only a specification claims. Magenta, because
    each IS a hotspot. */
 .em-rule[data-finding] {
-  border-left-color: #e91e63;
+  border-left-color: var(--em-finding, var(--_em-finding, #e91e63));
 }
 .em-rule[data-finding] .em-rule-text::after {
   font-weight: 400;
-  color: #e91e63;
+  color: var(--em-finding, var(--_em-finding, #e91e63));
 }
 .em-rule[data-finding='UnclaimedRule'] .em-rule-text::after {
   content: ' · no examples';
@@ -2775,10 +2799,10 @@ function outcomeFor(sliceName: string): string | null {
   border-left-style: dashed;
 }
 .em-rule .em-example[data-outcome='passed'] .em-example-name {
-  color: #46a758;
+  color: var(--em-status-passed, var(--_em-status-passed, #46a758));
 }
 .em-rule .em-example[data-outcome='failed'] .em-example-name {
-  color: #e5484d;
+  color: var(--em-status-failed, var(--_em-status-failed, #e5484d));
 }
 
 /* The pattern, said once per column. Invisible until `overview`, where the cards have no text. */
@@ -2810,8 +2834,8 @@ function outcomeFor(sliceName: string): string | null {
    level of detail. Fill colour stays the element kind's. */
 .em-slice[data-pattern='Query'] {
   border-left-style: dotted;
-  border-left-color: #7ed321;
-  background: rgba(126, 211, 33, 0.06);
+  border-left-color: var(--em-query-rule, var(--_em-query-rule, #7ed321));
+  background: var(--em-query-wash, var(--_em-query-wash, rgba(126, 211, 33, 0.06)));
 }
 .em-slice[data-pattern='Query'] .em-slice-pattern {
   display: inline;
@@ -2822,8 +2846,8 @@ function outcomeFor(sliceName: string): string | null {
    where the dotted green says what it reads. */
 .em-slice[data-dcb='true'] {
   border-left-style: dotted;
-  border-left-color: #e0c84a;
-  background: rgba(255, 242, 168, 0.12);
+  border-left-color: var(--em-dcb-rule, var(--_em-dcb-rule, #e0c84a));
+  background: var(--em-dcb-wash, var(--_em-dcb-wash, rgba(255, 242, 168, 0.12)));
 }
 
 /* jasperfx#1297 — tag chips along the foot of an event card. Outlined in the card's own ink, like the
@@ -2856,7 +2880,7 @@ function outcomeFor(sliceName: string): string | null {
 /* jasperfx#1298 — a named screen: white like the trigger, told apart by a double frame, since it is the
    wireframe the trigger happens on. */
 .em-card[data-kind='Screen'] {
-  outline: 1px solid #1f2933;
+  outline: 1px solid var(--em-screen-frame, var(--_em-screen-frame, #1f2933));
   outline-offset: -4px;
   border-style: solid;
 }
@@ -2907,10 +2931,10 @@ function outcomeFor(sliceName: string): string | null {
 .em-open-questions {
   flex: 0 0 auto;
   padding: 0 4px;
-  border: 1px solid #d93025;
+  border: 1px solid var(--em-question, var(--_em-question, #d93025));
   border-radius: 8px;
-  background: #d93025;
-  color: #fff;
+  background: var(--em-question, var(--_em-question, #d93025));
+  color: var(--em-question-ink, var(--_em-question-ink, #fff));
   font-size: 10px;
   font-weight: 700;
   line-height: 14px;
@@ -3074,15 +3098,15 @@ function outcomeFor(sliceName: string): string | null {
   text-decoration: underline dotted;
 }
 .em-field-unmatched {
-  color: #e91e63;
+  color: var(--em-finding, var(--_em-finding, #e91e63));
   font-weight: 700;
 }
 
 /* jasperfx#1307 — an Example Mapping question is the red card: the hotspot sticky in red rather than
    magenta, with its question mark, so it reads as something to ask rather than something found. */
 .em-card[data-question='true'] {
-  background: #d93025 !important;
-  color: #fff !important;
+  background: var(--em-question, var(--_em-question, #d93025)) !important;
+  color: var(--em-question-ink, var(--_em-question-ink, #fff)) !important;
 }
 .em-card[data-question='true'] .em-hotspot-origin::before {
   content: '? ';
@@ -3092,14 +3116,14 @@ function outcomeFor(sliceName: string): string | null {
 /* jasperfx#1308 — a hint somebody guessed and nobody has decided. A dotted outline in the hotspot colour:
    lighter than a violation's dashes, because nothing is wrong yet, only undecided. */
 .em-card[data-hotspot-origin='InferredHint'] {
-  outline: 2px dotted #e91e63;
+  outline: 2px dotted var(--em-finding, var(--_em-finding, #e91e63));
   outline-offset: 2px;
 }
 
 /* A pattern violation (jasperfx#1003) is a finding about the slice itself: a query that writes. A
    dashed outline in the hotspot colour sets it apart from a disagreement's double outline. */
 .em-card[data-hotspot-origin='PatternViolation'] {
-  outline: 2px dashed #e91e63;
+  outline: 2px dashed var(--em-finding, var(--_em-finding, #e91e63));
   outline-offset: 2px;
   font-weight: 600;
 }
@@ -3171,5 +3195,100 @@ function outcomeFor(sliceName: string): string | null {
   font-size: 28px;
   line-height: 30px;
   opacity: 0.55;
+}
+</style>
+
+<style>
+/* jasperfx#1378 — the dark palette. Unscoped, because what switches it on is the HOST's markup: an
+   ancestor with the `dark` class or `data-theme="dark"`, which a scoped selector cannot see.
+
+   It sets the private `--_em-*` layer, never the public `--em-*` one. Every colour on the canvas reads
+   `var(--em-x, var(--_em-x, <light value>))`, so a host's own `--em-*` wins in both palettes wherever it
+   sets it (`:root`, an ancestor, the canvas), and with neither set the light value is what is drawn —
+   which is why a light host renders exactly as it did. `palette.spec.ts` pins these values to
+   `EVENT_MODEL_DARK_PALETTE`, `darkInkFor` and `EVENT_MODEL_THEME_TOKENS`.
+
+   The block is written twice because a media query cannot share a rule with a selector list. */
+:is(.dark, [data-theme='dark']) .em-canvas:not([data-em-theme]),
+.em-canvas[data-em-theme='dark'] {
+  color-scheme: dark;
+  --_em-kind-trigger: #3A424D;
+  --_em-kind-trigger-ink: #E6EDF3;
+  --_em-kind-command: #4F8FCC;
+  --_em-kind-command-ink: #0B1F33;
+  --_em-kind-handler: #4F8FCC;
+  --_em-kind-handler-ink: #0B1F33;
+  --_em-kind-aggregate: #D8CA7A;
+  --_em-kind-aggregate-ink: #1F2933;
+  --_em-kind-event: #E0961F;
+  --_em-kind-event-ink: #0B1F33;
+  --_em-kind-message: #4F8FCC;
+  --_em-kind-message-ink: #0B1F33;
+  --_em-kind-projection: #6DB51C;
+  --_em-kind-projection-ink: #0B1F33;
+  --_em-kind-read-model: #6DB51C;
+  --_em-kind-read-model-ink: #0B1F33;
+  --_em-kind-external-system: #D79AB0;
+  --_em-kind-external-system-ink: #0B1F33;
+  --_em-kind-hotspot: #D81B60;
+  --_em-kind-hotspot-ink: #FFFFFF;
+  --_em-kind-screen: #3A424D;
+  --_em-kind-screen-ink: #E6EDF3;
+  --_em-kind-unknown: #8B949E;
+  --_em-kind-unknown-ink: #0B1F33;
+  --_em-status-passed: #5cc46e;
+  --_em-status-failed: #f2676b;
+  --_em-status-drift: #f0a63a;
+  --_em-finding: #f0508a;
+  --_em-question: #d93025;
+  --_em-question-ink: #fff;
+  --_em-query-rule: #6db51c;
+  --_em-query-wash: rgba(109, 181, 28, 0.1);
+  --_em-dcb-rule: #d8ca7a;
+  --_em-dcb-wash: rgba(216, 202, 122, 0.1);
+  --_em-screen-frame: #c9d1d9;
+}
+@media (prefers-color-scheme: dark) {
+  .em-canvas[data-em-theme='auto'] {
+    color-scheme: dark;
+    --_em-kind-trigger: #3A424D;
+    --_em-kind-trigger-ink: #E6EDF3;
+    --_em-kind-command: #4F8FCC;
+    --_em-kind-command-ink: #0B1F33;
+    --_em-kind-handler: #4F8FCC;
+    --_em-kind-handler-ink: #0B1F33;
+    --_em-kind-aggregate: #D8CA7A;
+    --_em-kind-aggregate-ink: #1F2933;
+    --_em-kind-event: #E0961F;
+    --_em-kind-event-ink: #0B1F33;
+    --_em-kind-message: #4F8FCC;
+    --_em-kind-message-ink: #0B1F33;
+    --_em-kind-projection: #6DB51C;
+    --_em-kind-projection-ink: #0B1F33;
+    --_em-kind-read-model: #6DB51C;
+    --_em-kind-read-model-ink: #0B1F33;
+    --_em-kind-external-system: #D79AB0;
+    --_em-kind-external-system-ink: #0B1F33;
+    --_em-kind-hotspot: #D81B60;
+    --_em-kind-hotspot-ink: #FFFFFF;
+    --_em-kind-screen: #3A424D;
+    --_em-kind-screen-ink: #E6EDF3;
+    --_em-kind-unknown: #8B949E;
+    --_em-kind-unknown-ink: #0B1F33;
+    --_em-status-passed: #5cc46e;
+    --_em-status-failed: #f2676b;
+    --_em-status-drift: #f0a63a;
+    --_em-finding: #f0508a;
+    --_em-question: #d93025;
+    --_em-question-ink: #fff;
+    --_em-query-rule: #6db51c;
+    --_em-query-wash: rgba(109, 181, 28, 0.1);
+    --_em-dcb-rule: #d8ca7a;
+    --_em-dcb-wash: rgba(216, 202, 122, 0.1);
+    --_em-screen-frame: #c9d1d9;
+  }
+}
+.em-canvas[data-em-theme='light'] {
+  color-scheme: light;
 }
 </style>
