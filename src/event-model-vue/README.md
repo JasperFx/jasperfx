@@ -59,6 +59,28 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
+## Lines: a colour per link, and the selection's lines lit (0.24.0, jasperfx#1390)
+
+Every line was drawn in the host's text colour, so a board read as boxes joined by threads that all looked the
+same. Now the lines carry the reading.
+
+**An edge inside a slice is a neutral grey line, 1.5px. A link between slices is dashed and coloured by
+kind**, its arrowhead too: `EventTriggers` orange, `MessageTriggers` violet, `EventConsumed` amber,
+`ReadModelRead` green. `EventConsumed` stays dotted and `ReadModelRead` long-dashed, so the kinds still differ
+for a reader who cannot tell amber from orange.
+
+**Selecting a card lights its lines** in `--em-accent`, 2.6px, with an accent arrowhead, and fades every other
+line to 18%. An edge lights when it touches the selected card, or, for a selected slice, when it belongs to the
+slice. A link lights by slice, as it has since 0.11.0, because its ends are seldom the card the reader clicked.
+With nothing selected no line is lit or faded.
+
+- Lines carry `data-lit` and `data-dimmed`. The arrowheads are markers `em-arrow` (an edge), `em-arrow-lit`
+  and one `em-arrow-<kind>` per link kind; a link of a kind this version does not know takes `em-arrow`.
+- Markers are sized in canvas pixels, so a lit line's head does not grow with its stroke.
+- The colours are theme properties, each with a dark value: `--em-edge` for an edge, `--em-link-event-triggers`,
+  `--em-link-message-triggers`, `--em-link-event-consumed` and `--em-link-read-model-read` for the links, and
+  `--em-accent` for the selection (see Theming).
+
 ## Theming: custom properties and a dark palette (jasperfx#1378)
 
 Every colour the canvas draws is a CSS custom property, with today's value as its default, so **a light
@@ -118,10 +140,16 @@ page, and every sticky's ink is at WCAG AA (4.5:1) or better. `theme.spec.ts` pi
 | `--em-dcb-rule` | `#e0c84a` | `#d8ca7a` | the dotted rule of a column inside a consistency boundary |
 | `--em-dcb-wash` | `rgba(255, 242, 168, 0.12)` | `rgba(216, 202, 122, 0.1)` | the wash over such a column |
 | `--em-screen-frame` | `#1f2933` | `#c9d1d9` | a Screen card's inner frame |
+| `--em-edge` | `#8c919a` | `#6f757e` | an edge inside a slice, and its arrowhead |
+| `--em-link-event-triggers` | `#d97706` | `#f08a24` | an EventTriggers link between slices, and its arrowhead |
+| `--em-link-message-triggers` | `#7b5be4` | `#9b84ff` | a MessageTriggers link between slices, and its arrowhead |
+| `--em-link-event-consumed` | `#f29d0c` | `#f5a524` | an EventConsumed link between slices, and its arrowhead |
+| `--em-link-read-model-read` | `#2f9e5b` | `#3fbf74` | a ReadModelRead link between slices, and its arrowhead |
+| `--em-accent` | `#4f46e5` | `#8f8aff` | the selection: its lit lines and their arrowheads |
 | `--em-canvas-bg` | unset (transparent) | unset | the canvas background |
-| `--em-ink` | unset (inherited) | unset | the canvas's text, lines, captions and outlines (everything drawn in `currentColor`) |
+| `--em-ink` | unset (inherited) | unset | the canvas's text, captions and outlines (everything drawn in `currentColor`) |
 
-Lines, captions, chips and panels are drawn in `currentColor`, so on a dark page they take the host's
+Captions, chips and panels are drawn in `currentColor`, so on a dark page they take the host's
 light text with no property set. Set `--em-canvas-bg` and `--em-ink` only to put the canvas on a ground
 of its own.
 
@@ -588,6 +616,9 @@ exactly as it was before this shipped.
 
 **One glyph per kind, no labels:** `EventTriggers` and `MessageTriggers` solid, `EventConsumed`
 dotted, `ReadModelRead` dashed. The far end's own label already says what travelled.
+
+Since 0.24.0 links are coloured by kind and dashed, and the selection's lines are lit in the accent colour
+while the rest fade; see *Cards and lines* above.
 
 `layoutEventModel` gains a fourth output beside `edges`: `links: LaidOutLink[]`, each with its
 `points`, its `track` and the `trackY` it runs along — pure and synchronous like everything else

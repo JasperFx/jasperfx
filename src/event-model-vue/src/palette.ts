@@ -147,5 +147,11 @@ export const EVENT_MODEL_THEME_TOKENS: readonly EventModelThemeToken[] = [
   { name: '--em-query-wash', light: 'rgba(126, 211, 33, 0.06)', dark: 'rgba(109, 181, 28, 0.1)', paints: 'the wash over a Query column' },
   { name: '--em-dcb-rule', light: '#e0c84a', dark: '#d8ca7a', paints: 'the dotted rule of a column inside a consistency boundary' },
   { name: '--em-dcb-wash', light: 'rgba(255, 242, 168, 0.12)', dark: 'rgba(216, 202, 122, 0.1)', paints: 'the wash over a column inside a consistency boundary' },
-  { name: '--em-screen-frame', light: '#1f2933', dark: '#c9d1d9', paints: 'the inner frame of a Screen card' }
+  { name: '--em-screen-frame', light: '#1f2933', dark: '#c9d1d9', paints: 'the inner frame of a Screen card' },
+  { name: '--em-edge', light: '#8c919a', dark: '#6f757e', paints: 'an edge inside a slice, and its arrowhead' },
+  { name: '--em-link-event-triggers', light: '#d97706', dark: '#f08a24', paints: 'an EventTriggers link between slices, and its arrowhead' },
+  { name: '--em-link-message-triggers', light: '#7b5be4', dark: '#9b84ff', paints: 'a MessageTriggers link between slices, and its arrowhead' },
+  { name: '--em-link-event-consumed', light: '#f29d0c', dark: '#f5a524', paints: 'an EventConsumed link between slices, and its arrowhead' },
+  { name: '--em-link-read-model-read', light: '#2f9e5b', dark: '#3fbf74', paints: 'a ReadModelRead link between slices, and its arrowhead' },
+  { name: '--em-accent', light: '#4f46e5', dark: '#8f8aff', paints: 'the selection: its lit lines and their arrowheads' }
 ]
