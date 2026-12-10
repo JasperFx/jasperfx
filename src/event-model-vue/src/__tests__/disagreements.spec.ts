@@ -6,6 +6,7 @@ import {
   placeDisagreements
 } from '../disagreements'
 import { layoutEventModel } from '../layout'
+import { TECHNICAL_KINDS } from '../technical'
 import type { EventModelSliceDescriptor, HotspotDescriptor } from '../types'
 import { fourSourceModel } from './fixtures'
 
@@ -127,5 +128,17 @@ describe('disagreements (jasperfx#1084)', () => {
     expect(ids().some((id) => id.includes('EmittedEvents'))).toBe(false)
     expect(ids()).toContain('WithdrawFunds/Hotspot/pending')
     expect(ids('sticky').some((id) => id.includes('EmittedEvents'))).toBe(true)
+  })
+
+  it('marks the slice header for a disagreement about a card the behaviour view hides', () => {
+    const s = slice()
+    s.hotspots = [disagreement({ role: 'HandlerType' })]
+    const handler = 'WithdrawFunds/Handler/Bank.AccountHandler'
+
+    expect(placeDisagreements(s).byElementId.has(handler)).toBe(true)
+
+    const behaviour = placeDisagreements(s, new Set(TECHNICAL_KINDS))
+    expect(behaviour.byElementId.size).toBe(0)
+    expect(behaviour.header.map((h) => h.role)).toEqual(['HandlerType'])
   })
 })

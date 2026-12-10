@@ -45,6 +45,12 @@ export interface ViewportState {
   focus?: FocusTarget | null
   /** Element id of the selected card, when the reader selected one. */
   selection?: string | null
+  /**
+   * Whether the implementation is drawn: handlers, aggregates, messages and projections, with the
+   * consistency tags and boundaries. `false` is the behaviour view. Absent means the host's default
+   * (`EventModelView`'s `technicalDetail`).
+   */
+  technicalDetail?: boolean
 }
 
 /**
@@ -303,6 +309,9 @@ export function viewportToQuery(state: ViewportState): Record<string, string> {
   }
   if (state.focus) query.focus = `${state.focus.kind}:${state.focus.name}`
   if (state.selection) query.sel = state.selection
+  // Only the behaviour view is written: every link from before the toggle existed shows the
+  // implementation, so the implementation view needs no key to stay what those links meant.
+  if (state.technicalDetail === false) query.view = 'behaviour'
   return query
 }
 
@@ -350,6 +359,11 @@ export function viewportFromQuery(
 
   const selection = str(query.sel)
   if (selection) state.selection = selection
+
+  // `implementation` is read too, for a host whose default is the behaviour view and which writes it itself.
+  const view = str(query.view)
+  if (view === 'behaviour') state.technicalDetail = false
+  else if (view === 'implementation') state.technicalDetail = true
 
   return state
 }

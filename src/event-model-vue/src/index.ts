@@ -29,6 +29,8 @@ export {
 // jasperfx#1297 — the consistency boundary a command slice's reads imply, resolved against the model.
 export { consistencyBoundaryFor, eventTagsOf, isDcbSlice, tagsOf } from './boundary'
 export type { ConsistencyBoundary, ResolvedBoundaryRead, ResolvedBoundaryTerm } from './boundary'
+// The behaviour view: the kinds it draws no card for, and its arrows past them.
+export { TECHNICAL_KINDS, bridgedEdges } from './technical'
 // jasperfx#1299 — field shapes and the trail a field leaves across a slice.
 export { fieldLabel, fieldTitle, fieldTrail, mappingLabel, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
 export type { FieldTrail } from './fields'

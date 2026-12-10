@@ -3,11 +3,13 @@ import { typeLabel } from './labels'
 import { disagreementElementIds, type DisagreementPresentation } from './disagreements'
 import { hasExamples } from './specifications'
 import { hasRules } from './rules'
+import { bridgedEdges } from './technical'
 import {
   LANE_ORDER,
   type EventModelDescriptor,
   type EventModelEdge,
   type EventModelElement,
+  type EventModelElementKind,
   type EventModelLane,
   type EventModelLink,
   type EventModelSliceDescriptor,
@@ -95,6 +97,18 @@ export interface LayoutOptions {
    * the hotspot card out like any other element, as before.
    */
   disagreements?: DisagreementPresentation
+  /**
+   * Element kinds to lay out no card for: `TECHNICAL_KINDS` is the behaviour view, an Event Modeling board
+   * without the handlers, aggregates, messages and projections that say how the code does it. Empty by default,
+   * which is every card, exactly as before.
+   *
+   * A hidden card takes no room, so a column narrows to the cards it still draws and a lane left with nothing
+   * drawn is thin. Its arrows are not simply dropped: a path through hidden cards is drawn as one edge between
+   * the cards at its ends (see `bridgedEdges`). A link between slices with a hidden end is dropped, as one with
+   * an end in a hidden slice is. Stream rows still follow the slices' aggregates, so an event stays on its
+   * aggregate's row and the row's caption names the aggregate whose card is hidden.
+   */
+  hiddenKinds?: ReadonlySet<EventModelElementKind>
 }
 
 export interface LaidOutNode {
@@ -416,12 +430,18 @@ export interface StreamRowPlan {
 
 export function streamRowPlan(
   descriptor: EventModelDescriptor | null | undefined,
-  options: { collapsedSlices?: ReadonlySet<string>; hiddenSlices?: ReadonlySet<string> } = {}
+  options: {
+    collapsedSlices?: ReadonlySet<string>
+    hiddenSlices?: ReadonlySet<string>
+    /** Kinds that get no card, so they claim no row: a hidden message leaves no unlabelled row behind. */
+    hiddenKinds?: ReadonlySet<EventModelElementKind>
+  } = {}
 ): StreamRowPlan {
   const flat: StreamRowPlan = { rows: [{ key: null, label: null }], rowByElementId: new Map() }
 
   const collapsed = options.collapsedSlices ?? new Set<string>()
   const hidden = options.hiddenSlices ?? new Set<string>()
+  const hiddenKinds = options.hiddenKinds ?? new Set<EventModelElementKind>()
   const drawn = (descriptor?.slices ?? []).filter((s) => !hidden.has(s.name) && !collapsed.has(s.name))
 
   const perSlice = drawn.map((slice) => ({ slice, aggregates: aggregatesOf(slice) }))
@@ -462,7 +482,7 @@ export function streamRowPlan(
   let unlabelled = false
   for (const { slice, aggregates } of perSlice) {
     for (const element of slice.elements ?? []) {
-      if (element.lane !== STREAM_LANE) continue
+      if (element.lane !== STREAM_LANE || hiddenKinds.has(element.kind)) continue
 
       let key: string | null = null
       if (element.kind !== 'Message' && aggregates.length > 0) {
@@ -615,6 +635,7 @@ export function layoutEventModel(
   const collapsed = options.collapsedSlices ?? new Set<string>()
   const hidden = options.hiddenSlices ?? new Set<string>()
   const badgeDisagreements = (options.disagreements ?? 'badge') === 'badge'
+  const hiddenKinds = options.hiddenKinds ?? new Set<EventModelElementKind>()
 
   // A row, not a lane, is now the unit of vertical space: every lane is one row tall except an
   // EventStream lane the plan split, and the flat plan makes that case identical to the old one.
@@ -622,7 +643,7 @@ export function layoutEventModel(
   const plan =
     options.streamRows === false
       ? ({ rows: [{ key: null, label: null }], rowByElementId: new Map<string, number>() } as StreamRowPlan)
-      : streamRowPlan(descriptor, { collapsedSlices: collapsed, hiddenSlices: hidden })
+      : streamRowPlan(descriptor, { collapsedSlices: collapsed, hiddenSlices: hidden, hiddenKinds })
 
   // Chapters (#298): the bands need a strip above the first lane, and only when a drawn slice has
   // a chapter — otherwise every y is exactly what it was, which is what keeps `layout.spec.ts`'s
@@ -640,7 +661,10 @@ export function layoutEventModel(
     }
     // jasperfx#1084 — a disagreement drawn as a badge has no card of its own, so it takes no space.
     const badged = badgeDisagreements ? disagreementElementIds(slice) : null
-    drawnElements.set(slice.name, (slice.elements ?? []).filter((e) => !badged || !badged.has(e.id)))
+    drawnElements.set(
+      slice.name,
+      (slice.elements ?? []).filter((e) => (!badged || !badged.has(e.id)) && !hiddenKinds.has(e.kind))
+    )
   }
 
   const rowOf = (element: EventModelElement) =>
@@ -750,8 +774,10 @@ export function layoutEventModel(
     if (!isCollapsed) {
       // Edges reference elements by id and never cross a slice, so an edge whose endpoints are
       // not both present is dropped. A dangling edge is a producer bug; rendering it as a line
-      // to the origin would make it look like a modelling statement.
-      for (const edge of slice.edges ?? []) {
+      // to the origin would make it look like a modelling statement. A path through a card of a hidden
+      // kind is first drawn as one edge past it (`bridgedEdges`), which is the descriptor's own list
+      // when no kind is hidden.
+      for (const edge of bridgedEdges(slice, hiddenKinds)) {
         const from = placed.get(edge.fromId)
         const to = placed.get(edge.toId)
         // An element in an unknown lane was dropped above, so "placed" — not "declared" — is the
