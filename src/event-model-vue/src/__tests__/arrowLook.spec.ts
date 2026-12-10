@@ -108,17 +108,17 @@ describe('a selected card’s lines', () => {
 })
 
 describe('the line stylesheet', () => {
-  it('draws an edge in the neutral arrow colour at 1.5px', () => {
+  it('draws an edge in the neutral arrow colour at 1.9px, thick enough to read at rest', () => {
     const rule = body(/^\.em-edge$/)
 
     expect(rule).toMatch(/stroke:\s*var\(--em-edge, var\(--_em-edge, #8c919a\)\)/)
-    expect(rule).toMatch(/stroke-width:\s*1\.5\b/)
+    expect(rule).toMatch(/stroke-width:\s*1\.9\b/)
     expect(body(/^\.em-arrow-head$/)).toMatch(/fill:\s*var\(--em-edge, var\(--_em-edge, #8c919a\)\)/)
   })
 
-  it('draws a link dashed, at 1.6px, in its kind’s colour', () => {
+  it('draws a link dashed, at 2px, in its kind’s colour', () => {
     const rule = body(/^\.em-link$/)
-    expect(rule).toMatch(/stroke-width:\s*1\.6\b/)
+    expect(rule).toMatch(/stroke-width:\s*2;/)
     expect(rule).toMatch(/stroke-dasharray:\s*6 5/)
     expect(rule).toMatch(/opacity:\s*0?\.85/)
 

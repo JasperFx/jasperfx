@@ -64,7 +64,7 @@ second copy of Vue gives you two reactivity systems that cannot see each other.
 Every line was drawn in the host's text colour, so a board read as boxes joined by threads that all looked the
 same. Now the lines carry the reading.
 
-**An edge inside a slice is a neutral grey line, 1.5px. A link between slices is dashed and coloured by
+**An edge inside a slice is a neutral grey line, 1.9px. A link between slices is dashed, 2px, and coloured by
 kind**, its arrowhead too: `EventTriggers` orange, `MessageTriggers` violet, `EventConsumed` amber,
 `ReadModelRead` green. `EventConsumed` stays dotted and `ReadModelRead` long-dashed, so the kinds still differ
 for a reader who cannot tell amber from orange.

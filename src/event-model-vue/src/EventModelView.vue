@@ -2472,7 +2472,7 @@ function outcomeFor(sliceName: string): string | null {
 .em-edge {
   fill: none;
   stroke: var(--em-edge, var(--_em-edge, #8c919a));
-  stroke-width: 1.5;
+  stroke-width: 1.9;
   stroke-linejoin: round;
 }
 .em-arrow-head {
@@ -2484,7 +2484,7 @@ function outcomeFor(sliceName: string): string | null {
 .em-link {
   fill: none;
   stroke: var(--_em-line, var(--em-edge, var(--_em-edge, #8c919a)));
-  stroke-width: 1.6;
+  stroke-width: 2;
   stroke-dasharray: 6 5;
   stroke-linejoin: round;
   opacity: 0.85;
