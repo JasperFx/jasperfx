@@ -119,6 +119,66 @@ describe('EventModelView filter bar', () => {
     expect(mountView().findAll('[data-chapter]')).toHaveLength(0)
   })
 
+  describe('labelled groups', () => {
+    // Domains sort A to Z, chapters and actors follow the board, and the status chips are fixed. Unlabelled and
+    // styled alike, four orders read as one shuffled list, and a name that is both a domain and a chapter showed
+    // up twice with nothing to say why.
+    function groupedModel(): EventModelDescriptor {
+      const slice = (name: string, domain: string, chapter: string, actor: string) => ({
+        name,
+        domain,
+        chapter,
+        actor: { name: actor },
+        elements: [{ id: `${name}/Command/${name}`, kind: 'Command' as const, lane: 'Command' as const, label: name }]
+      })
+      return {
+        name: 'Grouped',
+        slices: [slice('Enrol', 'Teaching', 'Enrolment', 'Student'), slice('Invoice', 'Billing', 'Billing', 'Clerk')]
+      }
+    }
+    const labels = (wrapper: ReturnType<typeof mountView>) => wrapper.findAll('.em-filter-label').map((l) => l.text())
+    const group = (wrapper: ReturnType<typeof mountView>, name: string) => wrapper.find(`[role="group"][aria-label="${name}"]`)
+
+    it('names each group in front of its chips', () => {
+      expect(labels(mountView({ descriptor: groupedModel() }))).toEqual(['Domain', 'Chapter', 'Actor', 'Show'])
+    })
+
+    it('labels only the groups the model has chips for', () => {
+      expect(labels(mountView())).toEqual(['Domain', 'Show'])
+      expect(labels(mountView({ descriptor: { name: 'Bare', slices: [{ name: 'A', elements: [] }] } }))).toEqual(['Show'])
+    })
+
+    it('gives each group its name for a screen reader too, holding exactly its own chips', () => {
+      const wrapper = mountView({ descriptor: groupedModel() })
+
+      expect(group(wrapper, 'Domain').findAll('.em-filter-chip').map((c) => c.text())).toEqual(['Billing', 'Teaching'])
+      expect(group(wrapper, 'Chapter').findAll('.em-filter-chip').map((c) => c.text())).toEqual(['Enrolment', 'Billing'])
+      expect(group(wrapper, 'Actor').findAll('.em-filter-chip').map((c) => c.text())).toEqual(['Student', 'Clerk'])
+      expect(group(wrapper, 'Show').findAll('.em-filter-chip').map((c) => c.text())).toEqual(['no spec', 'has spec', 'hotspots'])
+      // The visible label is the group's name already; read once, not twice.
+      for (const label of wrapper.findAll('.em-filter-label')) expect(label.attributes('aria-hidden')).toBe('true')
+    })
+
+    it('says how each group is ordered', () => {
+      const wrapper = mountView({ descriptor: groupedModel() })
+      const title = (name: string) => wrapper.findAll('.em-filter-label').find((l) => l.text() === name)!.attributes('title')
+
+      expect(title('Domain')).toMatch(/A to Z/)
+      expect(title('Chapter')).toMatch(/order of the board/)
+      expect(title('Actor')).toMatch(/order of the board/)
+    })
+
+    it('keeps the search, the count and clear together on the first row', async () => {
+      const wrapper = mountView({ descriptor: groupedModel() })
+      await wrapper.find('[data-domain="Billing"]').trigger('click')
+      const top = wrapper.find('.em-filter-top')
+
+      expect(top.find('[data-testid="filter-search"]').exists()).toBe(true)
+      expect(top.find('[data-testid="filter-count"]').exists()).toBe(true)
+      expect(top.find('[data-testid="filter-clear"]').exists()).toBe(true)
+    })
+  })
+
   it('searches by slice name', async () => {
     const wrapper = mountView()
 

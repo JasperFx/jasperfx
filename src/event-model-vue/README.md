@@ -139,6 +139,25 @@ changes where neither is set. `EVENT_MODEL_DARK_PALETTE`, `darkInkFor`, `EVENT_M
 `kindToken`, `kindColorVar` and `kindInkVar` are exported for a host's legend. `EVENT_MODEL_PALETTE`,
 `colorFor` and `inkFor` are unchanged.
 
+## The filter bar: labelled groups, and an active chip you can read (0.23.0)
+
+The chips follow different orders: domains A to Z, chapters and actors in the order of the board, the status
+chips fixed. In one unlabelled stream they read as one shuffled list, a name that is both a domain and a chapter
+showed up twice with nothing to say why, and a group that did not fit beside the one before it left that line
+half empty.
+
+- **Each kind of chip is a labelled row: Domain, Chapter, Actor, Show.** The labels line up in a column of
+  their own and each group's chips wrap within their row. A group the model has no chips for has no row. The
+  search, the slice count and clear share the first row.
+- Each row is a `role="group"` named by its label (`aria-label="Domain"` and so on); the visible label is
+  `aria-hidden`, so a screen reader reads the name once. Hovering a label says how its chips are ordered.
+- **An active chip keeps its text readable in any host theme.** It was filled with `currentColor`, the colour
+  of its own text, so it showed as a blank pill. It now draws at full strength on a wash of its own colour,
+  with a second ring inside its border, so it keeps its width.
+- Markup a host's tests may use is unchanged: the chips keep their classes and `data-domain`, `data-chapter`,
+  `data-actor` and `data-testid` attributes. New are `.em-filter-top` (the search row), `.em-filter-label`
+  and `.em-filter-status` (the Show row).
+
 ## Labels in the domain language (0.22.0, jasperfx#1362)
 
 The code is in English and the people who own the domain read German, Spanish or French. The JasperFx

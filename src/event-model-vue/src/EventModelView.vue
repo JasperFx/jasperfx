@@ -1313,115 +1313,137 @@ function outcomeFor(sliceName: string): string | null {
       <!-- issue #194 — zoom cannot make 106 slices navigable, so narrow the model instead.
            Every control here resolves to `hiddenSliceNames`, a pure function; the layout is
            handed a set of names and never learns a filter exists. -->
+      <!-- Each kind of chip is a labelled row of its own: the groups follow different orders (domains
+           A to Z, chapters and actors the board's), and unlabelled in one stream they read as one
+           shuffled list. The label is the group's accessible name, so it is hidden from a screen
+           reader rather than read twice. -->
       <div v-if="filterable" class="em-filterbar" data-testid="event-model-filter">
-        <input
-          class="em-filter-search"
-          type="search"
-          placeholder="Find a slice…"
-          data-testid="filter-search"
-          :value="filter.search ?? ''"
-          @input="updateFilter({ search: ($event.target as HTMLInputElement).value })"
-        />
-
-        <div v-if="availableDomains.length > 0" class="em-filter-domains">
+        <div class="em-filter-top">
+          <input
+            class="em-filter-search"
+            type="search"
+            placeholder="Find a slice…"
+            data-testid="filter-search"
+            :value="filter.search ?? ''"
+            @input="updateFilter({ search: ($event.target as HTMLInputElement).value })"
+          />
+          <!-- Always shown, not only while filtering: a canvas that silently renders a subset is
+               how a reader concludes a slice does not exist. -->
+          <span class="em-filter-count" data-testid="filter-count">
+            {{ shownSlices }} of {{ totalSlices }}
+          </span>
           <button
-            v-for="domain in availableDomains"
-            :key="domain"
+            v-if="filtering"
             type="button"
-            class="em-filter-chip"
-            :data-domain="domain"
-            :data-on="filter.domains?.has(domain) ? 'true' : undefined"
-            :aria-pressed="filter.domains?.has(domain) ? 'true' : 'false'"
-            @click="toggleDomain(domain)"
+            class="em-filter-clear"
+            data-testid="filter-clear"
+            @click="clearFilter"
           >
-            {{ domain }}
+            clear
           </button>
         </div>
 
-        <!-- #298 — chapter chips beside the domain chips, in the model's own order: a chapter is
-             a span of the timeline, so alphabetising them would shuffle the story. -->
-        <div v-if="availableChapters.length > 0" class="em-filter-domains em-filter-chapters">
-          <button
-            v-for="chapter in availableChapters"
-            :key="chapter"
-            type="button"
-            class="em-filter-chip em-filter-chip-chapter"
-            :data-chapter="chapter"
-            :data-on="filter.chapters?.has(chapter) ? 'true' : undefined"
-            :aria-pressed="filter.chapters?.has(chapter) ? 'true' : 'false'"
-            @click="toggleChapter(chapter)"
-          >
-            {{ chapter }}
-          </button>
-        </div>
+        <template v-if="availableDomains.length > 0">
+          <span class="em-filter-label" aria-hidden="true" title="Domains, A to Z">Domain</span>
+          <div class="em-filter-domains" role="group" aria-label="Domain">
+            <button
+              v-for="domain in availableDomains"
+              :key="domain"
+              type="button"
+              class="em-filter-chip"
+              :data-domain="domain"
+              :data-on="filter.domains?.has(domain) ? 'true' : undefined"
+              :aria-pressed="filter.domains?.has(domain) ? 'true' : 'false'"
+              @click="toggleDomain(domain)"
+            >
+              {{ domain }}
+            </button>
+          </div>
+        </template>
+
+        <!-- #298 — chapter chips in the model's own order: a chapter is a span of the timeline, so
+             alphabetising them would shuffle the story, and they would no longer match the bands. -->
+        <template v-if="availableChapters.length > 0">
+          <span class="em-filter-label" aria-hidden="true" title="Chapters, in the order of the board">Chapter</span>
+          <div class="em-filter-domains em-filter-chapters" role="group" aria-label="Chapter">
+            <button
+              v-for="chapter in availableChapters"
+              :key="chapter"
+              type="button"
+              class="em-filter-chip em-filter-chip-chapter"
+              :data-chapter="chapter"
+              :data-on="filter.chapters?.has(chapter) ? 'true' : undefined"
+              :aria-pressed="filter.chapters?.has(chapter) ? 'true' : 'false'"
+              @click="toggleChapter(chapter)"
+            >
+              {{ chapter }}
+            </button>
+          </div>
+        </template>
 
         <!-- jasperfx#1298 — actor chips: the grouping an actor lane gives a board, as a filter. In
              first-appearance order like chapters, because the actors appear along the timeline. -->
-        <div v-if="availableActors.length > 0" class="em-filter-domains em-filter-actors" data-testid="filter-actors">
-          <button
-            v-for="actor in availableActors"
-            :key="actor"
-            type="button"
-            class="em-filter-chip em-filter-chip-actor"
-            :data-actor="actor"
-            :data-on="filter.actors?.has(actor) ? 'true' : undefined"
-            :aria-pressed="filter.actors?.has(actor) ? 'true' : 'false'"
-            @click="toggleActor(actor)"
+        <template v-if="availableActors.length > 0">
+          <span class="em-filter-label" aria-hidden="true" title="Actors, in the order of the board">Actor</span>
+          <div
+            class="em-filter-domains em-filter-actors"
+            role="group"
+            aria-label="Actor"
+            data-testid="filter-actors"
           >
-            {{ actor }}
-          </button>
-        </div>
+            <button
+              v-for="actor in availableActors"
+              :key="actor"
+              type="button"
+              class="em-filter-chip em-filter-chip-actor"
+              :data-actor="actor"
+              :data-on="filter.actors?.has(actor) ? 'true' : undefined"
+              :aria-pressed="filter.actors?.has(actor) ? 'true' : 'false'"
+              @click="toggleActor(actor)"
+            >
+              {{ actor }}
+            </button>
+          </div>
+        </template>
 
         <!-- The drift view. `unbound` is the one that earns its place: on the measured model 125
              of 125 slices had no spec, and "which ones do" is the whole question. -->
-        <button
-          type="button"
-          class="em-filter-chip"
-          data-testid="filter-unbound"
-          :data-on="filter.specs === 'unbound' ? 'true' : undefined"
-          :aria-pressed="filter.specs === 'unbound' ? 'true' : 'false'"
-          title="Only slices with no bound specification"
-          @click="updateFilter({ specs: filter.specs === 'unbound' ? 'any' : 'unbound' })"
-        >
-          no spec
-        </button>
-        <button
-          type="button"
-          class="em-filter-chip"
-          data-testid="filter-bound"
-          :data-on="filter.specs === 'bound' ? 'true' : undefined"
-          :aria-pressed="filter.specs === 'bound' ? 'true' : 'false'"
-          title="Only slices with at least one bound specification"
-          @click="updateFilter({ specs: filter.specs === 'bound' ? 'any' : 'bound' })"
-        >
-          has spec
-        </button>
-        <button
-          type="button"
-          class="em-filter-chip"
-          data-testid="filter-hotspots"
-          :data-on="filter.hotspotsOnly ? 'true' : undefined"
-          :aria-pressed="filter.hotspotsOnly ? 'true' : 'false'"
-          title="Only slices carrying a hotspot"
-          @click="updateFilter({ hotspotsOnly: !filter.hotspotsOnly })"
-        >
-          hotspots
-        </button>
-
-        <!-- Always shown, not only while filtering: a canvas that silently renders a subset is
-             how a reader concludes a slice does not exist. -->
-        <span class="em-filter-count" data-testid="filter-count">
-          {{ shownSlices }} of {{ totalSlices }}
-        </span>
-        <button
-          v-if="filtering"
-          type="button"
-          class="em-filter-clear"
-          data-testid="filter-clear"
-          @click="clearFilter"
-        >
-          clear
-        </button>
+        <span class="em-filter-label" aria-hidden="true" title="Only the slices that match">Show</span>
+        <div class="em-filter-domains em-filter-status" role="group" aria-label="Show">
+          <button
+            type="button"
+            class="em-filter-chip"
+            data-testid="filter-unbound"
+            :data-on="filter.specs === 'unbound' ? 'true' : undefined"
+            :aria-pressed="filter.specs === 'unbound' ? 'true' : 'false'"
+            title="Only slices with no bound specification"
+            @click="updateFilter({ specs: filter.specs === 'unbound' ? 'any' : 'unbound' })"
+          >
+            no spec
+          </button>
+          <button
+            type="button"
+            class="em-filter-chip"
+            data-testid="filter-bound"
+            :data-on="filter.specs === 'bound' ? 'true' : undefined"
+            :aria-pressed="filter.specs === 'bound' ? 'true' : 'false'"
+            title="Only slices with at least one bound specification"
+            @click="updateFilter({ specs: filter.specs === 'bound' ? 'any' : 'bound' })"
+          >
+            has spec
+          </button>
+          <button
+            type="button"
+            class="em-filter-chip"
+            data-testid="filter-hotspots"
+            :data-on="filter.hotspotsOnly ? 'true' : undefined"
+            :aria-pressed="filter.hotspotsOnly ? 'true' : 'false'"
+            title="Only slices carrying a hotspot"
+            @click="updateFilter({ hotspotsOnly: !filter.hotspotsOnly })"
+          >
+            hotspots
+          </button>
+        </div>
       </div>
 
       <div
@@ -2027,14 +2049,26 @@ function outcomeFor(sliceName: string): string | null {
 
 /* issue #194 — the filter bar. Same ink-and-opacity idiom as the zoom controls, so it reads as
    one toolbar in either host's theme rather than as a widget bolted on. */
+/* Two columns: the group labels, lined up, then each group's chips wrapping in a row of their own,
+   so a group never starts halfway along another's line. The search row spans both. */
 .em-filterbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 8px;
   padding: 4px 12px 0;
   font-size: 11px;
   line-height: 16px;
+}
+.em-filter-top {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.em-filter-label {
+  opacity: 0.55;
+  cursor: default;
 }
 .em-filter-search {
   min-width: 120px;
@@ -2072,17 +2106,14 @@ function outcomeFor(sliceName: string): string | null {
 .em-filter-chip:hover {
   opacity: 1;
 }
-/* An active chip inverts rather than merely brightening: at 106 slices a reader needs to see
-   what is ON at a glance, and "slightly less faded" is not a state anyone can read. */
+/* An active chip must read as ON at a glance (at 106 slices "slightly less faded" is not a
+   state anyone can read), in a host theme the canvas does not know. So it does not invert: a
+   `currentColor` fill drew its text in the colour of its own background. Full ink, a wash of
+   its own colour, and a second ring drawn inside, so the chip keeps its width. */
 .em-filter-chip[data-on='true'] {
   opacity: 1;
-  background: currentColor;
-}
-.em-filter-chip[data-on='true'] {
-  color: inherit;
-}
-.em-filter-chip[data-on='true']::after {
-  content: '';
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 .em-filter-count {
   margin-left: auto;
