@@ -25,12 +25,20 @@ export interface ResolvedBoundaryRead {
   member: string | null
   /** The event types the read model folds, as the model knows them. Empty when it cannot say. */
   folded: TypeDescriptor[]
+  /**
+   * The event types the read declares it selects (jasperfx#1382). Empty when it does not say; when not
+   * empty these, not `folded`, go on the read's query term.
+   */
+  declared: TypeDescriptor[]
 }
 
 export interface ResolvedBoundaryTerm {
   tag: string
   member: string | null
-  /** Every event type the term selects: the slice's own tagged events, then what its reads fold. */
+  /**
+   * Every event type the term selects: the slice's own tagged events, then what its reads declare, or
+   * for a read that declares nothing, what it folds that can carry the tag (jasperfx#1382).
+   */
   eventTypes: TypeDescriptor[]
 }
 
@@ -110,8 +118,31 @@ function foldedEventsOf(
 }
 
 /**
+ * The tags `eventType` carries anywhere in the model (jasperfx#1382): the union of what every slice's
+ * `eventTags` reports for it. Empty when no slice reports a tag for it, which says nothing about which
+ * tags it carries. `EventModelDescriptor.EventTagsOf` upstream.
+ */
+export function eventTagsOf(
+  descriptor: EventModelDescriptor | null | undefined,
+  eventType: TypeDescriptor
+): string[] {
+  const tags: string[] = []
+  for (const slice of descriptor?.slices ?? []) {
+    for (const entry of slice.eventTags ?? []) {
+      if (!sameType(entry.event, eventType)) continue
+      for (const tag of entry.tags ?? []) if (!tags.includes(tag)) tags.push(tag)
+    }
+  }
+  return tags
+}
+
+/**
  * The consistency boundary of `slice`, resolved against `descriptor` (jasperfx#1297). Null when the
  * slice reads nothing by tag.
+ *
+ * The same rules as `EventModelDescriptor.BoundaryQueryFor` upstream (jasperfx#1382): a term keeps only
+ * the folded events that carry its tag, an event no slice reports tags for stays on every term, and a
+ * read that declares its `eventTypes` contributes exactly those instead of what it folds.
  */
 export function consistencyBoundaryFor(
   descriptor: EventModelDescriptor | null | undefined,
@@ -124,8 +155,14 @@ export function consistencyBoundaryFor(
     type: read.type,
     tag: read.tag,
     member: read.member ?? null,
-    folded: foldedEventsOf(descriptor, read)
+    folded: foldedEventsOf(descriptor, read),
+    declared: read.eventTypes ?? []
   }))
+
+  const carries = (type: TypeDescriptor, tag: string) => {
+    const tags = eventTagsOf(descriptor, type)
+    return tags.length === 0 || tags.includes(tag)
+  }
 
   // One term per tag, in declaration order. The upstream `boundaryQuery` carries the slice's own tagged
   // events; recomputed here from `eventTags` so a producer that omitted it still gets a table.
@@ -141,7 +178,12 @@ export function consistencyBoundaryFor(
       if (term.tag === read.tag) for (const type of term.eventTypes ?? []) addType(eventTypes, type)
     }
     for (const other of reads) {
-      if (other.tag === read.tag) for (const type of other.folded) addType(eventTypes, type)
+      if (other.tag !== read.tag) continue
+      if (other.declared.length > 0) {
+        for (const type of other.declared) addType(eventTypes, type)
+      } else {
+        for (const type of other.folded) if (carries(type, read.tag)) addType(eventTypes, type)
+      }
     }
 
     query.push({ tag: read.tag, member: read.member, eventTypes })

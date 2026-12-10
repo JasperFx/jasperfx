@@ -10,8 +10,10 @@ namespace JasperFx.Events.EventModeling;
 /// <param name="Member">The command member supplying the tag value, when a read named one.</param>
 /// <param name="EventTypes">
 ///     The event types the term selects, in declaration order: every emitted event of the slice that carries
-///     the tag — the slice's own append condition. The events a read model <em>folds</em> live on the model
-///     (<see cref="EventModelDescriptor.BoundaryQueryFor"/> adds them), because a slice alone cannot see them.
+///     the tag — the slice's own append condition — then the event types the tag's reads declare
+///     (<see cref="BoundaryReadDescriptor.EventTypes"/>, jasperfx#1382). The events a read model <em>folds</em> live on
+///     the model (<see cref="EventModelDescriptor.BoundaryQueryFor"/> adds those that can carry the tag), because a
+///     slice alone cannot see them.
 /// </param>
 public sealed record BoundaryQueryTerm(string Tag, string? Member, IReadOnlyList<TypeDescriptor> EventTypes)
 {

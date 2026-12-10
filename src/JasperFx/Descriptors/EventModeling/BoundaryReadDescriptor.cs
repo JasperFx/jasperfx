@@ -31,4 +31,47 @@ public enum BoundaryReadKind
 /// <param name="Type">What is read.</param>
 /// <param name="Tag">The tag the read selects by, as the model's <see cref="EventModelDescriptor.Tags"/> name it.</param>
 /// <param name="Member">The command member whose value is the tag's value, or null when bound by convention.</param>
-public sealed record BoundaryReadDescriptor(BoundaryReadKind Kind, TypeDescriptor Type, string Tag, string? Member = null);
+public sealed record BoundaryReadDescriptor(BoundaryReadKind Kind, TypeDescriptor Type, string Tag, string? Member = null)
+{
+    private IReadOnlyList<TypeDescriptor> _eventTypes = Array.Empty<TypeDescriptor>();
+
+    /// <summary>
+    /// The event types this read selects under <see cref="Tag"/>, when the read narrows them itself
+    /// (jasperfx#1382): a <c>Load()</c> that builds its query with <c>AndEventsOfType&lt;…&gt;()</c>. Empty, the
+    /// default, when the read does not say; the boundary then takes the events <see cref="Type"/> folds. Never null.
+    /// </summary>
+    /// <remarks>
+    /// When present it wins over the folded set for this read in
+    /// <see cref="EventModelDescriptor.BoundaryQueryFor"/>: the read said which events it selects, so the
+    /// model does not guess from what the read model applies.
+    /// </remarks>
+    public IReadOnlyList<TypeDescriptor> EventTypes
+    {
+        get => _eventTypes;
+
+        // A payload that spells the field null, or one written before it existed, reads as "not declared"
+        init => _eventTypes = value ?? Array.Empty<TypeDescriptor>();
+    }
+
+    // A record compares a collection member by reference (the jasperfx#853 lesson); a wire descriptor wants
+    // value equality so a round trip equals what went in.
+
+    /// <summary>Value equality, comparing <see cref="EventTypes"/> element-wise.</summary>
+    public bool Equals(BoundaryReadDescriptor? other)
+        => other is not null && Kind == other.Kind && Type == other.Type
+           && string.Equals(Tag, other.Tag, StringComparison.Ordinal)
+           && string.Equals(Member, other.Member, StringComparison.Ordinal)
+           && EventTypes.SequenceEqual(other.EventTypes);
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Kind);
+        hash.Add(Type);
+        hash.Add(Tag, StringComparer.Ordinal);
+        hash.Add(Member, StringComparer.Ordinal);
+        foreach (var type in EventTypes) hash.Add(type);
+        return hash.ToHashCode();
+    }
+}
