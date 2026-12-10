@@ -64,6 +64,7 @@ import {
   type EventModelDescriptor,
   type EventModelElement,
   type EventModelElementKind,
+  type EventModelLink,
   type EventModelSliceDescriptor,
   type HotspotDescriptor,
   type SpecificationDescriptor
@@ -334,6 +335,35 @@ const litLinks = computed(() => {
   }
   return lit
 })
+
+/**
+ * Edges the selection lights up: the ones touching the selected card, or every edge of a selected slice. A link
+ * lights by slice instead (above), because its ends are seldom the card the reader clicked: the slice is what a link
+ * connects. With anything selected, the lines that do not light fade, so the lit ones stand out.
+ */
+const litEdges = computed(() => {
+  const picked = selection.value
+  const lit = new Set<string>()
+  if (!picked) return lit
+
+  const sliceOf = picked.kind === 'slice' ? new Map(graph.value.nodes.map((n) => [n.id, n.sliceName])) : null
+  for (const edge of graph.value.edges) {
+    const touches = picked.kind === 'element'
+      ? edge.fromId === picked.id || edge.toId === picked.id
+      : sliceOf!.get(edge.fromId) === picked.name || sliceOf!.get(edge.toId) === picked.name
+    if (touches) lit.add(`${edge.fromId}->${edge.toId}`)
+  }
+  return lit
+})
+
+/** The arrowheads a line can end in: the neutral one for an edge, one per link kind, and the lit one. */
+const LINK_KINDS: readonly string[] = ['EventTriggers', 'MessageTriggers', 'EventConsumed', 'ReadModelRead']
+
+/** A link's arrowhead: the lit one, its kind's, or the neutral one for a kind this canvas has no colour for. */
+function linkMarker(link: EventModelLink) {
+  if (litLinks.value.has(`${link.fromElementId}=>${link.toElementId}`)) return 'url(#em-arrow-lit)'
+  return LINK_KINDS.includes(link.kind) ? `url(#em-arrow-${link.kind})` : 'url(#em-arrow)'
+}
 
 /**
  * The origin chevron an element carries when it is the far end of a link (#295).
@@ -1914,7 +1944,7 @@ function outcomeFor(sliceName: string): string | null {
 
             <!-- bobcat#181 — the edges the descriptor already computes, which the canvas used to drop
                  on the floor. Behind the cards in DOM order and pointer-inert, so a line never eats a
-                 card's click; `currentColor` so it inherits the host's ink in either theme. -->
+                 card's click. Their colours are theme properties (see the README). -->
             <svg
               class="em-edges"
               :width="graph.width"
@@ -1922,17 +1952,45 @@ function outcomeFor(sliceName: string): string | null {
               :viewBox="`0 0 ${graph.width} ${graph.height}`"
               aria-hidden="true"
             >
+              <!-- A marker cannot take the colour of the line it ends, so there is one per colour a line can
+                   have. Sized in canvas pixels rather than in stroke widths, so a lit line's head does not swell
+                   with its stroke. Every canvas on a page defines the same ids with the same look, so which
+                   one the browser resolves an id to does not matter. -->
               <defs>
                 <marker
                   id="em-arrow"
-                  markerWidth="6"
-                  markerHeight="6"
-                  refX="5"
-                  refY="3"
+                  markerWidth="9"
+                  markerHeight="9"
+                  refX="8"
+                  refY="4.5"
                   orient="auto"
-                  markerUnits="strokeWidth"
+                  markerUnits="userSpaceOnUse"
                 >
-                  <path d="M0,0 L6,3 L0,6 z" fill="currentColor" />
+                  <path class="em-arrow-head" d="M0,0 L9,4.5 L0,9 z" />
+                </marker>
+                <marker
+                  id="em-arrow-lit"
+                  markerWidth="11"
+                  markerHeight="11"
+                  refX="10"
+                  refY="5.5"
+                  orient="auto"
+                  markerUnits="userSpaceOnUse"
+                >
+                  <path class="em-arrow-head" data-lit="true" d="M0,0 L11,5.5 L0,11 z" />
+                </marker>
+                <marker
+                  v-for="kind in LINK_KINDS"
+                  :id="`em-arrow-${kind}`"
+                  :key="kind"
+                  markerWidth="9"
+                  markerHeight="9"
+                  refX="8"
+                  refY="4.5"
+                  orient="auto"
+                  markerUnits="userSpaceOnUse"
+                >
+                  <path class="em-arrow-head" :data-kind="kind" d="M0,0 L9,4.5 L0,9 z" />
                 </marker>
               </defs>
               <polyline
@@ -1941,27 +1999,29 @@ function outcomeFor(sliceName: string): string | null {
                 class="em-edge"
                 :data-from="edge.fromId"
                 :data-to="edge.toId"
+                :data-lit="litEdges.has(`${edge.fromId}->${edge.toId}`) ? 'true' : undefined"
+                :data-dimmed="selection && !litEdges.has(`${edge.fromId}->${edge.toId}`) ? 'true' : undefined"
                 :points="pointsFor(edge)"
-                marker-end="url(#em-arrow)"
+                :marker-end="litEdges.has(`${edge.fromId}->${edge.toId}`) ? 'url(#em-arrow-lit)' : 'url(#em-arrow)'"
               />
 
               <!-- #295 — the cross-slice links, in their own <g> so the toolbar can hide the lot
                    without touching the intra-slice edges, which are a different kind of claim.
-                   Thinner and fainter than an edge at rest: at 106 slices these are the lines that
-                   would otherwise dominate a picture whose subject is the slices. -->
+                   Dashed and coloured by kind, so a link never reads as one slice's own edge. -->
               <g v-if="linkMode !== 'none'" class="em-links" :data-mode="linkMode">
                 <polyline
                   v-for="link in visibleLinks"
                   :key="`${link.fromElementId}=>${link.toElementId}`"
                   class="em-link"
                   :data-lit="litLinks.has(`${link.fromElementId}=>${link.toElementId}`) ? 'true' : undefined"
+                  :data-dimmed="selection && !litLinks.has(`${link.fromElementId}=>${link.toElementId}`) ? 'true' : undefined"
                   :data-kind="link.kind"
                   :data-from="link.fromElementId"
                   :data-to="link.toElementId"
                   :data-from-slice="link.fromSlice"
                   :data-to-slice="link.toSlice"
                   :points="pointsFor(link)"
-                  marker-end="url(#em-arrow)"
+                  :marker-end="linkMarker(link)"
                 />
               </g>
             </svg>
@@ -2639,38 +2699,69 @@ function outcomeFor(sliceName: string): string | null {
   overflow: visible;
   pointer-events: none;
 }
+/* An edge: one slice's own wiring, in a neutral grey. */
 .em-edge {
   fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
+  stroke: var(--em-edge, var(--_em-edge, #8c919a));
+  stroke-width: 1.9;
   stroke-linejoin: round;
-  opacity: 0.45;
+}
+.em-arrow-head {
+  fill: var(--em-edge, var(--_em-edge, #8c919a));
 }
 
-/* #295 — cross-slice links. Thinner and fainter than an edge at rest: an edge is a statement
-   about ONE slice's internals and belongs with its cards, while these cross the whole board, and
-   at 106 slices they would otherwise become the picture. */
+/* #295 — cross-slice links: dashed, and coloured by kind, so a link never reads as one slice's own
+   edge. The colour is set once per kind, as --_em-line, for the line and its arrowhead alike. */
 .em-link {
   fill: none;
-  stroke: currentColor;
-  stroke-width: 1;
+  stroke: var(--_em-line, var(--em-edge, var(--_em-edge, #8c919a)));
+  stroke-width: 2;
+  stroke-dasharray: 6 5;
   stroke-linejoin: round;
-  opacity: 0.28;
+  opacity: 0.85;
 }
-/* One glyph per kind, no labels — the far end's own label already says what travelled. */
+.em-arrow-head[data-kind] {
+  fill: var(--_em-line, var(--em-edge, var(--_em-edge, #8c919a)));
+}
+.em-link[data-kind='EventTriggers'],
+.em-arrow-head[data-kind='EventTriggers'] {
+  --_em-line: var(--em-link-event-triggers, var(--_em-link-event-triggers, #d97706));
+}
+.em-link[data-kind='MessageTriggers'],
+.em-arrow-head[data-kind='MessageTriggers'] {
+  --_em-line: var(--em-link-message-triggers, var(--_em-link-message-triggers, #7b5be4));
+}
+.em-link[data-kind='EventConsumed'],
+.em-arrow-head[data-kind='EventConsumed'] {
+  --_em-line: var(--em-link-event-consumed, var(--_em-link-event-consumed, #f29d0c));
+}
+.em-link[data-kind='ReadModelRead'],
+.em-arrow-head[data-kind='ReadModelRead'] {
+  --_em-line: var(--em-link-read-model-read, var(--_em-link-read-model-read, #2f9e5b));
+}
+/* A glyph per kind as well as a colour: an amber link and an orange one are hard to tell apart, and
+   for some readers impossible. */
 .em-link[data-kind='EventConsumed'] {
-  stroke-dasharray: 1 3;
+  stroke-dasharray: 1.5 4;
+  stroke-linecap: round;
 }
 .em-link[data-kind='ReadModelRead'] {
-  stroke-dasharray: 6 3;
+  stroke-dasharray: 11 4;
 }
-/* Lit by the selection: its links and their far ends come up, the rest stays where it was. */
+
+/* The selection's lines: in the accent colour and thicker, while every other line fades. */
+.em-edge[data-lit],
 .em-link[data-lit] {
-  opacity: 0.9;
-  stroke-width: 1.75;
+  stroke: var(--em-accent, var(--_em-accent, #4f46e5));
+  stroke-width: 2.6;
+  opacity: 1;
 }
-.em-links[data-mode='selected'] .em-link {
-  opacity: 0.9;
+.em-arrow-head[data-lit] {
+  fill: var(--em-accent, var(--_em-accent, #4f46e5));
+}
+.em-edge[data-dimmed],
+.em-link[data-dimmed] {
+  opacity: 0.18;
 }
 
 /* The host's badge, bottom right: the origin chevron holds the top left and a disagreement the top
@@ -2921,7 +3012,7 @@ function outcomeFor(sliceName: string): string | null {
 .em-slice[data-dimmed='true'] {
   opacity: 0.12;
 }
-.em-viewport[data-focused='true'] .em-edge {
+.em-viewport[data-focused='true'] .em-edge:not([data-lit]) {
   opacity: 0.2;
 }
 .em-card[data-selected='true'] {
@@ -3602,6 +3693,12 @@ function outcomeFor(sliceName: string): string | null {
   --_em-pill: #1d1f23;
   --_em-pill-edge: #3a3e45;
   --_em-example-dot-ring: #50555e;
+  --_em-edge: #6f757e;
+  --_em-link-event-triggers: #f08a24;
+  --_em-link-message-triggers: #9b84ff;
+  --_em-link-event-consumed: #f5a524;
+  --_em-link-read-model-read: #3fbf74;
+  --_em-accent: #8f8aff;
 }
 @media (prefers-color-scheme: dark) {
   .em-canvas[data-em-theme='auto'] {
@@ -3645,6 +3742,12 @@ function outcomeFor(sliceName: string): string | null {
     --_em-pill: #1d1f23;
     --_em-pill-edge: #3a3e45;
     --_em-example-dot-ring: #50555e;
+    --_em-edge: #6f757e;
+    --_em-link-event-triggers: #f08a24;
+    --_em-link-message-triggers: #9b84ff;
+    --_em-link-event-consumed: #f5a524;
+    --_em-link-read-model-read: #3fbf74;
+    --_em-accent: #8f8aff;
   }
 }
 .em-canvas[data-em-theme='light'] {

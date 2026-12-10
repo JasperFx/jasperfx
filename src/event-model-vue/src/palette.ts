@@ -151,5 +151,11 @@ export const EVENT_MODEL_THEME_TOKENS: readonly EventModelThemeToken[] = [
   { name: '--em-example-strip', light: 'rgba(15, 23, 42, 0.02)', dark: 'rgba(255, 255, 255, 0.015)', paints: 'the wash under the example pills of a column' },
   { name: '--em-pill', light: '#ffffff', dark: '#1d1f23', paints: 'the fill of a pill' },
   { name: '--em-pill-edge', light: '#d5d1c7', dark: '#3a3e45', paints: 'the border of a pill' },
-  { name: '--em-example-dot-ring', light: '#c9cdd3', dark: '#50555e', paints: 'the ring of the dot of an example the host gave no run evidence for' }
+  { name: '--em-example-dot-ring', light: '#c9cdd3', dark: '#50555e', paints: 'the ring of the dot of an example the host gave no run evidence for' },
+  { name: '--em-edge', light: '#8c919a', dark: '#6f757e', paints: 'an edge inside a slice, and its arrowhead' },
+  { name: '--em-link-event-triggers', light: '#d97706', dark: '#f08a24', paints: 'an EventTriggers link between slices, and its arrowhead' },
+  { name: '--em-link-message-triggers', light: '#7b5be4', dark: '#9b84ff', paints: 'a MessageTriggers link between slices, and its arrowhead' },
+  { name: '--em-link-event-consumed', light: '#f29d0c', dark: '#f5a524', paints: 'an EventConsumed link between slices, and its arrowhead' },
+  { name: '--em-link-read-model-read', light: '#2f9e5b', dark: '#3fbf74', paints: 'a ReadModelRead link between slices, and its arrowhead' },
+  { name: '--em-accent', light: '#4f46e5', dark: '#8f8aff', paints: 'the selection: its lit lines and their arrowheads' }
 ]
