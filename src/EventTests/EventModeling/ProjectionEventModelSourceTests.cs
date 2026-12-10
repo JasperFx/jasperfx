@@ -130,6 +130,106 @@ public class ProjectionEventModelSourceTests
             .Pattern.ShouldBe(SlicePattern.View);
     }
 
+    // ---- jasperfx#1383: a projection with no aggregate type, named by what it publishes ----
+
+    private static SubscriptionDescriptor batchProjection(SubscriptionType type, params Type[] published)
+        => new(type)
+        {
+            Name = "RoomAvailability",
+            ImplementationType = T<AvailabilityProjection>(),
+            AppliedEvents = [T<AccountOpened>(), T<MoneyDeposited>()],
+            PublishedTypes = published.Select(TypeDescriptor.For).ToArray(),
+            ShardNames = [],
+        };
+
+    /// <summary>
+    /// A batch <c>IProjection</c> or an <c>EventProjection</c> has no aggregate type, but says what it writes.
+    /// Each document it publishes is a View slice handled by it, so a declared view of that read model is no
+    /// longer "handled by: nothing yet".
+    /// </summary>
+    [Fact]
+    public void a_projection_with_no_aggregate_type_makes_a_view_slice_per_published_document()
+    {
+        var subscription = batchProjection(SubscriptionType.EventProjection, typeof(RoomAvailability), typeof(AccountBalance));
+
+        var slices = ProjectionEventModelSource.ToSlices(subscription);
+
+        slices.Select(x => x.Name).ShouldBe([nameof(RoomAvailability), nameof(AccountBalance)]);
+        foreach (var slice in slices)
+        {
+            slice.Pattern.ShouldBe(SlicePattern.View);
+            slice.ProjectionTypes.ShouldHaveSingleItem().ShouldBe(T<AvailabilityProjection>());
+            slice.ReadModelTypes.ShouldHaveSingleItem().Name.ShouldBe(slice.Name);
+            slice.ConsumedEvents.ShouldBe([T<AccountOpened>(), T<MoneyDeposited>()]);
+        }
+
+        // The single-slice form answers with the first, as it always answered with the one
+        ProjectionEventModelSource.ToSlice(subscription).ShouldNotBeNull().Name.ShouldBe(nameof(RoomAvailability));
+    }
+
+    /// <summary>
+    /// The aggregate type still wins when there is one: what an aggregation publishes beside its document is detail
+    /// of the same registration, and today's one slice is unchanged.
+    /// </summary>
+    [Fact]
+    public void the_aggregate_type_still_names_the_only_slice_when_there_is_one()
+    {
+        var subscription = projection(applied: [typeof(AccountOpened)]);
+        subscription.PublishedTypes = [T<AccountBalance>(), T<RoomAvailability>()];
+
+        ProjectionEventModelSource.ToSlices(subscription).ShouldHaveSingleItem().Name.ShouldBe(nameof(AccountBalance));
+    }
+
+    /// <summary>
+    /// Nothing named, nothing made: a registration name is not a document type. A subscription publishes nothing a
+    /// reader can click through to, and a composite's events are every member's.
+    /// </summary>
+    [Fact]
+    public void a_projection_that_names_nothing_a_subscription_or_a_composite_makes_no_slice_from_published_types()
+    {
+        ProjectionEventModelSource.ToSlices(batchProjection(SubscriptionType.EventProjection)).ShouldBeEmpty();
+        ProjectionEventModelSource.ToSlices(batchProjection(SubscriptionType.Subscription, typeof(RoomAvailability))).ShouldBeEmpty();
+        ProjectionEventModelSource.ToSlices(batchProjection(SubscriptionType.CompositeProjection, typeof(RoomAvailability))).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task the_source_derives_a_view_slice_for_each_document_a_batch_projection_publishes()
+    {
+        var model = await discover(storeWith(
+            projection(applied: [typeof(AccountOpened)]),
+            batchProjection(SubscriptionType.EventProjection, typeof(RoomAvailability))));
+
+        model.Slices.Select(x => x.Name).ShouldBe([nameof(AccountBalance), nameof(RoomAvailability)]);
+
+        var view = model.Slices.Single(x => x.Name == nameof(RoomAvailability));
+        view.Pattern.ShouldBe(SlicePattern.View);
+        view.ProjectionTypes.ShouldBe([T<AvailabilityProjection>()]);
+        view.ReadModelTypes.ShouldBe([T<RoomAvailability>()]);
+        view.Origin.ShouldBe(new Uri("store://test"));
+    }
+
+    /// <summary>
+    /// The reported case: a declared View of the read model, and the batch projection that builds it registered
+    /// with the store, merge into one slice that says what implements it.
+    /// </summary>
+    [Fact]
+    public async Task a_declared_view_merges_with_the_slice_a_batch_projection_publishes()
+    {
+        var declared = new EventModelBuilder();
+        declared.View<RoomAvailability>().From<AccountOpened>();
+
+        var services = new ServiceCollection()
+            .AddEventModelSource(new StubSource(declared.Build(ProjectionEventModelSource.DefaultModelName)))
+            .AddProjectionEventModelSource(_ => [storeWith(batchProjection(SubscriptionType.EventProjection, typeof(RoomAvailability)))])
+            .BuildServiceProvider();
+
+        var model = (await EventModelDiscovery.AssembleAsync(services, TestContext.Current.CancellationToken)).Single();
+
+        var view = model.Slices.ShouldHaveSingleItem();
+        view.Name.ShouldBe(nameof(RoomAvailability));
+        view.ProjectionTypes.ShouldBe([T<AvailabilityProjection>()]);
+    }
+
     [Fact]
     public async Task the_source_reads_the_stores_registry()
     {
@@ -497,5 +597,7 @@ public class ProjectionEventModelSourceTests
     public class MoneyDeposited { }
     public class AccountBalance { }
     public class BalanceProjection { }
+    public class RoomAvailability { }
+    public class AvailabilityProjection { }
 
 }

@@ -139,35 +139,36 @@ public sealed class ProjectionEventModelSource : IEventModelDefinitionSource
                     aggregates.Add(aggregate);
                 }
 
-                if (ToSlice(subscription) is not { } slice) continue;
-
-                slice = slice with { Origin = origin };
-
-                if (!indexByName.TryGetValue(slice.Name, out var index))
+                foreach (var derived in ToSlices(subscription))
                 {
-                    indexByName[slice.Name] = slices.Count;
-                    slices.Add(slice);
-                    continue;
+                    var slice = derived with { Origin = origin };
+
+                    if (!indexByName.TryGetValue(slice.Name, out var index))
+                    {
+                        indexByName[slice.Name] = slices.Count;
+                        slices.Add(slice);
+                        continue;
+                    }
+
+                    var kept = slices[index];
+
+                    // Two views of ONE store's registration agree by construction, so folding them would
+                    // record a disagreement between a thing and itself. Taking the first is still right
+                    // there, and still silent.
+                    if (Equals(kept.Origin, origin)) continue;
+
+                    // Two DIFFERENT stores projecting a document of the same simple name is ordinary in a
+                    // modular monolith and is a real loss: the slices merge by name, so one of them
+                    // disappears from the canvas. Every other merge in the system records a dropped claim
+                    // (jasperfx#704) -- this one used to be the exception (jasperfx#836).
+                    slices[index] = kept with
+                    {
+                        Hotspots = [..kept.Hotspots, HotspotDescriptor.SourceDisagreement(
+                            EventModelRole.Origin,
+                            new EventModelClaim(Provenance, kept.Origin!.OriginalString),
+                            new EventModelClaim(Provenance, origin.OriginalString))],
+                    };
                 }
-
-                var kept = slices[index];
-
-                // Two views of ONE store's registration agree by construction, so folding them would
-                // record a disagreement between a thing and itself. Taking the first is still right
-                // there, and still silent.
-                if (Equals(kept.Origin, origin)) continue;
-
-                // Two DIFFERENT stores projecting a document of the same simple name is ordinary in a
-                // modular monolith and is a real loss: the slices merge by name, so one of them
-                // disappears from the canvas. Every other merge in the system records a dropped claim
-                // (jasperfx#704) -- this one used to be the exception (jasperfx#836).
-                slices[index] = kept with
-                {
-                    Hotspots = [..kept.Hotspots, HotspotDescriptor.SourceDisagreement(
-                        EventModelRole.Origin,
-                        new EventModelClaim(Provenance, kept.Origin!.OriginalString),
-                        new EventModelClaim(Provenance, origin.OriginalString))],
-                };
             }
         }
 
@@ -218,7 +219,9 @@ public sealed class ProjectionEventModelSource : IEventModelDefinitionSource
 
     /// <summary>
     /// The View slice for one registered projection, or null when the registration is not one —
-    /// a bare subscription, or a projection with no document type to name a slice after.
+    /// a bare subscription, or a projection with no document type to name a slice after. For a projection
+    /// with no <see cref="SubscriptionDescriptor.AggregateType"/> that publishes several documents, the first of
+    /// <see cref="ToSlices"/>; use that to get them all (jasperfx#1383).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -240,19 +243,58 @@ public sealed class ProjectionEventModelSource : IEventModelDefinitionSource
     /// </para>
     /// </remarks>
     public static EventModelSliceDescriptor? ToSlice(SubscriptionDescriptor subscription)
+        => ToSlices(subscription).FirstOrDefault();
+
+    /// <summary>
+    /// The View slices for one registered projection (jasperfx#1383): one named after its
+    /// <see cref="SubscriptionDescriptor.AggregateType"/> when it aggregates a document, else one per document
+    /// it declares in <see cref="SubscriptionDescriptor.PublishedTypes"/> — a batch <c>IProjection</c> or an
+    /// <c>EventProjection</c> that writes its read models in its own code. Each is handled by the projection.
+    /// Empty for a bare subscription, or a projection that names no document.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The aggregate type wins when there is one: that is the document the projection exists to build, and what
+    /// it publishes beside it is detail of the same registration (today's behaviour, unchanged).
+    /// </para>
+    /// <para>
+    /// A projection that names nothing it writes still makes no slice. Its registration name is not a document
+    /// type, and a slice named after it could merge with a declared slice of a different read model; declare the
+    /// view with <c>Projects&lt;TProjection&gt;()</c> instead.
+    /// </para>
+    /// <para>
+    /// Nor does a <see cref="SubscriptionType.CompositeProjection"/> make one per published document: what it
+    /// publishes is its members' documents, and its applied events are every member's, so each document's slice
+    /// would claim to consume events another member folds.
+    /// </para>
+    /// </remarks>
+    public static IReadOnlyList<EventModelSliceDescriptor> ToSlices(SubscriptionDescriptor subscription)
     {
         ArgumentNullException.ThrowIfNull(subscription);
 
-        if (subscription.SubscriptionType == SubscriptionType.Subscription) return null;
-        if (subscription.AggregateType is not { } document) return null;
+        if (subscription.SubscriptionType == SubscriptionType.Subscription) return [];
 
-        return EventModelSliceDescriptor.Named(document.Name) with
+        TypeDescriptor[] documents = subscription switch
         {
-            Pattern = SlicePattern.View,
-            ProjectionTypes = subscription.ImplementationType is { } projection ? [projection] : [],
-            ReadModelTypes = [document],
-            ConsumedEvents = subscription.AppliedEvents.Where(x => !IsStreamLifecycleEvent(x)).ToArray(),
+            { AggregateType: { } aggregate } => [aggregate],
+            { SubscriptionType: SubscriptionType.CompositeProjection } => [],
+            _ => subscription.PublishedTypes
         };
+
+        if (documents.Length == 0) return [];
+
+        var consumed = subscription.AppliedEvents.Where(x => !IsStreamLifecycleEvent(x)).ToArray();
+        TypeDescriptor[] projections = subscription.ImplementationType is { } projection ? [projection] : [];
+
+        return documents
+            .Select(document => EventModelSliceDescriptor.Named(document.Name) with
+            {
+                Pattern = SlicePattern.View,
+                ProjectionTypes = projections,
+                ReadModelTypes = [document],
+                ConsumedEvents = consumed,
+            })
+            .ToList();
     }
 
     private static readonly string _lifecycleAssembly = typeof(Archived).Assembly.GetName().Name ?? string.Empty;
