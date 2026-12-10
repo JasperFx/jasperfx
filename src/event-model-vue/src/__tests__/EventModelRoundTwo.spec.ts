@@ -98,7 +98,9 @@ describe('structural elements (jasperfx#1298)', () => {
     const screen = wrapper.findAll('.em-card').find((c) => c.attributes('data-kind') === 'Screen')!
     expect(screen.text()).toBe('Course page')
     expect(screen.attributes('data-lane')).toBe('Wireframe')
-    expect(screen.attributes('style')).toContain('background: #FFFFFF')
+    expect(screen.attributes('style')).toContain(
+      '--_em-card-fill: var(--em-kind-screen, var(--_em-kind-screen, #FFFFFF))'
+    )
   })
 
   it('puts the cadence of a scheduled automation on its header', () => {

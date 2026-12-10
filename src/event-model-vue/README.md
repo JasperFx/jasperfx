@@ -59,6 +59,86 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
+## Theming: custom properties and a dark palette (jasperfx#1378)
+
+Every colour the canvas draws is a CSS custom property, with today's value as its default, so **a light
+host renders exactly as before**. A host recolours the canvas by setting a property anywhere above it
+(`:root`, a wrapper, or the component itself), and its value wins over both palettes.
+
+**Turning the dark palette on.** With no `theme` prop the canvas follows the host: it switches to the
+dark palette when an ancestor has the `dark` class or `data-theme="dark"`. That is the convention Bobcat's
+console, critterstack, Element Plus, VitePress and Tailwind use. The optional `theme` prop overrides that:
+
+```vue
+<EventModelView :descriptor="model" />                <!-- follows html.dark / data-theme="dark" -->
+<EventModelView :descriptor="model" theme="auto" />   <!-- follows prefers-color-scheme -->
+<EventModelView :descriptor="model" theme="light" />  <!-- a light island on a dark page -->
+<EventModelView :descriptor="model" theme="dark" />
+```
+
+The prop is written to the root element as `data-em-theme`, and is absent when the prop is.
+`prefers-color-scheme` is used only with `theme="auto"`, so a light-only host on a dark operating
+system keeps the light canvas.
+
+**Kind colours.** A card's fill is `--em-kind-<kind>` and its text `--em-kind-<kind>-ink`, where the kind
+is in kebab case (`kindToken`). The minimap uses the same fills. An outlined kind (handler, projection)
+draws its fill colour as its text and border.
+
+| kind | fill property | light fill / ink | dark fill / ink |
+|------|---------------|------------------|-----------------|
+| Trigger | `--em-kind-trigger` | `#FFFFFF` / `#1F2933` | `#3A424D` / `#E6EDF3` |
+| Command | `--em-kind-command` | `#5B9BD5` / `#0B1F33` | `#4F8FCC` / `#0B1F33` |
+| Handler | `--em-kind-handler` | `#5B9BD5` / `#0B1F33` | `#4F8FCC` / `#0B1F33` |
+| Aggregate | `--em-kind-aggregate` | `#FFF2A8` / `#1F2933` | `#D8CA7A` / `#1F2933` |
+| Event | `--em-kind-event` | `#F5A623` / `#0B1F33` | `#E0961F` / `#0B1F33` |
+| Message | `--em-kind-message` | `#5B9BD5` / `#0B1F33` | `#4F8FCC` / `#0B1F33` |
+| Projection | `--em-kind-projection` | `#7ED321` / `#0B1F33` | `#6DB51C` / `#0B1F33` |
+| ReadModel | `--em-kind-read-model` | `#7ED321` / `#0B1F33` | `#6DB51C` / `#0B1F33` |
+| ExternalSystem | `--em-kind-external-system` | `#F8BBD0` / `#0B1F33` | `#D79AB0` / `#0B1F33` |
+| Hotspot | `--em-kind-hotspot` | `#E91E63` / `#0B1F33` | `#D81B60` / `#FFFFFF` |
+| Screen | `--em-kind-screen` | `#FFFFFF` / `#1F2933` | `#3A424D` / `#E6EDF3` |
+| a kind this package does not know | `--em-kind-unknown` | `#CCCCCC` / `#0B1F33` | `#8B949E` / `#0B1F33` |
+
+The dark palette keeps the same hues and groups kinds by colour exactly as the light one does, so a
+command and its handler still share a blue. It is dimmed so a white trigger does not glare off a dark
+page, and every sticky's ink is at WCAG AA (4.5:1) or better. `theme.spec.ts` pins all of this.
+
+**Everything else.**
+
+| property | light | dark | paints |
+|----------|-------|------|--------|
+| `--em-status-passed` | `#46a758` | `#5cc46e` | a passing slice, spec badge, rule or example |
+| `--em-status-failed` | `#e5484d` | `#f2676b` | a failing slice, spec badge, rule or example |
+| `--em-status-drift` | `#e8930c` | `#f0a63a` | a specification that has not run, or a slice with none |
+| `--em-finding` | `#e91e63` | `#f0508a` | outlines and marks for disagreements, collisions, inferred hints, pattern violations, rule findings and unsupplied fields |
+| `--em-question` | `#d93025` | `#d93025` | an Example Mapping question: the red card and the header count |
+| `--em-question-ink` | `#fff` | `#fff` | the text on a question |
+| `--em-query-rule` | `#7ed321` | `#6db51c` | a Query column's dotted rule |
+| `--em-query-wash` | `rgba(126, 211, 33, 0.06)` | `rgba(109, 181, 28, 0.1)` | a Query column's wash |
+| `--em-dcb-rule` | `#e0c84a` | `#d8ca7a` | the dotted rule of a column inside a consistency boundary |
+| `--em-dcb-wash` | `rgba(255, 242, 168, 0.12)` | `rgba(216, 202, 122, 0.1)` | the wash over such a column |
+| `--em-screen-frame` | `#1f2933` | `#c9d1d9` | a Screen card's inner frame |
+| `--em-canvas-bg` | unset (transparent) | unset | the canvas background |
+| `--em-ink` | unset (inherited) | unset | the canvas's text, lines, captions and outlines (everything drawn in `currentColor`) |
+
+Lines, captions, chips and panels are drawn in `currentColor`, so on a dark page they take the host's
+light text with no property set. Set `--em-canvas-bg` and `--em-ink` only to put the canvas on a ground
+of its own.
+
+**Overriding one palette only.** A property you set applies in both palettes. To change one, scope it
+under your own theme selector:
+
+```css
+:root { --em-kind-event: #f7b24a; }
+html.dark { --em-kind-event: #c47f12; }
+```
+
+How it is wired: the dark palette sets a private `--_em-*` layer on the canvas, and each colour reads
+`var(--em-x, var(--_em-x, <light value>))`. That is why a host's `--em-*` always wins, and why nothing
+changes where neither is set. `EVENT_MODEL_DARK_PALETTE`, `darkInkFor`, `EVENT_MODEL_THEME_TOKENS`,
+`kindToken`, `kindColorVar` and `kindInkVar` are exported for a host's legend. `EVENT_MODEL_PALETTE`,
+`colorFor` and `inkFor` are unchanged.
+
 ## Labels in the domain language (0.22.0, jasperfx#1362)
 
 The code is in English and the people who own the domain read German, Spanish or French. The JasperFx

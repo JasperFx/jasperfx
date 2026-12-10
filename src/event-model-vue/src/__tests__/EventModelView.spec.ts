@@ -9,14 +9,21 @@ describe('EventModelView', () => {
     const cards = wrapper.findAll('.em-card')
     expect(cards).toHaveLength(9)
 
+    // jasperfx#1378 — through the kind's custom property, with the canonical hex as what resolves
+    // when no host or dark palette sets one.
     const event = cards.find((c) => c.text() === 'FundsWithdrawn')!
-    expect(event.attributes('style')).toContain('background: #F5A623')
+    expect(event.attributes('style')).toContain(
+      '--_em-card-fill: var(--em-kind-event, var(--_em-kind-event, #F5A623))'
+    )
   })
 
   it('draws an outlined kind with a transparent fill so it stays distinct from its command', () => {
     const wrapper = mount(EventModelView, { props: { descriptor: withdrawFundsModel() } })
     const handler = wrapper.findAll('.em-card').find((c) => c.text() === 'AccountHandler')!
-    expect(handler.attributes('style')).toContain('background: transparent')
+    expect(handler.attributes('style')).toContain('--_em-card-fill: transparent')
+    expect(handler.attributes('style')).toContain(
+      '--_em-card-ink: var(--em-kind-handler, var(--_em-kind-handler, #5B9BD5))'
+    )
   })
 
   it('shows an empty state rather than a blank canvas', () => {
@@ -393,7 +400,9 @@ describe('EventModelView — provenance and source disagreement', () => {
     // The second visual channel must not touch the first: two viewers agreeing on what a colour
     // means is the whole reason this package exists, so an Observed event is still event-orange.
     const observed = cards().find((c) => c.text() === 'FundsWithdrawn')!
-    expect(observed.attributes('style')).toContain('background: #F5A623')
+    expect(observed.attributes('style')).toContain(
+      '--_em-card-fill: var(--em-kind-event, var(--_em-kind-event, #F5A623))'
+    )
   })
 
   it('omits the attribute entirely on a descriptor from a pre-2.56 producer', () => {

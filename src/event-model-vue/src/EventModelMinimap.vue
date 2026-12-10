@@ -14,7 +14,7 @@
 import { computed, ref } from 'vue'
 import { CANVAS_PADDING, GUTTER_GAP, GUTTER_WIDTH, canvasSize, type EventModelGraph } from './layout'
 import { minimapScale, minimapWindow, type Rect } from './focus'
-import { colorFor } from './palette'
+import { kindColorVar } from './palette'
 
 const props = defineProps<{
   graph: EventModelGraph
@@ -51,7 +51,9 @@ const rects = computed(() =>
     // not a measurement.
     width: Math.max(1, node.width * scale.value.x),
     height: Math.max(1, node.height * scale.value.y),
-    fill: colorFor(node.element.kind)
+    // jasperfx#1378 — the kind's custom property, so the map recolours with the canvas. A CSS
+    // property rather than the `fill` attribute: a presentation attribute does not resolve var().
+    fill: kindColorVar(node.element.kind)
   }))
 )
 
@@ -122,7 +124,7 @@ defineExpose({ endDrag: onUp })
       :y="rect.y"
       :width="rect.width"
       :height="rect.height"
-      :fill="rect.fill"
+      :style="{ fill: rect.fill }"
     />
     <rect
       class="em-minimap-window"

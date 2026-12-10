@@ -112,6 +112,18 @@ export type {
   StreamRowPlan
 } from './layout'
 export { EVENT_MODEL_PALETTE, colorFor, inkFor, DASHED_KINDS, OUTLINED_KINDS } from './palette'
+// jasperfx#1378 — theming through custom properties, and the dark palette.
+export {
+  EVENT_MODEL_DARK_PALETTE,
+  EVENT_MODEL_THEME_TOKENS,
+  UNKNOWN_KIND_COLOR,
+  UNKNOWN_KIND_DARK_COLOR,
+  darkInkFor,
+  kindToken,
+  kindColorVar,
+  kindInkVar
+} from './palette'
+export type { EventModelTheme, EventModelThemeToken } from './palette'
 export { LANE_ORDER, LANE_LABEL, PROVENANCE_ORDER, PROVENANCE_LABEL } from './types'
 export type {
   ActorDescriptor,
