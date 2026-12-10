@@ -59,6 +59,30 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
+## The filter bar: labelled groups, and an active chip you can read (0.24.0, jasperfx#1387)
+
+The chips follow different orders: domains A to Z, chapters and actors in the order of the board, the status
+chips fixed. In one unlabelled stream they read as one shuffled list, a name that is both a domain and a chapter
+showed up twice with nothing to say why, and a group that did not fit beside the one before it left that line
+half empty.
+
+- **Each kind of chip is a labelled row: Domain, Chapter, Actor, Show.** The labels line up in a column of
+  their own and each group's chips wrap within their row. A group the model has no chips for has no row. The
+  search, the slice count and clear share the first row.
+- Each row is a `role="group"` named by its label (`aria-label="Domain"` and so on); the visible label is
+  `aria-hidden`, so a screen reader reads the name once. Hovering a label says how its chips are ordered.
+- **An active chip keeps its text readable in any host theme.** It was filled with `currentColor`, the colour
+  of its own text, so it showed as a blank pill. It now draws at full strength on a wash of its own colour,
+  with a second ring inside its border, so it keeps its width.
+- Markup a host's tests may use is unchanged: the chips keep their classes and `data-domain`, `data-chapter`,
+  `data-actor` and `data-testid` attributes. New are `.em-filter-top` (the search row), `.em-filter-label`
+  and `.em-filter-status` (the Show row).
+- **A filter that matches nothing keeps its controls.** The canvas used to give way to "No slices to render",
+  taking the toolbar and the filter bar with it, so the reader lost the search box and chips that had
+  emptied it. Now only the canvas gives way, to "No slice matches the filter." with a **clear filter**
+  button (`data-testid="event-model-no-match"`). A model with no slices at all still shows the
+  `event-model-empty` state, with nothing to filter.
+
 ## Theming: custom properties and a dark palette (jasperfx#1378)
 
 Every colour the canvas draws is a CSS custom property, with today's value as its default, so **a light
