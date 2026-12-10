@@ -49,8 +49,8 @@ import { actorsOf, chaptersOf, domainsOf, hiddenSliceNames, hotspotsOf, isEmptyF
 import { consistencyBoundaryFor, isDcbSlice, queryTermText, tagsOf } from './boundary'
 import { fieldLabel, fieldTitle, fieldTrail, mappingLabel, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
 import { isLabelled, labelsOf, sliceLabelOf, typeLabel } from './labels'
-import { examplesOf, exampleText, scenarioOf, stepsOf } from './specifications'
-import { hasRules, isSplitCandidate, openQuestionsOf, ruleGroupsOf, ruleVerdictOf } from './rules'
+import { examplesOf, exampleText, scenarioOf, stepsOf, type SpecificationStep } from './specifications'
+import { claimedRuleOf, hasRules, isSplitCandidate, openQuestionsOf, ruleGroupsOf, ruleVerdictOf } from './rules'
 import {
   disagreementLines,
   placeDisagreements,
@@ -662,7 +662,7 @@ function dimmed(sliceName: string): boolean {
 }
 
 /**
- * Esc steps out — the focus first, then the selection.
+ * Esc steps out — an open example first, then the focus, then the selection.
  *
  * On `window` rather than on the viewport: the canvas is a scroller nobody clicks into, so keying
  * it would mean Esc worked only after a click that was already ambiguous. Ignored while a text
@@ -672,7 +672,10 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
   const active = (event.target as HTMLElement | null)?.tagName
   if (active === 'INPUT' || active === 'TEXTAREA') return
-  if (focus.value) {
+  if (openExample.value) {
+    event.preventDefault()
+    closeExample()
+  } else if (focus.value) {
     event.preventDefault()
     clearFocus()
   } else if (selection.value) {
@@ -1167,6 +1170,60 @@ function exampleOf(specification: SpecificationDescriptor) {
     title: exampleText(specification, modelLabels.value)
   }
 }
+
+// ------------------------------------------------------------------- the example panel
+
+/**
+ * The example the reader opened from its pill, by its slice and its identity. A pill shows a name and how it
+ * ran; its given / when / then are on its tooltip and, opened, in a panel below the canvas, where a line is not
+ * cut at the column's edge. Opening one is the reader's own business: it does not select the slice or tell the
+ * host, whose answer to a selected slice may be a drawer over the canvas.
+ */
+const openExampleKey = ref<{ slice: string; identity: string } | null>(null)
+
+function isOpenExample(sliceName: string, identity: string): boolean {
+  const open = openExampleKey.value
+  return open?.slice === sliceName && open.identity === identity
+}
+
+/** A second click of the open pill closes it; a click of another pill opens that one instead. */
+function toggleExample(sliceName: string, identity: string) {
+  openExampleKey.value = isOpenExample(sliceName, identity) ? null : { slice: sliceName, identity }
+}
+
+function closeExample() {
+  openExampleKey.value = null
+}
+
+const VERDICT_TEXT: Record<string, string> = { passed: 'passed', failed: 'failed', notRun: 'not run' }
+
+/** The open example, or nothing when its slice is not drawn any more (filtered out, collapsed, gone). */
+const openExample = computed(() => {
+  const key = openExampleKey.value
+  if (!key) return null
+  const slice = graph.value.slices.find((s) => s.name === key.slice && !s.collapsed)
+  const specification = (slice?.descriptor.specifications ?? []).find((s) => s.identity === key.identity)
+  if (!slice || !specification) return null
+
+  const example = exampleOf(specification)
+  // The steps under their keyword, a keyword once per run of steps: given … / when … / then …
+  const groups: { keyword: SpecificationStep['keyword']; steps: SpecificationStep[] }[] = []
+  for (const step of example.steps) {
+    const last = groups[groups.length - 1]
+    if (last?.keyword === step.keyword) last.steps.push(step)
+    else groups.push({ keyword: step.keyword, steps: [step] })
+  }
+  const outcome = props.sliceOutcomes?.[specification.identity] ?? null
+  return {
+    ...example,
+    slice: slice.descriptor,
+    rule: claimedRuleOf(specification),
+    note: specification.body?.note ?? null,
+    outcome,
+    verdict: outcome ? VERDICT_TEXT[outcome] : null,
+    groups
+  }
+})
 
 // ------------------------------------------------------------------- jasperfx#1307: rules and questions
 
@@ -1667,11 +1724,12 @@ function outcomeFor(sliceName: string): string | null {
                   >split?</span
                 >
               </div>
-              <!-- jasperfx#1300 — the examples a slice's specifications state, as given / when / then lines,
-                   under the lanes. Only where a bound specification carries a body, which the layout made
-                   room for (`examplesHeight`); the verdict badge in the header is unchanged. Scrolls inside
-                   its strip rather than growing the column, so a slice with twelve examples is as tall as
-                   one with one. -->
+              <!-- jasperfx#1300 — the examples a slice's specifications state, under the lanes: one pill
+                   each, its dot saying how it ran, its given / when / then on the tooltip and, on a click, in
+                   the example panel below the canvas. Only where a bound specification carries a body, which
+                   the layout made room for (`examplesHeight`); the verdict badge in the header is unchanged.
+                   Scrolls inside its strip rather than growing the column, so a slice with twelve examples is
+                   as tall as one with one. -->
               <!-- jasperfx#1307 — a slice with rules lists them in the same strip, each over the
                    specifications that claim it; the specifications that claim none come last. A rule the
                    descriptor raised a hotspot about says which (`data-finding`), and one the host has run
@@ -1703,45 +1761,38 @@ function outcomeFor(sliceName: string): string | null {
                     :title="rule.title"
                   >
                     <span class="em-rule-text">{{ rule.text ?? 'No rule' }}</span>
-                    <div
+                    <button
                       v-for="example in rule.examples"
                       :key="example.specification.identity"
+                      type="button"
                       class="em-example"
                       :data-spec="example.specification.identity"
                       :data-status="example.status"
                       :data-outcome="sliceOutcomes?.[example.specification.identity] ?? undefined"
+                      :aria-expanded="isOpenExample(slice.name, example.specification.identity) ? 'true' : 'false'"
                       :title="example.title"
+                      @click.stop="toggleExample(slice.name, example.specification.identity)"
                     >
+                      <span class="em-example-dot" aria-hidden="true" />
                       <span class="em-example-name">{{ example.name }}</span>
-                      <span
-                        v-for="(step, index) in example.steps"
-                        :key="index"
-                        class="em-step"
-                        :data-keyword="step.keyword"
-                        :data-kind="step.kind"
-                        ><span class="em-step-keyword">{{ step.keyword }}</span>{{ step.text }}</span
-                      >
-                    </div>
+                    </button>
                   </div>
                 </template>
-                <div
+                <button
                   v-for="example in hasRules(slice.descriptor) ? [] : examplesFor(slice.descriptor)"
                   :key="example.specification.identity"
+                  type="button"
                   class="em-example"
                   :data-spec="example.specification.identity"
                   :data-status="example.status"
+                  :data-outcome="sliceOutcomes?.[example.specification.identity] ?? undefined"
+                  :aria-expanded="isOpenExample(slice.name, example.specification.identity) ? 'true' : 'false'"
                   :title="example.title"
+                  @click.stop="toggleExample(slice.name, example.specification.identity)"
                 >
+                  <span class="em-example-dot" aria-hidden="true" />
                   <span class="em-example-name">{{ example.name }}</span>
-                  <span
-                    v-for="(step, index) in example.steps"
-                    :key="index"
-                    class="em-step"
-                    :data-keyword="step.keyword"
-                    :data-kind="step.kind"
-                    ><span class="em-step-keyword">{{ step.keyword }}</span>{{ step.text }}</span
-                  >
-                </div>
+                </button>
               </div>
             </div>
 
@@ -1974,6 +2025,61 @@ function outcomeFor(sliceName: string): string | null {
             </button>
           </li>
         </ul>
+      </section>
+
+      <!-- The example opened from its pill in a column's strip: its steps under their keywords, uncut. -->
+      <section
+        v-if="openExample"
+        class="em-panel em-example-panel"
+        data-testid="example-panel"
+        :data-outcome="openExample.outcome ?? undefined"
+      >
+        <div class="em-example-head">
+          <h4 class="em-panel-title">
+            <span class="em-example-dot" aria-hidden="true" />
+            Example — {{ openExample.name
+            }}<span v-if="openExample.status !== 'Normal'" class="em-example-status">
+              · {{ openExample.status.toLowerCase() }}</span
+            >
+          </h4>
+          <span v-if="openExample.verdict" class="em-example-verdict">{{ openExample.verdict }}</span>
+          <button
+            type="button"
+            class="em-panel-close"
+            data-testid="example-panel-close"
+            title="Close the example"
+            aria-label="Close the example"
+            @click="closeExample"
+          >
+            ×
+          </button>
+        </div>
+        <p class="em-example-line">
+          <span class="em-panel-caption">Slice</span>{{ labelOf(openExample.slice) }}
+        </p>
+        <p v-if="openExample.rule" class="em-example-line" data-testid="example-rule">
+          <span class="em-panel-caption">Rule</span>{{ openExample.rule }}
+        </p>
+        <div v-if="openExample.groups.length > 0" class="em-gwt">
+          <template v-for="(group, index) in openExample.groups" :key="index">
+            <span class="em-gwt-key">{{ group.keyword }}</span>
+            <ul class="em-gwt-steps">
+              <li
+                v-for="(step, stepIndex) in group.steps"
+                :key="stepIndex"
+                class="em-gwt-step"
+                :data-keyword="step.keyword"
+                :data-kind="step.kind"
+              >
+                {{ step.text }}
+              </li>
+            </ul>
+          </template>
+        </div>
+        <p v-else class="em-example-line em-example-empty" data-testid="example-no-steps">
+          No steps in the model: this specification is bound by its name alone.
+        </p>
+        <p v-if="openExample.note" class="em-example-line em-example-note">{{ openExample.note }}</p>
       </section>
 
       <!-- issue #296 — the same graph again, as rects, so a reader can see where they are on a
@@ -2691,58 +2797,99 @@ function outcomeFor(sliceName: string): string | null {
   opacity: 1;
 }
 
-/* jasperfx#1300 — the examples strip under a column's lanes: one block per bound specification with a
-   body, each a scenario name over its given / when / then lines. Text, not cards: an example is prose
-   about the slice, and giving it stickies would put a second element vocabulary on the canvas. It
-   scrolls inside its fixed strip, and hides at the compact and overview levels along with the other
-   text the cards lose there. */
+/* jasperfx#1300 — the examples strip under a column's lanes: one pill per bound specification with a
+   body, its dot saying how it ran. The given / when / then are on the pill's tooltip and, on a click, in
+   the example panel below the canvas: printed in the strip, a 112px strip held one or two examples and
+   cut every line at the column's edge. Not cards: an example is prose about the slice, and giving it
+   stickies would put a second element vocabulary on the canvas. It scrolls inside its fixed strip, and
+   hides at the compact and overview levels along with the other text the cards lose there. */
 .em-slice-examples {
   position: absolute;
   bottom: 0;
   left: 0;
   box-sizing: border-box;
-  padding: 4px 4px 2px 8px;
+  padding: 6px 6px 2px 8px;
   overflow-y: auto;
   overflow-x: hidden;
-  border-top: 1px dotted currentColor;
+  border-top: 1px dotted color-mix(in srgb, currentColor 45%, transparent);
+  background: var(--em-example-strip, var(--_em-example-strip, rgba(15, 23, 42, 0.02)));
   font-size: 10px;
   line-height: 14px;
   text-align: left;
   pointer-events: auto;
-  cursor: help;
 }
 .em-example {
-  margin-bottom: 5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 20px;
+  margin: 0 0 4px;
+  padding: 0 9px 0 7px;
+  border: 1px solid var(--em-pill-edge, var(--_em-pill-edge, #d5d1c7));
+  border-radius: 999px;
+  background: var(--em-pill, var(--_em-pill, #ffffff));
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+/* A failed example is the one to look at: its pill takes a red tint, as well as its dot. */
+.em-example[data-outcome='failed'] {
+  background: color-mix(in srgb, var(--em-status-failed, var(--_em-status-failed, #e5484d)) 10%, transparent);
+  border-color: color-mix(in srgb, var(--em-status-failed, var(--_em-status-failed, #e5484d)) 45%, transparent);
+}
+.em-example:hover {
+  border-color: color-mix(in srgb, currentColor 55%, transparent);
+}
+.em-example[aria-expanded='true'] {
+  border-color: currentColor;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+/* The dot: filled green or red from the host's run evidence, a ring in the drift colour for not run (as
+   the header counts it), and a plain ring where the host gave no evidence. */
+.em-example-dot {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--em-example-dot-ring, var(--_em-example-dot-ring, #c9cdd3));
+  border-radius: 50%;
+}
+.em-example[data-outcome='passed'] .em-example-dot,
+.em-example-panel[data-outcome='passed'] .em-example-dot {
+  border-color: transparent;
+  background: var(--em-status-passed, var(--_em-status-passed, #46a758));
+}
+.em-example[data-outcome='failed'] .em-example-dot,
+.em-example-panel[data-outcome='failed'] .em-example-dot {
+  border-color: transparent;
+  background: var(--em-status-failed, var(--_em-status-failed, #e5484d));
+}
+.em-example[data-outcome='notRun'] .em-example-dot,
+.em-example-panel[data-outcome='notRun'] .em-example-dot {
+  border-color: var(--em-status-drift, var(--_em-status-drift, #e8930c));
 }
 .em-example-name {
-  display: block;
+  min-width: 0;
   overflow: hidden;
-  font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 /* A pending or informational example is written skipped, and reads muted for it. */
-.em-example[data-status='Pending'] .em-example-name::after,
-.em-example[data-status='Informational'] .em-example-name::after {
-  content: ' · ' attr(data-status);
-  font-weight: 400;
+.em-example[data-status='Pending']::after,
+.em-example[data-status='Informational']::after {
+  content: '· ' attr(data-status);
+  flex: 0 0 auto;
+  font-size: 11px;
   opacity: 0.6;
 }
 .em-example[data-status='Pending'],
 .em-example[data-status='Informational'] {
   opacity: 0.7;
-}
-.em-step {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.em-step-keyword {
-  display: inline-block;
-  width: 34px;
-  font-style: italic;
-  opacity: 0.65;
 }
 .em-viewport[data-lod='compact'] .em-slice-examples,
 .em-viewport[data-lod='overview'] .em-slice-examples {
@@ -2771,7 +2918,8 @@ function outcomeFor(sliceName: string): string | null {
   opacity: 0.6;
 }
 .em-rule .em-example {
-  margin: 2px 0 3px 4px;
+  max-width: calc(100% - 4px);
+  margin: 3px 0 4px 4px;
 }
 .em-rule[data-verdict='done'] {
   border-left-color: var(--em-status-passed, var(--_em-status-passed, #46a758));
@@ -2797,12 +2945,6 @@ function outcomeFor(sliceName: string): string | null {
 }
 .em-rule[data-finding='UndeclaredRule'] {
   border-left-style: dashed;
-}
-.em-rule .em-example[data-outcome='passed'] .em-example-name {
-  color: var(--em-status-passed, var(--_em-status-passed, #46a758));
-}
-.em-rule .em-example[data-outcome='failed'] .em-example-name {
-  color: var(--em-status-failed, var(--_em-status-failed, #e5484d));
 }
 
 /* The pattern, said once per column. Invisible until `overview`, where the cards have no text. */
@@ -2988,6 +3130,79 @@ function outcomeFor(sliceName: string): string | null {
   margin-right: 6px;
   font-weight: 600;
   opacity: 0.7;
+}
+
+/* The example opened from its pill: a head line with its dot, how it ran and a close button, then its
+   steps in a keyword column and a text column, the lines uncut. */
+.em-example-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.em-example-head .em-panel-title {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+.em-example-verdict {
+  flex: 0 0 auto;
+  font-weight: 700;
+}
+.em-example-panel[data-outcome='passed'] .em-example-verdict {
+  color: var(--em-status-passed, var(--_em-status-passed, #46a758));
+}
+.em-example-panel[data-outcome='failed'] .em-example-verdict {
+  color: var(--em-status-failed, var(--_em-status-failed, #e5484d));
+}
+.em-example-panel[data-outcome='notRun'] .em-example-verdict {
+  color: var(--em-status-drift, var(--_em-status-drift, #e8930c));
+}
+.em-panel-close {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.em-panel-close:hover {
+  opacity: 1;
+}
+.em-example-line {
+  margin: 2px 0;
+}
+.em-example-empty,
+.em-example-note {
+  font-style: italic;
+  opacity: 0.7;
+}
+.em-gwt {
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  gap: 4px 10px;
+  margin: 6px 0 2px;
+  font-size: 12px;
+  line-height: 17px;
+}
+.em-gwt-key {
+  padding-top: 1px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.55;
+}
+.em-gwt-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 .em-boundary-reads {
   width: 100%;
@@ -3247,6 +3462,10 @@ function outcomeFor(sliceName: string): string | null {
   --_em-dcb-rule: #d8ca7a;
   --_em-dcb-wash: rgba(216, 202, 122, 0.1);
   --_em-screen-frame: #c9d1d9;
+  --_em-example-strip: rgba(255, 255, 255, 0.015);
+  --_em-pill: #1d1f23;
+  --_em-pill-edge: #3a3e45;
+  --_em-example-dot-ring: #50555e;
 }
 @media (prefers-color-scheme: dark) {
   .em-canvas[data-em-theme='auto'] {
@@ -3286,6 +3505,10 @@ function outcomeFor(sliceName: string): string | null {
     --_em-dcb-rule: #d8ca7a;
     --_em-dcb-wash: rgba(216, 202, 122, 0.1);
     --_em-screen-frame: #c9d1d9;
+    --_em-example-strip: rgba(255, 255, 255, 0.015);
+    --_em-pill: #1d1f23;
+    --_em-pill-edge: #3a3e45;
+    --_em-example-dot-ring: #50555e;
   }
 }
 .em-canvas[data-em-theme='light'] {

@@ -94,7 +94,7 @@ describe('specification bodies (jasperfx#1300)', () => {
     expect(layoutEventModel(examplesModel(), { hiddenSlices: new Set(['EnrolStudent']) }).examplesHeight).toBe(0)
   })
 
-  it('shows the steps on the slice column, and nothing on a slice bound by identity alone', () => {
+  it('shows the examples on the slice column, and nothing on a slice bound by identity alone', () => {
     const wrapper = mount(EventModelView, { props: { descriptor: examplesModel() } })
 
     const strip = wrapper.find('.em-slice[data-slice="EnrolStudent"] [data-testid="slice-examples"]')
@@ -111,15 +111,8 @@ describe('specification bodies (jasperfx#1300)', () => {
     expect(examples[1].attributes('data-status')).toBe('Pending')
     expect(examples[1].attributes('title')).toContain('when EnrolStudent { CourseId: c-1, StudentId: s-2 } received')
 
-    const steps = examples[1].findAll('.em-step')
-    expect(steps.map((s) => s.attributes('data-keyword'))).toEqual(['given', 'when', 'then', 'then'])
-    expect(steps.map((s) => s.text())).toEqual([
-      'givenCourseOpened { CourseId: c-1, Seats: 0 }',
-      'whenEnrolStudent { CourseId: c-1, StudentId: s-2 } received',
-      'thenrefused: Course is full mentioning c-1',
-      'thennothing emitted'
-    ])
-    expect(steps[2].attributes('data-kind')).toBe('Refusal')
+    // The steps are on the tooltip and, on a click, in the example panel (specPills.spec.ts), not in the strip.
+    expect(strip.findAll('.em-step')).toHaveLength(0)
 
     expect(wrapper.find('.em-slice[data-slice="StudentSchedule"] [data-testid="slice-examples"]').exists()).toBe(false)
     expect(wrapper.find('.em-slice[data-slice="RecordPayment"] [data-testid="slice-examples"]').exists()).toBe(false)
@@ -196,11 +189,11 @@ describe('specification bodies in the domain language (event-model labels)', () 
     ).toEqual(plain)
   })
 
-  it('draws the labelled lines in the examples strip', () => {
+  it('draws the labelled lines on the example’s tooltip', () => {
     const wrapper = mount(EventModelView, { props: { descriptor: labelledModel() } })
     const example = wrapper.find('.em-slice[data-slice="EnrolStudent"] .em-example')
 
-    expect(example.findAll('.em-step').map((s) => s.text())).toContain('givenStudierende eingeschrieben { Kurs: c-1, Studierende: s-1 }')
+    expect(example.attributes('title')).toContain('given Studierende eingeschrieben { Kurs: c-1, Studierende: s-1 }')
     expect(example.attributes('title')).toContain('then Stundenplan exactly 1 row')
   })
 })
@@ -292,10 +285,10 @@ describe('enum values in specification bodies (event-model labels)', () => {
     ])
   })
 
-  it('draws the labelled values in the examples strip', () => {
+  it('draws the labelled values on the example’s tooltip', () => {
     const wrapper = mount(EventModelView, { props: { descriptor: claimsModel() } })
     const example = wrapper.find('.em-slice[data-slice="FileClaim"] .em-example')
 
-    expect(example.findAll('.em-step').map((s) => s.text())).toContain('whenFileClaim { ClaimId: c-2, Status: Offen } received')
+    expect(example.attributes('title')).toContain('when FileClaim { ClaimId: c-2, Status: Offen } received')
   })
 })
