@@ -364,8 +364,9 @@ public sealed record EventModelSliceDescriptor(
 
     /// <summary>
     /// The consistency boundary the slice's <see cref="Reads"/> imply: one term per tag read, each with the
-    /// emitted events carrying that tag (jasperfx#1297). Computed on every read, like <see cref="Elements"/>, so a
-    /// deserializer ignores it and recomputes. Empty when the slice reads nothing by tag.
+    /// emitted events carrying that tag (jasperfx#1297), then the event types the tag's reads declare on
+    /// <see cref="BoundaryReadDescriptor.EventTypes"/> (jasperfx#1382). Computed on every read, like
+    /// <see cref="Elements"/>, so a deserializer ignores it and recomputes. Empty when the slice reads nothing by tag.
     /// </summary>
     /// <remarks>
     /// This is the slice's half of the query — what it reads by and what it appends under the same tags. The
@@ -386,6 +387,14 @@ public sealed record EventModelSliceDescriptor(
                 var tagged = EmittedEvents
                     .Where(e => TagsFor(e).Contains(read.Tag, StringComparer.Ordinal))
                     .ToList();
+
+                // jasperfx#1382. A read that names the events it selects is the slice's own knowledge too
+                foreach (var declared in Reads
+                             .Where(x => string.Equals(x.Tag, read.Tag, StringComparison.Ordinal))
+                             .SelectMany(x => x.EventTypes))
+                {
+                    if (!tagged.Any(x => SameType(x, declared))) tagged.Add(declared);
+                }
 
                 terms.Add(new BoundaryQueryTerm(read.Tag, read.Member, tagged));
             }
@@ -2105,6 +2114,20 @@ public sealed record EventModelDescriptor(
     /// for a model read, the producing View slice's <see cref="EventModelSliceDescriptor.ConsumedEvents"/> for a
     /// projection read. The dcb.events per-command table: read, event types folded, tags, resulting query.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Per tag</b> (jasperfx#1382). A query item selects events of its types <em>that carry its tag</em>, so a
+    /// folded event that never carries the term's tag is never read through it, and is left off that term. The
+    /// tags an event carries are the ones the model's slices report for it (<see cref="EventTagsOf"/>). An event no
+    /// slice reports tags for stays on every term, because the model cannot say it is not read there.
+    /// </para>
+    /// <para>
+    /// <b>Declared read event types win</b> (jasperfx#1382). A read that names the events it selects
+    /// (<see cref="BoundaryReadDescriptor.EventTypes"/>, a <c>Load()</c> narrowing with <c>AndEventsOfType</c>)
+    /// contributes exactly those, already on <see cref="EventModelSliceDescriptor.BoundaryQuery"/>, and none of
+    /// what its read model folds.
+    /// </para>
+    /// </remarks>
     public BoundaryQueryDescriptor BoundaryQueryFor(EventModelSliceDescriptor slice)
     {
         ArgumentNullException.ThrowIfNull(slice);
@@ -2118,7 +2141,13 @@ public sealed record EventModelDescriptor(
 
             foreach (var read in slice.Reads.Where(x => string.Equals(x.Tag, term.Tag, StringComparison.Ordinal)))
             {
-                foreach (var folded in FoldedEventsOf(read)) addType(types, folded);
+                // The read said what it selects; that is on the slice's own term already
+                if (read.EventTypes.Count > 0) continue;
+
+                foreach (var folded in FoldedEventsOf(read))
+                {
+                    if (carries(folded, term.Tag)) addType(types, folded);
+                }
             }
 
             terms.Add(term with { EventTypes = types });
@@ -2130,6 +2159,35 @@ public sealed record EventModelDescriptor(
         {
             if (!list.Any(x => EventModelSliceDescriptor.SameType(x, type))) list.Add(type);
         }
+
+        bool carries(TypeDescriptor eventType, string tag)
+        {
+            var tags = EventTagsOf(eventType);
+            return tags.Count == 0 || tags.Contains(tag, StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The tags <paramref name="eventType"/> carries anywhere in the model (jasperfx#1382): the union, in first-seen
+    /// order, of what every slice's <see cref="EventModelSliceDescriptor.EventTags"/> reports for it. Empty when no
+    /// slice reports a tag for it, which says nothing about which tags it carries.
+    /// </summary>
+    public IReadOnlyList<string> EventTagsOf(TypeDescriptor eventType)
+    {
+        ArgumentNullException.ThrowIfNull(eventType);
+
+        var tags = new List<string>();
+        foreach (var tagged in Slices.SelectMany(x => x.EventTags))
+        {
+            if (!EventModelSliceDescriptor.SameType(tagged.Event, eventType)) continue;
+
+            foreach (var tag in tagged.Tags)
+            {
+                if (!tags.Contains(tag, StringComparer.Ordinal)) tags.Add(tag);
+            }
+        }
+
+        return tags;
     }
 
     /// <summary>

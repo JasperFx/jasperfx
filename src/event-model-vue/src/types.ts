@@ -510,6 +510,12 @@ export interface BoundaryReadDescriptor {
   tag: string
   /** The command member supplying the tag value, or absent when bound by convention. */
   member?: string | null
+  /**
+   * The event types the read selects under `tag`, when it narrows them itself: a `Load()` building its
+   * query with `AndEventsOfType<…>()` (jasperfx#1382). Empty or absent when the read does not say; when
+   * present it wins over what the read model folds.
+   */
+  eventTypes?: TypeDescriptor[] | null
 }
 
 /** One term of the derived boundary query: the events carrying `tag` (jasperfx#1297). */
@@ -517,8 +523,9 @@ export interface BoundaryQueryTerm {
   tag: string
   member?: string | null
   /**
-   * The emitted events of the slice that carry the tag. The events a read model FOLDS are a model-level
-   * answer; `consistencyBoundaryFor` in `boundary.ts` adds them from `aggregates` and the producing View slice.
+   * The emitted events of the slice that carry the tag, then the event types the tag's reads declare. The
+   * events a read model FOLDS are a model-level answer; `consistencyBoundaryFor` in `boundary.ts` adds those
+   * that can carry the tag from `aggregates` and the producing View slice.
    */
   eventTypes?: TypeDescriptor[]
 }

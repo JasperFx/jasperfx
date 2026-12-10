@@ -236,6 +236,136 @@ public class DcbBoundaryTests
         ]);
     }
 
+    // ---- jasperfx#1382: per-tag folded events, declared read event types ----
+
+    public record RoomNumber(int Value);
+    public record GuestEmail(string Value);
+    public record BookRoom(RoomNumber RoomNumber, GuestEmail Email);
+    public record RoomAdded(RoomNumber RoomNumber);
+    public record RoomBooked(RoomNumber RoomNumber, GuestEmail Email);
+    public record CheckedOut(RoomNumber RoomNumber);
+    public record Registered(GuestEmail Email);
+    public record LegacyNote(string Text);
+    public class HotelBoundary;
+
+    /// <summary>
+    /// The HotelManagement shape that found jasperfx#1382: one boundary model read by a room and by a guest. The
+    /// model applies every event, but <c>Registered</c> is tagged only by the guest, and the room's events only by
+    /// the room.
+    /// </summary>
+    private static EventModelDescriptor hotel(Func<EventModelSliceBuilder, EventModelSliceBuilder>? decides = null)
+    {
+        var model = new EventModelBuilder();
+        model.Tag<RoomNumber>();
+        model.Tag<GuestEmail>();
+
+        model.Command("AddRoom").Emits<RoomAdded>().TaggedBy<RoomNumber>();
+        model.Command("Register").Emits<Registered>().TaggedBy<GuestEmail>();
+        model.Command("CheckOut").Emits<CheckedOut>().TaggedBy<RoomNumber>();
+
+        var book = model.Command<BookRoom>()
+            .Decides<HotelBoundary>().ByTag<BookRoom, RoomNumber>(x => x.RoomNumber)
+            .Decides<HotelBoundary>().ByTag<BookRoom, GuestEmail>(x => x.Email)
+            .Emits<RoomBooked>().TaggedBy<RoomNumber>().TaggedBy<GuestEmail>();
+        decides?.Invoke(book);
+
+        return model.Build("Hotel") with
+        {
+            Aggregates =
+            [
+                new AggregateDescriptor(T<HotelBoundary>(), AggregateKind.WriteAggregate,
+                    [T<RoomAdded>(), T<RoomBooked>(), T<CheckedOut>(), T<Registered>(), T<LegacyNote>()]),
+            ],
+        };
+    }
+
+    private static string[] render(BoundaryQueryDescriptor query)
+        => query.Terms.Select(x => $"{x.Tag}: {string.Join(", ", x.EventTypes.Select(e => e.Name))}").ToArray();
+
+    [Fact]
+    public void each_tag_lists_only_the_folded_events_that_carry_it()
+    {
+        var model = hotel();
+        var book = model.Slices.Single(x => x.Name == nameof(BookRoom));
+
+        render(model.BoundaryQueryFor(book)).ShouldBe([
+            // Registered is tagged only by the guest, so it is never read through the room's tag. LegacyNote has
+            // no reported tags, so the model cannot say it is not read here and it stays on every tag
+            "roomNumber: RoomBooked, RoomAdded, CheckedOut, LegacyNote",
+            "guestEmail: RoomBooked, Registered, LegacyNote",
+        ]);
+    }
+
+    [Fact]
+    public void the_tags_an_event_carries_are_the_union_of_what_the_slices_report()
+    {
+        var model = hotel();
+
+        model.EventTagsOf(T<RoomBooked>()).ShouldBe(["roomNumber", "guestEmail"]);
+        model.EventTagsOf(T<Registered>()).ShouldBe(["guestEmail"]);
+        model.EventTagsOf(T<LegacyNote>()).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void a_read_that_declares_its_event_types_takes_those_instead_of_what_its_model_folds()
+    {
+        var model = hotel();
+        var book = model.Slices.Single(x => x.Name == nameof(BookRoom));
+
+        // What a Load() narrowing with AndEventsOfType<Registered>() on the guest's tag declares
+        book = book with
+        {
+            Reads = book.Reads
+                .Select(x => x.Tag == "guestEmail" ? x with { EventTypes = [T<Registered>()] } : x)
+                .ToList(),
+        };
+
+        // The slice's own half carries the declaration
+        render(book.BoundaryQuery).ShouldBe(["roomNumber: RoomBooked", "guestEmail: RoomBooked, Registered"]);
+
+        render(model.BoundaryQueryFor(book)).ShouldBe([
+            // undeclared: the folded events that can carry the tag
+            "roomNumber: RoomBooked, RoomAdded, CheckedOut, LegacyNote",
+            // declared: exactly what the read said, beside the slice's own tagged event
+            "guestEmail: RoomBooked, Registered",
+        ]);
+    }
+
+    [Fact]
+    public void declared_read_event_types_are_optional_and_part_of_the_reads_value()
+    {
+        var plain = new BoundaryReadDescriptor(BoundaryReadKind.Model, T<HotelBoundary>(), "guestEmail", "Email");
+        plain.EventTypes.ShouldBeEmpty();
+        (plain with { EventTypes = null! }).EventTypes.ShouldBeEmpty();
+
+        var narrowed = plain with { EventTypes = [T<Registered>()] };
+        narrowed.ShouldNotBe(plain);
+        narrowed.ShouldBe(plain with { EventTypes = new List<TypeDescriptor> { T<Registered>() } });
+        narrowed.GetHashCode().ShouldBe((plain with { EventTypes = [T<Registered>()] }).GetHashCode());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void declared_read_event_types_round_trip(bool critterWatchWire)
+    {
+        var options = critterWatchWire ? CritterWatchWire : new JsonSerializerOptions();
+        var read = new BoundaryReadDescriptor(BoundaryReadKind.Model, T<HotelBoundary>(), "guestEmail", "Email")
+        {
+            EventTypes = [T<Registered>()],
+        };
+
+        var json = JsonSerializer.Serialize(read, options);
+        json.ShouldContain(critterWatchWire ? "\"eventTypes\":[" : "\"EventTypes\":[");
+        JsonSerializer.Deserialize<BoundaryReadDescriptor>(json, options).ShouldBe(read);
+
+        // A read written before the field existed, or one that spells it null, reads as "not declared"
+        const string old = """{"kind":"model","type":{"name":"HotelBoundary"},"tag":"guestEmail","member":"Email"}""";
+        JsonSerializer.Deserialize<BoundaryReadDescriptor>(old, CritterWatchWire)!.EventTypes.ShouldBeEmpty();
+        const string spelledNull = """{"kind":"model","type":{"name":"HotelBoundary"},"tag":"guestEmail","eventTypes":null}""";
+        JsonSerializer.Deserialize<BoundaryReadDescriptor>(spelledNull, CritterWatchWire)!.EventTypes.ShouldBeEmpty();
+    }
+
     // ---- untagged projections and rejection reasons ----
 
     [Fact]

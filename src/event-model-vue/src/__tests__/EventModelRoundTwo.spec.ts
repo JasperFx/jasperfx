@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import EventModelView from '../EventModelView.vue'
-import { consistencyBoundaryFor, isDcbSlice, tagsOf } from '../boundary'
+import { consistencyBoundaryFor, eventTagsOf, isDcbSlice, tagsOf } from '../boundary'
 import { fieldTrail, questionsFor, scheduleLabel, timeSpanLabel, unmatchedFields } from '../fields'
 import { actorsOf, hiddenSliceNames } from '../filters'
 import { enrolmentModel } from './fixtures'
@@ -30,6 +30,43 @@ describe('consistency boundaries (jasperfx#1297)', () => {
     ])
     expect(boundary.untagged.map((t) => t.name)).toEqual(['EnrolmentReport'])
     expect(boundary.refusals).toEqual(['Course is full', 'Student already enrolled'])
+  })
+
+  it('keeps on each tag only the folded events that can carry it (jasperfx#1382)', () => {
+    const model = enrolmentModel()
+    const school = (name: string) => ({ name, fullName: `School.${name}`, assemblyName: 'School' })
+    // CourseOpened is reported as tagged only by the course, so it is never read through the student's tag
+    model.aggregates![0].appliedEvents = [school('StudentEnrolled'), school('CourseOpened')]
+    model.slices![0].reads![1] = { ...model.slices![0].reads![1], kind: 'Model', type: school('CourseEnrolment') }
+    model.slices!.push({ name: 'OpenCourse', pattern: 'Command', eventTags: [{ event: school('CourseOpened'), tags: ['courseId'] }] })
+
+    expect(eventTagsOf(model, school('CourseOpened'))).toEqual(['courseId'])
+    expect(eventTagsOf(model, school('StudentWithdrew'))).toEqual([])
+
+    const boundary = consistencyBoundaryFor(model, model.slices![0])!
+    expect(boundary.query.map((t) => `${t.tag}: ${t.eventTypes.map((e) => e.name).join(', ')}`)).toEqual([
+      'courseId: StudentEnrolled, CourseOpened',
+      'studentId: StudentEnrolled'
+    ])
+  })
+
+  it('takes the event types a read declares instead of what it folds (jasperfx#1382)', () => {
+    const model = enrolmentModel()
+    const school = (name: string) => ({ name, fullName: `School.${name}`, assemblyName: 'School' })
+    model.slices![0].reads![0] = { ...model.slices![0].reads![0], eventTypes: [school('CourseOpened')] }
+
+    const boundary = consistencyBoundaryFor(model, model.slices![0])!
+    expect(boundary.reads[0].declared.map((t) => t.name)).toEqual(['CourseOpened'])
+    expect(boundary.reads[1].declared).toEqual([])
+    expect(boundary.query.map((t) => `${t.tag}: ${t.eventTypes.map((e) => e.name).join(', ')}`)).toEqual([
+      'courseId: StudentEnrolled, CourseOpened',
+      // undeclared: the View's StudentWithdrew has no reported tags, so it stays
+      'studentId: StudentEnrolled, StudentWithdrew'
+    ])
+
+    // A read that declares only what the slice already tags drops the rest of the fold
+    model.slices![0].reads![0] = { ...model.slices![0].reads![0], eventTypes: [school('StudentEnrolled')] }
+    expect(consistencyBoundaryFor(model, model.slices![0])!.query[0].eventTypes.map((e) => e.name)).toEqual(['StudentEnrolled'])
   })
 
   it('is null for a slice that reads nothing by tag', () => {
