@@ -48,7 +48,7 @@ internal class ServiceFamily
 
     public virtual ServicePlan? BuildDefaultPlan(ServiceContainer graph, List<ServiceDescriptor> trail)
     {
-        var descriptor = Services.LastOrDefault();
+        var descriptor = Default;
         if (descriptor == null) return null;
         
         return BuildPlan(graph, descriptor, trail);
