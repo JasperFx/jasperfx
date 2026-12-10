@@ -210,12 +210,58 @@ describe('EventModelView filter bar', () => {
     expect(emitted![0][0]).toMatchObject({ specs: 'unbound' })
   })
 
-  it('shows an empty state rather than a broken canvas when nothing survives', async () => {
-    const wrapper = mountView()
+  describe('when nothing matches', () => {
+    // The canvas used to give way to "No slices to render" with the toolbar and the filter bar inside it, so the
+    // reader lost the very search box and chips that had emptied it, and only a reload brought the model back.
+    const noMatch = (wrapper: ReturnType<typeof mountView>) => wrapper.find('[data-testid="event-model-no-match"]')
 
-    await wrapper.find('[data-testid="filter-search"]').setValue('nothing matches this')
+    it('says the filter matches nothing, in place of the canvas, rather than that the model is empty', async () => {
+      const wrapper = mountView()
 
-    expect(wrapper.find('[data-testid="event-model-empty"]').exists()).toBe(true)
+      await wrapper.find('[data-testid="filter-search"]').setValue('nothing matches this')
+
+      expect(noMatch(wrapper).text()).toContain('No slice matches the filter')
+      expect(wrapper.find('.em-viewport').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="event-model-empty"]').exists()).toBe(false)
+    })
+
+    it('keeps the filter bar as the reader left it, and the toolbar, so the filter can be changed', async () => {
+      const wrapper = mountView()
+
+      await wrapper.find('[data-testid="filter-search"]').setValue('nothing matches this')
+
+      expect((wrapper.find('[data-testid="filter-search"]').element as HTMLInputElement).value).toBe('nothing matches this')
+      expect(wrapper.find('[data-testid="filter-count"]').text()).toBe('0 of 2')
+      expect(wrapper.find('[data-testid="filter-clear"]').exists()).toBe(true)
+
+      await wrapper.find('[data-testid="filter-search"]').setValue('balance')
+      expect(noMatch(wrapper).exists()).toBe(false)
+      expect(wrapper.find('[data-slice="AccountBalance"]').exists()).toBe(true)
+    })
+
+    it('clears the filter from the message itself and draws the model again', async () => {
+      const wrapper = mountView({ descriptor: chapteredModel() })
+      // A chapter and a search that share no slice: each matches something, together nothing.
+      await wrapper.find('[data-chapter="Onboarding"][class*="em-filter-chip"]').trigger('click')
+      await wrapper.find('[data-testid="filter-search"]').setValue('swipe')
+      expect(noMatch(wrapper).exists()).toBe(true)
+
+      await noMatch(wrapper).find('button').trigger('click')
+
+      expect(noMatch(wrapper).exists()).toBe(false)
+      expect(wrapper.find('[data-testid="filter-count"]').text()).toBe('5 of 5')
+      expect(wrapper.findAll('.em-slice')).toHaveLength(5)
+      const emitted = wrapper.emitted('filter-change')!
+      expect(emitted[emitted.length - 1][0]).toEqual({})
+    })
+
+    it('leaves a model with no slices at all to the empty state, with nothing to filter', () => {
+      const wrapper = mountView({ descriptor: { name: 'Empty', slices: [] } })
+
+      expect(wrapper.find('[data-testid="event-model-empty"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="event-model-filter"]').exists()).toBe(false)
+      expect(noMatch(wrapper).exists()).toBe(false)
+    })
   })
 })
 

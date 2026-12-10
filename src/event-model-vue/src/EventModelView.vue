@@ -366,7 +366,10 @@ const streamRows = computed(() =>
  * each — replacing all of that with "No slices to render" tells the reader their model vanished.
  * Filtering everything out genuinely does leave nothing, and still reports empty.
  */
-const isEmpty = computed(() => graph.value.slices.length === 0)
+/** The model has no slices at all: nothing to draw, filter or zoom. */
+const isEmpty = computed(() => totalSlices.value === 0)
+/** The model has slices and the reader's filter hides every one. The controls stay, so the filter can change. */
+const noMatch = computed(() => !isEmpty.value && graph.value.slices.length === 0)
 
 // ------------------------------------------------------------------ zoom & pan (bobcat#182)
 //
@@ -1446,7 +1449,15 @@ function outcomeFor(sliceName: string): string | null {
         </div>
       </div>
 
+      <!-- Every slice filtered out: said in place of the canvas, below the controls that did it, so the
+           reader can change or clear the filter rather than reload. "No slices to render" would say the
+           model is empty. -->
+      <p v-if="noMatch" class="em-no-match" data-testid="event-model-no-match">
+        <span class="em-no-match-text">No slice matches the filter.</span>
+        <button type="button" class="em-filter-clear" @click="clearFilter">clear filter</button>
+      </p>
       <div
+        v-else
         ref="viewport"
         class="em-viewport"
         :data-panning="panning ? 'true' : undefined"
@@ -2645,6 +2656,17 @@ function outcomeFor(sliceName: string): string | null {
 }
 .em-empty {
   padding: 24px;
+  opacity: 0.6;
+}
+/* Only the sentence is quiet: faded as a whole, the clear button inside would fade twice. */
+.em-no-match {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 24px;
+}
+.em-no-match-text {
   opacity: 0.6;
 }
 
