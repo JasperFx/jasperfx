@@ -59,6 +59,34 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
+## Cards: a tint of each kind's colour (0.24.0, jasperfx#1391)
+
+The canvas had one flat fill per kind, so a board read as a field of same-looking boxes. Now the kinds carry the
+reading.
+
+**A card is a tint of its kind's colour**, edged and inked in the same hue, with a rounded corner and a light
+shadow. A head line above the label names the kind (COMMAND, EVENT, READ MODEL …) beside a dot in the edge
+colour; the origin chevron, the actor and a disagreement badge sit on that line, to its right.
+
+- **The tint is mixed from the kind's theme colour** (`--em-kind-<kind>`, see Theming): the fill takes 16% of it
+  over `--em-card-ground`, the ink 25% and the edge 75% of it toward `--em-card-text`. A host or the dark palette
+  that recolours a kind recolours its tint with it, and every ink stays at WCAG AA on its fill in both palettes.
+  The card carries its kind's colour as `--_em-card-kind`, and `.em-card` still paints `--_em-card-fill`,
+  `--_em-card-ink` and `--_em-card-edge`. `EVENT_MODEL_PALETTE`, `colorFor` and `inkFor` are unchanged, and the
+  minimap still draws each kind's full colour.
+- **`--em-kind-<kind>-ink` no longer paints a card.** It is the ink for a full fill of the kind's colour, which no
+  card has now. A host that set a kind's ink to colour its cards' text sets `--em-card-text` instead, the one
+  text colour every card's ink is mixed toward.
+- An outlined kind (handler, projection) takes no tint: its fill is the plain card ground, edged in 2px of its
+  colour. A message takes the command's colour and a dashed edge, as before, and a question is still the solid
+  red card.
+- The head line is drawn by CSS from `data-caption` on `.em-card-head` (`captionFor(kind)`, exported), so a
+  card's text is still its label alone. A hotspot card has no caption.
+- **A label wraps to two lines, not three**, because the head line takes the room of the third. A label too long
+  for two lines at the widest card ends in an ellipsis; the card's tooltip carries the full name.
+  `MAX_LABEL_LINES` is 2, and the card height and padding are unchanged.
+- The selected card's ring is `--em-accent`, and the card's shadow `--em-card-shadow`.
+
 ## Theming: custom properties and a dark palette (jasperfx#1378)
 
 Every colour the canvas draws is a CSS custom property, with today's value as its default, so **a light
@@ -80,9 +108,10 @@ The prop is written to the root element as `data-em-theme`, and is absent when t
 `prefers-color-scheme` is used only with `theme="auto"`, so a light-only host on a dark operating
 system keeps the light canvas.
 
-**Kind colours.** A card's fill is `--em-kind-<kind>` and its text `--em-kind-<kind>-ink`, where the kind
-is in kebab case (`kindToken`). The minimap uses the same fills. An outlined kind (handler, projection)
-draws its fill colour as its text and border.
+**Kind colours.** A card is a tint of `--em-kind-<kind>` (see Cards and board, 0.24.0), where the kind is
+in kebab case (`kindToken`). The minimap draws the same colours in full. `--em-kind-<kind>-ink` is the ink
+for a full fill of that colour (`kindInkVar`); no card has a full fill since 0.24.0, so the canvas paints
+nothing with it, and it stays for a host that draws a kind's full colour itself.
 
 | kind | fill property | light fill / ink | dark fill / ink |
 |------|---------------|------------------|-----------------|
@@ -118,6 +147,10 @@ page, and every sticky's ink is at WCAG AA (4.5:1) or better. `theme.spec.ts` pi
 | `--em-dcb-rule` | `#e0c84a` | `#d8ca7a` | the dotted rule of a column inside a consistency boundary |
 | `--em-dcb-wash` | `rgba(255, 242, 168, 0.12)` | `rgba(216, 202, 122, 0.1)` | the wash over such a column |
 | `--em-screen-frame` | `#1f2933` | `#c9d1d9` | a Screen card's inner frame |
+| `--em-card-ground` | `#ffffff` | `#1d1f23` | the ground a card's tint is mixed over, and an outlined card's fill |
+| `--em-card-text` | `#1f2933` | `#e6edf3` | the text colour a card's ink and edge are mixed toward |
+| `--em-card-shadow` | `rgba(17, 24, 39, 0.08)` | `rgba(0, 0, 0, 0.35)` | a card's shadow |
+| `--em-accent` | `#4f46e5` | `#8f8aff` | the selection: a selected card's ring |
 | `--em-canvas-bg` | unset (transparent) | unset | the canvas background |
 | `--em-ink` | unset (inherited) | unset | the canvas's text, lines, captions and outlines (everything drawn in `currentColor`) |
 

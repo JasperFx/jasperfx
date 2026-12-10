@@ -242,10 +242,17 @@ export const COLLAPSED_WIDTH = 48
 export const LABEL_FONT_SIZE = 13
 export const LABEL_LINE_HEIGHT = 1.25
 export const CARD_PADDING_X = 8
+export const CARD_PADDING_Y = 6
+/** The head line above the label, which names the card's kind: its 12px line and the 4px gap under it. */
+export const CARD_HEAD_HEIGHT = 16
 /** Lines a column is *sized* for; see `requiredContentWidth`. */
 export const LABEL_TARGET_LINES = 2
-/** Lines a card will *render* before clamping with an ellipsis. 3 × 1.25 × 13px + padding < 72. */
-export const MAX_LABEL_LINES = 3
+/**
+ * Lines a card will *render* before clamping with an ellipsis: padding + head + 2 × 1.25 × 13px ≤ 72. Two, the
+ * lines a column is sized for, since the head line took the room of a third; a label too long for two lines at
+ * `maxCardWidth` ends in an ellipsis, with the full name on the card's tooltip.
+ */
+export const MAX_LABEL_LINES = 2
 
 /**
  * The canvas chrome around the plot, here for the same reason the type scale is (#182): the zoom

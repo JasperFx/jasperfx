@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { CHAPTER_BAND_HEIGHT, COLLAPSED_WIDTH, EMPTY_LANE_HEIGHT, TRACK_INSET, TRACK_SPACING, layoutEventModel, streamRowPlan } from '../layout'
+import {
+  CARD_HEAD_HEIGHT,
+  CARD_PADDING_Y,
+  CHAPTER_BAND_HEIGHT,
+  COLLAPSED_WIDTH,
+  EMPTY_LANE_HEIGHT,
+  LABEL_FONT_SIZE,
+  LABEL_LINE_HEIGHT,
+  MAX_LABEL_LINES,
+  TRACK_INSET,
+  TRACK_SPACING,
+  layoutEventModel,
+  streamRowPlan
+} from '../layout'
 import { LANE_ORDER } from '../types'
 import {
   chapteredModel,
@@ -654,5 +667,16 @@ describe('layout of a labelled model (event-model labels)', () => {
     expect(width).toBeGreaterThan(180)
     expect(width).toBeLessThanOrEqual(320)
     expect(layoutEventModel(model, { maxCardWidth: 200 }).slices[0].cardWidth).toBe(200)
+  })
+})
+
+describe('a card’s box', () => {
+  it('holds its head line and a label clamped at the most lines it renders', () => {
+    // The kind's name sits on a line of its own above the label, so the card is tall enough for both: a label
+    // the box could not hold would be cut mid-line by the card's overflow, with no ellipsis to say so.
+    const node = layoutEventModel(withdrawFundsModel()).nodes[0]
+    const label = MAX_LABEL_LINES * LABEL_FONT_SIZE * LABEL_LINE_HEIGHT
+
+    expect(2 * CARD_PADDING_Y + CARD_HEAD_HEIGHT + label).toBeLessThanOrEqual(node.height)
   })
 })

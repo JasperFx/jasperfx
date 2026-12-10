@@ -15,6 +15,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   CANVAS_PADDING,
   CARD_PADDING_X,
+  CARD_PADDING_Y,
   GUTTER_GAP,
   GUTTER_WIDTH,
   canvasSize,
@@ -44,7 +45,7 @@ import {
 } from './focus'
 import { hasRoomForName, segmentLabel } from './text'
 import { TRIGGER_ICON, TRIGGER_KIND_LABEL, parseRoute } from './icons'
-import { kindColorVar, kindInkVar, DASHED_KINDS, OUTLINED_KINDS, type EventModelTheme } from './palette'
+import { captionFor, kindColorVar, DASHED_KINDS, OUTLINED_KINDS, type EventModelTheme } from './palette'
 import { actorsOf, chaptersOf, domainsOf, hiddenSliceNames, hotspotsOf, isEmptyFilter, type SliceFilter } from './filters'
 import { consistencyBoundaryFor, isDcbSlice, queryTermText, tagsOf } from './boundary'
 import { fieldLabel, fieldTitle, fieldTrail, mappingLabel, questionsFor, scheduleLabel, shapeOf, unmatchedFields } from './fields'
@@ -746,20 +747,19 @@ watch(
   }
 )
 
-// jasperfx#1378 — a card's colours are three private custom properties on the card, `--_em-card-fill`,
-// `--_em-card-ink` and `--_em-card-edge`, which `.em-card` paints. Each is the kind's `--em-kind-*`
-// with the palette's hex as the last fallback, so a host (or the dark palette) recolours a kind
-// without this function knowing about themes. The border keeps only its width and style inline: an
-// inline `border` shorthand would reset the colour the stylesheet gives it.
+// jasperfx#1378 — a card's colours are three private custom properties, `--_em-card-fill`, `--_em-card-ink`
+// and `--_em-card-edge`, which `.em-card` paints. A card is a tint of its kind's colour: the card hands the
+// stylesheet its kind's `--em-kind-*` as `--_em-card-kind`, and an outlined kind a tint of none, so it keeps the
+// plain card ground, and the stylesheet mixes the three from it. A host, or the dark palette, recolours a kind
+// and its tint follows, without this function knowing about themes. The border keeps only its width and style
+// inline: an inline `border` shorthand would reset the colour the stylesheet gives it.
 function styleFor(element: EventModelElement) {
-  const fill = kindColorVar(element.kind)
   const outlined = OUTLINED_KINDS.includes(element.kind)
   const dashed = DASHED_KINDS.includes(element.kind)
   return {
-    '--_em-card-fill': outlined ? 'transparent' : fill,
-    '--_em-card-ink': outlined ? fill : kindInkVar(element.kind),
-    '--_em-card-edge': fill,
-    borderWidth: `${outlined || dashed ? 2 : 1}px`,
+    '--_em-card-kind': kindColorVar(element.kind),
+    ...(outlined ? { '--_em-card-tint': '0%' } : {}),
+    borderWidth: outlined || dashed ? '2px' : '1.25px',
     borderStyle: dashed ? 'dashed' : 'solid'
   }
 }
@@ -1820,7 +1820,7 @@ function outcomeFor(sliceName: string): string | null {
                 top: `${node.y}px`,
                 width: `${node.width}px`,
                 height: `${node.height}px`,
-                padding: `6px ${CARD_PADDING_X}px`,
+                padding: `${CARD_PADDING_Y}px ${CARD_PADDING_X}px`,
                 fontSize: `${LABEL_FONT_SIZE}px`,
                 lineHeight: `${LABEL_LINE_HEIGHT}`,
                 '--em-label-lines': MAX_LABEL_LINES,
@@ -1828,28 +1828,44 @@ function outcomeFor(sliceName: string): string | null {
               }"
               @click="selectElement(node)"
             >
-              <!-- #295 — the origin chevron. A span rather than a nested <button>, which is
-                   invalid inside one: the card's own click selects, and this one's stopPropagation
-                   makes it jump instead. -->
+              <!-- The head line: the card's kind, named by the stylesheet from `data-caption` so the
+                   card's text stays its label, with what else belongs on top beside it. A hotspot has
+                   no kind name; its origin, over its text, already says what it is. -->
               <span
-                v-if="originOf(node.id)"
-                class="em-origin"
-                role="button"
-                tabindex="0"
-                :title="`From ${originOf(node.id)!.slice} — click to jump there`"
-                @click.stop="jumpToOrigin(node.id)"
-                @keydown.enter.stop.prevent="jumpToOrigin(node.id)"
-                >◂ {{ originOf(node.id)!.slice }}</span
+                class="em-card-head"
+                :data-caption="node.element.kind === 'Hotspot' ? undefined : captionFor(node.element.kind)"
               >
-              <!-- jasperfx#1084 — the sources disagree about what this card renders. Muted, because a
-                   disagreement is often benign; the claims are on the card's tooltip. -->
-              <span
-                v-if="cardDisagreements(node).length > 0"
-                class="em-disagreement"
-                data-testid="card-disagreement"
-                :data-count="cardDisagreements(node).length"
-                aria-hidden="true"
-              />
+                <!-- #295 — the origin chevron. A span rather than a nested <button>, which is
+                     invalid inside one: the card's own click selects, and this one's stopPropagation
+                     makes it jump instead. -->
+                <span
+                  v-if="originOf(node.id)"
+                  class="em-origin"
+                  role="button"
+                  tabindex="0"
+                  :title="`From ${originOf(node.id)!.slice} — click to jump there`"
+                  @click.stop="jumpToOrigin(node.id)"
+                  @keydown.enter.stop.prevent="jumpToOrigin(node.id)"
+                  >◂ {{ originOf(node.id)!.slice }}</span
+                >
+                <!-- jasperfx#1298 — who triggers the slice, on its trigger card. -->
+                <span
+                  v-if="actorFor(node)"
+                  class="em-actor"
+                  data-testid="card-actor"
+                  :title="actorTitle(sliceOf(node)!) ?? undefined"
+                  >{{ actorFor(node) }}</span
+                >
+                <!-- jasperfx#1084 — the sources disagree about what this card renders. Muted, because a
+                     disagreement is often benign; the claims are on the card's tooltip. -->
+                <span
+                  v-if="cardDisagreements(node).length > 0"
+                  class="em-disagreement"
+                  data-testid="card-disagreement"
+                  :data-count="cardDisagreements(node).length"
+                  aria-hidden="true"
+                />
+              </span>
               <span
                 v-if="$slots['card-badge'] && sliceOf(node)"
                 class="em-card-badge"
@@ -1896,14 +1912,6 @@ function outcomeFor(sliceName: string): string | null {
               <span v-if="cardTags(node).length > 0" class="em-tags" data-testid="card-tags">
                 <span v-for="tag in cardTags(node)" :key="tag" class="em-tag" :data-tag="tag">{{ tag }}</span>
               </span>
-              <!-- jasperfx#1298 — who triggers the slice, on its trigger card. -->
-              <span
-                v-if="actorFor(node)"
-                class="em-actor"
-                data-testid="card-actor"
-                :title="actorTitle(sliceOf(node)!) ?? undefined"
-                >{{ actorFor(node) }}</span
-              >
             </button>
             </div>
           </div>
@@ -2460,38 +2468,41 @@ function outcomeFor(sliceName: string): string | null {
 .em-card-badge:empty {
   display: none;
 }
-/* The origin chevron. Top-left of the card, small, and quiet until hovered — it is a navigation
-   affordance on a card whose subject is its own label. */
+/* The origin chevron. On the head line, right of the kind's name, small, and quiet until hovered —
+   it is a navigation affordance on a card whose subject is its own label. */
 .em-origin {
-  position: absolute;
-  top: 2px;
-  left: 4px;
-  max-width: calc(100% - 8px);
+  min-width: 0;
+  margin-left: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 9px;
-  line-height: 1.1;
+  letter-spacing: 0;
+  text-transform: none;
   opacity: 0.55;
   cursor: pointer;
 }
 /* jasperfx#1084 — a source disagreement, drawn on the card it disputes rather than as a sticky of its
    own. Muted on purpose: two sources naming one handler differently is often benign, and a canvas
-   of red stickies taught operators to ignore every one of them. Top-right, clear of the origin
-   chevron; `currentColor` so it takes the card's own ink. The glyph is generated content so the card's
+   of red stickies taught operators to ignore every one of them. Last on the head line, at the card's
+   top right; `currentColor` so it takes the card's own ink. The glyph is generated content so the card's
    text stays exactly its label; the claims are on the card's tooltip. */
 .em-disagreement::before {
   content: '≠';
 }
 .em-disagreement {
-  position: absolute;
-  top: 1px;
-  right: 4px;
+  flex: 0 0 auto;
+  margin-left: auto;
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
   opacity: 0.6;
   pointer-events: none;
+}
+/* Pushed right by the origin or the actor before it, it sits beside them instead. */
+.em-origin ~ .em-disagreement,
+.em-actor ~ .em-disagreement {
+  margin-left: 0;
 }
 .em-slice-header .em-disagreement {
   position: static;
@@ -2509,23 +2520,70 @@ function outcomeFor(sliceName: string): string | null {
   display: none;
 }
 
+/* A card is a tint of its kind's colour, edged and inked in the same hue (mixed below from the kind's
+   --em-kind-* colour), with its kind named on a head line over its label. Left-aligned
+   and top-down, so the head line and the label read as one note. */
 .em-card {
   position: absolute;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  /* jasperfx#1378 — the kind's colours, set on the card by `styleFor` as custom properties. */
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 4px;
+  box-sizing: border-box;
+  /* jasperfx#1378 — a tint of the kind's colour (`--_em-card-kind`, set on the card by `styleFor`) over the card
+     ground, inked and edged in the same hue mixed toward the card text. */
+  --_em-card-fill: color-mix(in srgb, var(--_em-card-kind) var(--_em-card-tint, 16%), var(--em-card-ground, var(--_em-card-ground, #ffffff)));
+  --_em-card-ink: color-mix(in srgb, var(--_em-card-kind) 25%, var(--em-card-text, var(--_em-card-text, #1f2933)));
+  --_em-card-edge: color-mix(in srgb, var(--_em-card-kind) 75%, var(--em-card-text, var(--_em-card-text, #1f2933)));
   background: var(--_em-card-fill);
   color: var(--_em-card-ink);
   border-color: var(--_em-card-edge);
-  border-radius: 4px;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px var(--em-card-shadow, var(--_em-card-shadow, rgba(17, 24, 39, 0.08)));
   font: inherit;
-  text-align: center;
+  font-weight: 600;
+  text-align: left;
   cursor: pointer;
   overflow: hidden;
   /* padding, font-size and line-height come from layout.ts as inline style: the column width was
      computed from that type scale, and a stylesheet holding a second opinion about it is a
      clipped label with no traceable symptom (#180). */
+}
+/* A heavier edge under the pointer, drawn inside so nothing on the card moves. */
+.em-card:hover {
+  box-shadow:
+    inset 0 0 0 0.75px var(--_em-card-edge),
+    0 1px 2px var(--em-card-shadow, var(--_em-card-shadow, rgba(17, 24, 39, 0.08)));
+}
+/* The head line: a dot in the card's edge colour and the kind's name, then the origin chevron, the
+   actor and a disagreement where the card has them. Its height is CARD_HEAD_HEIGHT less the gap. */
+.em-card-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 12px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 12px;
+}
+.em-card-head::before {
+  content: attr(data-caption);
+  flex: 0 0 auto;
+  padding-left: 11px;
+  background: radial-gradient(circle at 3.5px 50%, var(--_em-card-edge) 3.5px, transparent 4px) no-repeat;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+/* A hotspot's head line has no name, and is gone when nothing else is on it. */
+.em-card-head:not([data-caption]):empty {
+  display: none;
+}
+.em-card-head:not([data-caption])::before {
+  content: none;
 }
 /* Wrap at the `<wbr>` opportunities, then clamp — a name too long even for the widened column
    ends in an ellipsis with its full text on the card's tooltip, rather than being cut mid-glyph
@@ -2682,8 +2740,9 @@ function outcomeFor(sliceName: string): string | null {
 .em-viewport[data-focused='true'] .em-edge {
   opacity: 0.2;
 }
+/* The accent marks what the reader picked. */
 .em-card[data-selected='true'] {
-  outline: 2px solid currentColor;
+  outline: 2px solid var(--em-accent, var(--_em-accent, #4f46e5));
   outline-offset: 2px;
 }
 .em-slice[data-selected='true'] {
@@ -2877,26 +2936,26 @@ function outcomeFor(sliceName: string): string | null {
   padding-bottom: 16px !important;
 }
 
-/* jasperfx#1298 — a named screen: white like the trigger, told apart by a double frame, since it is the
-   wireframe the trigger happens on. */
+/* jasperfx#1298 — a named screen: the trigger's tone, told apart by a double frame, since it is the
+   wireframe the trigger happens on. The inner frame is the card's own edge colour, so a dark host sees
+   it too. */
 .em-card[data-kind='Screen'] {
   outline: 1px solid var(--em-screen-frame, var(--_em-screen-frame, #1f2933));
   outline-offset: -4px;
   border-style: solid;
 }
 
-/* jasperfx#1298 — the actor on the trigger card, top left like the origin chevron. */
+/* jasperfx#1298 — the actor on the trigger card, on the head line right of the kind's name. */
 .em-actor {
-  position: absolute;
-  top: 2px;
-  left: 4px;
-  max-width: calc(100% - 8px);
+  min-width: 0;
+  margin-left: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 9px;
   font-weight: 600;
-  line-height: 1.1;
+  letter-spacing: 0;
+  text-transform: none;
   opacity: 0.7;
   pointer-events: none;
 }
@@ -3102,8 +3161,9 @@ function outcomeFor(sliceName: string): string | null {
   font-weight: 700;
 }
 
-/* jasperfx#1307 — an Example Mapping question is the red card: the hotspot sticky in red rather than
-   magenta, with its question mark, so it reads as something to ask rather than something found. */
+/* jasperfx#1307 — an Example Mapping question is the red card: the hotspot's tone in red rather than
+   magenta, with its question mark, so it reads as something to ask rather than something found.
+   Important because the card's own tone arrives as inline style. */
 .em-card[data-question='true'] {
   background: var(--em-question, var(--_em-question, #d93025)) !important;
   color: var(--em-question-ink, var(--_em-question-ink, #fff)) !important;
@@ -3151,6 +3211,10 @@ function outcomeFor(sliceName: string): string | null {
   -webkit-line-clamp: 1;
   line-clamp: 1;
 }
+/* The kind's name is a 9.5px caption, under 7px here: the tint says the kind. */
+.em-viewport[data-lod='compact'] .em-card-head::before {
+  display: none;
+}
 
 /* overview (< 0.4): a card is a colour block. At 25% a 13px label renders at three pixels — it is
    not small text, it is texture — so the kind colour is the only thing still carrying meaning, and
@@ -3170,6 +3234,13 @@ function outcomeFor(sliceName: string): string | null {
 }
 .em-viewport[data-lod='overview'] .em-slice-pattern {
   display: inline;
+}
+/* A colour block in the kind's strongest colour: a pale tint is too faint to carry the kind alone. */
+.em-viewport[data-lod='overview'] .em-card {
+  background: var(--_em-card-edge);
+}
+.em-viewport[data-lod='overview'] .em-card-head {
+  display: none;
 }
 /* Counter-scaled, and laid over the top of its own column rather than above it.
    The header is INSIDE the transform, so at the 25% floor an 11px name draws at under three
@@ -3247,6 +3318,10 @@ function outcomeFor(sliceName: string): string | null {
   --_em-dcb-rule: #d8ca7a;
   --_em-dcb-wash: rgba(216, 202, 122, 0.1);
   --_em-screen-frame: #c9d1d9;
+  --_em-card-ground: #1d1f23;
+  --_em-card-text: #e6edf3;
+  --_em-card-shadow: rgba(0, 0, 0, 0.35);
+  --_em-accent: #8f8aff;
 }
 @media (prefers-color-scheme: dark) {
   .em-canvas[data-em-theme='auto'] {
@@ -3286,6 +3361,10 @@ function outcomeFor(sliceName: string): string | null {
     --_em-dcb-rule: #d8ca7a;
     --_em-dcb-wash: rgba(216, 202, 122, 0.1);
     --_em-screen-frame: #c9d1d9;
+    --_em-card-ground: #1d1f23;
+    --_em-card-text: #e6edf3;
+    --_em-card-shadow: rgba(0, 0, 0, 0.35);
+    --_em-accent: #8f8aff;
   }
 }
 .em-canvas[data-em-theme='light'] {

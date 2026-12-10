@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DASHED_KINDS, EVENT_MODEL_PALETTE, OUTLINED_KINDS, colorFor, inkFor } from '../palette'
+import { DASHED_KINDS, EVENT_MODEL_PALETTE, OUTLINED_KINDS, captionFor, colorFor, inkFor } from '../palette'
 
 /**
  * Pins every value against `JasperFx.Events.EventModeling.EventModelPalette.ColorFor`
@@ -39,5 +39,18 @@ describe('EVENT_MODEL_PALETTE', () => {
     expect(inkFor('Aggregate')).toBe('#1F2933')
     expect(inkFor('Screen')).toBe('#1F2933')
     expect(inkFor('Event')).toBe('#0B1F33')
+  })
+})
+
+describe('captionFor', () => {
+  it('names each kind in the words of the board', () => {
+    expect(captionFor('Trigger')).toBe('Trigger')
+    expect(captionFor('ReadModel')).toBe('Read model')
+    expect(captionFor('ExternalSystem')).toBe('External system')
+    expect(captionFor('Event')).toBe('Event')
+  })
+
+  it('names a kind it does not know by the kind itself', () => {
+    expect(captionFor('Speculative' as never)).toBe('Speculative')
   })
 })

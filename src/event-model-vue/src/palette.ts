@@ -147,5 +147,19 @@ export const EVENT_MODEL_THEME_TOKENS: readonly EventModelThemeToken[] = [
   { name: '--em-query-wash', light: 'rgba(126, 211, 33, 0.06)', dark: 'rgba(109, 181, 28, 0.1)', paints: 'the wash over a Query column' },
   { name: '--em-dcb-rule', light: '#e0c84a', dark: '#d8ca7a', paints: 'the dotted rule of a column inside a consistency boundary' },
   { name: '--em-dcb-wash', light: 'rgba(255, 242, 168, 0.12)', dark: 'rgba(216, 202, 122, 0.1)', paints: 'the wash over a column inside a consistency boundary' },
-  { name: '--em-screen-frame', light: '#1f2933', dark: '#c9d1d9', paints: 'the inner frame of a Screen card' }
+  { name: '--em-screen-frame', light: '#1f2933', dark: '#c9d1d9', paints: 'the inner frame of a Screen card' },
+  { name: '--em-card-ground', light: '#ffffff', dark: '#1d1f23', paints: 'the ground a card\'s tint is mixed over, and an outlined card\'s fill' },
+  { name: '--em-card-text', light: '#1f2933', dark: '#e6edf3', paints: 'the text colour a card\'s ink and edge are mixed toward' },
+  { name: '--em-card-shadow', light: 'rgba(17, 24, 39, 0.08)', dark: 'rgba(0, 0, 0, 0.35)', paints: 'a card\'s shadow' },
+  { name: '--em-accent', light: '#4f46e5', dark: '#8f8aff', paints: 'the selection: a selected card\'s ring' }
 ]
+
+const CAPTIONS: Partial<Record<EventModelElementKind, string>> = {
+  ReadModel: 'Read model',
+  ExternalSystem: 'External system'
+}
+
+/** The kind's name as a card's head line gives it: the words of the board, not the enum. */
+export function captionFor(kind: EventModelElementKind): string {
+  return CAPTIONS[kind] ?? kind
+}
