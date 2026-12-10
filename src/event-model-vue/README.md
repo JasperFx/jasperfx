@@ -177,6 +177,50 @@ With nothing selected no line is lit or faded.
   `--em-link-message-triggers`, `--em-link-event-consumed` and `--em-link-read-model-read` for the links, and
   `--em-accent` for the selection (see Theming).
 
+## Cards and board: a tint of each kind's colour, and the board around them (0.24.0, jasperfx#1391)
+
+The canvas had one flat fill per kind, so a board read as a field of same-looking boxes. Now the kinds carry the
+reading.
+
+**A card is a tint of its kind's colour**, edged and inked in the same hue, with a rounded corner and a light
+shadow. A head line above the label names the kind (COMMAND, EVENT, READ MODEL …) beside a dot in the edge
+colour; the origin chevron, the actor and a disagreement badge sit on that line, to its right.
+
+- **The tint is mixed from the kind's theme colour** (`--em-kind-<kind>`, see Theming): the fill takes 16% of it
+  over `--em-card-ground`, the ink 25% and the edge 75% of it toward `--em-card-text`. A host or the dark palette
+  that recolours a kind recolours its tint with it, and every ink stays at WCAG AA on its fill in both palettes.
+  The card carries its kind's colour as `--_em-card-kind`, and `.em-card` still paints `--_em-card-fill`,
+  `--_em-card-ink` and `--_em-card-edge`. `EVENT_MODEL_PALETTE`, `colorFor` and `inkFor` are unchanged, and the
+  minimap still draws each kind's full colour.
+- **`--em-kind-<kind>-ink` no longer paints a card.** It is the ink for a full fill of the kind's colour, which no
+  card has now. A host that set a kind's ink to colour its cards' text sets `--em-card-text` instead, the one
+  text colour every card's ink is mixed toward.
+- An outlined kind (handler, projection) takes no tint: its fill is the plain card ground, edged in 2px of its
+  colour. A message takes the command's colour and a dashed edge, as before, and a question is still the solid
+  red card.
+- The head line is drawn by CSS from `data-caption` on `.em-card-head` (`captionFor(kind)`, exported), so a
+  card's text is still its label alone. A hotspot card has no caption.
+- **A label wraps to two lines, not three**, because the head line takes the room of the third. A label too long
+  for two lines at the widest card ends in an ellipsis; the card's tooltip carries the full name.
+  `MAX_LABEL_LINES` is 2, and the card height and padding are unchanged.
+- The selected card's ring is `--em-accent`, and the card's shadow `--em-card-shadow`.
+
+**The board around them:**
+
+- **A lane is a faint tint of what it holds:** the wireframe lane grey, the command and read-model lanes blue,
+  the event lane amber. The tints are theme properties, `--em-lane-wireframe`, `--em-lane-command` and
+  `--em-lane-event`; an empty lane has none and stays a thin line. The Query and DCB column rules are softened
+  to 60% of their colour.
+- **A chapter band is a wash of the accent colour**, with the chapter's name in small capitals in the accent
+  itself. The wash follows `--em-accent`, so a host that overrides the accent recolours the bands too.
+- **A slice's name reads at full strength, at 15px.** The column used to fade itself to 45%, and with it its
+  header. Now only its rule is faint, and the name turns the accent colour under the pointer or when the
+  slice is selected; a selected slice's rule is an accent line. The name still fits the 24px above a column's
+  first card, so no card moves.
+- **The pattern is a pill** in `--em-pill`, `--em-pill-edge` and `--em-pill-ink`. It shows where it did: at the
+  overview level, and on a Query slice. A pill beside the name at every level would need a header strip in the
+  layout, which would move every card down.
+
 ## Theming: custom properties and a dark palette (jasperfx#1378)
 
 Every colour the canvas draws is a CSS custom property, with today's value as its default, so **a light
@@ -198,9 +242,10 @@ The prop is written to the root element as `data-em-theme`, and is absent when t
 `prefers-color-scheme` is used only with `theme="auto"`, so a light-only host on a dark operating
 system keeps the light canvas.
 
-**Kind colours.** A card's fill is `--em-kind-<kind>` and its text `--em-kind-<kind>-ink`, where the kind
-is in kebab case (`kindToken`). The minimap uses the same fills. An outlined kind (handler, projection)
-draws its fill colour as its text and border.
+**Kind colours.** A card is a tint of `--em-kind-<kind>` (see Cards and board, 0.24.0), where the kind is
+in kebab case (`kindToken`). The minimap draws the same colours in full. `--em-kind-<kind>-ink` is the ink
+for a full fill of that colour (`kindInkVar`); no card has a full fill since 0.24.0, so the canvas paints
+nothing with it, and it stays for a host that draws a kind's full colour itself.
 
 | kind | fill property | light fill / ink | dark fill / ink |
 |------|---------------|------------------|-----------------|
@@ -240,15 +285,21 @@ page, and every sticky's ink is at WCAG AA (4.5:1) or better. `theme.spec.ts` pi
 | `--em-pill` | `#ffffff` | `#1d1f23` | the fill of a pill |
 | `--em-pill-edge` | `#d5d1c7` | `#3a3e45` | the border of a pill |
 | `--em-example-dot-ring` | `#c9cdd3` | `#50555e` | the ring of the dot of an example the host gave no run evidence for |
-
+| `--em-card-ground` | `#ffffff` | `#1d1f23` | the ground a card's tint is mixed over, and an outlined card's fill |
+| `--em-card-text` | `#1f2933` | `#e6edf3` | the text colour a card's ink and edge are mixed toward |
+| `--em-card-shadow` | `rgba(17, 24, 39, 0.08)` | `rgba(0, 0, 0, 0.35)` | a card's shadow |
+| `--em-accent` | `#4f46e5` | `#8f8aff` | the selection: its lit lines and their arrowheads, a selected card's ring and slice, and the chapter bands |
+| `--em-lane-wireframe` | `rgba(120, 113, 108, 0.035)` | `rgba(255, 255, 255, 0.02)` | the tint of the wireframe lane |
+| `--em-lane-command` | `rgba(59, 130, 246, 0.03)` | `rgba(96, 165, 250, 0.04)` | the tint of the command and read-model lanes |
+| `--em-lane-event` | `rgba(245, 159, 0, 0.045)` | `rgba(245, 165, 36, 0.045)` | the tint of the event lane |
+| `--em-pill-ink` | `#61666f` | `#a3a8b0` | the text of a slice pattern pill |
 | `--em-edge` | `#8c919a` | `#6f757e` | an edge inside a slice, and its arrowhead |
 | `--em-link-event-triggers` | `#d97706` | `#f08a24` | an EventTriggers link between slices, and its arrowhead |
 | `--em-link-message-triggers` | `#7b5be4` | `#9b84ff` | a MessageTriggers link between slices, and its arrowhead |
 | `--em-link-event-consumed` | `#f29d0c` | `#f5a524` | an EventConsumed link between slices, and its arrowhead |
 | `--em-link-read-model-read` | `#2f9e5b` | `#3fbf74` | a ReadModelRead link between slices, and its arrowhead |
-| `--em-accent` | `#4f46e5` | `#8f8aff` | the selection: its lit lines and their arrowheads |
 | `--em-canvas-bg` | unset (transparent) | unset | the canvas background |
-| `--em-ink` | unset (inherited) | unset | the canvas's text, captions and outlines (everything drawn in `currentColor`) |
+| `--em-ink` | unset (inherited) | unset | the canvas's text, lines, captions and outlines (everything drawn in `currentColor`) |
 
 Captions, chips and panels are drawn in `currentColor`, so on a dark page they take the host's
 light text with no property set. Set `--em-canvas-bg` and `--em-ink` only to put the canvas on a ground

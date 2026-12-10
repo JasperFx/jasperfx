@@ -11,6 +11,8 @@ export {
   GUTTER_GAP,
   GUTTER_WIDTH,
   CARD_PADDING_X,
+  CARD_PADDING_Y,
+  CARD_HEAD_HEIGHT,
   LABEL_FONT_SIZE,
   LABEL_LINE_HEIGHT,
   LABEL_TARGET_LINES,
@@ -113,7 +115,7 @@ export type {
   LayoutOptions,
   StreamRowPlan
 } from './layout'
-export { EVENT_MODEL_PALETTE, colorFor, inkFor, DASHED_KINDS, OUTLINED_KINDS } from './palette'
+export { EVENT_MODEL_PALETTE, colorFor, inkFor, DASHED_KINDS, OUTLINED_KINDS, captionFor } from './palette'
 // jasperfx#1378 — theming through custom properties, and the dark palette.
 export {
   EVENT_MODEL_DARK_PALETTE,

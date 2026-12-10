@@ -4,25 +4,25 @@ import EventModelView from '../EventModelView.vue'
 import { fourSourceModel, twoAggregateModel, withdrawFundsModel } from './fixtures'
 
 describe('EventModelView', () => {
-  it('renders one card per element with its canonical colour', () => {
+  it('renders one card per element in its kind’s tone', () => {
     const wrapper = mount(EventModelView, { props: { descriptor: withdrawFundsModel() } })
     const cards = wrapper.findAll('.em-card')
     expect(cards).toHaveLength(9)
 
-    // jasperfx#1378 — through the kind's custom property, with the canonical hex as what resolves
+    // jasperfx#1378 — a tint of the kind's custom property, with the canonical hex as what resolves
     // when no host or dark palette sets one.
     const event = cards.find((c) => c.text() === 'FundsWithdrawn')!
     expect(event.attributes('style')).toContain(
-      '--_em-card-fill: var(--em-kind-event, var(--_em-kind-event, #F5A623))'
+      '--_em-card-kind: var(--em-kind-event, var(--_em-kind-event, #F5A623))'
     )
   })
 
-  it('draws an outlined kind with a transparent fill so it stays distinct from its command', () => {
+  it('draws an outlined kind on the plain surface so it stays distinct from its command', () => {
     const wrapper = mount(EventModelView, { props: { descriptor: withdrawFundsModel() } })
     const handler = wrapper.findAll('.em-card').find((c) => c.text() === 'AccountHandler')!
-    expect(handler.attributes('style')).toContain('--_em-card-fill: transparent')
+    expect(handler.attributes('style')).toContain('--_em-card-tint: 0%')
     expect(handler.attributes('style')).toContain(
-      '--_em-card-ink: var(--em-kind-handler, var(--_em-kind-handler, #5B9BD5))'
+      '--_em-card-kind: var(--em-kind-handler, var(--_em-kind-handler, #5B9BD5))'
     )
   })
 
@@ -401,7 +401,7 @@ describe('EventModelView — provenance and source disagreement', () => {
     // means is the whole reason this package exists, so an Observed event is still event-orange.
     const observed = cards().find((c) => c.text() === 'FundsWithdrawn')!
     expect(observed.attributes('style')).toContain(
-      '--_em-card-fill: var(--em-kind-event, var(--_em-kind-event, #F5A623))'
+      '--_em-card-kind: var(--em-kind-event, var(--_em-kind-event, #F5A623))'
     )
   })
 
