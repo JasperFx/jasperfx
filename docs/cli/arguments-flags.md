@@ -105,12 +105,15 @@ A command whose input derives from `NetCoreInput`, which is every command that b
 | `--contentRoot <path>` | Overrides `IHostEnvironment.ContentRoot` |
 | `--applicationName <name>` | Overrides `IHostEnvironment.ApplicationName` |
 | `--config:<Key> <value>` | Overrides one configuration item, for example `--config:Database:Port 5433` |
-| `--env-variable` / `-v` `KEY=VALUE` | Sets an environment variable for this process |
+| `--env-variable KEY=VALUE` | Sets an environment variable for this process |
 | `--log-level <level>` | Overrides the log level |
-| `--verbose` | Writes much more at startup and turns on console logging |
+| `--verbose` / `-v` | Writes much more at startup and turns on console logging |
 
 `--log-level` and `--verbose` win over any `Logging:LogLevel` rules your configuration binds. Before 3.1 a
 configured rule silently overrode them.
+
+Before 3.24.1 `-v` was given to both `--env-variable` and `--verbose`. It now means `--verbose`, and
+`--env-variable` has no short form.
 
 ## Description Attribute
 

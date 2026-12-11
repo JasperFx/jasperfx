@@ -211,6 +211,10 @@ public class Block<T> : BlockBase<T>
                     Debug.WriteLine("Unable to apply error handling on channel");
                     Debug.WriteLine(exception);
                 }
+            }
+            finally
+            {
+                // jasperfx#1400: a leftover item that ran successfully is done too, as in the other two paths
                 Interlocked.Decrement(ref _count);
             }
         }

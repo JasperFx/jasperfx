@@ -19,7 +19,8 @@ public class NetCoreInput : IHostBuilderInput
 
     private IHostBuilder _hostBuilder = null!;
 
-    [Description("Value in the form <KEY=VALUE> to set an environment variable for this process"), FlagAlias("env-variable",'v')]
+    // jasperfx#1398: long-only, so -v is --verbose alone. It used to be given to both flags.
+    [Description("Value in the form <KEY=VALUE> to set an environment variable for this process"), FlagAlias("env-variable", true)]
     public string? EnvironmentVariableFlag
     {
         set
