@@ -118,6 +118,14 @@ public abstract class JasperFxMultiStreamProjectionBase<TDoc, TId, TOperations, 
     async Task IInlineProjection<TOperations>.ApplyAsync(TOperations operations, IEnumerable<StreamAction> streams, CancellationToken cancellation)
     {
         var events = streams.SelectMany(x => x.Events).ToArray();
+
+        // jasperfx#1399: under a Quick append this pass runs before sequences are assigned, and the flattened order
+        // is the order the events will be stored in. Record it so each slice can be put back into that order.
+        for (var i = 0; i < events.Length; i++)
+        {
+            if (events[i] is IInlineOrdinal ordered) ordered.InlineOrdinal = i;
+        }
+
         var slicer = BuildSlicer(operations);
         
         var groups = await slicer.SliceAsync(events);

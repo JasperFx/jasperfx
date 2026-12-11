@@ -143,7 +143,7 @@ public static class EventTypeExtensions
     /// <returns></returns>
     public static IEvent<T> CloneEventWithNewData<T>(this IEvent @event, T eventData) where T : notnull
     {
-        return new Event<T>(eventData)
+        var clone = new Event<T>(eventData)
         {
             Id = @event.Id,
             Sequence = @event.Sequence,
@@ -156,6 +156,15 @@ public static class EventTypeExtensions
             CorrelationId = @event.CorrelationId,
             CausationId = @event.CausationId
         };
+
+        // jasperfx#1399: a copy folds right behind its source in an inline pass, as it does in the daemon
+        // where it shares the source's Sequence
+        if (@event is IInlineOrdinal source)
+        {
+            ((IInlineOrdinal)clone).InlineOrdinal = source.InlineOrdinal;
+        }
+
+        return clone;
     }
 
 }

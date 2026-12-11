@@ -13,8 +13,11 @@ public interface IEvent<out T>: IEvent where T : notnull
     new T Data { get; }
 }
 
-public class Event<T>: IEvent<T>, IReplaceableEventData where T : notnull
+public class Event<T>: IEvent<T>, IReplaceableEventData, IInlineOrdinal where T : notnull
 {
+    // jasperfx#1399: transient, never persisted. See IInlineOrdinal.
+    int? IInlineOrdinal.InlineOrdinal { get; set; }
+
     public Event(T data)
     {
         Data = data;
@@ -182,4 +185,14 @@ public class Event<T>: IEvent<T>, IReplaceableEventData where T : notnull
 
         _tags = replacement;
     }
+}
+/// <summary>
+/// jasperfx#1399: the position of an event within one inline projection pass, for putting a slice back
+/// into append order when the store has not assigned sequences yet (a Quick append). Transient and never
+/// persisted. Only <see cref="EventSlice{TDoc,TId}"/> reads it, and only between events whose
+/// <see cref="IEvent.Sequence"/> is still 0.
+/// </summary>
+internal interface IInlineOrdinal
+{
+    int? InlineOrdinal { get; set; }
 }
