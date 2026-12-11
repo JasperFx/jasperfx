@@ -389,9 +389,21 @@ public class EventSlice<TDoc, TId>: IComparer<IEvent>, IEventSlice<TDoc>
 
     private void reorderEvents()
     {
-        var events = _events.Distinct().OrderBy(x => x.Sequence).ToArray();
+        // jasperfx#1399: under a Quick append an inline pass runs before the store assigns sequences, so every
+        // Sequence is 0 and sorting on it alone leaves the slice in grouping order. Among those, the position the
+        // event had in the inline pass breaks the tie, and an event without one (synthetic, added by a custom
+        // grouping) sorts first, as it does in the daemon. Once a Sequence is known the tiebreak is a constant,
+        // so the stable sort keeps today's insertion order between equal sequences.
+        var events = _events.Distinct().OrderBy(x => x.Sequence).ThenBy(inlineOrder).ToArray();
         _events.Clear();
         _events.AddRange(events);
+    }
+
+    private static long inlineOrder(IEvent e)
+    {
+        if (e.Sequence != 0) return 0;
+
+        return e is IInlineOrdinal { InlineOrdinal: { } ordinal } ? ordinal : -1;
     }
 
     public void BuildOperations(

@@ -790,6 +790,11 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
                 // any events that arrived past the replay ceiling while the rebuild was running.
                 _replaying = false;
                 LastEnqueued = LastCommitted;
+
+                // marten#6270: the replay ran the execution in CatchUp (CompositeReplayExecutor.StartAsync sets it,
+                // and a composite copies it onto every member), which keeps RaiseSideEffects quiet. Put the agent's
+                // own mode back, or side effects stay off until the shard restarts.
+                _execution.Mode = Mode;
                 break;
 
             case CommandType.RangeCompleted:
