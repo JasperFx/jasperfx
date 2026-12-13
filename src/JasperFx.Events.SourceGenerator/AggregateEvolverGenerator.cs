@@ -339,6 +339,10 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
 
         if (!IsKnownSnapshotApi(method)) return null;
 
+        // A value type is never a valid aggregate, whatever methods it has, so it is reported here at the
+        // call site without analyzing its declaration (which may not even be in this compilation). See #1404.
+        if (aggregateType.IsValueType) return ValueTypeAggregateAt(aggregateType, typeArgSyntax.GetLocation());
+
         // Some call sites carry a stream identity argument (e.g.
         // `AggregateStreamAsync<MyAgg>(streamId, ...)` or
         // `FetchForWriting<MyAgg>(streamId, ...)`). When the aggregate type
@@ -362,6 +366,17 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
         }
 
         return AggregateAnalyzer.AnalyzeRefersToAggregate(aggregateType, ct, idHint);
+    }
+
+    private static CandidateInfo ValueTypeAggregateAt(INamedTypeSymbol aggregateType, Location usage)
+    {
+        return new CandidateInfo
+        {
+            Mode = CandidateMode.ValueTypeAggregate,
+            ClassSymbol = aggregateType,
+            AggregateType = aggregateType,
+            UsageLocation = usage
+        };
     }
 
     private static bool IsLikelyStreamIdType(INamedTypeSymbol type)
@@ -406,6 +421,8 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
                     if (paramSymbol?.Type is not INamedTypeSymbol aggregateType) continue;
                     aggregateType = NormalizeAggregateType(aggregateType);
 
+                    if (aggregateType.IsValueType) return ValueTypeAggregateAt(aggregateType, param.GetLocation());
+
                     return AggregateAnalyzer.AnalyzeRefersToAggregate(aggregateType, ct);
                 }
             }
@@ -444,6 +461,7 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
         ImmutableArray<CandidateInfo?> snapshots)
     {
         ReportNonPublicHandlers(spc, direct, refs, snapshots);
+        var valueTypesReportedAtUse = ReportValueTypeAggregatesAtUse(spc, refs, snapshots);
 
         var seen = new HashSet<string>();
 
@@ -473,6 +491,24 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
             var emitKey = SymbolKey(info.ClassSymbol) + "::" +
                           (info.IdentityType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? "");
             if (!directEmitted.Add(emitKey)) continue;
+
+            // JFXEVT020 (#1404): an evolver for a value-type aggregate cannot compile, so nothing is emitted.
+            // A projection over one is reported on the projection; a self-aggregating record struct on its
+            // declaration, unless a call site or parameter in this compilation already reported it.
+            if (ValueTypeAggregateOf(info) is { } valueType)
+            {
+                if (info.Mode == CandidateMode.PartialProjection
+                    || !valueTypesReportedAtUse.Contains(SymbolKey(valueType)))
+                {
+                    spc.ReportDiagnostic(Diagnostic.Create(
+                        DiagnosticDescriptors.ValueTypeAggregate,
+                        info.ClassSyntax.Identifier.GetLocation(),
+                        valueType.Name));
+                }
+
+                continue;
+            }
+
             MarkSeen(seen, info);
             if (SkipUnnameableSelfAggregate(spc, info, covered)) continue;
             Execute(spc, info);
@@ -492,7 +528,7 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
         // Pipeline 2: only for types not already handled by pipeline 1
         foreach (var info in refs)
         {
-            if (info == null) continue;
+            if (info == null || ValueTypeAggregateOf(info) != null) continue;
             var key = SymbolKey(info.ClassSymbol);
             if (seen.Add(key) && !IsUnnameableSelfAggregate(info))
             {
@@ -514,7 +550,7 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
         var pipeline3Pairs = new System.Collections.Generic.HashSet<string>();
         foreach (var info in snapshots)
         {
-            if (info == null) continue;
+            if (info == null || ValueTypeAggregateOf(info) != null) continue;
             var classKey = info.ClassSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             // Skip aggregates whose closed-shape evolver was already covered
             // by Pipelines 1/2 — those don't depend on call-site TId hints.
@@ -572,6 +608,51 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
                     remedy));
             }
         }
+    }
+
+    /// <summary>
+    /// The value type a candidate would fold events into, or null when it is a reference type or the
+    /// candidate emits no evolver. See #1404.
+    /// </summary>
+    private static INamedTypeSymbol? ValueTypeAggregateOf(CandidateInfo info)
+    {
+        return info.Mode switch
+        {
+            CandidateMode.ValueTypeAggregate => info.ClassSymbol,
+            CandidateMode.SelfAggregating or CandidateMode.SelfAggregatingEvolve when info.ClassSymbol.IsValueType
+                => info.ClassSymbol,
+            CandidateMode.PartialProjection when info.AggregateType is { IsValueType: true } => info.AggregateType,
+            _ => null
+        };
+    }
+
+    /// <summary>
+    /// JFXEVT020 (#1404) at each distinct place a call site or an <c>IRefersToAggregate</c> parameter names a
+    /// value type as an aggregate. Returns the keys of the value types reported, so their declarations are
+    /// not reported a second time.
+    /// </summary>
+    private static HashSet<string> ReportValueTypeAggregatesAtUse(
+        SourceProductionContext spc,
+        ImmutableArray<CandidateInfo?> refs,
+        ImmutableArray<CandidateInfo?> snapshots)
+    {
+        var reportedTypes = new HashSet<string>();
+        var reportedLocations = new HashSet<Location>();
+
+        foreach (var info in refs.Concat(snapshots))
+        {
+            if (info?.UsageLocation == null || ValueTypeAggregateOf(info) is not { } valueType) continue;
+
+            reportedTypes.Add(SymbolKey(valueType));
+            if (!reportedLocations.Add(info.UsageLocation)) continue;
+
+            spc.ReportDiagnostic(Diagnostic.Create(
+                DiagnosticDescriptors.ValueTypeAggregate,
+                info.UsageLocation,
+                valueType.Name));
+        }
+
+        return reportedTypes;
     }
 
     private static bool IsSelfAggregatingMode(CandidateInfo info)
@@ -652,7 +733,8 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
 
         foreach (var info in refs.Concat(snapshots))
         {
-            if (info == null || !IsSelfAggregatingMode(info) || IsUnnameableSelfAggregate(info)) continue;
+            if (info == null || !IsSelfAggregatingMode(info) || IsUnnameableSelfAggregate(info)
+                || ValueTypeAggregateOf(info) != null) continue;
             cover(info.ClassSymbol);
         }
 

@@ -272,6 +272,32 @@ internal static class DiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    // ── Value-type aggregates (JFXEVT020, jasperfx#1404) ──
+
+    /// <summary>
+    ///     A <c>struct</c> or <c>record struct</c> used as an event-sourced aggregate: registered with a
+    ///     <c>Snapshot&lt;T&gt;</c>-style call, named by an <c>IRefersToAggregate</c> parameter, folded by a
+    ///     projection, or declared with conventional <c>Apply</c> / <c>Create</c> / <c>Evolve</c> methods on a
+    ///     <c>record struct</c>. The evolver the generator would emit cannot compile for a value type
+    ///     (<c>T?</c> becomes <c>Nullable&lt;T&gt;</c>, and the body tests <c>snapshot == null</c>), so before
+    ///     this the consumer's build failed with CS0535 inside a generated file.
+    /// </summary>
+    /// <remarks>
+    ///     Error, and the evolver is not emitted. Value-type aggregates aren't supported by Marten, Polecat or
+    ///     Fisher in any case: <c>StartStream&lt;T&gt;</c>, <c>AggregateStreamAsync&lt;T&gt;</c>,
+    ///     <c>FetchForWriting&lt;T&gt;</c> and <c>FetchLatest&lt;T&gt;</c> are <c>where T : class</c>, and there
+    ///     is no runtime fallback for <c>Snapshot&lt;TStruct&gt;()</c> (wolverine#6490).
+    /// </remarks>
+    public static readonly DiagnosticDescriptor ValueTypeAggregate = new(
+        id: "JFXEVT020",
+        title: "Event-sourced aggregates must be reference types",
+        messageFormat:
+            "Aggregate type '{0}' is a value type; event-sourced aggregates must be reference types (class or record), so no evolver is generated for it. Declare '{0}' as a class or a record class instead of a struct or record struct.",
+        helpLinkUri: HelpLinkRoot + "jfxevt020",
+        category: "JasperFx.Events",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     // ── [DcbTag] (JFXEVT019, jasperfx#1342) ──
 
     /// <summary>
