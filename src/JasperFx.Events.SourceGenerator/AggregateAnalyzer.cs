@@ -37,7 +37,15 @@ internal enum CandidateMode
     /// the pipeline solely so the generator can report JFXEVT009 on each of those handlers — nothing is
     /// emitted for it. See https://github.com/JasperFx/jasperfx/issues/1196
     /// </summary>
-    NonPublicHandlersOnly
+    NonPublicHandlersOnly,
+
+    /// <summary>
+    /// A value type (<c>struct</c> / <c>record struct</c>) that a <c>Snapshot&lt;T&gt;</c>-style call site
+    /// or an <c>IRefersToAggregate</c> parameter names as an aggregate. Carried through the pipeline solely
+    /// so the generator can report JFXEVT020 at that use — nothing is emitted for it, and its
+    /// declaration is not analyzed. See https://github.com/JasperFx/jasperfx/issues/1404
+    /// </summary>
+    ValueTypeAggregate
 }
 
 internal sealed class ConventionalMethodInfo
@@ -111,6 +119,13 @@ internal sealed class CandidateInfo
     public INamedTypeSymbol ClassSymbol { get; set; } = null!;
     public TypeDeclarationSyntax ClassSyntax { get; set; } = null!;
     public bool IsPartial { get; set; }
+
+    /// <summary>
+    /// Where a call site (pipeline 3) or an <c>IRefersToAggregate</c> parameter (pipeline 2) names this
+    /// aggregate. Null for a candidate analyzed from its own declaration (pipeline 1).
+    /// </summary>
+    public Location? UsageLocation { get; set; }
+
     public INamedTypeSymbol? AggregateType { get; set; } // TDoc
     public INamedTypeSymbol? IdentityType { get; set; } // TId
     public INamedTypeSymbol? QuerySessionType { get; set; } // TQuerySession

@@ -32,6 +32,8 @@ Before JasperFx 2.0, conventional methods were found by reflection when a projec
 
 A projection that the separate evolver can't name, because it's generic or nested behind `private` or `protected`, gets its dispatcher written into the class itself instead, as an `Evolve`, `EvolveAsync` or `DetermineActionAsync` override. That's the other case that needs `partial`, on the class and on every type it's nested in.
 
+An aggregate must be a reference type, a `class` or a `record`. A `struct` or `record struct` used as an aggregate gets no evolver and fails the build with `JFXEVT020`, since Marten, Polecat and Fisher don't support value-type aggregates.
+
 If you'd rather write the dispatch yourself, override `Evolve`, `EvolveAsync`, `DetermineAction` or `DetermineActionAsync` (or `ApplyAsync` on an `EventProjection`). Then there's nothing to generate, and no `partial` is needed.
 
 ### When `partial` is required
