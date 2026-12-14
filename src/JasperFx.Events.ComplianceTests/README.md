@@ -186,6 +186,15 @@ correctness fact about caching is vacuously true of a store that ignored the opt
 suite supplies its own `RecordingAggregateWriteCache` and asserts a nonzero hit count. Same reasoning
 as the gzipped serializer in `BinaryEventSerializationCompliance`.
 
+`SingleTagProjectionCompliance` (jasperfx#1420) is opt-in through
+`IComplianceStoreRegistrar.AddSingleTagProjection<TDoc, TTag, TId>(lifecycle)`. Each store's
+`SingleTagProjection` derives from its own `MultiStreamProjection<TDoc, TId>`, so the suite cannot name it, and
+registering it bare (the documents fold themselves) spares consumers another global alias. Implement it as
+`Projections.Add(new SingleTagProjection<TDoc, TTag, TId>(), lifecycle)`, where `TId` is either the tag itself or the
+value it wraps. `DcbStreamIdentityTagCompliance` (jasperfx#1419) needs no seam: `ComplianceStoreConfig.RegisterStreamIdentityTagType`
+calls `AsStreamIdentity()` on what `RegisterTagType` returns, so a store on the shared `EventBoundary<T>` flips
+`SupportsStreamIdentityTags` and is done.
+
 `CompositeProjectionCompliance` (jasperfx#725) is opt-in through
 `IComplianceStoreRegistrar.AddCompositeProjection`. It needs a seam because a composite cannot be
 constructed by a suite at all: every product subclasses the shared
@@ -470,6 +479,8 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | The aggregate types a store knows (`IEventStore.RegisteredAggregateTypes`) and its streams counted by aggregate type (`IEventDatabase.FetchAggregateStreamStatsAsync`, jasperfx#1282), gated by `SupportsAggregateStreamStats` | `AggregateStreamStatsCompliance` |
 | Rebuilding one identity of a single-stream projection inside its running shard (jasperfx#1201), gated by `SupportsIdentityRebuild` | `IdentityRebuildCompliance` |
 | Rebuilding one stream's single-stream projection document from a `Type` or a projection name, `IEventStore.RebuildSingleStreamAsync` (jasperfx#1322): inline and daemon-less async projections rebuilt here, an async shard this process runs rebuilt through the daemon, refusals for unknown types, multi-stream projections and wrong identity types, gated by `SupportsSingleStreamRebuild` | `SingleStreamRebuildCompliance` |
+| Stream-identity DCB tags, `RegisterTagType<TTag>().AsStreamIdentity()` (jasperfx#1419): a boundary appends to the stream the tag value keys (Guid, or string on a string-identity store), a single-stream snapshot over it sees every event, several values refused unless one is primary, a stream-identity tag routes before a `ForAggregate` one and an undeclared tag routes as before, the DCB check guards the decision and a `FetchForWriting` holder's version check still fires, a string one on a Guid store refused at startup; gated by `SupportsStreamIdentityTags` | `DcbStreamIdentityTagCompliance` |
+| Single-tag projections (jasperfx#1420): the store's `SingleTagProjection` keyed by the tag and by the value it wraps (registered through `IComplianceStoreRegistrar.AddSingleTagProjection`), `[AggregateByTag]` documents with and without an identity member through `Snapshot<T>()`, and `IEventStore.RebuildSingleTagAsync`; gated by `SupportsSingleTagProjections`, the identity-less facts by `SupportsIdentityLessTagDocuments` and the rebuild facts by `SupportsSingleTagRebuild` | `SingleTagProjectionCompliance` |
 | Conjoined (per-tenant) event tenancy | `ConjoinedEventTenancyCompliance` |
 | The cross-stream event query (`QueryEventsAsync`) | `EventQueryCompliance` |
 | The stream-state queryable (`QueryStreamStates`) | `StreamStateQueryCompliance` |

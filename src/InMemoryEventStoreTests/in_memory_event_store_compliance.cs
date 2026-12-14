@@ -129,3 +129,10 @@ public class dcb_tag_attribute_compliance
 
 public class dcb_identity_from_tag_compliance
     : DcbIdentityFromTagCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+// jasperfx#1419 / #1420: the reference store for stream-identity tags and single-tag projections
+public class dcb_stream_identity_tag_compliance
+    : DcbStreamIdentityTagCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class single_tag_projection_compliance
+    : SingleTagProjectionCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;

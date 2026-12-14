@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using JasperFx.Core.Reflection;
+using JasperFx.Events.Aggregation;
 using JasperFx.Events.InMemory.Projections;
 using JasperFx.Events.Projections;
 
@@ -44,6 +45,10 @@ internal static class InMemoryAggregateIdentity
             // the source generator emits for it, as on Fisher, so string is the only identity that finds it
             if (aggregateType.GetCustomAttribute<Aggregation.BoundaryAggregateAttribute>(false) != null) return typeof(string);
 
+            // jasperfx#1420: an identity-less [AggregateByTag] document is keyed by its tag, and the source generator
+            // keys its evolver the same way
+            if (aggregateType.GetCustomAttribute<AggregateByTagAttribute>(false) is { } byTag) return byTag.TagType;
+
             return streamIdentity == StreamIdentity.AsGuid ? typeof(Guid) : typeof(string);
         }
 
@@ -64,6 +69,37 @@ internal static class InMemoryAggregateIdentity
 
         projection.Lifecycle = ProjectionLifecycle.Live;
         return projection;
+    }
+
+    /// <summary>
+    /// jasperfx#1420: the single-tag projection <c>Snapshot&lt;T&gt;()</c> registers for an
+    /// <see cref="AggregateByTagAttribute" /> document, keyed by the document's identity member (the tag, or the simple
+    /// value it wraps) or, with no identity member, by the tag itself.
+    /// </summary>
+    internal static ProjectionBase CreateSingleTagProjection(Type documentType, Type tagType)
+    {
+        var member = FindIdMember(documentType);
+        var idType = member switch
+        {
+            PropertyInfo property => property.PropertyType,
+            FieldInfo field => field.FieldType,
+            _ => tagType
+        };
+
+        idType = Nullable.GetUnderlyingType(idType) ?? idType;
+
+        try
+        {
+            return typeof(SingleTagProjection<,,>).CloseAndBuildAs<ProjectionBase>(documentType, tagType, idType);
+        }
+        catch (TargetInvocationException e) when (e.InnerException != null)
+        {
+            // An identity that is neither the tag nor the simple value it wraps, refused by the projection itself
+            throw new InvalidProjectionException(
+                $"{documentType.FullNameInCode()} is marked [AggregateByTag(typeof({tagType.NameInCode()}))], so its identity "
+                + $"has to be {tagType.FullNameInCode()} or the simple value it wraps, but it is {idType.FullNameInCode()}. "
+                + e.InnerException.Message);
+        }
     }
 
     /// <summary>Set the stream's id onto the aggregate's identity member, when it has a writable one.</summary>

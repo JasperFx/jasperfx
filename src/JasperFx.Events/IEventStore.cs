@@ -1037,6 +1037,45 @@ public interface IEventStore
             $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(RebuildSingleStreamAsync)} by projection name (jasperfx#1322).");
 
     /// <summary>
+    /// jasperfx#1420: can this store rebuild one tag value's document of a single-tag projection through
+    /// <see cref="RebuildSingleTagAsync(Type, object, string?, CancellationToken)" />? A console offers the action only
+    /// where this is true.
+    /// </summary>
+    bool SupportsSingleTagRebuild => false;
+
+    /// <summary>
+    /// jasperfx#1420: rebuild the document one DCB tag value keys in a single-tag projection
+    /// (<c>SingleTagProjection&lt;TDoc, TTag&gt;</c> or an <see cref="Aggregation.AggregateByTagAttribute" /> document),
+    /// the tag-keyed sibling of <see cref="RebuildSingleStreamAsync(Type, object, string?, CancellationToken)" />, from
+    /// code that knows the document type only as a <see cref="Type" />. Stores implement it by forwarding to their
+    /// generic <c>RebuildSingleTagAsync&lt;TDoc&gt;</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The document is folded from nothing over every event in the tenant carrying the tag value
+    /// (<see cref="Aggregation.ISingleTagProjection{TOperations}.RebuildIdentityAsync" />). The store routes the rebuild
+    /// as it routes a single-stream one: through this process's daemon when it runs the projection's shard
+    /// (<see cref="IProjectionDaemon.RebuildIdentityAsync(string, string?, object, CancellationToken)" />, which reads one
+    /// identity's events by tag); refused with <see cref="Daemon.IdentityRebuildRefusedException" /> when the shard is
+    /// live on another node; otherwise folded and stored right here. A tag value whose events fold to nothing, or to a
+    /// delete, leaves no document.
+    /// </para>
+    /// <para>
+    /// <b>Refusals.</b> A document type no single-tag projection produces is an <see cref="ArgumentException" />. A tag
+    /// value that is neither the tag, the simple value it wraps, nor the document's identity is an
+    /// <see cref="ArgumentOutOfRangeException" />. The default throws <see cref="NotSupportedException" />.
+    /// </para>
+    /// </remarks>
+    /// <param name="documentType">The projected document type.</param>
+    /// <param name="tagValue">The tag (<c>new RoomNumber(101)</c>), or the simple value it wraps (<c>101</c>).</param>
+    /// <param name="tenantId">The tenant whose document to rebuild. Null means the default tenant.</param>
+    /// <param name="token"></param>
+    Task RebuildSingleTagAsync(Type documentType, object tagValue, string? tenantId,
+        CancellationToken token = default)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(RebuildSingleTagAsync)} (jasperfx#1420), so it cannot rebuild one tag value's projection document.");
+
+    /// <summary>
     /// Return a snapshot of every projection's status. Live updates flow
     /// over the existing <c>ShardStatesChanged</c> event so monitoring
     /// tools can render an initial table from this snapshot and then

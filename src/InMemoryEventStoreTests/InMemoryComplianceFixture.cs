@@ -170,6 +170,16 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     public override bool SupportsSoftDeletedProjectionDocuments => true;
 
+    // jasperfx#1419 / #1420: the reference store for stream-identity tags and single-tag projections
+    public override bool SupportsStreamIdentityTags => true;
+
+    public override bool SupportsSingleTagProjections => true;
+
+    // Documents are keyed by whatever identity the projection hands the store, so none needs an identity member
+    public override bool SupportsIdentityLessTagDocuments => true;
+
+    public override bool SupportsSingleTagRebuild => true;
+
     // jasperfx#985: the store is an IEventStore
     public override IEventStore EventStore => Store;
 
@@ -220,6 +230,11 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
         public void Snapshot<TDoc>(SnapshotLifecycle lifecycle) where TDoc : notnull
             => store.Projections.Snapshot<TDoc>(lifecycle);
+
+        // jasperfx#1420: the store's own class, bare, so the document folds itself
+        public void AddSingleTagProjection<TDoc, TTag, TId>(ProjectionLifecycle lifecycle)
+            where TDoc : notnull where TTag : notnull where TId : notnull
+            => store.Projections.Add(new SingleTagProjection<TDoc, TTag, TId>(), lifecycle);
 
         // Live aggregators are also built on first use, so registering one only builds it early. Closed by
         // reflection because the store's method needs a class, which the seam does not promise.

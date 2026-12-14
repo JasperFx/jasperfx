@@ -1,4 +1,5 @@
 using JasperFx.Descriptors;
+using JasperFx.Events.Tags;
 
 namespace JasperFx.Events.Descriptors;
 
@@ -32,4 +33,34 @@ public class TagTypeDescriptor
     /// aggregate via <c>ForAggregate</c>; <see langword="null"/> when unbound.
     /// </summary>
     public string? AggregateType { get; set; }
+
+    /// <summary>
+    /// jasperfx#1419: the tag type is a stream identity (<c>AsStreamIdentity()</c>), so an event a DCB boundary appends
+    /// with this tag goes to the stream its value keys.
+    /// </summary>
+    public bool IsStreamIdentity { get; set; }
+
+    /// <summary>
+    /// jasperfx#1419: the stream-identity tag type that wins when an event carries several (<c>AsStreamIdentity(primary: true)</c>).
+    /// </summary>
+    public bool IsPrimaryStreamIdentity { get; set; }
+
+    /// <summary>
+    /// The descriptor of a live registration, with every field filled the way a store fills it, so a store adopting a
+    /// new field (such as <see cref="IsStreamIdentity" />) only has to call this.
+    /// </summary>
+    public static TagTypeDescriptor For(ITagTypeRegistration registration)
+    {
+        ArgumentNullException.ThrowIfNull(registration);
+
+        return new TagTypeDescriptor
+        {
+            TagType = registration.TagType.FullName ?? registration.TagType.Name,
+            SimpleType = registration.SimpleType.FullName ?? registration.SimpleType.Name,
+            TableSuffix = registration.TableSuffix,
+            AggregateType = registration.AggregateType?.FullName,
+            IsStreamIdentity = registration.IsStreamIdentity,
+            IsPrimaryStreamIdentity = registration.IsPrimaryStreamIdentity
+        };
+    }
 }

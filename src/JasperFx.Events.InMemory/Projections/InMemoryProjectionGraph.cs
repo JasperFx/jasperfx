@@ -1,4 +1,6 @@
+using System.Reflection;
 using JasperFx.Core.Reflection;
+using JasperFx.Events.Aggregation;
 using JasperFx.Events.Projections;
 
 namespace JasperFx.Events.InMemory.Projections;
@@ -58,7 +60,8 @@ public class InMemoryProjectionGraph
     }
 
     /// <summary>
-    /// Keep a self-aggregating document type up to date as a snapshot, folded from its stream's events.
+    /// Keep a self-aggregating document type up to date as a snapshot, folded from its stream's events, or, for a
+    /// document marked <see cref="AggregateByTagAttribute"/> (jasperfx#1420), from every event carrying its tag.
     /// An <see cref="SnapshotLifecycle.Inline"/> snapshot is written in the same commit as the events; an
     /// <see cref="SnapshotLifecycle.Async"/> one by a daemon you start.
     /// </summary>
@@ -69,6 +72,14 @@ public class InMemoryProjectionGraph
             throw new InvalidOperationException(
                 "Snapshot<T> is for self-aggregating document types. Register a projection class with " +
                 $"Add() instead of {typeof(T).FullNameInCode()}.");
+        }
+
+        // jasperfx#1420: a document keyed by a DCB tag folds every event carrying the tag, not one stream's
+        if (typeof(T).GetCustomAttribute<AggregateByTagAttribute>(false) is { } byTag)
+        {
+            Add(InMemoryAggregateIdentity.CreateSingleTagProjection(typeof(T), byTag.TagType),
+                lifecycle == SnapshotLifecycle.Async ? ProjectionLifecycle.Async : ProjectionLifecycle.Inline);
+            return;
         }
 
         // Closed over the aggregate's own identity type, the same rule live aggregation follows, or the

@@ -102,6 +102,31 @@ public partial class EventRegistry
     }
 
     /// <summary>
+    ///     jasperfx#1419: the stream-identity tag types (<see cref="ITagTypeRegistration.AsStreamIdentity" />) whose
+    ///     values can't key this store's streams, as messages: a tag wrapping a <see cref="string" /> on a store whose
+    ///     streams are keyed by <see cref="Guid" />. Empty when every one fits. A store's startup validation
+    ///     (<c>ProjectionGraph.AssertValidity</c>) refuses the configuration when there are any.
+    /// </summary>
+    /// <remarks>
+    ///     A tag wrapping anything but a Guid or a string can't be declared a stream identity in the first place, so
+    ///     the store's stream identity is the only thing left to check, and it is only known here.
+    /// </remarks>
+    public IEnumerable<string> ValidateStreamIdentityTags()
+    {
+        foreach (var registration in TagTypes)
+        {
+            if (!registration.IsStreamIdentity) continue;
+            if (StreamIdentity == StreamIdentity.AsString || registration.SimpleType == typeof(Guid)) continue;
+
+            yield return
+                $"The tag type {registration.TagType.FullNameInCode()} is declared a stream identity, but it wraps "
+                + $"{registration.SimpleType.FullNameInCode()} and this store's streams are keyed by Guid. Only a Guid tag "
+                + "can be a stream identity here: use StreamIdentity.AsString, or keep it a plain tag and project its "
+                + $"documents with SingleTagProjection<TDoc, {registration.TagType.NameInCode()}>.";
+        }
+    }
+
+    /// <summary>
     ///     The table suffix of a tag type registered without one. It names a table that already exists
     ///     in a deployed store, so like <see cref="AliasFor" /> it stays the store's to decide.
     /// </summary>

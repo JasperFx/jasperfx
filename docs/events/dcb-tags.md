@@ -131,6 +131,74 @@ public class LedgerBalanceProjection : MultiStreamProjection<LedgerBalance, Guid
 
 `IdentityFromTag<TTag>()` reads the tags the store **stored**, so the tag type has to be registered. A projection grouping by a tag type the store never registered is refused when the store validates its projections, with an `InvalidProjectionException` that tells you the `RegisterTagType` call to add.
 
+## A tag type that is a stream identity
+
+By default, an event a DCB boundary appends goes to the stream named by the first of its tags registered with `ForAggregate<T>()`, and an event no such tag routes starts a stream of its own. When a tag's value **is** the identity of a stream, say so at registration, and the events a boundary appends with that tag go to the stream its value keys:
+
+```cs
+opts.Events.RegisterTagType<FolioId>("folio").AsStreamIdentity();
+opts.Events.RegisterTagType<RoomNumber>("room");   // an int: stays a plain tag
+```
+
+Now `FolioSettled`, `FolioSent` and the rest of a folio's own events land in the folio's stream, so a `Folio` document can be a plain single-stream snapshot keyed by that stream, while the `FolioId` tag still drives boundaries and tag queries. Without `AsStreamIdentity()` nothing changes.
+
+The rules:
+
+- **Only a tag whose value can key a stream** can be one: a tag wrapping a `Guid`, or a `string` on a store with `StreamIdentity.AsString`. `AsStreamIdentity()` on a tag wrapping an `int` throws; keep such a tag plain and project it with a [single-tag projection](#one-document-per-tag-value). A string tag on a Guid-identity store is refused when the store validates its configuration at startup.
+- **A strong-typed tag keys the stream by the value it wraps**: the `Guid` itself, or, on a string-identity store, the value's canonical string (a `Guid` in lowercase `"d"` form).
+- **Several stream-identity tags on one event.** One distinct value is fine, and so is the same value tagged twice. Several distinct values are refused with `AmbiguousTagStreamException` (an `InvalidOperationException`), unless exactly one of their tag types is marked primary: `AsStreamIdentity(primary: true)`. Two values of a primary type are still refused, since there is no one stream they belong to.
+- **`ForAggregate<T>()`**: a stream-identity tag routes before any `ForAggregate` tag, wherever it sits among the event's tags. A stream-identity tag that also has `ForAggregate<T>()` stamps `T` on a stream it creates; one without leaves the stream's aggregate type alone. Events carrying no stream-identity tag route by `ForAggregate` exactly as before.
+- **Concurrency.** The append to the tag's stream carries no expected version and creates the stream if it does not exist. What protects a decision is the boundary's own DCB check at `SaveChangesAsync`: a second decision made over the same tag fails with `DcbConcurrencyException`. The stream's version advances by one per event, and a writer holding the stream through `FetchForWriting` still has its expected-version check fail against what the boundary appended.
+
+`TagStreamRouting.FindStream` is the routing rule on its own, for a store with an append path of its own to follow.
+
+## One document per tag value
+
+For a tag that is **not** a stream identity, whose events are spread over several streams, `SingleTagProjection<TDoc, TTag>` keeps one document per tag value. Every event carrying a tag of that type folds into the document its value names, with `Apply`, `Create`, `ShouldDelete` and `Evolve` written as on any aggregation:
+
+```cs
+// Keyed by the int inside the tag
+public partial class RoomProjection : SingleTagProjection<Room, RoomNumber, int>
+{
+    public Room Create(RoomBooked e) => new() { Nights = e.Nights };
+    public void Apply(RoomCleaned e, Room room) => room.Cleanings++;
+}
+
+// Keyed by the tag itself: RoomCard has `public RoomNumber Id`
+public partial class RoomCardProjection : SingleTagProjection<RoomCard, RoomNumber>
+{
+    public RoomCard Create(RoomBooked e) => new() { Nights = e.Nights };
+}
+```
+
+It is a multi-stream projection whose only grouping is `IdentityFromTag<TTag>()`, declared for you, so the tag type has to be registered, an event tagged with several values folds into each of their documents, and the daemon can rebuild, park and replay one document by tag. The document's identity has to be the tag type or the simple value it wraps; anything else is refused when the projection is built.
+
+Or put the grouping on the document and register it with no projection class at all:
+
+```cs
+[AggregateByTag(typeof(RoomNumber))]
+public class Housekeeping
+{
+    public int Id { get; set; }   // optional: with no identity member, the document is keyed by the tag
+    public int Cleanings { get; set; }
+
+    public static Housekeeping Create(RoomBooked e) => new();
+    public void Apply(RoomCleaned e) => Cleanings++;
+}
+
+opts.Projections.Snapshot<Housekeeping>(SnapshotLifecycle.Inline);
+```
+
+The source generator builds the evolver for both forms: a `SingleTagProjection` subclass like any aggregation projection, and an `[AggregateByTag]` document keyed by its identity member or, without one, by the tag type.
+
+When the tag **is** a stream identity, its events are its stream's, so a plain single-stream snapshot is the simpler fit.
+
+### Rebuilding one tag value's document
+
+`RebuildSingleTagAsync<TDoc>(tagValue)` folds one document again from nothing over every event in the tenant carrying the tag value, the tag-keyed sibling of `RebuildSingleStreamAsync<TDoc>(id)`. Pass the tag (`new RoomNumber(101)`) or the value it wraps (`101`). A value whose events fold to nothing, or to a delete, leaves no document. `IEventStore.RebuildSingleTagAsync(Type, object, string?, CancellationToken)` is the store-agnostic entry point, behind `SupportsSingleTagRebuild`.
+
 ## For event store authors
 
 Everything above lives in JasperFx.Events. A store gets it by calling `EventRegistry.ApplyEventTags(IEvent)` on the event its `BuildEvent` builds, for new event data and for an already built `IEvent` alike. The base `EventRegistry.BuildEvent` already does. The `DcbTagRuleCompliance`, `DcbTagAttributeCompliance` and `DcbIdentityFromTagCompliance` suites in `JasperFx.Events.ComplianceTests` are the contract; flip `SupportsTagRules` and `SupportsSharedTagSources` on your fixture once you're wired in.
+
+For stream-identity tags, a store's DCB boundary has to be the shared `EventBoundary<T>`, or follow `TagStreamRouting.FindStream` in its own, and its startup validation has to run `ProjectionGraph.AssertValidity`, which reports the misfits from `EventRegistry.ValidateStreamIdentityTags()`. For single-tag projections, a store adds its own `SingleTagProjection<TDoc, TTag>` and `SingleTagProjection<TDoc, TTag, TId>` over its own `MultiStreamProjection<TDoc, TId>`, implementing `ISingleTagProjection<TOperations>` by forwarding to `SingleTagIdentity<TTag, TId>` and `RefoldIdentityAsync`, makes `Snapshot<T>()` build one for an `[AggregateByTag]` document, and implements `RebuildSingleTagAsync` by reading the tag value's events and calling `ISingleTagProjection<TOperations>.RebuildIdentityAsync`. The in-memory store is the reference implementation, and `DcbStreamIdentityTagCompliance` and `SingleTagProjectionCompliance` in `JasperFx.Events.ComplianceTests` are the contract: flip `SupportsStreamIdentityTags`, `SupportsSingleTagProjections`, `SupportsSingleTagRebuild` and, where documents can do without an identity member, `SupportsIdentityLessTagDocuments` on your fixture once you're wired in.

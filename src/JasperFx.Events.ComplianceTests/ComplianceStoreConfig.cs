@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using JasperFx.Events.Fetching;
 using JasperFx.Events.Projections;
 
+using JasperFx.Events.Tags;
+
 namespace JasperFx.Events.ComplianceTests;
 
 /// <summary>
@@ -264,6 +266,49 @@ public sealed class ComplianceStoreConfig
 
         return this;
     }
+
+    /// <summary>
+    /// jasperfx#1419: register a tag type and declare it a stream identity
+    /// (<see cref="ITagTypeRegistration.AsStreamIdentity" />), so a DCB boundary appends its events to the stream its
+    /// value keys. Listed in <see cref="TagTypes" /> like any tag type, and in <see cref="StreamIdentityTagTypes" />.
+    /// </summary>
+    public ComplianceStoreConfig RegisterStreamIdentityTagType<TTag>(string tableSuffix, bool primary = false,
+        Type? aggregateType = null) where TTag : notnull
+    {
+        TagTypes.Add((typeof(TTag), tableSuffix, aggregateType));
+        StreamIdentityTagTypes.Add(typeof(TTag));
+        _registrations.Add(registrar =>
+        {
+            var registration = registrar.RegisterTagType<TTag>(tableSuffix);
+            if (aggregateType != null)
+            {
+                registration.ForAggregate(aggregateType);
+            }
+
+            registration.AsStreamIdentity(primary);
+        });
+
+        return this;
+    }
+
+    /// <summary>jasperfx#1419: the tag types the suite declared stream identities.</summary>
+    public List<Type> StreamIdentityTagTypes { get; } = new();
+
+    /// <summary>
+    /// jasperfx#1420: the store's own single-tag projection over <typeparamref name="TDoc" />, keyed by
+    /// <typeparamref name="TId" />: the tag <typeparamref name="TTag" /> itself or the value it wraps. See
+    /// <see cref="IComplianceStoreRegistrar.AddSingleTagProjection{TDoc,TTag,TId}" />.
+    /// </summary>
+    public ComplianceStoreConfig AddSingleTagProjection<TDoc, TTag, TId>(ProjectionLifecycle lifecycle)
+        where TDoc : notnull where TTag : notnull where TId : notnull
+    {
+        SingleTagProjections.Add((typeof(TDoc), typeof(TTag), typeof(TId), lifecycle));
+        _registrations.Add(registrar => registrar.AddSingleTagProjection<TDoc, TTag, TId>(lifecycle));
+        return this;
+    }
+
+    /// <summary>jasperfx#1420: the single-tag projections the suite asked for, so a fixture can map their documents.</summary>
+    public List<(Type Doc, Type Tag, Type Id, ProjectionLifecycle Lifecycle)> SingleTagProjections { get; } = new();
 
     /// <summary>
     /// Document types the suite wants stored soft-deleted (jasperfx#1201).

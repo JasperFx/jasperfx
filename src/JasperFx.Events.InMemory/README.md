@@ -15,8 +15,10 @@ Inline projections run inside that same commit: register an inline snapshot with
 `store.Projections.Snapshot<T>(SnapshotLifecycle.Inline)`, or a projection class with
 `store.Projections.Add(projection, ProjectionLifecycle.Inline)`. The projection base classes are in
 `JasperFx.Events.InMemory.Projections` and named like Marten's and Fisher's -- `SingleStreamProjection<TDoc, TId>`,
-`MultiStreamProjection<TDoc, TId>` and `EventProjection` -- so a projection moves to a real store with a
-`using` change. If a projection throws, the events and documents from that unit of work are rolled back
+`MultiStreamProjection<TDoc, TId>`, `SingleTagProjection<TDoc, TTag>` and `EventProjection` -- so a projection
+moves to a real store with a `using` change. A document marked `[AggregateByTag(typeof(TTag))]` registers with
+`Snapshot<T>()` and folds every event carrying its tag; `RebuildSingleTagAsync<TDoc>(tagValue)` folds one tag
+value's document again. If a projection throws, the events and documents from that unit of work are rolled back
 with it.
 
 Live aggregation folds with the source-generated `Apply` / `Create` dispatchers -- there's no runtime

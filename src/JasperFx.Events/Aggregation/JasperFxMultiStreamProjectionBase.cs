@@ -331,6 +331,45 @@ public abstract class JasperFxMultiStreamProjectionBase<TDoc, TId, TOperations, 
         IncludeEventTags = true;
     }
 
+    /// <summary>
+    /// jasperfx#1420: fold one identity's document from nothing over <paramref name="events" /> and write the result
+    /// through <paramref name="operations" />: stored when the fold builds a document, deleted through the projection's
+    /// own delete when it deletes, and removed outright when it folds to nothing. The document is cleared first, so a
+    /// soft-deleted one does not survive a fold that recreates it. The caller reads the events (every event of the
+    /// identity, in sequence order) and saves the operations; a store's single-tag rebuild
+    /// (<see cref="ISingleTagProjection{TOperations}.RebuildIdentityAsync" />) is the first user.
+    /// </summary>
+    /// <returns>What the fold wrote.</returns>
+    public async Task<ActionType> RefoldIdentityAsync(TOperations operations, string tenantId, TId id,
+        IReadOnlyList<IEvent> events, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(operations);
+        ArgumentNullException.ThrowIfNull(events);
+
+        var storage = await operations.FetchProjectionStorageAsync<TDoc, TId>(tenantId, cancellation)
+            .ConfigureAwait(false);
+
+        // As the daemon's per-identity rebuild does: a fold that ends in nothing leaves no document
+        storage.HardDeleteById(id);
+
+        if (events.Count == 0) return ActionType.Nothing;
+
+        var ordered = events.OrderBy(x => x.Sequence).ToArray();
+        var (snapshot, action) = await DetermineActionAsync(operations, default, id, storage, ordered, cancellation)
+            .ConfigureAwait(false);
+
+        // Nothing left to remove: the document was cleared above
+        if (action is ActionType.Nothing or ActionType.HardDelete) return action;
+
+        if (action != ActionType.Delete)
+        {
+            (_, snapshot) = tryApplyMetadata(ordered, snapshot, id, storage);
+        }
+
+        storage.ApplyInline(snapshot, action, id, tenantId);
+        return action;
+    }
+
     public void Identity<TEvent>(Func<TEvent, TId> identityFunc) where TEvent : notnull
     {
         if (_customSlicer != null)

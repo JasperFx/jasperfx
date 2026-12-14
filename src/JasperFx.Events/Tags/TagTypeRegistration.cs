@@ -156,4 +156,32 @@ public class TagTypeRegistration<TTag, TInner> : ITagTypeRegistration where TTag
         AggregateType = aggregateType;
         return this;
     }
+
+    /// <inheritdoc />
+    public bool IsStreamIdentity { get; private set; }
+
+    /// <inheritdoc />
+    public bool IsPrimaryStreamIdentity { get; private set; }
+
+    /// <inheritdoc />
+    public ITagTypeRegistration AsStreamIdentity(bool primary = false)
+    {
+        // Only a Guid or a string can key a stream. Whether a string fits is the store's StreamIdentity, which this
+        // registration can't see, so that half is checked when the store validates (EventRegistry.ValidateStreamIdentityTags)
+        if (typeof(TInner) != typeof(Guid) && typeof(TInner) != typeof(string))
+        {
+            throw new InvalidOperationException(
+                $"The tag type {typeof(TTag).FullNameInCode()} wraps {typeof(TInner).FullNameInCode()}, which can't key an event "
+                + "stream, so it can't be a stream identity. Only a tag wrapping a Guid, or a string on a store with string "
+                + "stream identity, can be one. Keep it a plain tag, and project its documents with "
+                + $"SingleTagProjection<TDoc, {typeof(TTag).NameInCode()}> or [AggregateByTag(typeof({typeof(TTag).NameInCode()}))].");
+        }
+
+        IsStreamIdentity = true;
+
+        // Never unset: a later AsStreamIdentity() does not demote a primary declared earlier
+        if (primary) IsPrimaryStreamIdentity = true;
+
+        return this;
+    }
 }
