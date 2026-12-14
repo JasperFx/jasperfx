@@ -32,7 +32,7 @@ public class StreamQueryCommand: JasperFxAsyncCommand<StreamQueryInput>
     }
 
     [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
-        Justification = "--where / --order-by (jasperfx#869) are opt-in flags on a diagnostic command that runs on a JIT host; under Native AOT they are the only part of the command that cannot work.")]
+        Justification = "--where / --order-by (jasperfx#869) are opt-in flags on a diagnostic command that runs on a JIT host; under Native AOT they are the only part of the command that cannot work. --aggregate-type scans the loaded assemblies by name (jasperfx#1417): an aggregate type the store uses is kept by the store, and one the trimmer removed is reported as not found, never guessed.")]
     [UnconditionalSuppressMessage("AOT", "IL3050:RequiresDynamicCode",
         Justification = "See the trimming justification above.")]
     public override async Task<bool> Execute(StreamQueryInput input)

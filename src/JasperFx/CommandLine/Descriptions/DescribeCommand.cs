@@ -104,20 +104,19 @@ public class DescribeCommand : JasperFxAsyncCommand<DescribeInput>
             AnsiConsole.Write(rule);
             AnsiConsole.WriteLine();
 
-            // Dev-time describe CLI. ISystemPart.WriteToConsole is annotated
-            // [RequiresUnreferencedCode] for diagnostic reflection over arbitrary
-            // host components; the describe command is dev-time / Roslyn-path
-            // tooling, not part of an AOT-published binary. The suppression on
-            // the enclosing method doesn't propagate through the async state
-            // machine to this call site.
-#pragma warning disable IL2026
-            await part.WriteToConsole();
-#pragma warning restore IL2026
+            await writePartToConsole(part);
 
             Console.WriteLine();
             Console.WriteLine();
         }
     }
+
+    // ISystemPart.WriteToConsole is annotated [RequiresUnreferencedCode] for diagnostic reflection over arbitrary host
+    // components. A #pragma at the call site silenced only the analyzer, so ILC still reported it in every native image
+    // that reaches describe (jasperfx#1417). A plain, non-async method carries the suppression to ILC as well.
+    [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
+        Justification = "describe is a diagnostic command. A system part reflects over the host's own components to describe them; what the trimmer removed is missing from the description, never misreported, and the native-image smoke test (SmokeTestAotCli) runs describe to prove it completes.")]
+    private static Task writePartToConsole(ISystemPart part) => part.WriteToConsole();
 }
 
 public class AboutThisAppPart : SystemPartBase
@@ -179,6 +178,8 @@ public class ReferencedAssemblies : SystemPartBase
         return Task.CompletedTask;
     }
 
+    [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
+        Justification = "Lists assembly names only. An assembly reference the trimmer removed is simply not listed, and a Native AOT image, which does not implement GetReferencedAssemblies(), falls back to the assemblies compiled into it (jasperfx#1141, jasperfx#1417).")]
     private static AssemblyName[] referencedAssemblies()
     {
         try

@@ -43,6 +43,7 @@
         "TestCodegenFSharp",
         "TestCommandLine",
         "TestCore",
+        "TestDynamicLinq",
         "TestEvents",
         "TestEventStore",
         "TestInMemoryEventStore",

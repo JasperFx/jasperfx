@@ -113,7 +113,7 @@ public class ProjectionController
             {
                 AnsiConsole.MarkupLine(
                     $"[red]Could not advance the high water mark for event store {selection.Storage.SubjectUri.ToString().EscapeMarkup()}, so nothing was run[/]");
-                AnsiConsole.WriteException(e);
+                ConsoleExceptions.Write(AnsiConsole.Console, e);
                 return false;
             }
         }

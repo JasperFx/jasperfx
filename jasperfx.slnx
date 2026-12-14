@@ -22,6 +22,8 @@
     <Project Path="src/FSharpTypes/FSharpTypes.fsproj" />
     <Project Path="src/JasperFx.Aspire.Tests/JasperFx.Aspire.Tests.csproj" />
     <Project Path="src/JasperFx.Aspire/JasperFx.Aspire.csproj" />
+    <Project Path="src/JasperFx.DynamicLinq.Tests/JasperFx.DynamicLinq.Tests.csproj" />
+    <Project Path="src/JasperFx.DynamicLinq/JasperFx.DynamicLinq.csproj" />
     <Project Path="src/JasperFx.Events.MicrosoftExtensionsAI.Tests/JasperFx.Events.MicrosoftExtensionsAI.Tests.csproj" />
     <Project Path="src/JasperFx.Events.MicrosoftExtensionsAI/JasperFx.Events.MicrosoftExtensionsAI.csproj" />
     <Project Path="src/JasperFx.Events.InMemory/JasperFx.Events.InMemory.csproj" />

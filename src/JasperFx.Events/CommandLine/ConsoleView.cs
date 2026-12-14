@@ -77,7 +77,7 @@ internal class ConsoleView: IConsoleView
             return;
         }
 
-        console.WriteException(exception);
+        ConsoleExceptions.Write(console, exception);
     }
 
     public void DisplayInvalidShardTimeoutValue()

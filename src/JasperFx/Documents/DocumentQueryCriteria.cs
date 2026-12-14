@@ -11,6 +11,12 @@ namespace JasperFx.Documents;
 /// </summary>
 /// <remarks>
 /// <para>
+/// jasperfx#1417: the text is composed by the <see cref="IDynamicQueryEngine" /> that <see cref="DynamicQuery" /> finds,
+/// which is the <c>JasperFx.DynamicLinq</c> package when it is deployed with the application. A store calls this with
+/// no reference to that package; without it <see cref="IsAvailable" /> is false and criteria are refused with a
+/// <see cref="DocumentCriteriaNotSupportedException" />, never silently dropped.
+/// </para>
+/// <para>
 /// The intended shape inside <see cref="IDocumentStoreDiagnostics.QueryDocumentsAsync" />:
 /// </para>
 /// <code>
@@ -38,10 +44,11 @@ public static class DocumentQueryCriteria
         => !string.IsNullOrWhiteSpace(options.Where) || !string.IsNullOrWhiteSpace(options.OrderBy);
 
     /// <summary>
-    /// Whether text criteria can be applied in this process at all. False under Native AOT, where
-    /// <see cref="ApplyCriteriaTo{T}" /> refuses rather than trying.
+    /// Whether text criteria can be applied in this process at all. False under Native AOT, and false when no
+    /// <see cref="IDynamicQueryEngine" /> is registered or deployed (jasperfx#1417); <see cref="ApplyCriteriaTo{T}" />
+    /// then refuses rather than trying.
     /// </summary>
-    public static bool IsAvailable => RuntimeFeature.IsDynamicCodeSupported;
+    public static bool IsAvailable => DynamicQuery.IsAvailable;
 
     /// <summary>
     /// <paramref name="source" /> with <see cref="DocumentQueryOptions.Where" /> and
@@ -72,10 +79,16 @@ public static class DocumentQueryCriteria
             return source;
         }
 
-        if (!IsAvailable)
+        if (!RuntimeFeature.IsDynamicCodeSupported)
         {
             throw new DocumentCriteriaNotSupportedException(firstCriterion(options),
                 "property predicates and orderings are not available in a Native AOT process: they are translated with runtime code generation. Page without them, or narrow with IdEquals and the metadata filters.");
+        }
+
+        if (!IsAvailable)
+        {
+            throw new DocumentCriteriaNotSupportedException(firstCriterion(options),
+                $"property predicates and orderings are not available: {DynamicQuery.UnavailableReason} Page without them, or narrow with IdEquals and the metadata filters.");
         }
 
         var orderBy = string.IsNullOrWhiteSpace(options.OrderBy) || string.IsNullOrWhiteSpace(tieBreaker)

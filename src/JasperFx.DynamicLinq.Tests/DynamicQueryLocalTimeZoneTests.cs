@@ -4,7 +4,7 @@ using System.Reflection;
 using JasperFx.Linq;
 using Shouldly;
 
-namespace CoreTests.Linq;
+namespace JasperFx.DynamicLinq.Tests;
 
 // TimeZoneInfo.Local is process-wide, so the tests that replace it run on their own, after every
 // parallel collection, rather than beside a test that reads the real one.

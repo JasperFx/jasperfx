@@ -7,6 +7,26 @@ indexes stay the store's job. It is how the document diagnostics surface (`Docum
 `OrderBy`) and the `stream-query` command's `--where` / `--order-by` flags work. It is built on
 [System.Linq.Dynamic.Core](https://dynamic-linq.net/).
 
+## The engine package
+
+`DynamicQuery` is in core `JasperFx`, but the engine that does the work is not. It is the **`JasperFx.DynamicLinq`**
+package (jasperfx#1417), the only package that depends on System.Linq.Dynamic.Core. Applications that don't deploy it,
+Native AOT applications above all, don't carry the library. Marten, Polecat, Fisher and Wolverine call
+`DynamicQuery` and `DocumentQueryOptions.ApplyCriteriaTo` without referencing the package. Whatever needs text
+criteria deploys it, which in practice means the CritterWatch agent:
+
+```shell
+dotnet add package JasperFx.DynamicLinq
+```
+
+There is nothing to register. On first use, `DynamicQuery` loads the package by name and creates the engine named
+by its `[assembly: DynamicQueryEngine]` attribute. Without the package, `DynamicQuery.IsAvailable` and
+`DocumentQueryCriteria.IsAvailable` are false. `ApplyCriteriaTo` then refuses criteria with a
+`DocumentCriteriaNotSupportedException`, `DynamicQuery.Apply` throws a `NotSupportedException`, and `stream-query`
+refuses `--where` / `--order-by`. All three name the package. Nothing happens at startup either way. A Native AOT
+process never looks for the package, and criteria are always unavailable there.
+`DynamicQuery.RegisterEngine(IDynamicQueryEngine)` sets an engine explicitly.
+
 ```cs
 IQueryable<Order> orders = session.Query<Order>();
 

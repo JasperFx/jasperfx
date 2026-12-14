@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Description>The Dynamic LINQ engine for the Critter Stack, built on System.Linq.Dynamic.Core. Deploy it with an application to turn on text predicates and orderings: JasperFx.Linq.DynamicQuery, document diagnostics criteria (DocumentQueryOptions.ApplyCriteriaTo) and stream-query's --where / --order-by. Nothing references it directly; JasperFx finds it by name, so the stores do not depend on it and Native AOT applications do not carry System.Linq.Dynamic.Core.</Description>
+        <AssemblyName>JasperFx.DynamicLinq</AssemblyName>
+        <PackageId>JasperFx.DynamicLinq</PackageId>
+        <Version>$(JasperFxVersion)</Version>
+        <PackageTags>jasperfx;linq;dynamic-linq;critter-stack</PackageTags>
+        <!-- The public surface is annotated [RequiresDynamicCode] / [RequiresUnreferencedCode]; the flag keeps the
+             analyzers on so an unannotated reflective path is caught in this build, as in JasperFx (jasperfx#213). -->
+        <IsAotCompatible>true</IsAotCompatible>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\JasperFx\JasperFx.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="System.Linq.Dynamic.Core" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="JasperFx.DynamicLinq.Tests" />
+    </ItemGroup>
+</Project>

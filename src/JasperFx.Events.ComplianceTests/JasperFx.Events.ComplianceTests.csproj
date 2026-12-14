@@ -29,6 +29,10 @@
     <ItemGroup>
         <ProjectReference Include="..\JasperFx.Events\JasperFx.Events.csproj" />
 
+        <!-- jasperfx#1417: the document diagnostics criteria facts need a dynamic query engine. JasperFx finds it by name
+             at runtime, so the stores themselves never reference it; their compliance test projects get it from here. -->
+        <ProjectReference Include="..\JasperFx.DynamicLinq\JasperFx.DynamicLinq.csproj" />
+
         <!--
           Never reference xunit.v3 itself from a shared library, since it forces OutputType=Exe onto
           consumers. The extensibility core carries [Fact], IAsyncLifetime, TestContext and Assert.
