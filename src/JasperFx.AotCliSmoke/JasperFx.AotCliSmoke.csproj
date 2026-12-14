@@ -19,8 +19,10 @@
 
         The gate is what the native binary does, not a clean ILC log: the IL warnings are deliberately NOT
         errors here. Reaching the command line pulls in commands whose own bodies still reflect
-        (describe's OptionsDescription, stream-query's aggregate-type lookup, System.Linq.Dynamic.Core),
-        and ILC reports those whether or not the gate's commands touch them. JasperFx.AotSmoke is the
+        (describe's OptionsDescription, for one), and ILC reports those whether or not the gate's commands touch
+        them. System.Linq.Dynamic.Core is no longer among them: it lives only in the JasperFx.DynamicLinq engine
+        package (jasperfx#1417), which this app does not deploy, and the gate asserts that the native image does
+        not contain it. JasperFx.AotSmoke is the
         analyzer-clean gate for the AOT-clean surface.
         -->
         <!-- In the project rather than on the command line: a global PublishAot reaches every referenced

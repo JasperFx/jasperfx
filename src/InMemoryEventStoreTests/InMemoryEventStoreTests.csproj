@@ -19,6 +19,9 @@
 
     <ItemGroup>
         <ProjectReference Include="..\JasperFx.Events.InMemory\JasperFx.Events.InMemory.csproj" />
+        <!-- jasperfx#1417: the compliance suites are compiled here as source, so the engine their criteria facts need
+             comes in directly rather than through the JasperFx.Events.ComplianceTests package. -->
+        <ProjectReference Include="..\JasperFx.DynamicLinq\JasperFx.DynamicLinq.csproj" />
         <!-- Folds dispatch through source-generated Apply / Create methods with no runtime fallback, and
              the compliance aggregates compile into THIS assembly, so the generator has to run here. -->
         <ProjectReference Include="..\JasperFx.Events.SourceGenerator\JasperFx.Events.SourceGenerator.csproj"

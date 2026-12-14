@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using JasperFx.Core.Reflection;
 
@@ -50,6 +51,13 @@ public static class DocumentIdentity
     /// then on a field, then a case-insensitive "id" property, then an "id" field.
     /// </remarks>
     /// <returns>The identity member, or <c>null</c> if none is found.</returns>
+    // jasperfx#1417: suppressed rather than annotated. A [DynamicallyAccessedMembers] on documentType would push the
+    // requirement onto every store's DocumentMapping, which receives document types as plain Type values from
+    // registration. The member this looks for is the one the store's own (pre-generated) code reads and writes for
+    // every document, so a trimmed application keeps it; a type whose identity member really was removed resolves to
+    // null, which each store already reports as a document type without a usable identity rather than misbehaving.
+    [UnconditionalSuppressMessage("Trimming", "IL2070:DynamicallyAccessedMembers",
+        Justification = "Identity resolution over a registered document type; the identity member is kept by the store's own code that reads and writes it, and a missing one resolves to null, which the store refuses by name. See the comment above.")]
     public static MemberInfo? FindIdMember(Type documentType, Func<Type, bool> isValidIdType)
     {
         ArgumentNullException.ThrowIfNull(documentType);
@@ -69,6 +77,8 @@ public static class DocumentIdentity
                ?? candidateFields.FirstOrDefault(x => x.Name.Equals("id", StringComparison.OrdinalIgnoreCase));
     }
 
+    [UnconditionalSuppressMessage("Trimming", "IL2070:DynamicallyAccessedMembers",
+        Justification = "Only called from FindIdMember, for the document type it was given; see the justification there.")]
     private static PropertyInfo[] GetProperties(Type type)
     {
         return type.GetTypeInfo().IsInterface

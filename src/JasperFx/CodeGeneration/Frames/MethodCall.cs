@@ -438,17 +438,8 @@ public class MethodCall : Frame
         return $"{fsharpDetermineTarget()}{callingCode}";
     }
 
-    private static bool isFSharpModule(Type? type)
-    {
-        if (type == null) return false;
-        var attr = type.GetCustomAttributes(false)
-            .FirstOrDefault(a => a.GetType().FullName == "Microsoft.FSharp.Core.CompilationMappingAttribute");
-        if (attr == null) return false;
-        var prop = attr.GetType().GetProperty("SourceConstructFlags");
-        if (prop == null) return false;
-        var flags = (int)prop.GetValue(attr)!;
-        return (flags & 4) != 0; // SourceConstructFlags.Module = 4
-    }
+    // SourceConstructFlags.Module = 4. Read without reflecting over the attribute instance (jasperfx#1417).
+    private static bool isFSharpModule(Type? type) => (type.FSharpSourceConstructFlags() & 4) != 0;
 
     private bool isFSharpModuleFunction() => Method.IsStatic && isFSharpModule(Method.DeclaringType);
 

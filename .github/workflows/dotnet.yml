@@ -115,6 +115,11 @@ jobs:
         run: ./build.ps1 test-microsoft-extensions-ai
         shell: pwsh
 
+      - name: test-dynamic-linq
+        if: ${{ success() || failure() }}
+        run: ./build.ps1 test-dynamic-linq
+        shell: pwsh
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -190,6 +195,11 @@ jobs:
       - name: test-microsoft-extensions-ai
         if: ${{ success() || failure() }}
         run: ./build.sh test-microsoft-extensions-ai
+        shell: bash
+
+      - name: test-dynamic-linq
+        if: ${{ success() || failure() }}
+        run: ./build.sh test-dynamic-linq
         shell: bash
 
       # End-to-end CLI smoke tests, including `codegen preview --language fsharp`: proves the F# flag

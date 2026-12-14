@@ -85,8 +85,13 @@ public static class Event
     /// <summary>
     /// Tag this event with a strong-typed identifier for DCB support.
     /// </summary>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="tag" /> is a collection (an <see cref="System.Collections.IEnumerable" /> other than a string).
+    /// Use <see cref="WithTags{TTag}" /> to tag the event with each element (jasperfx#1418).
+    /// </exception>
     public static IEvent WithTag<TTag>(this IEvent e, TTag tag) where TTag : notnull
     {
+        assertNotACollection(tag);
         e.AddTag(tag);
         return e;
     }
@@ -94,14 +99,60 @@ public static class Event
     /// <summary>
     /// Tag this event with multiple strong-typed identifiers for DCB support.
     /// </summary>
+    /// <exception cref="ArgumentException">
+    /// One of <paramref name="tags" /> is a collection; nothing is tagged. Use <see cref="WithTags(IEvent, IEnumerable{object})" />.
+    /// </exception>
     public static IEvent WithTag(this IEvent e, params object[] tags)
     {
+        foreach (var tag in tags)
+        {
+            assertNotACollection(tag);
+        }
+
         foreach (var tag in tags)
         {
             e.AddTag(new EventTag(tag.GetType(), tag));
         }
 
         return e;
+    }
+
+    /// <summary>
+    /// Tag this event with every identifier in <paramref name="tags" /> for DCB support, each as a
+    /// <typeparamref name="TTag" /> tag (jasperfx#1418).
+    /// </summary>
+    public static IEvent WithTags<TTag>(this IEvent e, IEnumerable<TTag> tags) where TTag : notnull
+    {
+        ArgumentNullException.ThrowIfNull(tags);
+
+        foreach (var tag in tags)
+        {
+            e.WithTag(tag);
+        }
+
+        return e;
+    }
+
+    /// <summary>
+    /// Tag this event with every identifier in <paramref name="tags" /> for DCB support, each tagged as its own
+    /// runtime type, as <see cref="WithTag(IEvent, object[])" /> does (jasperfx#1418).
+    /// </summary>
+    public static IEvent WithTags(this IEvent e, IEnumerable<object> tags)
+    {
+        ArgumentNullException.ThrowIfNull(tags);
+        return e.WithTag(tags as object[] ?? tags.ToArray());
+    }
+
+    // jasperfx#1418: a collection handed to WithTag binds to the generic overload and becomes ONE tag whose type is the
+    // collection's. That used to fail only at append time, as an unregistered tag type, far from the call that caused it.
+    private static void assertNotACollection(object tag)
+    {
+        if (tag is System.Collections.IEnumerable and not string)
+        {
+            throw new ArgumentException(
+                $"WithTag() was given a collection ({tag.GetType().FullNameInCode()}), which would tag the event with the collection itself. Use WithTags() to tag the event with each element.",
+                "tag");
+        }
     }
 }
 
