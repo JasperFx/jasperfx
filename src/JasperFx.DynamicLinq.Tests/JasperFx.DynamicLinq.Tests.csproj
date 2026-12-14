@@ -19,6 +19,8 @@
 
     <ItemGroup>
         <ProjectReference Include="..\JasperFx.DynamicLinq\JasperFx.DynamicLinq.csproj" />
+        <!-- stream-query's where and order-by flags, applied through the engine this project deploys -->
+        <ProjectReference Include="..\JasperFx.Events\JasperFx.Events.csproj" />
     </ItemGroup>
 
 </Project>

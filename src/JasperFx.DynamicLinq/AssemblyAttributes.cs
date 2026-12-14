@@ -1,4 +1,5 @@
-using JasperFx;
+using JasperFx.Linq;
 
-// Marks the assembly for command discovery, so stream-query is listed once an application references this package.
-[assembly: JasperFxAssembly]
+// jasperfx#1417: how JasperFx.Linq.DynamicQuery finds this engine. It loads this assembly by name on first use and
+// creates the engine named here, so an application only has to deploy the package.
+[assembly: DynamicQueryEngine(typeof(DynamicLinqQueryEngine))]

@@ -1,17 +1,16 @@
 # JasperFx.DynamicLinq
 
-Dynamic LINQ for the Critter Stack, built on [System.Linq.Dynamic.Core](https://dynamic-linq.net/):
+The Dynamic LINQ engine for the Critter Stack, built on [System.Linq.Dynamic.Core](https://dynamic-linq.net/).
 
-- `JasperFx.Linq.DynamicQuery` composes a predicate and an ordering written as text onto a store's own
-  `IQueryable`, under a `DynamicQueryPolicy`.
-- `DocumentQueryOptions.ApplyCriteriaTo(...)` applies the document diagnostics `Where` / `OrderBy` criteria
-  the same way, and reports a refusal as a `DocumentCriteriaNotSupportedException`.
-- The `stream-query` command, which queries the streams of the application's event store.
+Deploy this package with an application to enable text predicates and orderings:
+- `JasperFx.Linq.DynamicQuery`
+- document diagnostics criteria (`DocumentQueryOptions.ApplyCriteriaTo`, which CritterWatch's document explorer uses)
+- the `stream-query` command's `--where` / `--order-by` flags
 
-It is a separate package so that applications that reference only `JasperFx` and `JasperFx.Events`, Native AOT
-applications especially, do not carry System.Linq.Dynamic.Core (jasperfx#1417). Its public surface is annotated
-`[RequiresDynamicCode]` / `[RequiresUnreferencedCode]`, and text criteria are refused in a Native AOT process.
+Nothing needs to reference it or register it. JasperFx defines the `IDynamicQueryEngine` hook. On first use,
+`DynamicQuery` loads this package by name and creates the engine its `[assembly: DynamicQueryEngine]` attribute
+names. Without it, `DynamicQuery.IsAvailable` is false and criteria are refused by name, never ignored.
 
-The contract types (`DynamicQueryText`, `DynamicQueryPolicy`, `DynamicQueryShapeRules`, `DynamicQueryException`,
-and `DocumentQueryCriteria.IsTranslationFailure` / `Untranslatable` / `IsAvailable`) stay in the core `JasperFx`
-package, in the same namespaces, so code that only declares a policy or handles a refusal does not need this one.
+It is a separate package so that System.Linq.Dynamic.Core never reaches an application that does not ask for it,
+Native AOT applications above all (jasperfx#1417). Marten, Polecat, Fisher and Wolverine do not reference it. A
+Native AOT process never loads it.

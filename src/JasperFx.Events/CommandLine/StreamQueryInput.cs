@@ -132,6 +132,13 @@ public class StreamQueryInput: NetCoreInput
             return "--updated-from must be less than or equal to --updated-to";
         }
 
+        // jasperfx#1417: the text is composed by the engine JasperFx finds at runtime (the JasperFx.DynamicLinq
+        // package). Without one the flags are refused up front, never applied as no filter at all.
+        if ((!string.IsNullOrWhiteSpace(WhereFlag) || !string.IsNullOrWhiteSpace(OrderByFlag)) && !DynamicQuery.IsAvailable)
+        {
+            return $"--where and --order-by are not available: {DynamicQuery.UnavailableReason}";
+        }
+
         return null;
     }
 
@@ -226,7 +233,7 @@ public class StreamQueryInput: NetCoreInput
                 new DynamicQueryText(null, $"{OrderByFlag}, {nameof(StreamState.Id)}, {nameof(StreamState.Key)}"));
 
     private const string DynamicQueryAotMessage =
-        "--where and --order-by translate text to LINQ over StreamState at runtime with System.Linq.Dynamic.Core, which is not supported under Native AOT.";
+        "--where and --order-by translate text to LINQ over StreamState at runtime through the dynamic query engine (JasperFx.DynamicLinq), which is not supported under Native AOT.";
 
     /// <summary>
     /// The command's stated ordering contract: creation order (oldest stream first), ties broken by

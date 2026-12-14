@@ -12,9 +12,11 @@ using System.Text.Json;
 namespace JasperFx.Linq;
 
 /// <summary>
-/// Turns predicate and ordering <em>text</em> into a composed <see cref="IQueryable" /> over an element type
-/// known only at runtime, so the store's own LINQ provider does the translation (jasperfx#869). Built on
-/// <c>System.Linq.Dynamic.Core</c>.
+/// The <see cref="IDynamicQueryEngine" /> built on <c>System.Linq.Dynamic.Core</c>: turns predicate and ordering
+/// <em>text</em> into a composed <see cref="IQueryable" /> over an element type known only at runtime, so the store's
+/// own LINQ provider does the translation (jasperfx#869). Callers go through <see cref="DynamicQuery" /> in the core
+/// JasperFx package, which finds this engine when the JasperFx.DynamicLinq package is deployed with the application
+/// (jasperfx#1417); see <see cref="DynamicQueryEngineAttribute" />.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -57,8 +59,23 @@ namespace JasperFx.Linq;
 /// available" — <c>DocumentQueryOptions.ApplyCriteriaTo</c> does exactly that.
 /// </para>
 /// </remarks>
-public static class DynamicQuery
+public sealed class DynamicLinqQueryEngine : IDynamicQueryEngine
 {
+    [RequiresDynamicCode(AotMessage)]
+    [RequiresUnreferencedCode(AotMessage)]
+    IQueryable<T> IDynamicQueryEngine.Apply<T>(IQueryable<T> source, DynamicQueryText query, DynamicQueryPolicy policy)
+        => Apply(source, query, policy);
+
+    [RequiresDynamicCode(AotMessage)]
+    [RequiresUnreferencedCode(AotMessage)]
+    IQueryable IDynamicQueryEngine.Apply(IQueryable source, DynamicQueryText query, DynamicQueryPolicy policy)
+        => Apply(source, query, policy);
+
+    [RequiresDynamicCode(AotMessage)]
+    [RequiresUnreferencedCode(AotMessage)]
+    void IDynamicQueryEngine.Validate(Type elementType, DynamicQueryText query, DynamicQueryPolicy policy)
+        => Validate(elementType, query, policy);
+
     internal const string AotMessage =
         "Applies predicate text to a runtime element type: closes Queryable operators over it with MakeGenericMethod, and System.Linq.Dynamic.Core resolves members reflectively. Not supported under Native AOT or full trimming.";
 
@@ -110,7 +127,7 @@ public static class DynamicQuery
     /// </exception>
     [RequiresDynamicCode(AotMessage)]
     [RequiresUnreferencedCode(AotMessage)]
-    public static IQueryable<T> Apply<T>(IQueryable<T> source, DynamicQueryText query, DynamicQueryPolicy? policy = null)
+    internal static IQueryable<T> Apply<T>(IQueryable<T> source, DynamicQueryText query, DynamicQueryPolicy? policy = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(query);
@@ -133,10 +150,10 @@ public static class DynamicQuery
     /// <inheritdoc cref="Apply{T}" />
     [RequiresDynamicCode(AotMessage)]
     [RequiresUnreferencedCode(AotMessage)]
-    public static IQueryable Apply(IQueryable source, DynamicQueryText query, DynamicQueryPolicy? policy = null)
+    internal static IQueryable Apply(IQueryable source, DynamicQueryText query, DynamicQueryPolicy? policy = null)
     {
         ArgumentNullException.ThrowIfNull(source);
-        _applyOfT ??= typeof(DynamicQuery).GetMethods(BindingFlags.Public | BindingFlags.Static)
+        _applyOfT ??= typeof(DynamicLinqQueryEngine).GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
             .Single(m => m.Name == nameof(Apply) && m.IsGenericMethodDefinition);
 
         return (IQueryable)invoke(_applyOfT.MakeGenericMethod(source.ElementType), [source, query, policy])!;
@@ -153,11 +170,11 @@ public static class DynamicQuery
     /// <exception cref="DynamicQueryException">As for <see cref="Apply{T}" />.</exception>
     [RequiresDynamicCode(AotMessage)]
     [RequiresUnreferencedCode(AotMessage)]
-    public static void Validate(Type elementType, DynamicQueryText query, DynamicQueryPolicy? policy = null)
+    internal static void Validate(Type elementType, DynamicQueryText query, DynamicQueryPolicy? policy = null)
     {
         ArgumentNullException.ThrowIfNull(elementType);
         ArgumentNullException.ThrowIfNull(query);
-        _validateOfT ??= typeof(DynamicQuery).GetMethod(nameof(validate), BindingFlags.NonPublic | BindingFlags.Static)!;
+        _validateOfT ??= typeof(DynamicLinqQueryEngine).GetMethod(nameof(validate), BindingFlags.NonPublic | BindingFlags.Static)!;
         invoke(_validateOfT.MakeGenericMethod(elementType), [query, policy]);
     }
 
