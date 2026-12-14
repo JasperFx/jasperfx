@@ -80,7 +80,7 @@ partial class Build : NukeBuild
                 .EnableNoRestore());
         });
 
-    Target Test => _ => _.DependsOn(TestCore, TestCodegen, TestCodegenFSharp, TestCommandLine, TestEvents, TestEventStore, TestInMemoryEventStore, TestStress, TestSourceGenerators, TestAspire, TestMicrosoftExtensionsAI, SmokeTestAot, SmokeTestBuildTargets);
+    Target Test => _ => _.DependsOn(TestCore, TestCodegen, TestCodegenFSharp, TestCommandLine, TestEvents, TestEventStore, TestInMemoryEventStore, TestStress, TestSourceGenerators, TestAspire, TestMicrosoftExtensionsAI, TestDynamicLinq, SmokeTestAot, SmokeTestBuildTargets);
     
     Target TestCore => _ => _
         .DependsOn(Compile)
@@ -244,6 +244,21 @@ partial class Build : NukeBuild
             ReportRunTag("TestMicrosoftExtensionsAI");
             DotNetTest(c => c
                 .SetProcessAdditionalArguments("--project", Solution.src.JasperFx_Events_MicrosoftExtensionsAI_Tests)
+                .SetFramework(Framework)
+                .SetConfiguration(Configuration)
+                .EnableNoBuild()
+                .EnableNoRestore());
+        });
+
+    // jasperfx#1417: DynamicQuery, ApplyCriteriaTo and the stream-query command, in their own package so that
+    // System.Linq.Dynamic.Core never reaches an application that references only JasperFx and JasperFx.Events.
+    Target TestDynamicLinq => _ => _
+        .DependsOn(Compile)
+        .Executes(() =>
+        {
+            ReportRunTag("TestDynamicLinq");
+            DotNetTest(c => c
+                .SetProcessAdditionalArguments("--project", Solution.src.JasperFx_DynamicLinq_Tests)
                 .SetFramework(Framework)
                 .SetConfiguration(Configuration)
                 .EnableNoBuild()
@@ -428,13 +443,18 @@ partial class Build : NukeBuild
             foreach (var command in new[]
                      {
                          "check-env", "codegen", "describe", "help", "resources", "run",
-                         "event-query", "projection-run", "projections", "stream-query",
+                         "event-query", "projection-run", "projections",
                          "greet"
                      })
             {
                 Assert.True(help.text.Contains($"  {command} ", StringComparison.Ordinal),
                     $"'help' did not list the '{command}' command.");
             }
+
+            // jasperfx#1417: stream-query moved to JasperFx.DynamicLinq with System.Linq.Dynamic.Core. An app that
+            // references only JasperFx and JasperFx.Events, like this one, no longer carries either.
+            Assert.False(help.text.Contains("  stream-query ", StringComparison.Ordinal),
+                "'help' listed 'stream-query', so the native image still carries JasperFx.DynamicLinq.");
 
             // `help <command>` renders usage and exits non-zero by design (see smoke-test-help in
             // dotnet.yml), so only the output is checked.
@@ -671,6 +691,7 @@ partial class Build : NukeBuild
                 Solution.JasperFx,
                 Solution.JasperFx_RuntimeCompiler,
                 Solution.JasperFx_Events,
+                Solution.src.JasperFx_DynamicLinq,
                 Solution.JasperFx_Events_ComplianceTests,
                 Solution.src.JasperFx_Events_SourceGenerator,
                 Solution.src.JasperFx_SourceGenerator,

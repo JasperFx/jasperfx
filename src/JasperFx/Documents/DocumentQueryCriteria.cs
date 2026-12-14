@@ -1,17 +1,18 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using JasperFx.Linq;
 
 namespace JasperFx.Documents;
 
 /// <summary>
-/// Applies <see cref="DocumentQueryOptions.Where" /> / <see cref="DocumentQueryOptions.OrderBy" /> to a
-/// store's own <see cref="IQueryable{T}" /> through <see cref="DynamicQuery" />, and turns every way that can
-/// fail into the contract's <see cref="DocumentCriteriaNotSupportedException" /> (jasperfx#869).
+/// The store-neutral half of applying <see cref="DocumentQueryOptions.Where" /> / <see cref="DocumentQueryOptions.OrderBy" />
+/// to a store's own <see cref="IQueryable{T}" /> (jasperfx#869): whether there are criteria, whether this process can
+/// apply them, and turning a provider's refusal into the contract's <see cref="DocumentCriteriaNotSupportedException" />.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The intended shape inside <see cref="IDocumentStoreDiagnostics.QueryDocumentsAsync" />:
+/// Composing the text onto the queryable, <c>ApplyCriteriaTo</c>, lives in the <c>JasperFx.DynamicLinq</c> package
+/// (jasperfx#1417), because it is built on System.Linq.Dynamic.Core and Native AOT applications should not carry that.
+/// Its extension class is in this namespace, so <c>options.ApplyCriteriaTo(...)</c> compiles unchanged once the
+/// package is referenced. The intended shape inside <see cref="IDocumentStoreDiagnostics.QueryDocumentsAsync" />:
 /// </para>
 /// <code>
 /// var queryable = options.ApplyCriteriaTo(session.Query&lt;T&gt;(), tieBreaker: "Id", policy: MyStorePolicy);
@@ -26,9 +27,9 @@ namespace JasperFx.Documents;
 /// }
 /// </code>
 /// <para>
-/// Parse failures and allow-list refusals are thrown by <see cref="ApplyCriteriaTo{T}" />; a shape the
-/// provider cannot translate only fails when the query runs, which is what <see cref="Untranslatable" />
-/// is for. Either way the console gets a refusal rather than an unfiltered page.
+/// Parse failures and allow-list refusals are thrown by <c>ApplyCriteriaTo</c>; a shape the provider cannot translate
+/// only fails when the query runs, which is what <see cref="Untranslatable" /> is for. Either way the console gets a
+/// refusal rather than an unfiltered page.
 /// </para>
 /// </remarks>
 public static class DocumentQueryCriteria
@@ -39,61 +40,9 @@ public static class DocumentQueryCriteria
 
     /// <summary>
     /// Whether text criteria can be applied in this process at all. False under Native AOT, where
-    /// <see cref="ApplyCriteriaTo{T}" /> refuses rather than trying.
+    /// <c>ApplyCriteriaTo</c> refuses rather than trying.
     /// </summary>
     public static bool IsAvailable => RuntimeFeature.IsDynamicCodeSupported;
-
-    /// <summary>
-    /// <paramref name="source" /> with <see cref="DocumentQueryOptions.Where" /> and
-    /// <see cref="DocumentQueryOptions.OrderBy" /> composed onto it, or <paramref name="source" /> unchanged
-    /// when there are none.
-    /// </summary>
-    /// <param name="options">The query options.</param>
-    /// <param name="source">The store's own queryable for the requested type, already scoped to the tenant.</param>
-    /// <param name="tieBreaker">
-    /// A member appended to a given ordering — the identity, normally — so that rows with equal keys still
-    /// page deterministically. Ignored when there is no ordering.
-    /// </param>
-    /// <param name="policy">The store's policy — its size caps and the shapes it refuses.</param>
-    /// <exception cref="DocumentCriteriaNotSupportedException">
-    /// The text fails to parse or is refused (carrying <see cref="DocumentCriteriaNotSupportedException.Position" />
-    /// for a parse failure), or the process cannot run dynamic code.
-    /// </exception>
-    [RequiresDynamicCode(DynamicQuery.AotMessage)]
-    [RequiresUnreferencedCode(DynamicQuery.AotMessage)]
-    public static IQueryable<T> ApplyCriteriaTo<T>(this DocumentQueryOptions options, IQueryable<T> source,
-        string? tieBreaker = null, DynamicQueryPolicy? policy = null)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(source);
-
-        if (!options.HasCriteria())
-        {
-            return source;
-        }
-
-        if (!IsAvailable)
-        {
-            throw new DocumentCriteriaNotSupportedException(firstCriterion(options),
-                "property predicates and orderings are not available in a Native AOT process: they are translated with runtime code generation. Page without them, or narrow with IdEquals and the metadata filters.");
-        }
-
-        var orderBy = string.IsNullOrWhiteSpace(options.OrderBy) || string.IsNullOrWhiteSpace(tieBreaker)
-            ? options.OrderBy
-            : $"{options.OrderBy}, {tieBreaker}";
-
-        try
-        {
-            return DynamicQuery.Apply(source, new DynamicQueryText(options.Where, orderBy, options.Arguments), policy);
-        }
-        catch (DynamicQueryException e)
-        {
-            throw new DocumentCriteriaNotSupportedException(criterionFor(e.Clause), e.Reason, e)
-            {
-                Position = e.Position
-            };
-        }
-    }
 
     /// <summary>
     /// The refusal to throw when the store's provider could not translate the composed criteria — called
@@ -103,7 +52,7 @@ public static class DocumentQueryCriteria
         Exception providerFailure)
     {
         ArgumentNullException.ThrowIfNull(providerFailure);
-        return new DocumentCriteriaNotSupportedException(firstCriterion(options),
+        return new DocumentCriteriaNotSupportedException(FirstCriterion(options),
             $"this store cannot translate it: {providerFailure.Message}", providerFailure);
     }
 
@@ -117,9 +66,8 @@ public static class DocumentQueryCriteria
                or InvalidOperationException or ArgumentException or InvalidCastException or FormatException
            && e is not OperationCanceledException and not ObjectDisposedException;
 
-    private static string firstCriterion(DocumentQueryOptions options)
+    // The criterion a refusal of the whole of the options is reported against. Internal, shared with
+    // JasperFx.DynamicLinq's ApplyCriteriaTo through InternalsVisibleTo.
+    internal static string FirstCriterion(DocumentQueryOptions options)
         => string.IsNullOrWhiteSpace(options.Where) ? nameof(DocumentQueryOptions.OrderBy) : nameof(DocumentQueryOptions.Where);
-
-    private static string criterionFor(DynamicQueryClause clause)
-        => clause == DynamicQueryClause.OrderBy ? nameof(DocumentQueryOptions.OrderBy) : nameof(DocumentQueryOptions.Where);
 }

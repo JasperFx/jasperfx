@@ -101,14 +101,35 @@ public static partial class TypeNameExtensions
     ///     syntax from F# code.
     /// </summary>
     public static bool IsFSharpRecord(this Type type)
+        => type.FSharpSourceConstructFlags() == 2; // SourceConstructFlags.RecordType = 2
+
+    /// <summary>
+    ///     The <c>SourceConstructFlags</c> of the type's <c>Microsoft.FSharp.Core.CompilationMappingAttribute</c>, or 0
+    ///     (<c>SourceConstructFlags.None</c>) when it has none.
+    /// </summary>
+    /// <remarks>
+    ///     jasperfx#1417: read from the attribute's constructor argument through <see cref="CustomAttributeData" />,
+    ///     because JasperFx does not reference FSharp.Core. Reading the attribute instance's own
+    ///     <c>SourceConstructFlags</c> property by name, as this used to, needs that property's metadata, which the
+    ///     trimmer cannot know to keep (IL2075). Every <c>CompilationMappingAttribute</c> constructor that carries
+    ///     flags takes them first; the one that does not starts with a resource name, which reads as None.
+    /// </remarks>
+    internal static int FSharpSourceConstructFlags(this Type? type)
     {
-        var attr = type.GetCustomAttributes(false)
-            .FirstOrDefault(a => a.GetType().FullName == "Microsoft.FSharp.Core.CompilationMappingAttribute");
-        if (attr == null) return false;
-        var prop = attr.GetType().GetProperty("SourceConstructFlags");
-        if (prop == null) return false;
-        var flags = (int)prop.GetValue(attr)!;
-        return flags == 2; // SourceConstructFlags.RecordType = 2
+        if (type == null) return 0;
+
+        foreach (var attribute in type.GetCustomAttributesData())
+        {
+            if (attribute.AttributeType.FullName != "Microsoft.FSharp.Core.CompilationMappingAttribute") continue;
+
+            return attribute.ConstructorArguments.Count > 0
+                   && attribute.ConstructorArguments[0].Value is { } value
+                   && value is not string
+                ? Convert.ToInt32(value)
+                : 0;
+        }
+
+        return 0;
     }
 
     /// <summary>

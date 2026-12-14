@@ -2,7 +2,7 @@ using JasperFx.Events;
 using JasperFx.Events.CommandLine;
 using Shouldly;
 
-namespace EventTests.CommandLine;
+namespace JasperFx.DynamicLinq.Tests;
 
 /// <summary>
 /// jasperfx#1211 — <see cref="StreamState.ColdVersion"/>, a stream's cold boundary. Null unless a store with a

@@ -22,7 +22,7 @@ namespace JasperFx.Events.InMemory;
 /// <para>
 /// <b>Criteria are applied with LINQ to objects (jasperfx#869).</b> <see cref="DocumentQueryOptions.Where" />
 /// and <see cref="DocumentQueryOptions.OrderBy" /> go through
-/// <see cref="DocumentQueryCriteria.ApplyCriteriaTo{T}" /> exactly as a real store's do; the only difference
+/// <see cref="DynamicDocumentQueryCriteria.ApplyCriteriaTo{T}" /> exactly as a real store's do; the only difference
 /// is that the "provider" is <see cref="EnumerableQuery{T}" />, so the reference implementation of the
 /// criteria facts runs here, ahead of Marten, Polecat and Fisher.
 /// </para>

@@ -7,6 +7,16 @@ indexes stay the store's job. It is how the document diagnostics surface (`Docum
 `OrderBy`) and the `stream-query` command's `--where` / `--order-by` flags work. It is built on
 [System.Linq.Dynamic.Core](https://dynamic-linq.net/).
 
+`DynamicQuery`, `DocumentQueryOptions.ApplyCriteriaTo` and the `stream-query` command ship in the
+**`JasperFx.DynamicLinq`** package, not in core `JasperFx` (jasperfx#1417), so that applications which do not use
+them, Native AOT applications above all, do not carry System.Linq.Dynamic.Core. The namespaces are unchanged.
+The contract types (`DynamicQueryText`, `DynamicQueryPolicy`, `DynamicQueryShapeRules`, `DynamicQueryException`)
+stay in `JasperFx`.
+
+```shell
+dotnet add package JasperFx.DynamicLinq
+```
+
 ```cs
 IQueryable<Order> orders = session.Query<Order>();
 

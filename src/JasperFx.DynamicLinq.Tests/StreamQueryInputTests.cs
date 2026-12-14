@@ -4,7 +4,7 @@ using JasperFx.Events;
 using JasperFx.Events.CommandLine;
 using Shouldly;
 
-namespace EventTests.CommandLine;
+namespace JasperFx.DynamicLinq.Tests;
 
 /// <summary>
 /// jasperfx#740 — the <c>stream-query</c> command's flag-to-predicate mapping, validation,

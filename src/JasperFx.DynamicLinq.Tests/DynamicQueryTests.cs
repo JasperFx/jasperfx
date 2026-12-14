@@ -5,7 +5,7 @@ using JasperFx.Documents;
 using JasperFx.Linq;
 using Shouldly;
 
-namespace CoreTests.Linq;
+namespace JasperFx.DynamicLinq.Tests;
 
 public class DynamicQueryTests
 {

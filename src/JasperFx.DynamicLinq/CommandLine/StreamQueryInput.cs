@@ -249,6 +249,8 @@ public class StreamQueryInput: NetCoreInput
     /// in-process on the application host, where building the store has already loaded the
     /// assemblies its aggregates live in.
     /// </remarks>
+    [RequiresUnreferencedCode(
+        "Scans every loaded assembly with Assembly.GetTypes(); a type the trimmer removed cannot be matched by name. Pass the candidates to ResolveAggregateType(string, IEnumerable<Type>) instead where that matters.")]
     public static (Type? Type, string? Error) ResolveAggregateType(string name)
         => ResolveAggregateType(name, AppDomain.CurrentDomain.GetAssemblies()
             .Where(x => !x.IsDynamic)

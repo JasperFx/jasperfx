@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Description>Dynamic LINQ for the Critter Stack: DynamicQuery (predicate and ordering text composed onto a store's own IQueryable), DocumentQueryOptions.ApplyCriteriaTo for document diagnostics criteria, and the stream-query command. Built on System.Linq.Dynamic.Core, which is why it is a separate package: Native AOT applications that reference only JasperFx and JasperFx.Events do not carry it.</Description>
+        <AssemblyName>JasperFx.DynamicLinq</AssemblyName>
+        <PackageId>JasperFx.DynamicLinq</PackageId>
+        <Version>$(JasperFxVersion)</Version>
+        <PackageTags>jasperfx;linq;dynamic-linq;critter-stack</PackageTags>
+        <!-- The public surface is annotated [RequiresDynamicCode] / [RequiresUnreferencedCode]; the flag keeps the
+             analyzers on so an unannotated reflective path is caught in this build, as in JasperFx (jasperfx#213). -->
+        <IsAotCompatible>true</IsAotCompatible>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\JasperFx\JasperFx.csproj" />
+        <ProjectReference Include="..\JasperFx.Events\JasperFx.Events.csproj" />
+        <!-- The generated command manifest, so stream-query is found the way JasperFx.Events' commands are. -->
+        <ProjectReference Include="..\JasperFx.SourceGenerator\JasperFx.SourceGenerator.csproj"
+                          OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="System.Linq.Dynamic.Core" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="JasperFx.DynamicLinq.Tests" />
+    </ItemGroup>
+</Project>
