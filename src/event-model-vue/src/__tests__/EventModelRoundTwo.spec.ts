@@ -204,7 +204,7 @@ describe('field trails (jasperfx#1299)', () => {
     const wrapper = mount(EventModelView, { props: { descriptor: enrolmentModel() } })
     const badge = wrapper.find('.em-slice[data-slice="EnrolStudent"] [data-testid="slice-questions"]')
     expect(badge.text()).toBe('?')
-    expect(badge.attributes('title')).toContain('StudentEnrolled.Seat comes from neither')
+    expect(badge.attributes('title')).toContain('StudentEnrolled.Seat comes from none of')
     expect(wrapper.find('.em-slice[data-slice="StudentSchedule"] [data-testid="slice-questions"]').exists()).toBe(false)
   })
 
