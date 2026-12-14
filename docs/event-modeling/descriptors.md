@@ -215,7 +215,7 @@ The generator also writes `ProjectionShapes`: the shapes of the documents the as
 
 ### `IncompleteInformation`
 
-Computed on the model, like `PatternViolations` is on a slice: one `IncompleteInformation` hotspot per field the model cannot source, each with `SliceName` and `Field` (`{Type}.{Field}`) as the structured form. A View slice's read-model field is sourced when a consumed event's shape has a field of the same name or the field's `Mapping` names a consumed event; an emitted-event field when the command, an aggregate or decider model the slice decides against, or a consumed event supplies it, or the field is `Generated`. Only slices with a `Declared` or `Specified` rung are asked (`slice.HasRung`), and only about types whose shape the model carries. `IncompleteInformationFor(slice)` is the per-slice form.
+Computed on the model, like `PatternViolations` is on a slice: one `IncompleteInformation` hotspot per field the model cannot source, each with `SliceName` and `Field` (`{Type}.{Field}`) as the structured form. A View slice's read-model field is sourced when a consumed event's shape has a field of the same name or the field's `Mapping` names a consumed event; an emitted-event field when the command, an aggregate or decider model the slice decides against, a consumed event, or a read model the slice reads (`ReadsFrom`, or by tag in `Reads`) supplies it, or the field is `Generated`. A mapping counts when it names one of those sources. Only slices with a `Declared` or `Specified` rung are asked (`slice.HasRung`), and only about types whose shape the model carries. `IncompleteInformationFor(slice)` is the per-slice form.
 
 ## The rendering contract
 

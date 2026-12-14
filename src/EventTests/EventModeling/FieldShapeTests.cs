@@ -358,6 +358,90 @@ public class FieldShapeTests
         model.Build("Orders").IncompleteInformation.ShouldBeEmpty();
     }
 
+    // ---- a read model the slice reads is a source ----
+
+    public record OrderPacked;
+    public class ShippingQuote;
+    public record OrderShipped;
+    public record CloseManifest;
+    public class PendingShipments;
+    public record ManifestClosed;
+
+    [Fact]
+    public void an_automation_field_from_the_read_model_it_reads_is_not_a_question()
+    {
+        // Event -> read model -> automation -> event: the automation's information comes from its todo list
+        var model = new EventModelBuilder();
+        model.Automation("ShipOrder").On<OrderPacked>().Reads<ShippingQuote>().Emits<OrderShipped>();
+        model.Shape<OrderPacked>().Field("OrderId").OfType<Guid>();
+        model.Shape<ShippingQuote>().Field("Carrier").Field("Rate").OfType<decimal>();
+        model.Shape<OrderShipped>()
+            .Field("OrderId").OfType<Guid>()                              // from the consumed event
+            .Field("Carrier")                                             // from the read model, by name
+            .Field("Cost").OfType<decimal>().From<ShippingQuote>("Rate")  // from the read model, by mapping
+            .Field("TrackingNumber");                                     // from nowhere
+
+        var question = model.Build("Orders").IncompleteInformation.ShouldHaveSingleItem();
+        question.SliceName.ShouldBe("ShipOrder");
+        question.Field.ShouldBe("OrderShipped.TrackingNumber");
+        question.Text.ShouldBe("OrderShipped.TrackingNumber comes from neither the command, the aggregate nor a generated value (OrderPacked, ShippingQuote). Map it with Field(\"TrackingNumber\").From<…>(…), mark it [Generated], or add it to the command");
+    }
+
+    [Fact]
+    public void a_command_field_from_the_read_model_its_screen_shows_is_not_a_question()
+    {
+        var model = new EventModelBuilder();
+        model.Command<PlaceOrder>().Reads<ShippingQuote>().StartsStream<Order>().Emits<OrderShipped>();
+        model.Shape<PlaceOrder>().Field("OrderId").OfType<Guid>();
+        model.Shape<ShippingQuote>().Field("Carrier");
+        model.Shape<OrderShipped>().Field("OrderId").OfType<Guid>().Field("Carrier");
+
+        model.Build("Orders").IncompleteInformation.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void a_list_gathered_from_the_read_model_rows_needs_a_mapping()
+    {
+        // The rows' Id fields become ShipmentIds: no name matches, so only a mapping can say so
+        EventModelDescriptor build(bool mapped)
+        {
+            var model = new EventModelBuilder();
+            model.Automation<CloseManifest>().Reads<PendingShipments>().Emits<ManifestClosed>();
+            model.Shape<PendingShipments>().Field("Id").OfType<Guid>().Identity().Field("Carrier");
+            var closed = model.Shape<ManifestClosed>().Field("Carrier").Field("ShipmentIds").OfType<Guid>().Many();
+            if (mapped) closed.From<PendingShipments>("Id");
+            return model.Build("Orders");
+        }
+
+        build(mapped: false).IncompleteInformation.ShouldHaveSingleItem().Field.ShouldBe("ManifestClosed.ShipmentIds");
+        build(mapped: true).IncompleteInformation.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void a_read_model_read_by_tag_is_a_source_too()
+    {
+        // A slice that reads a projection only by tag (the derived rung may fill Reads without ReadsFrom)
+        var descriptor = new EventModelDescriptor("Orders", [
+            EventModelSliceDescriptor.Named("ShipOrder") with
+            {
+                Pattern = SlicePattern.Automation,
+                ConsumedEvents = [T<OrderPacked>()],
+                EmittedEvents = [T<OrderShipped>()],
+                Reads = [new BoundaryReadDescriptor(BoundaryReadKind.Projection, T<ShippingQuote>(), "orderId", "OrderId")],
+                Provenance = EventModelProvenance.Declared,
+            },
+        ])
+        {
+            Shapes =
+            [
+                shape<ShippingQuote>(EventModelProvenance.Declared, field("Carrier")),
+                shape<OrderShipped>(EventModelProvenance.Declared, field("Carrier")),
+            ],
+        };
+
+        descriptor.IncompleteInformation.ShouldBeEmpty();
+    }
+
     // ---- wire ----
 
     [Theory]

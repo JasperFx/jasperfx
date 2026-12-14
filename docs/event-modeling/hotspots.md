@@ -217,7 +217,7 @@ It is raised only against a non-empty declared list: a model that declares no re
 
 ## A field from nowhere is a question
 
-With [shapes](/event-modeling/declaring#fields) on the model, the merge can ask where each field's value comes from. An `IncompleteInformation` hotspot is a view field that matches no consumed event's field by name or mapping, or an emitted-event field that comes from neither the command, the aggregate nor a `[Generated]` value:
+With [shapes](/event-modeling/declaring#fields) on the model, the merge can ask where each field's value comes from. An `IncompleteInformation` hotspot is a view field that matches no consumed event's field by name or mapping, or an emitted-event field that comes from neither the command, the aggregate, an event the slice consumes, a read model it reads (`Reads<T>()`) nor a `[Generated]` value:
 
 > ⚠ `OrderSummary.ShippedAt comes from none of the events the view consumes (OrderPlaced). Map it with Field("ShippedAt").From<…>(…), or consume the event that carries it`
 
