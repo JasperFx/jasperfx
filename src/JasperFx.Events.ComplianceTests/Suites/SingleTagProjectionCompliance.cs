@@ -7,8 +7,12 @@ using Xunit;
 
 namespace JasperFx.Events.ComplianceTests;
 
-/// <summary>An int tag that is not a stream identity: a cabin's events are spread over many streams.</summary>
-public record CabinNumber(int Value);
+/// <summary>
+/// An int tag that is not a stream identity: a cabin's events are spread over many streams. A struct, because it is
+/// also <see cref="CabinCard" />'s document identity, and Marten and Polecat only take a struct as a strong-typed
+/// identifier (marten#6227).
+/// </summary>
+public record struct CabinNumber(int Value);
 
 public record CabinBooked(int Nights);
 
@@ -35,7 +39,7 @@ public class CabinTally
 /// <summary>Keyed by the tag itself; folds itself through the store's <c>SingleTagProjection&lt;TDoc, TTag&gt;</c>.</summary>
 public class CabinCard
 {
-    public CabinNumber Id { get; set; } = null!;
+    public CabinNumber Id { get; set; }
     public int Nights { get; set; }
 
     public static CabinCard Create(CabinBooked e) => new() { Nights = e.Nights };
