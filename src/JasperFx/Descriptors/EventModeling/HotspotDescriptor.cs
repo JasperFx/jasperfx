@@ -114,9 +114,10 @@ public enum HotspotOrigin
 
     /// <summary>
     /// A field of a view or an emitted event comes from nowhere the model can see (jasperfx#1299): a view field that
-    /// matches no consumed event's field by name or mapping, or an emitted-event field that comes from neither the
-    /// command, the aggregate nor a <c>[Generated]</c> value. Graded as a question, like <see cref="Prose"/>, never
-    /// as a disagreement.
+    /// matches no field of an event the view consumes or a read model it reads, by name or mapping, or an
+    /// emitted-event field that comes from none of the slice's sources (the command, an aggregate or decider model,
+    /// a consumed event, a read model it reads) and is not a <c>[Generated]</c> value. Graded as a question, like
+    /// <see cref="Prose"/>, never as a disagreement.
     /// </summary>
     /// <remarks>
     /// Computed on <see cref="EventModelDescriptor.IncompleteInformation"/> from the merged slices and shapes on

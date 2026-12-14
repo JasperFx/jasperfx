@@ -2234,11 +2234,11 @@ public sealed record EventModelDescriptor(
     /// <remarks>
     /// <para>
     /// Two questions, one per direction of a slice. A <see cref="SlicePattern.View"/>'s read-model field that matches
-    /// no consumed event's field by name (case-insensitive) or by <see cref="FieldDescriptor.Mapping"/>: where does
-    /// the view get it? An emitted event's field that comes from neither the command, an aggregate or decider model
-    /// the slice decides against, an event it consumes, a read model it reads (<see cref="EventModelSliceDescriptor.ReadsFrom"/>
-    /// or by tag, <see cref="EventModelSliceDescriptor.Reads"/>), nor a <c>[Generated]</c> value: where does the event get
-    /// it?
+    /// no field of an event the view consumes or of a read model it reads (<see cref="EventModelSliceDescriptor.ReadsFrom"/>
+    /// or by tag, <see cref="EventModelSliceDescriptor.Reads"/>), by name (case-insensitive) or by
+    /// <see cref="FieldDescriptor.Mapping"/>: where does the view get it? An emitted event's field that comes from none
+    /// of the slice's sources — the command, an aggregate or decider model the slice decides against, an event it
+    /// consumes, a read model it reads — and is not a <c>[Generated]</c> value: where does the event get it?
     /// </para>
     /// <para>
     /// Raised only for a slice with a <see cref="EventModelProvenance.Declared"/> or
@@ -2263,11 +2263,23 @@ public sealed record EventModelDescriptor(
 
         if (slice.Pattern == SlicePattern.View)
         {
-            var sources = slice.ConsumedEvents;
             foreach (var readModel in slice.ReadModelTypes)
             {
                 var shape = ShapeOf(readModel);
                 if (shape is null) continue;
+
+                // The events the view consumes, and the read models it reads (a view built from another view). The
+                // read model being asked about is never its own source
+                var sources = slice.ConsumedEvents.ToList();
+                var readsReadModels = false;
+                foreach (var read in readModelsReadBy(slice))
+                {
+                    if (EventModelSliceDescriptor.SameType(read, readModel)) continue;
+                    if (sources.Any(x => EventModelSliceDescriptor.SameType(x, read))) continue;
+
+                    sources.Add(read);
+                    readsReadModels = true;
+                }
 
                 foreach (var field in shape.Fields)
                 {
@@ -2276,6 +2288,7 @@ public sealed record EventModelDescriptor(
 
                     questions.Add(HotspotDescriptor.IncompleteInformation(slice.Name, readModel.Name, field.Name,
                         $"{readModel.Name}.{field.Name} comes from none of the events the view consumes" +
+                        (readsReadModels ? " or the read models it reads" : "") +
                         (sources.Count == 0 ? "" : $" ({string.Join(", ", sources.Select(x => x.Name))})") +
                         ". Map it with Field(\"" + field.Name + "\").From<…>(…), or consume the event that carries it"));
                 }
@@ -2291,7 +2304,7 @@ public sealed record EventModelDescriptor(
 
             // The read models the slice reads: an automation's todo list, the screen a command is decided on, a
             // projection read by tag. Their fields are information the slice has
-            foreach (var read in slice.ReadsFrom.Concat(slice.Reads.Select(x => x.Type)))
+            foreach (var read in readModelsReadBy(slice))
             {
                 if (!sources.Any(x => EventModelSliceDescriptor.SameType(x, read))) sources.Add(read);
             }
@@ -2309,7 +2322,7 @@ public sealed record EventModelDescriptor(
                     if (comesFrom(field, sources)) continue;
 
                     questions.Add(HotspotDescriptor.IncompleteInformation(slice.Name, emitted.Name, field.Name,
-                        $"{emitted.Name}.{field.Name} comes from neither the command, the aggregate nor a generated value" +
+                        $"{emitted.Name}.{field.Name} comes from none of the slice's sources" +
                         $" ({string.Join(", ", sources.Select(x => x.Name))}). Map it with Field(\"{field.Name}\").From<…>(…), mark it [Generated], or add it to the command"));
                 }
             }
@@ -2317,6 +2330,13 @@ public sealed record EventModelDescriptor(
 
         return questions;
     }
+
+    /// <summary>
+    /// The read models <paramref name="slice"/> reads: whole (<see cref="EventModelSliceDescriptor.ReadsFrom"/>) or by
+    /// tag (<see cref="EventModelSliceDescriptor.Reads"/>). A caller de-duplicates them against its other sources.
+    /// </summary>
+    private static IEnumerable<TypeDescriptor> readModelsReadBy(EventModelSliceDescriptor slice)
+        => slice.ReadsFrom.Concat(slice.Reads.Select(x => x.Type));
 
     /// <summary>
     /// Whether <paramref name="field"/> is supplied by one of <paramref name="sources"/>: by its mapping, when the

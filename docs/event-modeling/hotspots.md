@@ -217,9 +217,13 @@ It is raised only against a non-empty declared list: a model that declares no re
 
 ## A field from nowhere is a question
 
-With [shapes](/event-modeling/declaring#fields) on the model, the merge can ask where each field's value comes from. An `IncompleteInformation` hotspot is a view field that matches no consumed event's field by name or mapping, or an emitted-event field that comes from neither the command, the aggregate, an event the slice consumes, a read model it reads (`Reads<T>()`) nor a `[Generated]` value:
+With [shapes](/event-modeling/declaring#fields) on the model, the merge can ask where each field's value comes from. An `IncompleteInformation` hotspot is a view field that matches no field of an event the view consumes or a read model it reads (`Reads<T>()`), by name or mapping, or an emitted-event field that comes from none of the slice's sources (the command, the aggregate, an event the slice consumes, a read model it reads) and is not a `[Generated]` value:
 
 > ⚠ `OrderSummary.ShippedAt comes from none of the events the view consumes (OrderPlaced). Map it with Field("ShippedAt").From<…>(…), or consume the event that carries it`
+
+> ⚠ `OrderPlaced.Channel comes from none of the slice's sources (PlaceOrder, Order). Map it with Field("Channel").From<…>(…), mark it [Generated], or add it to the command`
+
+The list in parentheses is every source the slice has. A view that reads another read model, a view built from a view, names it too: `comes from none of the events the view consumes or the read models it reads (OrderPlaced, CustomerProfile)`.
 
 It is graded as a question, like prose, never as a disagreement: nobody claimed anything wrong, the board just has not said. So it lives on `EventModelDescriptor.IncompleteInformation`, computed on every read and never stored, with `SliceName` and `Field` as the structured form, and the canvas marks the field rather than drawing a sticky. It is asked only of a slice with a `Declared` or `Specified` rung; a purely derived model gets none, because there the code is the answer.
 
