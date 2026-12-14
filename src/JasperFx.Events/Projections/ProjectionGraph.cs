@@ -801,6 +801,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             .Concat(FindOwnedNaturalKeysInComposites())
             .Concat(ResolveMappedNaturalKeys())
             .Concat(FindUnregisteredIdentityTagTypes())
+            .Concat(_events is EventRegistry registry ? registry.ValidateStreamIdentityTags() : [])
             .ToArray();
 
         _asyncShards = new Lazy<Dictionary<string, AsyncShard<TOperations, TQuerySession>>>(() =>

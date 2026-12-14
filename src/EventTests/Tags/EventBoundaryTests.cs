@@ -18,6 +18,14 @@ public record Admitted(string Patient);
 
 public record AdmittedToWard(WardId Ward, string Patient);
 
+public record FolioId(Guid Value);
+
+public record GuestId(Guid Value);
+
+public record KeyCode(string Value);
+
+public record FolioSettled(FolioId Folio, decimal Amount);
+
 public class WardOccupancy;
 
 public class OtherAggregate;
@@ -427,6 +435,228 @@ public class EventBoundaryTests
 
         // No expected-version overload, which is a three argument call
         calls.ShouldAllBe(x => x.GetArguments().Length == 2);
+    }
+
+    // ---- jasperfx#1419: stream-identity tags ----
+
+    private readonly ITagTypeRegistration theFolio = TagTypeRegistration.Create<FolioId>("folio").AsStreamIdentity();
+    private readonly ITagTypeRegistration theGuest = TagTypeRegistration.Create<GuestId>("guest").AsStreamIdentity();
+    private readonly ITagTypeRegistration theKey = TagTypeRegistration.Create<KeyCode>("key").AsStreamIdentity();
+
+    private EventBoundary<WardOccupancy> BoundaryWith(params ITagTypeRegistration[] tagTypes)
+        => new(theOperations.Operations, theRegistry, [..AllTagTypes, ..tagTypes], null, []);
+
+    [Fact]
+    public void a_stream_identity_tag_routes_with_no_aggregate_named()
+    {
+        var folio = Guid.NewGuid();
+
+        BoundaryWith(theFolio).AppendOne(Tagged(new FolioId(folio)));
+
+        var stream = theOperations.Streams.ShouldHaveSingleItem();
+        stream.Id.ShouldBe(folio);
+        stream.ActionType.ShouldBe(StreamActionType.Append);
+
+        // Nothing named an aggregate, so nothing is claimed about the stream's type
+        stream.AggregateType.ShouldBeNull();
+    }
+
+    /// <summary>
+    /// The same registration without the declaration starts a stream per event, as every boundary did before
+    /// jasperfx#1419: the flag is what changes the routing.
+    /// </summary>
+    [Fact]
+    public void without_the_declaration_the_same_tag_routes_nothing()
+    {
+        var plain = TagTypeRegistration.Create<FolioId>("folio");
+        var folio = Guid.NewGuid();
+
+        var boundary = BoundaryWith(plain);
+        boundary.AppendOne(Tagged(new FolioId(folio)));
+        boundary.AppendOne(Tagged(new FolioId(folio)));
+
+        theOperations.Streams.Count.ShouldBe(2);
+        theOperations.Streams.ShouldAllBe(x => x.ActionType == StreamActionType.Start && x.Id != folio);
+    }
+
+    [Fact]
+    public void events_of_one_stream_identity_value_share_its_stream()
+    {
+        var folio = Guid.NewGuid();
+        var boundary = BoundaryWith(theFolio);
+
+        boundary.AppendOne(Tagged(new FolioId(folio)));
+        boundary.AppendOne(Tagged(new FolioId(folio), new VisitorId(Guid.NewGuid())));
+
+        theOperations.Streams.ShouldHaveSingleItem().Events.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public void a_stream_identity_tag_wins_over_a_for_aggregate_tag_written_before_it()
+    {
+        var folio = Guid.NewGuid();
+
+        BoundaryWith(theFolio).AppendOne(Tagged(new WardId(Guid.NewGuid()), new FolioId(folio)));
+
+        theOperations.Streams.ShouldHaveSingleItem().Id.ShouldBe(folio);
+    }
+
+    [Fact]
+    public void a_stream_identity_tag_that_also_names_an_aggregate_stamps_it_on_the_stream()
+    {
+        theFolio.ForAggregate<OtherAggregate>();
+
+        BoundaryWith(theFolio).AppendOne(Tagged(new FolioId(Guid.NewGuid())));
+
+        theOperations.Streams.ShouldHaveSingleItem().AggregateType.ShouldBe(typeof(OtherAggregate));
+    }
+
+    [Fact]
+    public void a_plain_tag_beside_a_stream_identity_tag_does_not_make_it_ambiguous()
+    {
+        var folio = Guid.NewGuid();
+
+        BoundaryWith(theFolio).AppendOne(Tagged(new BedNumber(7), new CohortName("north"), new FolioId(folio)));
+
+        theOperations.Streams.ShouldHaveSingleItem().Id.ShouldBe(folio);
+    }
+
+    [Fact]
+    public void the_same_value_tagged_twice_is_one_stream()
+    {
+        var folio = Guid.NewGuid();
+
+        BoundaryWith(theFolio).AppendOne(Tagged(new FolioId(folio), new FolioId(folio)));
+
+        theOperations.Streams.ShouldHaveSingleItem().Id.ShouldBe(folio);
+    }
+
+    [Fact]
+    public void two_stream_identity_values_with_no_primary_are_refused()
+    {
+        var boundary = BoundaryWith(theFolio, theGuest);
+        var folio = new FolioId(Guid.NewGuid());
+        var guest = new GuestId(Guid.NewGuid());
+
+        var ex = Should.Throw<AmbiguousTagStreamException>(() => boundary.AppendOne(Tagged(folio, guest)));
+
+        ex.EventType.ShouldBe(typeof(Admitted));
+        ex.Candidates.Select(x => x.Value).ShouldBe([folio, guest]);
+        ex.Message.ShouldContain("AsStreamIdentity(primary: true)");
+        ex.ShouldBeAssignableTo<InvalidOperationException>();
+
+        theOperations.Streams.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void two_values_of_one_stream_identity_type_are_refused_even_when_it_is_primary()
+    {
+        var primary = TagTypeRegistration.Create<FolioId>("folio").AsStreamIdentity(primary: true);
+
+        Should.Throw<AmbiguousTagStreamException>(() =>
+            BoundaryWith(primary).AppendOne(Tagged(new FolioId(Guid.NewGuid()), new FolioId(Guid.NewGuid()))));
+
+        theOperations.Streams.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void the_primary_stream_identity_names_the_stream()
+    {
+        theGuest.AsStreamIdentity(primary: true);
+        var guest = Guid.NewGuid();
+
+        // Whichever order the tags were written in
+        BoundaryWith(theFolio, theGuest).AppendOne(Tagged(new FolioId(Guid.NewGuid()), new GuestId(guest)));
+        BoundaryWith(theFolio, theGuest).AppendOne(Tagged(new GuestId(guest), new FolioId(Guid.NewGuid())));
+
+        var stream = theOperations.Streams.ShouldHaveSingleItem();
+        stream.Id.ShouldBe(guest);
+        stream.Events.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public void two_primaries_on_one_event_are_refused()
+    {
+        theFolio.AsStreamIdentity(primary: true);
+        theGuest.AsStreamIdentity(primary: true);
+
+        Should.Throw<AmbiguousTagStreamException>(() =>
+            BoundaryWith(theFolio, theGuest).AppendOne(Tagged(new FolioId(Guid.NewGuid()), new GuestId(Guid.NewGuid()))));
+    }
+
+    [Fact]
+    public void a_primary_that_is_not_on_the_event_does_not_matter()
+    {
+        theGuest.AsStreamIdentity(primary: true);
+        var folio = Guid.NewGuid();
+
+        BoundaryWith(theFolio, theGuest).AppendOne(Tagged(new FolioId(folio)));
+
+        theOperations.Streams.ShouldHaveSingleItem().Id.ShouldBe(folio);
+    }
+
+    [Fact]
+    public void a_string_stream_identity_tag_keys_a_string_stream()
+    {
+        theRegistry.StreamIdentity = StreamIdentity.AsString;
+
+        BoundaryWith(theKey).AppendOne(Tagged(new KeyCode("room-101")));
+
+        var stream = theOperations.Streams.ShouldHaveSingleItem();
+        stream.Key.ShouldBe("room-101");
+        stream.Id.ShouldBe(Guid.Empty);
+    }
+
+    [Fact]
+    public void a_guid_stream_identity_tag_keys_a_string_stream_in_canonical_form()
+    {
+        theRegistry.StreamIdentity = StreamIdentity.AsString;
+        var folio = Guid.Parse("0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9");
+
+        BoundaryWith(theFolio).AppendOne(Tagged(new FolioId(folio)));
+
+        theOperations.Streams.ShouldHaveSingleItem().Key.ShouldBe("0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9");
+    }
+
+    /// <summary>
+    /// A <c>ForAggregate</c> tag that can't key a Guid stream is passed over; a declared stream identity is not,
+    /// because the declaration is a promise about where the event goes. Startup validation refuses the
+    /// configuration first (<see cref="EventRegistry.ValidateStreamIdentityTags" />).
+    /// </summary>
+    [Fact]
+    public void a_string_stream_identity_tag_is_refused_on_a_guid_store_rather_than_passed_over()
+    {
+        var ex = Should.Throw<InvalidOperationException>(() =>
+            BoundaryWith(theKey).AppendOne(Tagged(new KeyCode("room-101"), new WardId(Guid.NewGuid()))));
+
+        ex.Message.ShouldContain(nameof(KeyCode));
+        theOperations.Streams.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void a_stream_identity_tag_inferred_from_the_event_routes_it()
+    {
+        var folio = Guid.NewGuid();
+
+        BoundaryWith(theFolio).AppendOne(new FolioSettled(new FolioId(folio), 120m));
+
+        var stream = theOperations.Streams.ShouldHaveSingleItem();
+        stream.Id.ShouldBe(folio);
+        stream.Events.ShouldHaveSingleItem().Tags.ShouldHaveSingleItem().Value.ShouldBe(new FolioId(folio));
+    }
+
+    /// <summary>
+    /// What protects a decision is the store's DCB check of the boundary's last seen sequence; the append to the
+    /// tag's stream carries no expected version, so the stream's version simply advances.
+    /// </summary>
+    [Fact]
+    public void an_append_to_a_stream_identity_stream_asserts_nothing_about_its_version()
+    {
+        BoundaryWith(theFolio).AppendOne(Tagged(new FolioId(Guid.NewGuid())));
+
+        var stream = theOperations.Streams.ShouldHaveSingleItem();
+        stream.ExpectedVersionOnServer.ShouldBeNull();
+        stream.AlwaysEnforceConsistency.ShouldBeFalse();
     }
 
     /// <summary>

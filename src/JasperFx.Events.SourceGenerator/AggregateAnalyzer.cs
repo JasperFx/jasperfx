@@ -1785,6 +1785,20 @@ internal static class AggregateAnalyzer
             return attrIdType;
         }
 
+        // 3. jasperfx#1420: a document keyed by a DCB tag with no identity member of its own,
+        // [AggregateByTag(typeof(RoomNumber))], is keyed by the tag type, which is the identity the store's
+        // Snapshot<T>() closes its SingleTagProjection over. A document that does have an identity member was
+        // keyed by it above, which is also what the store closes over.
+        var byTag = classSymbol.GetAttributes()
+            .FirstOrDefault(a => a.AttributeClass?.Name is "AggregateByTagAttribute" or "AggregateByTag"
+                                 && a.AttributeClass.ContainingNamespace?.ToDisplayString() == "JasperFx.Events.Aggregation");
+
+        if (byTag?.ConstructorArguments.Length > 0 &&
+            byTag.ConstructorArguments[0].Value is INamedTypeSymbol tagType)
+        {
+            return tagType;
+        }
+
         return null;
     }
 

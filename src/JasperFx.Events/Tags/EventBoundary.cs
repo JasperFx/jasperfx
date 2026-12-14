@@ -141,59 +141,41 @@ public sealed class EventBoundary<T> : IEventBoundary<T> where T : class
     }
 
     /// <summary>
-    ///     Append to the stream named by the first tag that can name one.
+    ///     Append to the stream the event's tags name, by the rule in <see cref="TagStreamRouting" />.
     /// </summary>
     /// <remarks>
     ///     <para>
-    ///     An event belongs to exactly one stream, though its tags are all written. That stream comes
-    ///     from the first tag whose registration names an aggregate type: that tag is the consistency
-    ///     boundary the aggregate is built over, so its value <em>is</em> the stream identity. Appending
-    ///     rather than starting is deliberate, because the derived stream ordinarily exists already, and
-    ///     <c>Append</c> creates it when it does not.
+    ///     An event belongs to exactly one stream, though its tags are all written. A tag type declared a stream
+    ///     identity (<see cref="ITagTypeRegistration.AsStreamIdentity" />, jasperfx#1419) names it first; failing
+    ///     that, the first tag whose registration names an aggregate type, because that tag is the consistency
+    ///     boundary the aggregate is built over, so its value <em>is</em> the stream identity. Appending rather than
+    ///     starting is deliberate, because the derived stream ordinarily exists already, and <c>Append</c> creates
+    ///     it when it does not.
     ///     </para>
     ///     <para>
-    ///     A value also has to fit the store's stream identity. Any value can be a string key, through
-    ///     the canonical form so that every process derives the same stream. Only a <see cref="Guid"/> can
-    ///     be a Guid id, and <see cref="ITagTypeRegistration.ForAggregate{T}"/> is free to name a string
-    ///     or numeric tag on such a store, so a tag that cannot be one is passed over rather than handed
-    ///     to the store as a stream it cannot hold.
+    ///     The append carries no expected version. What protects a decision made over a boundary is the store's
+    ///     DCB check of <see cref="LastSeenSequence" /> at <c>SaveChangesAsync</c>; the stream's version simply
+    ///     advances by one per event, and a writer holding the stream through <c>FetchForWriting</c> still has its
+    ///     own expected-version check fail against what this appended.
     ///     </para>
     /// </remarks>
     private bool TryAppendToTaggedStream(IEvent @event, IReadOnlyList<EventTag> tags)
     {
-        foreach (var tag in tags)
+        var target = TagStreamRouting.FindStream(@event.EventType, tags, FindTagType, _events.StreamIdentity);
+        if (target is not { } routed) return false;
+
+        var stream = routed.StreamId is Guid id
+            ? _operations.Append(id, @event)
+            : _operations.Append((string)routed.StreamId, @event);
+
+        // Not overwritten: a stream already pending in this session may have been started as something more
+        // specific than the tag's aggregate. A stream-identity tag with no ForAggregate leaves it as it was.
+        if (routed.Registration.AggregateType != null)
         {
-            var registration = FindTagType(tag.TagType);
-
-            if (registration?.AggregateType == null)
-            {
-                continue;
-            }
-
-            var value = registration.ExtractValue(tag.Value);
-            StreamAction stream;
-
-            if (_events.StreamIdentity == StreamIdentity.AsString)
-            {
-                stream = _operations.Append(TagValueStringifier.Stringify(value), @event);
-            }
-            else if (value is Guid id)
-            {
-                stream = _operations.Append(id, @event);
-            }
-            else
-            {
-                continue;
-            }
-
-            // Not overwritten: a stream already pending in this session may have been started as
-            // something more specific than the tag's aggregate.
-            stream.AggregateType ??= registration.AggregateType;
-
-            return true;
+            stream.AggregateType ??= routed.Registration.AggregateType;
         }
 
-        return false;
+        return true;
     }
 
     /// <summary>

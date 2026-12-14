@@ -56,7 +56,8 @@ public partial class EventRegistry
     ///         Primitive identities (<see cref="Guid" />, <see cref="string" />, <see cref="int" />, <see cref="long" />,
     ///         <see cref="short" />) are never tags, and a tag type already registered -- explicitly, or by an earlier
     ///         projection -- is left as it is. A discovered registration takes <see cref="DefaultTagTableSuffixFor" />
-    ///         and is associated with the projection's aggregate type.
+    ///         and is associated with the projection's aggregate type, except for a single-tag projection
+    ///         (<see cref="ISingleTagProjection" />), whose documents are keyed by the tag rather than by a stream.
     ///     </para>
     ///     <para>
     ///         An identity that is not a strong-typed identifier at all is the ordinary case and is passed over
@@ -95,7 +96,11 @@ public partial class EventRegistry
             {
                 var registration = (ITagTypeRegistration)CreateTagTypeMethod.MakeGenericMethod(identityType)
                     .Invoke(null, [DefaultTagTableSuffixFor(identityType)])!;
-                registration.ForAggregate(projection.AggregateType);
+
+                // jasperfx#1420: a single-tag projection's documents are keyed by a tag, not by a stream, so its tag
+                // is registered without the aggregate association that would make a DCB boundary route events to a
+                // stream named by the tag value
+                if (projection is not ISingleTagProjection) registration.ForAggregate(projection.AggregateType);
 
                 // A concurrent registration of the same tag type can win the add, and then it is not this
                 // call's to report
