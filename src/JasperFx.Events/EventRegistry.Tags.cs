@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using ImTools;
 using JasperFx.Core;
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Tags;
@@ -14,19 +15,26 @@ public partial class EventRegistry
     private const string TagTypeInferenceDynamicCode =
         "Closes TagTypeRegistration<TTag, TInner> with MakeGenericType. Under Native AOT use RegisterTagType<TTag, TInner>(Func<TTag, TInner>), which builds the registration from TagTypeRegistration.FromUnwrapper<TTag, TInner>.";
 
-    private readonly List<ITagTypeRegistration> _tagTypes = new();
+    // jasperfx#1413: tag types are registered after bootstrap too (the in-memory store discovers them whenever a
+    // projection is added, and appends read them on every tagged event), so both views are copy-on-write: the keyed
+    // map for FindTagType and the ordered snapshot for TagTypes, published together under _tagTypeLock. Readers
+    // never take the lock.
+    private readonly object _tagTypeLock = new();
+    private ImHashMap<Type, ITagTypeRegistration> _tagTypesByType = ImHashMap<Type, ITagTypeRegistration>.Empty;
+    private ITagTypeRegistration[] _tagTypes = [];
 
     /// <summary>
-    ///     The registered tag types for Dynamic Consistency Boundary support.
+    ///     The registered tag types for Dynamic Consistency Boundary support, in registration order. Each read is
+    ///     a snapshot that a later registration never changes.
     /// </summary>
-    public IReadOnlyList<ITagTypeRegistration> TagTypes => _tagTypes;
+    public IReadOnlyList<ITagTypeRegistration> TagTypes => Volatile.Read(ref _tagTypes);
 
     /// <summary>
     ///     The registration for a tag type, or null when it was never registered.
     /// </summary>
     public ITagTypeRegistration? FindTagType(Type tagType)
     {
-        return _tagTypes.FirstOrDefault(t => t.TagType == tagType);
+        return Volatile.Read(ref _tagTypesByType).TryFind(tagType, out var registration) ? registration : null;
     }
 
     /// <summary>
@@ -73,26 +81,24 @@ public partial class EventRegistry
         ArgumentNullException.ThrowIfNull(unwrapper);
         assertUsableTableSuffix(tableSuffix);
 
-        var existing = FindTagType(typeof(TTag));
-        if (existing != null)
-        {
-            // The first registration of a tag type wins, as it does for the inferring overloads. But a
-            // DIFFERENT inner type is a conflicting registration rather than a repeated one, and silently
-            // keeping the first would leave the unwrapper this call passed unused -- every tag value would
-            // then be read by the other registration's rule. Inference can only ever produce one inner
-            // type for a given tag, so a disagreement means one of the two call sites is wrong.
-            if (existing.SimpleType != typeof(TInner))
-            {
-                throw new InvalidOperationException(
-                    $"The tag type {typeof(TTag).FullNameInCode()} is already registered with the inner type "
-                    + $"{existing.SimpleType.FullNameInCode()}, so it cannot be registered again with {typeof(TInner).FullNameInCode()}.");
-            }
+        var registration = FindTagType(typeof(TTag))
+                           ?? AddTagType(TagTypeRegistration.FromUnwrapper(unwrapper,
+                               tableSuffix ?? DefaultTagTableSuffixFor(typeof(TTag))));
 
-            return existing;
+        // The first registration of a tag type wins, as it does for the inferring overloads. But a
+        // DIFFERENT inner type is a conflicting registration rather than a repeated one, and silently
+        // keeping the first would leave the unwrapper this call passed unused -- every tag value would
+        // then be read by the other registration's rule. Inference can only ever produce one inner
+        // type for a given tag, so a disagreement means one of the two call sites is wrong. Checked after
+        // AddTagType too, because a concurrent registration can win between the lookup and the add.
+        if (registration.SimpleType != typeof(TInner))
+        {
+            throw new InvalidOperationException(
+                $"The tag type {typeof(TTag).FullNameInCode()} is already registered with the inner type "
+                + $"{registration.SimpleType.FullNameInCode()}, so it cannot be registered again with {typeof(TInner).FullNameInCode()}.");
         }
 
-        return AddTagType(TagTypeRegistration.FromUnwrapper(unwrapper,
-            tableSuffix ?? DefaultTagTableSuffixFor(typeof(TTag))));
+        return registration;
     }
 
     /// <summary>
@@ -116,7 +122,19 @@ public partial class EventRegistry
             return existing;
         }
 
-        _tagTypes.Add(registration);
+        lock (_tagTypeLock)
+        {
+            // Again under the lock: two registrations of one tag type racing past the lookup above would
+            // otherwise both be added.
+            if (_tagTypesByType.TryFind(registration.TagType, out existing))
+            {
+                return existing;
+            }
+
+            Volatile.Write(ref _tagTypes, [.._tagTypes, registration]);
+            Volatile.Write(ref _tagTypesByType, _tagTypesByType.AddOrUpdate(registration.TagType, registration));
+        }
+
         return registration;
     }
 

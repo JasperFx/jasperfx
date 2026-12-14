@@ -22,6 +22,7 @@ public partial class InMemoryDocumentStore
     public InMemoryEventRegistry Events { get; } = new();
 
     private Projections.InMemoryProjectionGraph? _projections;
+    private object? _projectionsLock;
 
     /// <summary>
     /// The projections registered on the store, and the source of the aggregators live aggregation folds
@@ -35,7 +36,10 @@ public partial class InMemoryDocumentStore
     /// <see cref="ProjectionErrorAction.Skip"/> or <see cref="ProjectionErrorAction.Park"/> to change it
     /// (jasperfx#1267).
     /// </remarks>
-    public Projections.InMemoryProjectionGraph Projections => _projections ??= buildProjections();
+    // jasperfx#1415: built exactly once. Host start, the daemon and the first session can all get here first, and a
+    // `??=` built one graph for each of them and kept the last, so registrations made on the others were lost.
+    public Projections.InMemoryProjectionGraph Projections =>
+        LazyInitializer.EnsureInitialized(ref _projections, ref _projectionsLock, buildProjections);
 
     private Projections.InMemoryProjectionGraph buildProjections()
     {

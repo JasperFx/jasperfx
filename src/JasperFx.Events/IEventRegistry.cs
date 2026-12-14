@@ -182,11 +182,28 @@ public partial class EventRegistry : IEventRegistry
             return info;
         }
 
-        info = typeof(EventTypeData<>).CloseAndBuildAs<IEventType>(eventType);
-        _eventTypes = _eventTypes.AddOrUpdate(eventType, info);
-        RegisterDotNetTypeNames(info);
+        var built = typeof(EventTypeData<>).CloseAndBuildAs<IEventType>(eventType);
 
-        return info;
+        // jasperfx#1415: a CAS, and the first mapping in wins. Two BuildEvent calls racing on a new event type used
+        // to build two mappings and keep whichever was written last, so anything done to the other one was lost.
+        while (true)
+        {
+            var current = Volatile.Read(ref _eventTypes);
+            if (current.TryFind(eventType, out var winner))
+            {
+                return winner;
+            }
+
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _eventTypes, current.AddOrUpdate(eventType, built), current),
+                    current))
+            {
+                break;
+            }
+        }
+
+        RegisterDotNetTypeNames(built);
+
+        return built;
     }
 
     public virtual void AddEventType(Type eventType)

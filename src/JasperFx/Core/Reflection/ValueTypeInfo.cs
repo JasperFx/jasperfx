@@ -13,6 +13,10 @@ namespace JasperFx.Core.Reflection;
 /// </summary>
 public class ValueTypeInfo
 {
+    // jasperfx#1415: read without a lock, written under _valueTypesLock. A lazily discovered type is only added when
+    // nothing is registered for it yet (re-checked under the lock), so it can never replace or lose an explicit
+    // Register made meanwhile; Register always wins.
+    private static readonly object _valueTypesLock = new();
     private static ImHashMap<Type, ValueTypeInfo> _valueTypes = ImHashMap<Type, ValueTypeInfo>.Empty;
 
     [RequiresUnreferencedCode("Reflects over type's public properties + constructors + static factory methods to discover the strong-typed-id shape. Discovered members must survive trimming.")]
@@ -39,9 +43,7 @@ public class ValueTypeInfo
 
         if (ctor != null)
         {
-            valueType = new ValueTypeInfo(type, valueProperty.PropertyType, valueProperty, ctor);
-            _valueTypes = _valueTypes.AddOrUpdate(type, valueType);
-            return valueType;
+            return addIfMissing(new ValueTypeInfo(type, valueProperty.PropertyType, valueProperty, ctor));
         }
 
         var builders = type.GetMethods(BindingFlags.Static | BindingFlags.Public).Where(x =>
@@ -55,9 +57,7 @@ public class ValueTypeInfo
 
         if (builder != null)
         {
-            valueType = new ValueTypeInfo(type, valueProperty.PropertyType, valueProperty, builder);
-            Register(valueType);
-            return valueType;
+            return addIfMissing(new ValueTypeInfo(type, valueProperty.PropertyType, valueProperty, builder));
         }
 
         throw new InvalidValueTypeException(type,
@@ -67,7 +67,21 @@ public class ValueTypeInfo
 
     public static void Register(ValueTypeInfo valueType)
     {
-        _valueTypes = _valueTypes.AddOrUpdate(valueType.OuterType, valueType);
+        lock (_valueTypesLock)
+        {
+            Volatile.Write(ref _valueTypes, _valueTypes.AddOrUpdate(valueType.OuterType, valueType));
+        }
+    }
+
+    private static ValueTypeInfo addIfMissing(ValueTypeInfo discovered)
+    {
+        lock (_valueTypesLock)
+        {
+            if (_valueTypes.TryFind(discovered.OuterType, out var existing)) return existing;
+
+            Volatile.Write(ref _valueTypes, _valueTypes.AddOrUpdate(discovered.OuterType, discovered));
+            return discovered;
+        }
     }
 
     private object? _converter;

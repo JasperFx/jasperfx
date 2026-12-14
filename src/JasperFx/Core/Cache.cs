@@ -4,7 +4,7 @@ using ImTools;
 namespace JasperFx.Core;
 
 /// <summary>
-///     Wraps an ImTools ImHashMap with synchronized locking on "misses"
+///     Wraps an ImTools ImHashMap with synchronized locking on "misses" and on every write. Reads are lock-free.
 /// </summary>
 /// <typeparam name="TKey"></typeparam>
 /// <typeparam name="TValue"></typeparam>
@@ -74,14 +74,17 @@ public class Cache<TKey, TValue> : IEnumerable<TValue> where TKey : notnull
 
                 value = _onMissing(key);
                 _onAddition(value);
-                _values = _values.AddOrUpdate(key, value);
+                Volatile.Write(ref _values, _values.AddOrUpdate(key, value));
             }
 
             return value;
         }
         set
         {
-            _values = _values.AddOrUpdate(key, value);
+            lock (_locker)
+            {
+                Volatile.Write(ref _values, _values.AddOrUpdate(key, value));
+            }
 
             // ReSharper disable once InconsistentlySynchronizedField
             _onAddition(value);
@@ -115,26 +118,29 @@ public class Cache<TKey, TValue> : IEnumerable<TValue> where TKey : notnull
 
     public void Fill(TKey key, Func<TKey, TValue> onMissing)
     {
-        if (!_values.TryFind(key, out var existing))
+        if (_values.Contains(key)) return;
+
+        lock (_locker)
         {
-            lock (_locker)
-            {
-                var value = onMissing(key);
-                _onAddition(value);
-                _values = _values.AddOrUpdate(key, value);
-            }
+            // jasperfx#1415: again under the lock, or two concurrent fills both run onMissing and both add
+            if (_values.Contains(key)) return;
+
+            var value = onMissing(key);
+            _onAddition(value);
+            Volatile.Write(ref _values, _values.AddOrUpdate(key, value));
         }
     }
 
     public void Fill(TKey key, TValue value)
     {
-        if (!_values.TryFind(key, out var existing))
+        if (_values.Contains(key)) return;
+
+        lock (_locker)
         {
-            lock (_locker)
-            {
-                _onAddition(value);
-                _values = _values.AddOrUpdate(key, value);
-            }
+            if (_values.Contains(key)) return;
+
+            _onAddition(value);
+            Volatile.Write(ref _values, _values.AddOrUpdate(key, value));
         }
     }
 
@@ -151,12 +157,18 @@ public class Cache<TKey, TValue> : IEnumerable<TValue> where TKey : notnull
 
     public void Remove(TKey key)
     {
-        _values = _values.Remove(key);
+        lock (_locker)
+        {
+            Volatile.Write(ref _values, _values.Remove(key));
+        }
     }
 
     public void ClearAll()
     {
-        _values = ImHashMap<TKey, TValue>.Empty;
+        lock (_locker)
+        {
+            Volatile.Write(ref _values, ImHashMap<TKey, TValue>.Empty);
+        }
     }
 
     public IDictionary<TKey, TValue> ToDictionary()

@@ -28,8 +28,11 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
 {
     private readonly OpenTelemetryOptions _openTelemetry = new("JasperFx.Events.InMemory");
     private InMemoryEventDatabase? _database;
+    private object? _databaseLock;
 
-    internal InMemoryEventDatabase Database => _database ??= new InMemoryEventDatabase(this);
+    // jasperfx#1415: built exactly once, so every caller (and assertOwnDatabase) sees the same database
+    internal InMemoryEventDatabase Database =>
+        LazyInitializer.EnsureInitialized(ref _database, ref _databaseLock, () => new InMemoryEventDatabase(this));
 
     // ---- IEventStore ----
 
