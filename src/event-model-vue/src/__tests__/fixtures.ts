@@ -497,7 +497,7 @@ export function enrolmentModel(): EventModelDescriptor {
       ] }
     ],
     incompleteInformation: [
-      { origin: 'IncompleteInformation', text: 'StudentEnrolled.Seat comes from neither the command, the aggregate nor a generated value (EnrolStudent, CourseEnrolment). Map it with Field("Seat").From<…>(…), mark it [Generated], or add it to the command', role: 'Fields', sliceName: 'EnrolStudent', field: 'StudentEnrolled.Seat' }
+      { origin: 'IncompleteInformation', text: 'StudentEnrolled.Seat comes from none of the slice\'s sources (EnrolStudent, CourseEnrolment). Map it with Field("Seat").From<…>(…), mark it [Generated], or add it to the command', role: 'Fields', sliceName: 'EnrolStudent', field: 'StudentEnrolled.Seat' }
     ],
     slices: [
       {

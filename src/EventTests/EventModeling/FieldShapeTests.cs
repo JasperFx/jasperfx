@@ -309,7 +309,7 @@ public class FieldShapeTests
         var question = model.Build("Orders").IncompleteInformation.ShouldHaveSingleItem();
         question.SliceName.ShouldBe("PlaceOrder");
         question.Field.ShouldBe("OrderPlaced.Channel");
-        question.Text.ShouldBe("OrderPlaced.Channel comes from neither the command, the aggregate nor a generated value (PlaceOrder, Order). Map it with Field(\"Channel\").From<…>(…), mark it [Generated], or add it to the command");
+        question.Text.ShouldBe("OrderPlaced.Channel comes from none of the slice's sources (PlaceOrder, Order). Map it with Field(\"Channel\").From<…>(…), mark it [Generated], or add it to the command");
     }
 
     [Fact]
@@ -384,7 +384,7 @@ public class FieldShapeTests
         var question = model.Build("Orders").IncompleteInformation.ShouldHaveSingleItem();
         question.SliceName.ShouldBe("ShipOrder");
         question.Field.ShouldBe("OrderShipped.TrackingNumber");
-        question.Text.ShouldBe("OrderShipped.TrackingNumber comes from neither the command, the aggregate nor a generated value (OrderPacked, ShippingQuote). Map it with Field(\"TrackingNumber\").From<…>(…), mark it [Generated], or add it to the command");
+        question.Text.ShouldBe("OrderShipped.TrackingNumber comes from none of the slice's sources (OrderPacked, ShippingQuote). Map it with Field(\"TrackingNumber\").From<…>(…), mark it [Generated], or add it to the command");
     }
 
     [Fact]
@@ -440,6 +440,80 @@ public class FieldShapeTests
         };
 
         descriptor.IncompleteInformation.ShouldBeEmpty();
+    }
+
+    // ---- a read model a view reads is a source (jasperfx#1411) ----
+
+    public class CustomerProfile;
+    public class OrderCard;
+
+    private static EventModelBuilder viewBuiltFromAReadModel()
+    {
+        var model = new EventModelBuilder();
+        model.View<OrderCard>().From<OrderPlaced>().Reads<CustomerProfile>();
+        model.Shape<OrderPlaced>().Field("OrderTotal").OfType<decimal>();
+        model.Shape<CustomerProfile>().Field("Id").OfType<Guid>().Identity().Field("Name").Field("Email");
+        model.Shape<OrderCard>()
+            .Field("Id").OfType<Guid>().Identity()
+            .Field("Total").OfType<decimal>().From<OrderPlaced>(x => x.OrderTotal)  // from the consumed event
+            .Field("Name")                                                           // from the read model, by name
+            .Field("ContactEmail").From<CustomerProfile>("Email");                   // from the read model, by mapping
+        return model;
+    }
+
+    [Fact]
+    public void a_view_field_from_a_read_model_the_view_reads_is_not_a_question()
+    {
+        viewBuiltFromAReadModel().Build("Orders").IncompleteInformation.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void a_view_field_no_source_carries_is_still_a_question_when_the_view_reads_a_read_model()
+    {
+        var model = viewBuiltFromAReadModel();
+        model.Shape<OrderCard>().Field("ShippedAt").OfType<DateTimeOffset>();
+
+        var question = model.Build("Orders").IncompleteInformation.ShouldHaveSingleItem();
+        question.SliceName.ShouldBe("OrderCard");
+        question.Field.ShouldBe("OrderCard.ShippedAt");
+        question.Text.ShouldBe("OrderCard.ShippedAt comes from none of the events the view consumes or the read models it reads (OrderPlaced, CustomerProfile). Map it with Field(\"ShippedAt\").From<…>(…), or consume the event that carries it");
+    }
+
+    [Fact]
+    public void a_view_with_only_a_read_model_for_a_source_is_asked_about_the_rest()
+    {
+        var model = new EventModelBuilder();
+        model.View<OrderCard>().Reads<CustomerProfile>();
+        model.Shape<CustomerProfile>().Field("Name");
+        model.Shape<OrderCard>().Field("Name").Field("Total").From<CustomerProfile>("Total");
+
+        // The mapping names a field the read model's shape lacks, so it answers nothing
+        model.Build("Orders").IncompleteInformation.ShouldHaveSingleItem().Field.ShouldBe("OrderCard.Total");
+    }
+
+    [Fact]
+    public void a_read_model_a_view_reads_by_tag_is_a_source_and_the_view_is_never_its_own_source()
+    {
+        var descriptor = new EventModelDescriptor("Orders", [
+            EventModelSliceDescriptor.Named("OrderCard") with
+            {
+                Pattern = SlicePattern.View,
+                ReadModelTypes = [T<OrderCard>()],
+                // The view reads itself as well as the profile: the field must still come from somewhere else
+                ReadsFrom = [T<OrderCard>()],
+                Reads = [new BoundaryReadDescriptor(BoundaryReadKind.Projection, T<CustomerProfile>(), "customerId", "CustomerId")],
+                Provenance = EventModelProvenance.Declared,
+            },
+        ])
+        {
+            Shapes =
+            [
+                shape<CustomerProfile>(EventModelProvenance.Declared, field("Name")),
+                shape<OrderCard>(EventModelProvenance.Declared, field("Name"), field("Note")),
+            ],
+        };
+
+        descriptor.IncompleteInformation.ShouldHaveSingleItem().Field.ShouldBe("OrderCard.Note");
     }
 
     // ---- wire ----
