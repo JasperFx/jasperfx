@@ -293,4 +293,20 @@ public interface IComplianceStoreRegistrar
     void AutoDiscoverTagTypes()
         => throw new NotSupportedException(
             $"{GetType().FullName} does not implement AutoDiscoverTagTypes, so it cannot run the DCB tag type discovery facts.");
+
+    /// <summary>
+    /// jasperfx#1420: register the store's own <c>SingleTagProjection&lt;TDoc, TTag, TId&gt;</c> (its
+    /// <c>SingleTagProjection&lt;TDoc, TTag&gt;</c> when <typeparamref name="TId" /> is <typeparamref name="TTag" />),
+    /// constructed bare, so the document folds itself through its own conventional methods.
+    /// </summary>
+    /// <remarks>
+    /// The projection classes are each store's own, deriving from its <c>MultiStreamProjection&lt;TDoc, TId&gt;</c>, so
+    /// the suite cannot name them; this is how it reaches them without asking consumers for another alias. Carries a
+    /// throwing default: only <see cref="SingleTagProjectionCompliance{TFixture,TOperations,TQuerySession}" /> calls it,
+    /// gated by <c>SupportsSingleTagProjections</c>.
+    /// </remarks>
+    void AddSingleTagProjection<TDoc, TTag, TId>(ProjectionLifecycle lifecycle)
+        where TDoc : notnull where TTag : notnull where TId : notnull
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement AddSingleTagProjection, so it cannot run the single-tag projection facts (jasperfx#1420).");
 }

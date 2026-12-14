@@ -1102,6 +1102,39 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public virtual bool SupportsSingleStreamRebuild => false;
 
     /// <summary>
+    /// jasperfx#1419: true in a store whose DCB boundary routes by stream-identity tags
+    /// (<c>RegisterTagType&lt;TTag&gt;().AsStreamIdentity()</c>) and whose startup validation refuses a string one on a
+    /// Guid-identity store. Gates <see cref="DcbStreamIdentityTagCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>. A store building its boundary with the shared <c>EventBoundary&lt;T&gt;</c> and
+    /// validating through <c>ProjectionGraph.AssertValidity</c> has it with the JasperFx bump; flip this.
+    /// </remarks>
+    public virtual bool SupportsStreamIdentityTags => false;
+
+    /// <summary>
+    /// jasperfx#1420: true in a store with its own <c>SingleTagProjection&lt;TDoc, TTag&gt;</c> /
+    /// <c>&lt;TDoc, TTag, TId&gt;</c> (registered through
+    /// <see cref="IComplianceStoreRegistrar.AddSingleTagProjection{TDoc,TTag,TId}" />) and a <c>Snapshot&lt;T&gt;()</c> that
+    /// takes an <c>[AggregateByTag]</c> document. Gates
+    /// <see cref="SingleTagProjectionCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsSingleTagProjections => false;
+
+    /// <summary>
+    /// jasperfx#1420: true when an <c>[AggregateByTag]</c> document with no identity member of its own can be stored,
+    /// keyed by its tag. A store whose documents need an identity member leaves it false and the identity-less facts
+    /// of <see cref="SingleTagProjectionCompliance{TFixture,TOperations,TQuerySession}" /> are skipped.
+    /// </summary>
+    public virtual bool SupportsIdentityLessTagDocuments => false;
+
+    /// <summary>
+    /// jasperfx#1420: true in a store that implements <see cref="IEventStore.RebuildSingleTagAsync" />. Gates the rebuild
+    /// facts of <see cref="SingleTagProjectionCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsSingleTagRebuild => false;
+
+    /// <summary>
     /// True in a store that implements <see cref="IEventStore.RegisteredAggregateTypes" /> and
     /// <see cref="IEventDatabase.FetchAggregateStreamStatsAsync" /> (jasperfx#1282), the aggregate types it knows
     /// and its streams counted by aggregate type. Gates
