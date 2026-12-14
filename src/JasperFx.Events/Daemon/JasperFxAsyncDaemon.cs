@@ -623,6 +623,30 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         return started;
     }
 
+    // jasperfx#1414: _lastStartFailures is written under the registry lock everywhere else (tryStartAgentAsync), so
+    // a failure recorded outside it could be lost to a concurrent start's write, and with it the cause a caller's
+    // ShardStartException carries.
+    private async Task recordStartFailureAsync(string identity, Exception failure)
+    {
+        try
+        {
+            await _semaphore.WaitAsync(_cancellation.Token).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is ObjectDisposedException or OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            _lastStartFailures = _lastStartFailures.AddOrUpdate(identity, failure);
+        }
+        finally
+        {
+            _semaphore.Release();
+        }
+    }
+
     private async Task<bool> startContinuousShardAsync(AsyncShard<TOperations, TQuerySession> shard)
     {
         long gateMark;
@@ -639,7 +663,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             Logger.LogError(e,
                 "Error resolving the blue/green side-effect gate mark for projection shard {Name}. The shard is left stopped rather than started with side effects enabled over history the prior version already covered",
                 shard.Name.Identity);
-            _lastStartFailures = _lastStartFailures.AddOrUpdate(shard.Name.Identity, e);
+            await recordStartFailureAsync(shard.Name.Identity, e).ConfigureAwait(false);
             return false;
         }
 
@@ -1493,10 +1517,52 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         return CurrentAgents().Any(x => x.Status == AgentStatus.Paused);
     }
 
+    [Obsolete("Use EjectPausedShardAsync, which ejects under the agent registry lock")]
     public void EjectPausedShard(string shardName)
     {
-        // Not worried about a lock here.
-        _agents = _agents.Remove(shardName);
+        EjectPausedShardAsync(shardName).GetAwaiter().GetResult();
+    }
+
+    /// <inheritdoc />
+    public async Task EjectPausedShardAsync(string shardName)
+    {
+        if (_disposed) return;
+
+        // jasperfx#1414: under the registry lock, like every other write to _agents, and the status checked again
+        // in here. This used to write _agents outside the lock, so it could drop an agent a concurrent start had
+        // just registered; and a caller's status check before the call could be out of date by now, when a restart
+        // has replaced the paused agent with a running one. Either way that running agent was orphaned: out of the
+        // registry, so nothing could ever stop it.
+        try
+        {
+            await _semaphore.WaitAsync(_cancellation.Token).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is ObjectDisposedException or OperationCanceledException)
+        {
+            // The daemon is stopping or gone, and that drops every agent anyway
+            return;
+        }
+
+        ISubscriptionAgent? ejected = null;
+        try
+        {
+            if (_agents.TryFind(shardName, out var agent) && agent.Status == AgentStatus.Paused)
+            {
+                _agents = _agents.Remove(shardName);
+                syncTenantPolling();
+                ejected = agent;
+            }
+        }
+        finally
+        {
+            _semaphore.Release();
+        }
+
+        // jasperfx#1022: an agent the daemon drops is disposed, never just forgotten
+        if (ejected != null)
+        {
+            await disposeAgentAsync(ejected).ConfigureAwait(false);
+        }
     }
 
     public Task PauseHighWaterAgentAsync()

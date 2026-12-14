@@ -4,6 +4,16 @@ using ImTools;
 
 namespace JasperFx.Core;
 
+/// <summary>
+///     A dictionary that creates a missing value on first access. Lock-free: every write is a compare-and-swap
+///     of the whole map, so no write is lost to a concurrent one, and when two threads miss the same key at once
+///     the first value published is the one every caller gets (jasperfx#1415).
+/// </summary>
+/// <remarks>
+///     The missing-value function runs outside any lock, so it may run more than once for one key under
+///     contention. Only one of its results is ever kept or returned. Use <see cref="Cache{TKey,TValue}" /> when it
+///     must run exactly once.
+/// </remarks>
 public class LightweightCache<TKey, TValue> : IEnumerable<TValue> where TKey : notnull
 {
     private Func<TKey, TValue> _onMissing = delegate(TKey key)
@@ -53,19 +63,38 @@ public class LightweightCache<TKey, TValue> : IEnumerable<TValue> where TKey : n
     {
         get
         {
-            if (!_values.TryFind(key, out var value))
+            if (_values.TryFind(key, out var value))
             {
-                value = _onMissing(key);
-
-                if (value != null)
-                {
-                    _values = _values.AddOrUpdate(key, value);
-                }
+                return value;
             }
 
-            return value;
+            value = _onMissing(key);
+
+            if (value == null) return value;
+
+            while (true)
+            {
+                var current = Volatile.Read(ref _values);
+                if (current.TryFind(key, out var winner)) return winner;
+
+                if (tryPublish(current, current.AddOrUpdate(key, value))) return value;
+            }
         }
-        set => _values = _values.AddOrUpdate(key, value);
+        set => update(values => values.AddOrUpdate(key, value));
+    }
+
+    private bool tryPublish(ImHashMap<TKey, TValue> current, ImHashMap<TKey, TValue> next)
+    {
+        return ReferenceEquals(Interlocked.CompareExchange(ref _values, next, current), current);
+    }
+
+    private void update(Func<ImHashMap<TKey, TValue>, ImHashMap<TKey, TValue>> change)
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref _values);
+            if (tryPublish(current, change(current))) return;
+        }
     }
 
     IEnumerator IEnumerable.GetEnumerator()
@@ -100,12 +129,13 @@ public class LightweightCache<TKey, TValue> : IEnumerable<TValue> where TKey : n
     /// <param name="value"></param>
     public void Fill(TKey key, TValue value)
     {
-        if (_values.Contains(key))
+        while (true)
         {
-            return;
-        }
+            var current = Volatile.Read(ref _values);
+            if (current.Contains(key)) return;
 
-        _values = _values.AddOrUpdate(key, value);
+            if (tryPublish(current, current.AddOrUpdate(key, value))) return;
+        }
     }
 
     /// <summary>
@@ -137,7 +167,7 @@ public class LightweightCache<TKey, TValue> : IEnumerable<TValue> where TKey : n
     /// <param name="key"></param>
     public void Remove(TKey key)
     {
-        _values = _values.Remove(key);
+        update(values => values.Remove(key));
     }
 
     /// <summary>
@@ -145,6 +175,6 @@ public class LightweightCache<TKey, TValue> : IEnumerable<TValue> where TKey : n
     /// </summary>
     public void Clear()
     {
-        _values = ImHashMap<TKey, TValue>.Empty;
+        Volatile.Write(ref _values, ImHashMap<TKey, TValue>.Empty);
     }
 }

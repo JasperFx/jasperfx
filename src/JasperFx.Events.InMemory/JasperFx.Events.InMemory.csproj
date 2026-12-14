@@ -33,5 +33,6 @@
     <ItemGroup>
         <InternalsVisibleTo Include="EventStoreTests" />
         <InternalsVisibleTo Include="InMemoryEventStoreTests" />
+        <InternalsVisibleTo Include="StressTests" />
     </ItemGroup>
 </Project>

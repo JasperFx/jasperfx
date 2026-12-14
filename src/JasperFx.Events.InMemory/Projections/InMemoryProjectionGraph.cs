@@ -24,9 +24,21 @@ public class InMemoryProjectionGraph
 {
     private readonly InMemoryEventRegistry _events;
     private readonly object _freezeLock = new();
-    private IInlineProjection<IInMemoryDocumentSession>[]? _inline;
-    private int _frozenCount = -1;
+
+    // jasperfx#1413: the inline runners and the snapshot of All they were built from, published together so a
+    // reader can never pair one snapshot's runners with another's count.
+    private FrozenInline? _inline;
+    private List<IProjectionSource<IInMemoryDocumentSession, IInMemoryQuerySession>>? _tagDiscoverySource;
     private int _tagDiscoveryCount = -1;
+
+    private sealed record FrozenInline(
+        List<IProjectionSource<IInMemoryDocumentSession, IInMemoryQuerySession>> Source,
+        int Count,
+        IInlineProjection<IInMemoryDocumentSession>[] Inline)
+    {
+        public bool IsCurrentFor(List<IProjectionSource<IInMemoryDocumentSession, IInMemoryQuerySession>> all)
+            => ReferenceEquals(Source, all) && Count == all.Count;
+    }
 
     internal InMemoryProjectionGraph(InMemoryEventRegistry events) : base(events, "inmemory")
     {
@@ -116,15 +128,18 @@ public class InMemoryProjectionGraph
     /// </summary>
     internal void DiscoverTagTypes()
     {
-        if (!_events.AutoDiscoverTagTypes || _tagDiscoveryCount == All.Count) return;
+        if (!_events.AutoDiscoverTagTypes) return;
 
         lock (_freezeLock)
         {
-            var count = All.Count;
-            if (_tagDiscoveryCount == count) return;
+            // One snapshot of All for the check, the discovery and the record of what was discovered. All is
+            // copy-on-write, so a projection added meanwhile publishes a new list and the next call sees it.
+            var all = All;
+            if (ReferenceEquals(_tagDiscoverySource, all) && _tagDiscoveryCount == all.Count) return;
 
-            _events.DiscoverTagTypesFrom(All);
-            _tagDiscoveryCount = count;
+            _events.DiscoverTagTypesFrom(all);
+            _tagDiscoverySource = all;
+            _tagDiscoveryCount = all.Count;
         }
     }
 
@@ -134,22 +149,28 @@ public class InMemoryProjectionGraph
     /// </summary>
     internal IReadOnlyList<IInlineProjection<IInMemoryDocumentSession>> InlineProjections(InMemoryDocumentStore store)
     {
-        var inline = _inline;
-        if (inline is not null && _frozenCount == All.Count) return inline;
+        var frozen = Volatile.Read(ref _inline);
+        if (frozen is not null && frozen.IsCurrentFor(All)) return frozen.Inline;
 
         lock (_freezeLock)
         {
-            if (_inline is not null && _frozenCount == All.Count) return _inline;
+            // jasperfx#1413: one snapshot of All for the runners and the record of what they cover. Reading All again
+            // for the count, as this used to, recorded a projection added mid-build as frozen without a runner, and it
+            // then never ran inline.
+            var all = All;
+            frozen = _inline;
+            if (frozen is not null && frozen.IsCurrentFor(all)) return frozen.Inline;
 
             DiscoverTagTypes();
             AssertValidity(store);
 
-            _inline = All.Where(x => x.Lifecycle == ProjectionLifecycle.Inline)
+            var inline = all.Where(x => x.Lifecycle == ProjectionLifecycle.Inline)
                 .Select(x => x.BuildForInline())
                 .ToArray();
-            _frozenCount = All.Count;
 
-            return _inline;
+            Volatile.Write(ref _inline, new FrozenInline(all, all.Count, inline));
+
+            return inline;
         }
     }
 }

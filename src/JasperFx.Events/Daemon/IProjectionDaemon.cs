@@ -394,7 +394,22 @@ public interface IProjectionDaemon: IDisposable
     /// Will eject a Paused
     /// </summary>
     /// <param name="shardName"></param>
+    [Obsolete("Use EjectPausedShardAsync, which ejects under the daemon's agent registry lock")]
     void EjectPausedShard(string shardName);
+
+    /// <summary>
+    /// Drop the agent for this shard from the daemon's registry and dispose it, if it is still paused. Done under the
+    /// daemon's agent registry lock, and the status is checked again there, so an agent a concurrent start or restart
+    /// has just registered is never dropped (jasperfx#1414).
+    /// </summary>
+    /// <param name="shardName">The shard's identity</param>
+    Task EjectPausedShardAsync(string shardName)
+    {
+#pragma warning disable CS0618
+        EjectPausedShard(shardName);
+#pragma warning restore CS0618
+        return Task.CompletedTask;
+    }
 
     /// <summary>
     /// Wait until the named shard has been started

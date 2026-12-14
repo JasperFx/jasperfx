@@ -96,7 +96,10 @@ public partial class EventRegistry
                 var registration = (ITagTypeRegistration)CreateTagTypeMethod.MakeGenericMethod(identityType)
                     .Invoke(null, [DefaultTagTableSuffixFor(identityType)])!;
                 registration.ForAggregate(projection.AggregateType);
-                discovered.Add(AddTagType(registration));
+
+                // A concurrent registration of the same tag type can win the add, and then it is not this
+                // call's to report
+                if (ReferenceEquals(AddTagType(registration), registration)) discovered.Add(registration);
             }
             catch (Exception e) when (IsToleratedTagDiscoveryFailure(e, RuntimeFeature.IsDynamicCodeSupported))
             {

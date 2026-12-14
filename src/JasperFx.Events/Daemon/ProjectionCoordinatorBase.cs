@@ -525,7 +525,8 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
                 set.Database.Identifier);
             if (daemon.StatusFor(name.Identity) == AgentStatus.Paused)
             {
-                daemon.EjectPausedShard(name.Identity);
+                // jasperfx#1414: the daemon checks the status again under its registry lock
+                await daemon.EjectPausedShardAsync(name.Identity).ConfigureAwait(false);
             }
 
             await distributor.ReleaseLockAsync(set).ConfigureAwait(false);

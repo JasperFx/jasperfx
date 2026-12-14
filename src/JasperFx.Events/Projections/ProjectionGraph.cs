@@ -21,9 +21,14 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 {
     private readonly IEventRegistry _events;
     private readonly Dictionary<Type, object> _liveAggregateSources = new();
-    private readonly HashSet<Type> _discoveredAggregateTypes = new();
+    private ImHashMap<Type, Type> _discoveredAggregateTypes = ImHashMap<Type, Type>.Empty;
     private ImHashMap<Type, object> _liveAggregators = ImHashMap<Type, object>.Empty;
-    private readonly List<ISubscriptionSource<TOperations, TQuerySession>> _subscriptions = new();
+    private ISubscriptionSource<TOperations, TQuerySession>[] _subscriptions = [];
+
+    // jasperfx#1413: guards every copy-on-write publication of All, _subscriptions and _discoveredAggregateTypes.
+    // Readers never take it.
+    private readonly object _registrationLock = new();
+    private List<IProjectionSource<TOperations, TQuerySession>> _all = new();
     private Lazy<Dictionary<string, AsyncShard<TOperations, TQuerySession>>> _asyncShards = null!;
 
     protected ProjectionGraph(IEventRegistry events, string otelPrefixName)
@@ -94,11 +99,47 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         SkipUnknownEvents = true
     };
 
-    public List<IProjectionSource<TOperations, TQuerySession>> All { get; } = new();
+    /// <summary>
+    ///     The registered projections, as one published snapshot that is safe to enumerate from any thread.
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         Copy-on-write (jasperfx#1413). Every <c>Add</c> and <c>Register</c> overload publishes a new list with the
+    ///         projection appended and never touches a list it has already handed out, so a reader that took this list
+    ///         keeps a consistent view while a projection is added: no "Collection was modified", and no torn slot.
+    ///         Read it once into a local when one operation looks at it more than once.
+    ///     </para>
+    ///     <para>
+    ///         Still a <see cref="List{T}" /> so that store configuration code built against earlier versions keeps
+    ///         compiling and keeps binding. Appending to it in place (<c>All.Add(...)</c>) is fine while the store is
+    ///         being configured, on one thread. Once the store is built, add projections through <c>Add</c>,
+    ///         <c>Register</c> or <see cref="appendProjectionSource" /> instead: a list mutated in place is exactly the
+    ///         list some other thread may be enumerating.
+    ///     </para>
+    /// </remarks>
+    public List<IProjectionSource<TOperations, TQuerySession>> All => Volatile.Read(ref _all);
+
+    /// <summary>
+    ///     Publish a new <see cref="All" /> with <paramref name="source" /> appended, leaving the list readers already
+    ///     hold untouched. Use this from a store that adds a projection after it was built (Marten's and Polecat's
+    ///     natural-key auto-registration, for example) instead of appending to <see cref="All" /> in place.
+    /// </summary>
+    protected void appendProjectionSource(IProjectionSource<TOperations, TQuerySession> source)
+    {
+        lock (_registrationLock)
+        {
+            var current = _all;
+            var next = new List<IProjectionSource<TOperations, TQuerySession>>(current.Count + 1);
+            next.AddRange(current);
+            next.Add(source);
+
+            Volatile.Write(ref _all, next);
+        }
+    }
     
     public bool HasAnyAsyncProjections()
     {
-        return All.Any(x => x.Lifecycle == ProjectionLifecycle.Async) || _subscriptions.Any();
+        return All.Any(x => x.Lifecycle == ProjectionLifecycle.Async) || Volatile.Read(ref _subscriptions).Length > 0;
     }
 
     public IEnumerable<Type> AllAggregateTypes()
@@ -120,19 +161,20 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             if (seen.Add(type)) yield return type;
         }
 
-        foreach (var type in _discoveredAggregateTypes)
+        foreach (var kv in _discoveredAggregateTypes.Enumerate())
         {
-            if (seen.Add(type)) yield return type;
+            if (seen.Add(kv.Key)) yield return kv.Key;
         }
     }
     
     public bool TryFindAggregate(Type documentType, [NotNullWhen(true)]out IAggregateProjection? projection)
     {
-        projection = All.OfType<IAggregateProjection>().FirstOrDefault(x => x.AggregateType == documentType);
+        var all = All;
+        projection = all.OfType<IAggregateProjection>().FirstOrDefault(x => x.AggregateType == documentType);
 
         if (projection == null)
         {
-            var composite = All.OfType<CompositeProjection<TOperations, TQuerySession>>()
+            var composite = all.OfType<CompositeProjection<TOperations, TQuerySession>>()
                 .FirstOrDefault(x => x.PublishedTypes().Contains(documentType));
 
             if (composite is not null)
@@ -150,11 +192,12 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
     /// </summary>
     public IEnumerable<IAggregateProjection> AllAggregateProjections()
     {
-        var children = All.OfType<CompositeProjection<TOperations, TQuerySession>>()
+        var all = All;
+        var children = all.OfType<CompositeProjection<TOperations, TQuerySession>>()
             .SelectMany(membersOf)
             .OfType<IAggregateProjection>();
 
-        return All.OfType<IAggregateProjection>().Concat(children).Distinct();
+        return all.OfType<IAggregateProjection>().Concat(children).Distinct();
     }
 
     /// <summary>
@@ -298,8 +341,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         if (projection is IProjectionSource<TOperations, TQuerySession> source)
         {
             asyncConfiguration?.Invoke(source.Options);
-            All.Add(source);
-            
+            appendProjectionSource(source);
         }
         else
         {
@@ -310,7 +352,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             }
 
             asyncConfiguration?.Invoke(wrapper.Options);
-            All.Add(wrapper);
+            appendProjectionSource(wrapper);
         }
     }
     
@@ -342,7 +384,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         onAddProjection(source);
 
         asyncConfiguration?.Invoke(source.Options);
-        All.Add(source);
+        appendProjectionSource(source);
     }
     
     /// <summary>
@@ -378,7 +420,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
         projection.AssembleAndAssertValidity();
 
-        All.Add(projection);
+        appendProjectionSource(projection);
     }
     
     /// <summary>
@@ -400,12 +442,15 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
     protected void registerSubscription(ISubscriptionSource<TOperations, TQuerySession> subscription)
     {
-        _subscriptions.Add(subscription);
+        lock (_registrationLock)
+        {
+            Volatile.Write(ref _subscriptions, [.._subscriptions, subscription]);
+        }
     }
     
     public bool IsActive()
     {
-        return All.Any() || _subscriptions.Any();
+        return All.Any() || Volatile.Read(ref _subscriptions).Length > 0;
     }
     
     public IAggregator<T, TQuerySession> AggregatorFor<T>() where T : class
@@ -416,29 +461,44 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         }
 
         aggregator = All.OfType<IAggregator<T, TQuerySession>>().FirstOrDefault();
-        if (aggregator != null)
+        if (aggregator == null)
         {
-            _liveAggregators = _liveAggregators.AddOrUpdate(typeof(T), aggregator);
-            return (IAggregator<T, TQuerySession>)aggregator;
+            var source = tryFindProjectionSourceForAggregateType<T>();
+            if (source is ProjectionBase p) p.AssembleAndAssertValidity();
+
+            aggregator = source.As<IAggregatorSource<TQuerySession>>().Build<T>();
         }
 
-        var source = tryFindProjectionSourceForAggregateType<T>();
-        if (source is ProjectionBase p) p.AssembleAndAssertValidity();
+        // jasperfx#1415: published with a CAS, and the first aggregator in wins, so every caller folds with the
+        // same one and a concurrent first use for another type is never lost.
+        return (IAggregator<T, TQuerySession>)publishLiveAggregator(typeof(T), aggregator);
+    }
 
-        aggregator = source.As<IAggregatorSource<TQuerySession>>().Build<T>();
-        _liveAggregators = _liveAggregators.AddOrUpdate(typeof(T), aggregator);
+    private object publishLiveAggregator(Type aggregateType, object aggregator)
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref _liveAggregators);
+            if (current.TryFind(aggregateType, out var winner)) return winner;
 
-        return (IAggregator<T, TQuerySession>)aggregator;
+            if (ReferenceEquals(
+                    Interlocked.CompareExchange(ref _liveAggregators, current.AddOrUpdate(aggregateType, aggregator), current),
+                    current))
+            {
+                return aggregator;
+            }
+        }
     }
     
     private IAggregatorSource<TQuerySession> tryFindProjectionSourceForAggregateType<T>() where T : class
     {
-        var optionsFromComposites = All
+        var all = All;
+        var optionsFromComposites = all
             .OfType<CompositeProjection<TOperations, TQuerySession>>()
             .SelectMany(x => x.AllChildren())
             .OfType<IAggregatorSource<TQuerySession>>();
         
-        var candidate = All
+        var candidate = all
             .OfType<IAggregatorSource<TQuerySession>>()
             .Concat(optionsFromComposites) 
             .FirstOrDefault(x => x.AggregateType == typeof(T));
@@ -461,7 +521,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
     public string[] AllProjectionNames()
     {
-        return All.Select(x => $"'{x.Name}'").Concat(_subscriptions.Select(x => $"'{x.Name}'")).ToArray();
+        return All.Select(x => $"'{x.Name}'").Concat(Volatile.Read(ref _subscriptions).Select(x => $"'{x.Name}'")).ToArray();
     }
 
     public IEnumerable<Type> AllPublishedTypes()
@@ -488,7 +548,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
     internal bool TryFindSubscription(string projectionName, [NotNullWhen(true)]out ISubscriptionSource<TOperations, TQuerySession>? source)
     {
-        source = _subscriptions.FirstOrDefault(x => x.Name.EqualsIgnoreCase(projectionName));
+        source = Volatile.Read(ref _subscriptions).FirstOrDefault(x => x.Name.EqualsIgnoreCase(projectionName));
         return source != null;
     }
 
@@ -514,8 +574,9 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         string projectionName)
     {
         // A composite's own name steps nothing, but its members are aggregations with names of their own.
-        var source = All
-                         .Concat(All.OfType<CompositeProjection<TOperations, TQuerySession>>().SelectMany(x => x.AllChildren()))
+        var all = All;
+        var source = all
+                         .Concat(all.OfType<CompositeProjection<TOperations, TQuerySession>>().SelectMany(x => x.AllChildren()))
                          .FirstOrDefault(x => x.Name.EqualsIgnoreCase(projectionName))
                      ?? throw new ArgumentOutOfRangeException(nameof(projectionName),
                          $"Unknown projection '{projectionName}'. A step-through folds through the registered projection, so register it before replaying. Available projections: {AllProjectionNames().Join(", ")}");
@@ -528,17 +589,20 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
     public void Describe(EventStoreUsage usage, IEventStore store)
     {
-        foreach (var source in _subscriptions)
+        var subscriptions = Volatile.Read(ref _subscriptions);
+        var all = All;
+
+        foreach (var source in subscriptions)
         {
             usage.Subscriptions.Add(new SubscriptionDescriptor(source, store));
         }
 
-        foreach (var eventType in _subscriptions.OfType<EventFilterable>().Concat(All.OfType<EventFilterable>()).SelectMany(x => x.IncludedEventTypes))
+        foreach (var eventType in subscriptions.OfType<EventFilterable>().Concat(all.OfType<EventFilterable>()).SelectMany(x => x.IncludedEventTypes))
         {
             _events.AddEventType(eventType);
         }
 
-        foreach (var source in All)
+        foreach (var source in all)
         {
             usage.Subscriptions.Add(source.Describe(store));
         }
@@ -577,9 +641,17 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             }
 
             var types = _evolverDiscoveryCache.GetOrAdd(assembly, ReadEvolverAggregateTypes);
-            for (var i = 0; i < types.Count; i++)
+            if (types.Count == 0) continue;
+
+            lock (_registrationLock)
             {
-                _discoveredAggregateTypes.Add(types[i]);
+                var discovered = _discoveredAggregateTypes;
+                for (var i = 0; i < types.Count; i++)
+                {
+                    discovered = discovered.AddOrUpdate(types[i], types[i]);
+                }
+
+                Volatile.Write(ref _discoveredAggregateTypes, discovered);
             }
         }
     }
@@ -701,7 +773,10 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
     public void AssertValidity<T>(T options)
     {
-        var duplicateNames = All.Select(x => x.Name).Concat(_subscriptions.Select(x => x.Name))
+        var all = All;
+        var subscriptions = Volatile.Read(ref _subscriptions);
+
+        var duplicateNames = all.Select(x => x.Name).Concat(subscriptions.Select(x => x.Name))
             .GroupBy(x => x)
             .Where(x => x.Count() > 1)
             .Select(group =>
@@ -718,7 +793,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         // inner projection's type — so a projection carrying its own configuration checks used to be
         // skipped here without a word (jasperfx#845). Distinct() after flattening, so a projection
         // reachable both directly and through a wrapper is still asked exactly once.
-        var messages = All.Concat(_liveAggregateSources.Values)
+        var messages = all.Concat(_liveAggregateSources.Values)
             .Select(x => x is IProjectionWrapper wrapper ? wrapper.InnerProjection : x)
             .OfType<IValidatedProjection<T>>()
             .Distinct()
@@ -730,10 +805,10 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
         _asyncShards = new Lazy<Dictionary<string, AsyncShard<TOperations, TQuerySession>>>(() =>
         {
-            return All
+            return all
                 .Where(x => x.Lifecycle == ProjectionLifecycle.Async)
                 .SelectMany(x => x.Shards())
-                .Concat(_subscriptions.SelectMany(x => x.Shards()))
+                .Concat(subscriptions.SelectMany(x => x.Shards()))
                 .ToDictionary(x => x.Name.Identity);
         });
 
