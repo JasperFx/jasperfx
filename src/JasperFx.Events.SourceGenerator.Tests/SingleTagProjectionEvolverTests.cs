@@ -4,7 +4,7 @@ namespace JasperFx.Events.SourceGenerator.Tests;
 
 /// <summary>
 /// jasperfx#1420: evolvers for the two single-tag forms. A <c>SingleTagProjection</c> subclass is found through its
-/// <c>JasperFxAggregationProjectionBase</c> base like any aggregation projection, keyed on the projection's identity,
+/// <c>MultiStreamProjection</c> base like any aggregation projection, keyed on the projection's identity,
 /// which is the tag or the simple value it wraps. An <c>[AggregateByTag]</c> document with no identity member of its
 /// own is keyed on the tag type, which is what a store's <c>Snapshot&lt;T&gt;()</c> closes its projection over.
 /// </summary>
@@ -24,8 +24,17 @@ public record RoomBooked(RoomNumber Room, BookingId Booking);
 public record RoomCleaned(RoomNumber Room);
 
 // Stand-ins for a store's own subclasses, as the other fixtures here use
-public class SingleTagProjection<TDoc, TTag, TId> : JasperFxSingleTagProjectionBase<TDoc, TId, TTag, object, object>
-    where TDoc : notnull where TTag : notnull where TId : notnull;
+public abstract class MultiStreamProjection<TDoc, TId> : JasperFxMultiStreamProjectionBase<TDoc, TId, object, object>
+    where TDoc : notnull where TId : notnull;
+
+public class SingleTagProjection<TDoc, TTag, TId> : MultiStreamProjection<TDoc, TId>, ISingleTagProjection
+    where TDoc : notnull where TTag : notnull where TId : notnull
+{
+    public Type TagType => typeof(TTag);
+    public Type DocumentType => typeof(TDoc);
+    public Type IdentityType => typeof(TId);
+    public object ToIdentity(object tagValue) => tagValue;
+}
 
 public class SingleTagProjection<TDoc, TTag> : SingleTagProjection<TDoc, TTag, TTag>
     where TDoc : notnull where TTag : notnull;
