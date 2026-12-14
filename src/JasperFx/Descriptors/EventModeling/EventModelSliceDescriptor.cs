@@ -2236,7 +2236,9 @@ public sealed record EventModelDescriptor(
     /// Two questions, one per direction of a slice. A <see cref="SlicePattern.View"/>'s read-model field that matches
     /// no consumed event's field by name (case-insensitive) or by <see cref="FieldDescriptor.Mapping"/>: where does
     /// the view get it? An emitted event's field that comes from neither the command, an aggregate or decider model
-    /// the slice decides against, nor a <c>[Generated]</c> value: where does the event get it?
+    /// the slice decides against, an event it consumes, a read model it reads (<see cref="EventModelSliceDescriptor.ReadsFrom"/>
+    /// or by tag, <see cref="EventModelSliceDescriptor.Reads"/>), nor a <c>[Generated]</c> value: where does the event get
+    /// it?
     /// </para>
     /// <para>
     /// Raised only for a slice with a <see cref="EventModelProvenance.Declared"/> or
@@ -2286,6 +2288,14 @@ public sealed record EventModelDescriptor(
             sources.AddRange(slice.AggregateTypes);
             if (slice.DeciderModel is { } decider && !sources.Any(x => EventModelSliceDescriptor.SameType(x, decider))) sources.Add(decider);
             sources.AddRange(slice.ConsumedEvents.Where(c => !sources.Any(x => EventModelSliceDescriptor.SameType(x, c))));
+
+            // The read models the slice reads: an automation's todo list, the screen a command is decided on, a
+            // projection read by tag. Their fields are information the slice has
+            foreach (var read in slice.ReadsFrom.Concat(slice.Reads.Select(x => x.Type)))
+            {
+                if (!sources.Any(x => EventModelSliceDescriptor.SameType(x, read))) sources.Add(read);
+            }
+
             if (sources.Count == 0) return questions;
 
             foreach (var emitted in slice.EmittedEvents)
