@@ -332,12 +332,38 @@ public sealed record EventModelSliceDescriptor(
     /// demand (jasperfx#1427). Null when nothing said.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Declared with <c>View&lt;T&gt;().Inline()</c> / <c>.Async()</c> / <c>.Live()</c> or <c>.Lifecycle(…)</c>; the
-    /// projection source derives it from the store's registration of the projection. A declared lifecycle the code
-    /// does not use is a <see cref="HotspotOrigin.SourceDisagreement"/> hotspot on
-    /// <see cref="EventModelRole.ViewLifecycle"/>, and the code's lifecycle wins.
+    /// projection source derives it from the store's registration of the projection. When both say, <see cref="Merge"/>
+    /// keeps the declared one, since that is what a scaffold advises from.
+    /// </para>
+    /// <para>
+    /// Deliberately not an <see cref="EventModelRole"/>: a role goes on the wire as a <see cref="ClaimedBy"/> key and a
+    /// hotspot's role, and a reader built before it cannot read a name it has no member for. So a lifecycle the code
+    /// does not use is not a hotspot yet, and the lifecycle has no entry in <see cref="ClaimedBy"/>.
+    /// </para>
     /// </remarks>
     public ViewLifecycle? ViewLifecycle { get; init; }
+
+    // jasperfx#1427. The rung that supplied ViewLifecycle / ReadKeys through a merge, so the declared value keeps
+    // winning however many sources fold in after it. In-process only: an internal member never goes on the wire, and
+    // a deserialized slice falls back to its Provenance.
+    internal EventModelProvenance? ViewLifecycleRung { get; init; }
+    internal EventModelProvenance? ReadKeysRung { get; init; }
+
+    private EventModelProvenance rungOf(EventModelProvenance? tracked) => tracked ?? Provenance ?? EventModelProvenance.Declared;
+
+    // The value either side has, and the declared side's when both do; otherwise the first side's, as a tie always is
+    private static (T?, EventModelProvenance?) preferDeclared<T>(T? mine, EventModelProvenance mineRung, T? theirs,
+        EventModelProvenance theirsRung) where T : struct
+    {
+        if (theirs is null) return (mine, mine is null ? null : mineRung);
+        if (mine is null) return (theirs, theirsRung);
+
+        return theirsRung == EventModelProvenance.Declared && mineRung != EventModelProvenance.Declared
+            ? (theirs, theirsRung)
+            : (mine, mineRung);
+    }
 
     /// <summary>
     /// Which member of the slice's command or trigger identifies each read model it reads, for the reads that say
@@ -347,7 +373,8 @@ public sealed record EventModelSliceDescriptor(
     /// <remarks>
     /// Declared with <c>Reads&lt;TView, TCommand&gt;(x =&gt; x.ProductId)</c>, or <c>Reads&lt;TView&gt;("ProductId")</c>
     /// before the command has a type. Wolverine's scaffold writes <c>[Entity(nameof(AddItem.ProductId))]</c> from it.
-    /// Merged like <see cref="Reads"/>: one claim per read model and member, a higher rung replacing a lower.
+    /// Not an <see cref="EventModelRole"/>, for the wire reason <see cref="ViewLifecycle"/> gives: <see cref="Merge"/>
+    /// keeps, per read model, the declared side's key when both sides key it.
     /// </remarks>
     public IReadOnlyList<ReadKeyDescriptor> ReadKeys
     {
@@ -910,8 +937,6 @@ public sealed record EventModelSliceDescriptor(
         EventModelRole.Schedule => Schedule is not null,
         EventModelRole.Screen => Screen is not null,
         EventModelRole.Description => Description is not null || ElementDescriptions.Count > 0,
-        EventModelRole.ViewLifecycle => ViewLifecycle is not null,
-        EventModelRole.ReadKeys => ReadKeys.Count > 0,
         _ => false,
     };
 
@@ -1392,9 +1417,13 @@ public sealed record EventModelSliceDescriptor(
         var deciderModel = mergeType(EventModelRole.DeciderModel, DeciderModel, other.DeciderModel);
         var viewProjection = mergeValue(EventModelRole.ViewProjection, ViewProjection, other.ViewProjection);
 
-        // jasperfx#1427. The projection source derives the lifecycle from the store's registration, so a declared
-        // lifecycle the code does not use loses to it and is recorded, like any other scalar.
-        var viewLifecycle = mergeValue(EventModelRole.ViewLifecycle, ViewLifecycle, other.ViewLifecycle);
+        // jasperfx#1427. No EventModelRole on purpose: a role is a ClaimedBy key and a hotspot's Role on the wire,
+        // and a reader built before the role (JasperFx 3.26 and earlier) refuses a name it has no member for. So
+        // the lifecycle merges outside the ladder: whichever side has one, and the declared one when both do --
+        // it is what the scaffold advises from. Nothing is recorded; the disagreement hotspot waits until readers
+        // tolerate role names they do not know.
+        var (viewLifecycle, viewLifecycleRung) = preferDeclared(
+            ViewLifecycle, rungOf(ViewLifecycleRung), other.ViewLifecycle, other.rungOf(other.ViewLifecycleRung));
 
         // jasperfx#1203. Only a declaration names a stream lane, so lanes union rather than compete: the
         // code says which events are emitted and the declaration says where they go. When two sources put
@@ -1494,10 +1523,24 @@ public sealed record EventModelSliceDescriptor(
             x => $"{x.Type.Name} by {x.Tag}");
         var untaggedProjections = mergeTypes(EventModelRole.UntaggedProjections, UntaggedProjections, other.UntaggedProjections);
 
-        // jasperfx#1427. A key is one claim -- this read model, from this member -- merged as the reads above are.
-        var readKeys = mergeList(EventModelRole.ReadKeys, ReadKeys, other.ReadKeys,
-            x => $"{(string.IsNullOrEmpty(x.ReadModel.AssemblyName) ? x.ReadModel.Name : x.ReadModel.FullName)}:{x.Member}",
-            x => $"{x.ReadModel.Name} by {x.Member}");
+        // jasperfx#1427. Outside the ladder for the reason the lifecycle is (see above): per read model, the declared
+        // side's key wins when both sides key it, and a read model only one side keys keeps that key.
+        var (readKeys, readKeysRung) = mergeReadKeys();
+
+        (IReadOnlyList<ReadKeyDescriptor>, EventModelProvenance?) mergeReadKeys()
+        {
+            if (other.ReadKeys.Count == 0) return (ReadKeys, ReadKeysRung);
+            if (ReadKeys.Count == 0) return (other.ReadKeys, other.ReadKeysRung);
+
+            var mine = rungOf(ReadKeysRung);
+            var theirs = other.rungOf(other.ReadKeysRung);
+            var theirsFirst = theirs == EventModelProvenance.Declared && mine != EventModelProvenance.Declared;
+            var (first, second) = theirsFirst ? (other.ReadKeys, ReadKeys) : (ReadKeys, other.ReadKeys);
+
+            var merged = first.ToList();
+            merged.AddRange(second.Where(x => !first.Any(k => SameType(k.ReadModel, x.ReadModel))));
+            return (merged, theirsFirst ? theirs : mine);
+        }
 
         // jasperfx#1297. Reasons are vocabulary, not competing facts: they union whatever the rungs. What IS
         // recorded is a specification refusing for a reason the declared list lacks -- the model not knowing
@@ -1724,7 +1767,9 @@ public sealed record EventModelSliceDescriptor(
             DeciderModel = deciderModel,
             ViewProjection = viewProjection,
             ViewLifecycle = viewLifecycle,
+            ViewLifecycleRung = viewLifecycleRung,
             ReadKeys = readKeys,
+            ReadKeysRung = readKeysRung,
             EventTags = eventTags,
             Reads = reads,
             UntaggedProjections = untaggedProjections,

@@ -103,7 +103,6 @@ public class ViewLifecycleAndReadKeyTests
         var addItem = slice(model, nameof(AddItem));
         addItem.ReadsFrom.ShouldBe([T<Inventories>()]);
         addItem.ReadKeys.ShouldBeEmpty();
-        addItem.Claims(EventModelRole.ReadKeys).ShouldBeFalse();
         addItem.Elements.Single(x => x.Kind == EventModelElementKind.ReadModel).KeyMember.ShouldBeNull();
     }
 
@@ -159,7 +158,7 @@ public class ViewLifecycleAndReadKeyTests
         addItem.Elements.Where(x => x.Kind != EventModelElementKind.ReadModel).ShouldAllBe(x => x.KeyMember == null);
     }
 
-    // ---- read keys: merge ----
+    // ---- read keys: merge, outside the provenance ladder ----
 
     [Fact]
     public void a_declared_key_survives_a_merge_with_code_that_says_nothing_about_keys()
@@ -172,30 +171,34 @@ public class ViewLifecycleAndReadKeyTests
             Provenance = EventModelProvenance.Derived,
         };
 
-        var merged = derived.Merge(declared);
-        merged.ReadKeyFor(T<Inventories>()).ShouldBe("ProductId");
-        merged.ProvenanceFor(EventModelRole.ReadKeys).ShouldBe(EventModelProvenance.Declared);
-        merged.Hotspots.ShouldBeEmpty();
+        foreach (var merged in new[] { derived.Merge(declared), declared.Merge(derived) })
+        {
+            merged.ReadKeyFor(T<Inventories>()).ShouldBe("ProductId");
+            merged.Hotspots.ShouldBeEmpty();
+        }
     }
 
     [Fact]
-    public void a_derived_key_that_differs_wins_and_records_the_declared_one()
+    public void when_both_sides_key_a_read_model_the_declared_key_wins_without_a_hotspot()
     {
         var declared = shoppingCart().Slices.Single(x => x.Name == nameof(AddItem));
         var derived = EventModelSliceDescriptor.Named(nameof(AddItem)) with
         {
-            ReadsFrom = [T<Inventories>()],
-            ReadKeys = [new ReadKeyDescriptor(T<Inventories>(), "CartId")],
+            ReadsFrom = [T<Inventories>(), T<CartSummary>()],
+            ReadKeys = [new ReadKeyDescriptor(T<Inventories>(), "CartId"), new ReadKeyDescriptor(T<CartSummary>(), "CartId")],
             Provenance = EventModelProvenance.Derived,
         };
 
-        var merged = declared.Merge(derived);
-        merged.ReadKeyFor(T<Inventories>()).ShouldBe("CartId");
+        foreach (var merged in new[] { derived.Merge(declared), declared.Merge(derived) })
+        {
+            merged.ReadKeyFor(T<Inventories>()).ShouldBe("ProductId");
 
-        var hotspot = merged.Hotspots.ShouldHaveSingleItem();
-        hotspot.Origin.ShouldBe(HotspotOrigin.SourceDisagreement);
-        hotspot.Role.ShouldBe(EventModelRole.ReadKeys);
-        hotspot.Text.ShouldBe("ReadKeys: Derived claims Inventories by CartId; Declared claims Inventories by ProductId");
+            // A read model only the code keys keeps the code's key
+            merged.ReadKeyFor(T<CartSummary>()).ShouldBe("CartId");
+
+            // The code reading CartSummary as well is the usual ReadsFrom disagreement; the keys add nothing
+            merged.Hotspots.ShouldHaveSingleItem().Role.ShouldBe(EventModelRole.ReadsFrom);
+        }
     }
 
     // ---- view lifecycle: the builder ----
@@ -217,7 +220,6 @@ public class ViewLifecycleAndReadKeyTests
 
         var orders = slice(model, "Orders");
         orders.ViewLifecycle.ShouldBeNull();
-        orders.Claims(EventModelRole.ViewLifecycle).ShouldBeFalse();
     }
 
     [Fact]
@@ -243,7 +245,7 @@ public class ViewLifecycleAndReadKeyTests
         ProjectionEventModelSource.ToViewLifecycle(ProjectionLifecycle.Live).ShouldBe(ViewLifecycle.Live);
     }
 
-    // ---- view lifecycle: derived from the store, and the hotspot ----
+    // ---- view lifecycle: derived from the store, and the merge ----
 
     private static SubscriptionDescriptor inventories(ProjectionLifecycle lifecycle) => new(SubscriptionType.SingleStreamProjection)
     {
@@ -272,40 +274,56 @@ public class ViewLifecycleAndReadKeyTests
 
         var merged = declared.Merge(derived);
         merged.ViewLifecycle.ShouldBe(ViewLifecycle.Inline);
-        merged.ProvenanceFor(EventModelRole.ViewLifecycle).ShouldBe(EventModelProvenance.Derived);
         merged.Hotspots.ShouldBeEmpty();
     }
 
     [Fact]
-    public void a_declared_lifecycle_the_code_does_not_use_is_a_hotspot_and_the_code_wins()
+    public void when_the_code_uses_another_lifecycle_the_declared_one_is_kept_without_a_hotspot()
     {
         var declared = shoppingCart().Slices.Single(x => x.Name == nameof(Inventories));
         var derived = ProjectionEventModelSource.ToSlice(inventories(ProjectionLifecycle.Async))!
             .WithProvenance(EventModelProvenance.Derived);
 
+        // Either order: the declared lifecycle is what the scaffold advises from. The disagreement hotspot waits until
+        // readers tolerate role names they do not know
         foreach (var merged in new[] { declared.Merge(derived), derived.Merge(declared) })
         {
-            merged.ViewLifecycle.ShouldBe(ViewLifecycle.Async);
-
-            var hotspot = merged.Hotspots.ShouldHaveSingleItem();
-            hotspot.Origin.ShouldBe(HotspotOrigin.SourceDisagreement);
-            hotspot.Role.ShouldBe(EventModelRole.ViewLifecycle);
-            hotspot.Text.ShouldBe("ViewLifecycle: Derived claims Async; Declared claims Inline");
+            merged.ViewLifecycle.ShouldBe(ViewLifecycle.Inline);
+            merged.Hotspots.ShouldBeEmpty();
         }
     }
 
     [Fact]
-    public void the_model_merge_raises_the_lifecycle_hotspot_too()
+    public void the_declared_lifecycle_keeps_winning_as_more_sources_fold_in()
+    {
+        var declared = shoppingCart().Slices.Single(x => x.Name == nameof(Inventories));
+        var derived = ProjectionEventModelSource.ToSlice(inventories(ProjectionLifecycle.Async))!
+            .WithProvenance(EventModelProvenance.Derived);
+        var another = ProjectionEventModelSource.ToSlice(inventories(ProjectionLifecycle.Live))!
+            .WithProvenance(EventModelProvenance.Derived);
+
+        // The first merge's slice is Derived overall, but its lifecycle is still the declared one
+        another.Merge(derived.Merge(declared)).ViewLifecycle.ShouldBe(ViewLifecycle.Inline);
+        derived.Merge(declared).Merge(another).ViewLifecycle.ShouldBe(ViewLifecycle.Inline);
+    }
+
+    [Fact]
+    public void the_model_merge_keeps_the_declared_lifecycle()
     {
         var derived = new EventModelDescriptor("ShoppingCart",
             [ProjectionEventModelSource.ToSlice(inventories(ProjectionLifecycle.Live))!])
             .WithProvenance(EventModelProvenance.Derived);
 
-        var merged = EventModelDescriptor.Merge("ShoppingCart", [derived, shoppingCart()]);
-
-        var view = merged.Slices.Single(x => x.Name == nameof(Inventories));
-        view.ViewLifecycle.ShouldBe(ViewLifecycle.Live);
-        view.Hotspots.ShouldHaveSingleItem().Role.ShouldBe(EventModelRole.ViewLifecycle);
+        foreach (var merged in new[]
+                 {
+                     EventModelDescriptor.Merge("ShoppingCart", [derived, shoppingCart()]),
+                     EventModelDescriptor.Merge("ShoppingCart", [shoppingCart(), derived]),
+                 })
+        {
+            var view = merged.Slices.Single(x => x.Name == nameof(Inventories));
+            view.ViewLifecycle.ShouldBe(ViewLifecycle.Inline);
+            view.Hotspots.ShouldBeEmpty();
+        }
     }
 
     [Fact]
@@ -318,9 +336,11 @@ public class ViewLifecycleAndReadKeyTests
         var derived = ProjectionEventModelSource.ToSlice(inventories(ProjectionLifecycle.Async))!
             .WithProvenance(EventModelProvenance.Derived);
 
-        var merged = declared.Merge(derived);
-        merged.ViewLifecycle.ShouldBe(ViewLifecycle.Async);
-        merged.Hotspots.ShouldBeEmpty();
+        foreach (var merged in new[] { declared.Merge(derived), derived.Merge(declared) })
+        {
+            merged.ViewLifecycle.ShouldBe(ViewLifecycle.Async);
+            merged.Hotspots.ShouldBeEmpty();
+        }
     }
 
     // ---- wire ----
@@ -385,11 +405,95 @@ public class ViewLifecycleAndReadKeyTests
         JsonSerializer.Deserialize<EventModelDescriptor>(spelledNull, CritterWatchWire)!.Slices.Single().ReadKeys.ShouldBeEmpty();
     }
 
+    /// <summary>
+    /// The EventModelRole names a JasperFx 3.26 reader knows. A role goes on the wire by name, as a ClaimedBy key and as
+    /// a hotspot's role, and a reader refuses a name it has no member for -- which is why jasperfx#1427 adds none.
+    /// </summary>
+    private static readonly string[] RolesKnownTo326 =
+    [
+        "TriggerLabel", "TriggerType", "TriggerKind", "TriggerOrigin", "Pattern", "CommandType", "HandlerType",
+        "AggregateTypes", "EmittedEvents", "PublishedMessages", "ProjectionTypes", "ReadModelTypes", "ExternalSystems",
+        "Hotspots", "Specifications", "Domain", "ConsumedEvents", "ReadsFrom", "Chapter", "Origin", "StartsStream",
+        "AggregateDeclaration", "DeciderModel", "ViewProjection", "AggregateIdentity", "TriggeredBy", "EventTags",
+        "Reads", "UntaggedProjections", "RejectionReasons", "TagType", "Actor", "ExternalEvents", "Schedule", "Screen",
+        "Description", "Fields",
+    ];
+
     [Fact]
-    public void the_new_roles_are_appended_so_existing_wire_values_keep_their_meaning()
+    public void no_role_is_added()
     {
-        ((int)EventModelRole.Fields).ShouldBe(36);
-        ((int)EventModelRole.ViewLifecycle).ShouldBe(37);
-        ((int)EventModelRole.ReadKeys).ShouldBe(38);
+        Enum.GetNames<EventModelRole>().ShouldBe(RolesKnownTo326);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void a_merged_model_carries_no_role_a_326_reader_does_not_know(bool critterWatchWire)
+    {
+        var options = critterWatchWire ? CritterWatchWire : new JsonSerializerOptions();
+
+        // A declared View with a lifecycle meeting the projection source's derived one, and a declared keyed read
+        // meeting code that keys it differently: every merge path this change touches
+        var derived = new EventModelDescriptor("ShoppingCart",
+            [
+                ProjectionEventModelSource.ToSlice(inventories(ProjectionLifecycle.Async))!,
+                EventModelSliceDescriptor.Named(nameof(AddItem)) with
+                {
+                    CommandType = T<AddItem>(),
+                    ReadsFrom = [T<Inventories>()],
+                    ReadKeys = [new ReadKeyDescriptor(T<Inventories>(), "CartId")],
+                },
+            ])
+            .WithProvenance(EventModelProvenance.Derived);
+
+        var merged = EventModelDescriptor.Merge("ShoppingCart", [derived, shoppingCart()]);
+        var view = merged.Slices.Single(x => x.Name == nameof(Inventories));
+        view.ClaimedBy.ShouldNotBeEmpty();
+
+        var json = JsonSerializer.Serialize(merged, options);
+
+        var known = RolesKnownTo326
+            .Select(x => critterWatchWire ? JsonNamingPolicy.CamelCase.ConvertName(x) : x)
+            .ToHashSet(StringComparer.Ordinal);
+        var known326Integers = Enumerable.Range(0, RolesKnownTo326.Length).Select(x => x.ToString()).ToHashSet();
+
+        var roles = new List<string>();
+        collectRoles(JsonDocument.Parse(json).RootElement, roles);
+
+        roles.ShouldNotBeEmpty();
+        roles.Where(x => !known.Contains(x) && !known326Integers.Contains(x)).ShouldBeEmpty();
+        json.ShouldNotContain("\"viewLifecycle\":{", Case.Insensitive);
+        json.ShouldNotContain("readKeysRung", Case.Insensitive);
+        json.ShouldNotContain("viewLifecycleRung", Case.Insensitive);
+    }
+
+    // Every ClaimedBy key and every role value, wherever they sit in the payload
+    private static void collectRoles(JsonElement element, List<string> roles)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (property.NameEquals("claimedBy") || property.NameEquals("ClaimedBy"))
+                    {
+                        foreach (var claimed in property.Value.EnumerateObject()) roles.Add(claimed.Name);
+                    }
+                    else if ((property.NameEquals("role") || property.NameEquals("Role"))
+                             && property.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+                    {
+                        roles.Add(property.Value.ToString());
+                    }
+
+                    collectRoles(property.Value, roles);
+                }
+
+                break;
+
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray()) collectRoles(item, roles);
+                break;
+        }
+    }
+
 }

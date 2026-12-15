@@ -287,7 +287,7 @@ public sealed class ProjectionEventModelSource : IEventModelDefinitionSource
         var consumed = subscription.AppliedEvents.Where(x => !IsStreamLifecycleEvent(x)).ToArray();
         TypeDescriptor[] projections = subscription.ImplementationType is { } projection ? [projection] : [];
 
-        // jasperfx#1427. The registration says when the view is updated, so a declared lifecycle meets the code's
+        // jasperfx#1427. The registration says when the view is updated. A declared lifecycle still wins the merge
         var lifecycle = ToViewLifecycle(subscription.Lifecycle);
 
         return documents

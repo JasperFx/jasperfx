@@ -451,7 +451,7 @@ public class InferredHintTests
     {
         ((int)HotspotOrigin.UnclaimedRule).ShouldBe(10);
         ((int)HotspotOrigin.InferredHint).ShouldBe(11);
-        ((int)EventModelRole.Fields).ShouldBe(36);
+        Enum.GetValues<EventModelRole>().Max().ShouldBe(EventModelRole.Fields);
     }
 
     // ---- the hotspot ----------------------------------------------------------------------------

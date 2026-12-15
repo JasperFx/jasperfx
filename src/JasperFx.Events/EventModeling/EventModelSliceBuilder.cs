@@ -305,9 +305,9 @@ public class EventModelSliceBuilder
     /// <see cref="Async"/> and <see cref="Live"/> are the same call, shorter.
     /// </summary>
     /// <remarks>
-    /// The store's registration of the projection is the derived claim: when it differs, the code's lifecycle wins
-    /// and the declared one is recorded as a <see cref="HotspotOrigin.SourceDisagreement"/> hotspot on
-    /// <see cref="EventModelRole.ViewLifecycle"/>.
+    /// The projection source derives the lifecycle from the store's registration. When both say, the declared one is
+    /// kept: it is what a scaffold advises from. A difference is not a hotspot yet (see
+    /// <see cref="EventModelSliceDescriptor.ViewLifecycle"/>).
     /// </remarks>
     /// <example>
     /// <code>

@@ -283,18 +283,4 @@ public enum EventModelRole
     /// <see cref="Origin"/>.
     /// </summary>
     Fields,
-
-    /// <summary>
-    /// <see cref="EventModelSliceDescriptor.ViewLifecycle"/> — when a view's read model is brought up to date:
-    /// inline, async or live (jasperfx#1427). The projection source derives it from the store's registration, so a
-    /// declared lifecycle the code does not use is a disagreement hotspot. Appended for the same wire reason as
-    /// <see cref="Origin"/>.
-    /// </summary>
-    ViewLifecycle,
-
-    /// <summary>
-    /// <see cref="EventModelSliceDescriptor.ReadKeys"/> — which command or trigger member identifies each read model
-    /// the slice reads (jasperfx#1427). Appended for the same wire reason as <see cref="Origin"/>.
-    /// </summary>
-    ReadKeys,
 }
