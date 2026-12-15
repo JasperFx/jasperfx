@@ -472,6 +472,99 @@ public class ProjectionCoordinatorBaseTests
         daemon.Started.ShouldBeEmpty();
     }
 
+    // ---- jasperfx#1409: a failed lock attempt is retried, so it is a Warning, not an Error ----
+
+    [Fact]
+    public async Task a_failed_lock_attempt_is_logged_as_a_warning_and_retried()
+    {
+        var set = new FakeProjectionSet("db1", [TheShard], 100);
+        var daemon = new FakeDaemon();
+        var logger = new CapturingLogger();
+
+        // The first attempt fails the way a transient Npgsql connection failure does; later ones succeed.
+        var transient = new System.Net.Sockets.SocketException(11);
+        var distributor = new FakeDistributor([set])
+        {
+            AttainFault = attempt => attempt == 1 ? transient : null
+        };
+
+        var coordinator = BuildCoordinator(distributor, daemon, TimeSpan.FromMilliseconds(10), logger);
+        await coordinator.StartAsync(CancellationToken.None);
+
+        // The loop keeps retrying and recovers by itself
+        await WaitFor(() => daemon.Started.Contains(TheShard.Identity));
+        await coordinator.StopAsync(CancellationToken.None);
+
+        distributor.AttainAttempts.ShouldBeGreaterThanOrEqualTo(2);
+        daemon.Started.ShouldContain(TheShard.Identity);
+
+        logger.Errors.ShouldBeEmpty();
+        var warning = logger.Warnings.ShouldHaveSingleItem();
+        warning.Message.ShouldContain($"Error trying to attain a lock for set {TheShard.Identity} and lock id 100. Will retry later");
+        warning.Exception.ShouldBeSameAs(transient);
+    }
+
+    // ---- jasperfx#1425: a pause that cancels a starting shard is not a failed start ----
+
+    [Fact]
+    public async Task a_pause_cancelling_a_shard_start_logs_debug_and_still_releases_the_lock()
+    {
+        var set = new FakeProjectionSet("db1", [TheShard], 100);
+        var daemon = new FakeDaemon { BlockStartUntilCancelled = true, StatusAfterFailure = AgentStatus.Paused };
+        var distributor = new FakeDistributor([set]) { LockHeld = true };
+        var logger = new CapturingLogger();
+
+        var coordinator = BuildCoordinator(distributor, daemon, logger: logger);
+        await coordinator.StartAsync(CancellationToken.None);
+
+        // Wait until the shard start is in flight, then pause, which cancels it
+        await WaitFor(() => daemon.StartAttempts >= 1);
+        daemon.StartAttempts.ShouldBe(1);
+        await coordinator.PauseAsync();
+
+        logger.Errors.ShouldBeEmpty();
+        logger.Debugs.ShouldContain(x => x.Contains($"Start of subscription {TheShard.Identity} on database db1 was cancelled"));
+
+        // Cleaned up exactly as a failed start would be
+        distributor.ReleasedLocks.ShouldContain(set);
+        daemon.Ejected.ShouldContain(TheShard.Identity);
+    }
+
+    [Fact]
+    public async Task a_shard_start_cancelled_by_something_other_than_a_pause_is_still_an_error()
+    {
+        var set = new FakeProjectionSet("db1", [TheShard], 100);
+        var daemon = new FakeDaemon { ThrowCancelledOnStart = true };
+        var distributor = new FakeDistributor([set]) { LockHeld = true };
+        var logger = new CapturingLogger();
+
+        var coordinator = BuildCoordinator(distributor, daemon, logger: logger);
+        await coordinator.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => distributor.ReleasedLocks.Contains(set));
+        await coordinator.StopAsync(CancellationToken.None);
+
+        logger.Errors.ShouldContain(x => x.Contains($"Error trying to start subscription {TheShard.Identity}"));
+        distributor.ReleasedLocks.ShouldContain(set);
+    }
+
+    [Fact]
+    public async Task pausing_over_daemon_agents_that_report_cancellation_logs_debug_not_error()
+    {
+        var logger = new CapturingLogger();
+        var daemon = new FakeDaemon { ThrowCancelledOnStopAll = true };
+        var distributor = new FakeDistributor([]);
+
+        var coordinator = BuildCoordinator(distributor, daemon, logger: logger);
+        await coordinator.StartAsync(CancellationToken.None);
+        coordinator.ForceResolve();
+
+        await Should.NotThrowAsync(() => coordinator.PauseAsync());
+
+        logger.Errors.ShouldBeEmpty();
+        logger.Debugs.ShouldContain(x => x.Contains("cancelled while pausing"));
+    }
+
     private static async Task WaitFor(Func<bool> condition, int timeoutMs = 3000)
     {
         var elapsed = 0;
@@ -482,18 +575,26 @@ public class ProjectionCoordinatorBaseTests
         }
     }
 
-    // Minimal ILogger that records the formatted message of every Error- and Debug-level entry so a
+    // Minimal ILogger that records the formatted message of every Error-, Warning- and Debug-level entry so a
     // test can assert which catch branch fired (e.g. marten#5055's benign-disposal Debug vs. the
     // "Error while trying to stop daemon agents" Error).
     private sealed class CapturingLogger : ILogger
     {
         public List<string> Errors { get; } = [];
         public List<string> Debugs { get; } = [];
+        public List<(string Message, Exception? Exception)> Warnings { get; } = [];
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
-            if (logLevel == LogLevel.Error)
+            if (logLevel == LogLevel.Warning)
+            {
+                lock (Warnings)
+                {
+                    Warnings.Add((formatter(state, exception), exception));
+                }
+            }
+            else if (logLevel == LogLevel.Error)
             {
                 lock (Errors)
                 {
@@ -652,6 +753,17 @@ public class ProjectionCoordinatorBaseTests
     private sealed class FakeDaemon : IProjectionDaemon
     {
         public bool ThrowOnStart { get; init; }
+
+        // jasperfx#1425: a start that is still in flight when the coordinator pauses, and so is cancelled
+        public bool BlockStartUntilCancelled { get; init; }
+
+        // jasperfx#1425: a start that fails with a cancellation the coordinator did not ask for
+        public bool ThrowCancelledOnStart { get; init; }
+
+        // jasperfx#1425: stopping the agents while pausing surfaces their cancellation
+        public bool ThrowCancelledOnStopAll { get; init; }
+
+        public int StartAttempts;
         public AgentStatus Status { get; init; } = AgentStatus.Stopped;
         public AgentStatus StatusAfterFailure { get; init; } = AgentStatus.Stopped;
 
@@ -690,12 +802,32 @@ public class ProjectionCoordinatorBaseTests
             }
         }
 
-        public Task StartAgentAsync(string shardName, CancellationToken token)
+        public async Task StartAgentAsync(string shardName, CancellationToken token)
         {
+            Interlocked.Increment(ref StartAttempts);
+
             if (ThrowOnStart)
             {
                 _failed = true;
                 throw new InvalidOperationException("boom");
+            }
+
+            if (ThrowCancelledOnStart)
+            {
+                _failed = true;
+                throw new OperationCanceledException("cancelled by something other than the coordinator");
+            }
+
+            if (BlockStartUntilCancelled)
+            {
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, token);
+                }
+                finally
+                {
+                    _failed = true;
+                }
             }
 
             lock (Log)
@@ -706,7 +838,6 @@ public class ProjectionCoordinatorBaseTests
 
             ShardName.TryParse(shardName, out var parsed);
             addAgent(parsed ?? new ShardName(shardName));
-            return Task.CompletedTask;
         }
 
         public Task StopAgentAsync(string shardName, Exception? ex = null)
@@ -745,6 +876,11 @@ public class ProjectionCoordinatorBaseTests
 
         public Task StopAllAsync()
         {
+            if (ThrowCancelledOnStopAll)
+            {
+                throw new OperationCanceledException("agents cancelled while stopping");
+            }
+
             if (ThrowObjectDisposedOnStopAllWhenDisposed && DisposeCount > 0)
             {
                 throw new ObjectDisposedException(nameof(CancellationTokenSource));

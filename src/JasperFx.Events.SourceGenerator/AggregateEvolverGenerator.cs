@@ -25,7 +25,8 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
         // Pipeline 2: aggregate types referenced by IRefersToAggregate parameters
         var refCandidates = context.SyntaxProvider.CreateSyntaxProvider(
             predicate: static (node, _) => IsMethodWithAttributedParameter(node),
-            transform: static (ctx, ct) => AnalyzeRefersToAggregateParameter(ctx, ct))
+            transform: static (ctx, ct) => AnalyzeRefersToAggregateParameters(ctx, ct))
+            .SelectMany(static (infos, _) => infos)
             .Where(static info => info != null)
             .Collect();
 
@@ -231,7 +232,7 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
 
     /// <summary>
     /// Lightweight syntax check: a method with at least one attributed parameter. Deliberately
-    /// name-blind — <see cref="AnalyzeRefersToAggregateParameter"/> gates on the
+    /// name-blind — <see cref="AnalyzeRefersToAggregateParameters"/> gates on the
     /// <c>IRefersToAggregate</c> marker, and filtering here on "Aggregate" in the attribute name hid
     /// Wolverine's [WriteModel] / [ReadModel] / [DcbModel] and any user alias from it. See jasperfx#990.
     /// </summary>
@@ -398,33 +399,46 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
 
     /// <summary>
     /// For pipeline 2: resolve IRefersToAggregate attributes on method parameters
-    /// and analyze the parameter type as a self-aggregating aggregate type.
+    /// and analyze each such parameter's type as a self-aggregating aggregate type.
+    /// Every parameter is analyzed, not just the first one with the marker: a handler can
+    /// take more than one aggregate (jasperfx#1423).
     /// </summary>
-    private static CandidateInfo? AnalyzeRefersToAggregateParameter(GeneratorSyntaxContext ctx, CancellationToken ct)
+    private static ImmutableArray<CandidateInfo?> AnalyzeRefersToAggregateParameters(GeneratorSyntaxContext ctx,
+        CancellationToken ct)
     {
         var method = (MethodDeclarationSyntax)ctx.Node;
+        var candidates = ImmutableArray.CreateBuilder<CandidateInfo?>();
 
         foreach (var param in method.ParameterList.Parameters)
         {
-            foreach (var attrList in param.AttributeLists)
+            var candidate = AnalyzeRefersToAggregateParameter(ctx, param, ct);
+            if (candidate != null) candidates.Add(candidate);
+        }
+
+        return candidates.ToImmutable();
+    }
+
+    private static CandidateInfo? AnalyzeRefersToAggregateParameter(GeneratorSyntaxContext ctx,
+        ParameterSyntax param, CancellationToken ct)
+    {
+        foreach (var attrList in param.AttributeLists)
+        {
+            foreach (var attr in attrList.Attributes)
             {
-                foreach (var attr in attrList.Attributes)
-                {
-                    var attrSymbolInfo = ctx.SemanticModel.GetSymbolInfo(attr, ct);
-                    if (attrSymbolInfo.Symbol is not IMethodSymbol attrCtor) continue;
+                var attrSymbolInfo = ctx.SemanticModel.GetSymbolInfo(attr, ct);
+                if (attrSymbolInfo.Symbol is not IMethodSymbol attrCtor) continue;
 
-                    var attrType = attrCtor.ContainingType;
-                    if (!AggregateAnalyzer.ImplementsIRefersToAggregate(attrType)) continue;
+                var attrType = attrCtor.ContainingType;
+                if (!AggregateAnalyzer.ImplementsIRefersToAggregate(attrType)) continue;
 
-                    // Get the parameter type (the aggregate type)
-                    var paramSymbol = ctx.SemanticModel.GetDeclaredSymbol(param, ct) as IParameterSymbol;
-                    if (paramSymbol?.Type is not INamedTypeSymbol aggregateType) continue;
-                    aggregateType = NormalizeAggregateType(aggregateType);
+                // Get the parameter type (the aggregate type)
+                var paramSymbol = ctx.SemanticModel.GetDeclaredSymbol(param, ct) as IParameterSymbol;
+                if (paramSymbol?.Type is not INamedTypeSymbol aggregateType) continue;
+                aggregateType = NormalizeAggregateType(aggregateType);
 
-                    if (aggregateType.IsValueType) return ValueTypeAggregateAt(aggregateType, param.GetLocation());
+                if (aggregateType.IsValueType) return ValueTypeAggregateAt(aggregateType, param.GetLocation());
 
-                    return AggregateAnalyzer.AnalyzeRefersToAggregate(aggregateType, ct);
-                }
+                return AggregateAnalyzer.AnalyzeRefersToAggregate(aggregateType, ct);
             }
         }
 
