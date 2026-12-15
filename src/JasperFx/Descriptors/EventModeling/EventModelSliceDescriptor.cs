@@ -272,6 +272,22 @@ public sealed record EventModelSliceDescriptor(
     public TypeDescriptor? StartsStream { get; init; }
 
     /// <summary>
+    /// The slice starts <see cref="StartsStream"/> when the stream does not exist yet and appends to it when it does: a
+    /// cart that begins with its first item, a product's stream begun by whichever report about it comes first. Declared
+    /// with <c>StartsOrAppendsTo&lt;T&gt;()</c>; false for a slice that only ever starts its stream.
+    /// </summary>
+    /// <remarks>
+    /// Wolverine's scaffold writes a nullable write model for it (<c>[WriteModel] Cart?</c>) with the creation events
+    /// appended when the stream is missing, rather than a <c>StartStream</c> that would collide on the second call.
+    /// Like <see cref="ViewLifecycle"/>, it is a plain field outside the provenance ladder, with no role of its own: a
+    /// role goes on the wire by name, and a JasperFx 3.27 reader refuses one it does not know. Only a declaration says
+    /// it, so a merge keeps it when either side does. Not written when false, so a model that does not use it
+    /// serializes as before.
+    /// </remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool StartsOrAppends { get; init; }
+
+    /// <summary>
     /// Which aggregate's stream each emitted event goes to, for the events a declaration put in a stream
     /// lane (jasperfx#1203). Empty when nothing said, which is every slice a code-derived source produces.
     /// </summary>
@@ -1425,6 +1441,10 @@ public sealed record EventModelSliceDescriptor(
         var (viewLifecycle, viewLifecycleRung) = preferDeclared(
             ViewLifecycle, rungOf(ViewLifecycleRung), other.ViewLifecycle, other.rungOf(other.ViewLifecycleRung));
 
+        // Only a declaration says a slice starts or appends to its stream (StartsOrAppendsTo<T>()); the code derives a
+        // plain start or a write model, so the declared fact passes through a merge with it
+        var startsOrAppends = StartsOrAppends || other.StartsOrAppends;
+
         // jasperfx#1203. Only a declaration names a stream lane, so lanes union rather than compete: the
         // code says which events are emitted and the declaration says where they go. When two sources put
         // the same event in different lanes, the side that wins EmittedEvents keeps its lane and the other
@@ -1768,6 +1788,7 @@ public sealed record EventModelSliceDescriptor(
             ViewProjection = viewProjection,
             ViewLifecycle = viewLifecycle,
             ViewLifecycleRung = viewLifecycleRung,
+            StartsOrAppends = startsOrAppends,
             ReadKeys = readKeys,
             ReadKeysRung = readKeysRung,
             EventTags = eventTags,

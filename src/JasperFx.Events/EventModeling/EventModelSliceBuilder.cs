@@ -43,6 +43,7 @@ public class EventModelSliceBuilder
     private TypeDescriptor? _deciderModel;
     private ViewProjection? _viewProjection;
     private ViewLifecycle? _viewLifecycle;
+    private bool _startsOrAppends;
     private readonly List<TypeDescriptor> _aggregateTypes = new();
     private readonly List<TypeDescriptor> _emittedEvents = new();
     private readonly List<EmittedEventStream> _emittedEventStreams = new();
@@ -234,6 +235,27 @@ public class EventModelSliceBuilder
 
     /// <summary>The aggregate whose stream this slice starts, by name, before its type exists.</summary>
     public EventModelSliceBuilder StartsStream(string name) => startStream(Declared(name));
+
+    /// <summary>
+    /// The aggregate whose stream this slice starts when it does not exist yet, and appends to when it does: a cart that
+    /// begins with its first item, a product's stream begun by whichever report about it comes first. Recorded as the
+    /// stream the slice starts (<see cref="StartsStream{T}"/>, one per slice) and as an aggregate of the slice, with
+    /// <see cref="EventModelSliceDescriptor.StartsOrAppends"/> set.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// model.Command&lt;AddItem&gt;()
+    ///     .StartsOrAppendsTo&lt;Cart&gt;()
+    ///     .Emits&lt;CartCreated&gt;()
+    ///     .Emits&lt;ItemAdded&gt;();
+    /// </code>
+    /// Wolverine's scaffold writes a nullable <c>[WriteModel] Cart?</c> for it, the creation events appended with the
+    /// slice's own when the cart is null.
+    /// </example>
+    public EventModelSliceBuilder StartsOrAppendsTo<T>() => startsOrAppendsTo(TypeDescriptor.For(typeof(T)));
+
+    /// <summary>The aggregate whose stream this slice starts or appends to, by name, before its type exists.</summary>
+    public EventModelSliceBuilder StartsOrAppendsTo(string name) => startsOrAppendsTo(Declared(name));
 
     /// <summary>
     /// This slice deliberately decides against no aggregate — legitimate only for a slice that purely
@@ -738,7 +760,7 @@ public class EventModelSliceBuilder
         if (_lastHint is not { } last)
         {
             throw new InvalidOperationException(
-                $"Slice '{_sliceName}' calls Inferred() with no hint straight before it to mark. Inferred() marks the hint written just before it, and can follow Against(), StartsStream(), Pattern(), TriggeredBy() or Decides()");
+                $"Slice '{_sliceName}' calls Inferred() with no hint straight before it to mark. Inferred() marks the hint written just before it, and can follow Against(), StartsStream(), StartsOrAppendsTo(), Pattern(), TriggeredBy() or Decides()");
         }
 
         if (!_inferred.Any(x => x.Role == last.Role && sameMarkedType(x.Type, last.Type))) _inferred.Add(last);
@@ -1222,6 +1244,14 @@ public class EventModelSliceBuilder
         return hint(EventModelRole.StartsStream, type);
     }
 
+    private EventModelSliceBuilder startsOrAppendsTo(TypeDescriptor type)
+    {
+        // The same one-start-per-slice rule, and the same hint Inferred() marks
+        var builder = startStream(type);
+        _startsOrAppends = true;
+        return builder;
+    }
+
     private EventModelSliceBuilder against(TypeDescriptor type)
     {
         addAggregate(type);
@@ -1314,6 +1344,7 @@ public class EventModelSliceBuilder
             Pattern = _pattern,
             TriggerKind = _triggerKind,
             StartsStream = _startsStream,
+            StartsOrAppends = _startsOrAppends,
             AggregateTypes = aggregates,
             AggregateDeclaration = aggregateDeclaration,
             DeciderModel = _deciderModel,
