@@ -23,6 +23,61 @@ public interface IAggregateVersioning<in T>
     void TrySetVersion(T aggregate, IEvent lastEvent);
 }
 
+/// <summary>
+///     The one rule for finding the member of an aggregate, document or command that carries its version.
+///     <see cref="AggregateVersioning{T}" /> applies it to aggregates, and Marten, Polecat, Fisher and Wolverine
+///     call <see cref="VersionMemberFor" /> for documents and commands instead of keeping their own copies
+///     (jasperfx#1403).
+/// </summary>
+public static class AggregateVersioning
+{
+    /// <summary>
+    ///     Find the member of <paramref name="type" /> that holds its version, or null when it has none:
+    ///     <list type="number">
+    ///         <item>
+    ///             The candidates are its writable <c>int</c> or <c>long</c> instance properties, then its <c>int</c>
+    ///             or <c>long</c> instance fields, public or not.
+    ///         </item>
+    ///         <item>The first candidate marked with an <see cref="IVersionAttribute" /> wins.</item>
+    ///         <item>
+    ///             Otherwise, the first candidate named <c>Version</c>, in any case, that is not marked
+    ///             <see cref="JasperFxIgnoreAttribute" />.
+    ///         </item>
+    ///     </list>
+    /// </summary>
+    /// <remarks>
+    ///     Non-generic, so a caller holding only a <see cref="Type" /> does not have to close
+    ///     <see cref="AggregateVersioning{T}" /> by reflection to ask, which a Native AOT image cannot do when the
+    ///     closed type's constructor was trimmed (wolverine#6478). Trim-safe: the members it reads are declared
+    ///     on the parameter.
+    /// </remarks>
+    public static MemberInfo? VersionMemberFor(
+        [DynamicallyAccessedMembers(
+            DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.NonPublicProperties |
+            DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)]
+        Type type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+
+        const BindingFlags bindingFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+        var props = type.GetProperties(bindingFlags)
+            .Where(x => x.CanWrite)
+            .Where(x => x.PropertyType == typeof(int) || x.PropertyType == typeof(long))
+            .OfType<MemberInfo>();
+
+        var fields = type.GetFields(bindingFlags)
+            .Where(x => x.FieldType == typeof(int) || x.FieldType == typeof(long))
+            .OfType<MemberInfo>();
+
+        var members = props.Concat(fields).ToArray();
+
+        return members.FirstOrDefault(x => x.GetCustomAttributes().OfType<IVersionAttribute>().Any())
+               ?? members.FirstOrDefault(x =>
+                   x.Name.EqualsIgnoreCase("version") && !x.HasAttribute<JasperFxIgnoreAttribute>());
+    }
+}
+
 [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
     Justification = "Class-level: routes the Version member setter through LambdaBuilder, which is RequiresUnreferencedCode under the hood (FastExpressionCompiler-compiled expression tree). The aggregate type T is preserved by the registered projection boundary.")]
 [UnconditionalSuppressMessage("Trimming", "IL2090:DynamicallyAccessedMembers",
@@ -32,30 +87,17 @@ public class AggregateVersioning<T> : IAggregateVersioning
     private readonly Lazy<Action<T, IEvent>> _setValue;
     private readonly AggregationScope _scope;
     
+    [UnconditionalSuppressMessage("Trimming", "IL2087:DynamicallyAccessedMembers",
+        Justification = "T is not annotated, so as not to push the requirement onto every aggregator that closes this type. The aggregate type T is preserved by the registered projection boundary, as the class-level suppressions assume for the same members.")]
     public AggregateVersioning(AggregationScope scope)
     {
         _scope = scope;
         _setValue = new Lazy<Action<T, IEvent>>(buildAction);
-        
-        var bindingFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
-        var props = typeof(T).GetProperties(bindingFlags)
-            .Where(x => x.CanWrite)
-            .Where(x => x.PropertyType == typeof(int) || x.PropertyType == typeof(long))
-            .OfType<MemberInfo>();
-
-        var fields = typeof(T).GetFields(bindingFlags)
-            .Where(x => x.FieldType == typeof(int) || x.FieldType == typeof(long))
-            .OfType<MemberInfo>();
-
-        var members = props.Concat(fields);
-        // ReSharper disable once PossibleMultipleEnumeration
-        VersionMember = members.FirstOrDefault(x => x.GetCustomAttributes().OfType<IVersionAttribute>().Any());
-        // ReSharper disable once PossibleMultipleEnumeration
-        VersionMember ??= members.FirstOrDefault(x =>
-            x.Name.EqualsIgnoreCase("version") && !x.HasAttribute<JasperFxIgnoreAttribute>());
+        // jasperfx#1403: one rule, shared with every caller that only holds a Type
+        VersionMember = AggregateVersioning.VersionMemberFor(typeof(T));
     }
-    
+
     public MemberInfo? VersionMember
     {
         get;

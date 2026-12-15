@@ -59,6 +59,18 @@ if (tagged.Tags is not { Count: 1 } tags || !tags[0].Value.Equals(new SampleTag(
     return 1;
 }
 
+// --- AggregateVersioning.VersionMemberFor (jasperfx#1403) ------------------
+// The non-generic version-member rule Marten, Polecat, Fisher and Wolverine call for a Type they hold,
+// instead of closing AggregateVersioning<T> by reflection (whose constructor a native image may have
+// trimmed, wolverine#6478). Its parameter carries [DynamicallyAccessedMembers], so passing a typeof()
+// is warning-free and the members it reads survive trimming.
+
+if (JasperFx.Events.Aggregation.AggregateVersioning.VersionMemberFor(typeof(SampleVersioned))?.Name != nameof(SampleVersioned.Version))
+{
+    Console.Error.WriteLine("AggregateVersioning.VersionMemberFor regression.");
+    return 1;
+}
+
 // --- CritterStackDefaults / AddJasperFx --------------------------------
 // Regression for #312. These are the unified 2.0 codegen-mode entry points
 // the per-store opts.GeneratedCodeMode obsoletion recommends as replacement.
@@ -85,3 +97,9 @@ return 0;
 internal readonly record struct SampleEvent(string Message);
 internal readonly record struct SampleTag(Guid Value);
 internal record SampleTagged([property: DcbTag] SampleTag Tag, string Message);
+
+internal class SampleVersioned
+{
+    public Guid Id { get; set; }
+    public long Version { get; set; }
+}
