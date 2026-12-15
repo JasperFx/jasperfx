@@ -328,6 +328,45 @@ public sealed record EventModelSliceDescriptor(
     public ViewProjection? ViewProjection { get; init; }
 
     /// <summary>
+    /// When a view slice's read model is brought up to date — inline with the append, by the async daemon, or live on
+    /// demand (jasperfx#1427). Null when nothing said.
+    /// </summary>
+    /// <remarks>
+    /// Declared with <c>View&lt;T&gt;().Inline()</c> / <c>.Async()</c> / <c>.Live()</c> or <c>.Lifecycle(…)</c>; the
+    /// projection source derives it from the store's registration of the projection. A declared lifecycle the code
+    /// does not use is a <see cref="HotspotOrigin.SourceDisagreement"/> hotspot on
+    /// <see cref="EventModelRole.ViewLifecycle"/>, and the code's lifecycle wins.
+    /// </remarks>
+    public ViewLifecycle? ViewLifecycle { get; init; }
+
+    /// <summary>
+    /// Which member of the slice's command or trigger identifies each read model it reads, for the reads that say
+    /// (jasperfx#1427). Empty when none do. Each entry names a read model in <see cref="ReadsFrom"/>; use
+    /// <see cref="ReadKeyFor"/> to read it.
+    /// </summary>
+    /// <remarks>
+    /// Declared with <c>Reads&lt;TView, TCommand&gt;(x =&gt; x.ProductId)</c>, or <c>Reads&lt;TView&gt;("ProductId")</c>
+    /// before the command has a type. Wolverine's scaffold writes <c>[Entity(nameof(AddItem.ProductId))]</c> from it.
+    /// Merged like <see cref="Reads"/>: one claim per read model and member, a higher rung replacing a lower.
+    /// </remarks>
+    public IReadOnlyList<ReadKeyDescriptor> ReadKeys
+    {
+        get => _readKeys;
+
+        // A payload that spells the field null, or one written before it existed, reads as "none declared"
+        init => _readKeys = value ?? Array.Empty<ReadKeyDescriptor>();
+    }
+
+    private readonly IReadOnlyList<ReadKeyDescriptor> _readKeys = Array.Empty<ReadKeyDescriptor>();
+
+    /// <summary>
+    /// The member of the command or trigger that identifies <paramref name="readModel"/>, or null when the slice does
+    /// not say (jasperfx#1427).
+    /// </summary>
+    public string? ReadKeyFor(TypeDescriptor readModel)
+        => ReadKeys.FirstOrDefault(x => SameType(x.ReadModel, readModel))?.Member;
+
+    /// <summary>
     /// The consistency tags each emitted event carries, for the events a source tagged (jasperfx#1297). Empty
     /// when nothing said. Each entry names an event in <see cref="EmittedEvents"/> and tags in the model's
     /// <see cref="EventModelDescriptor.Tags"/>.
@@ -871,6 +910,8 @@ public sealed record EventModelSliceDescriptor(
         EventModelRole.Schedule => Schedule is not null,
         EventModelRole.Screen => Screen is not null,
         EventModelRole.Description => Description is not null || ElementDescriptions.Count > 0,
+        EventModelRole.ViewLifecycle => ViewLifecycle is not null,
+        EventModelRole.ReadKeys => ReadKeys.Count > 0,
         _ => false,
     };
 
@@ -1351,6 +1392,10 @@ public sealed record EventModelSliceDescriptor(
         var deciderModel = mergeType(EventModelRole.DeciderModel, DeciderModel, other.DeciderModel);
         var viewProjection = mergeValue(EventModelRole.ViewProjection, ViewProjection, other.ViewProjection);
 
+        // jasperfx#1427. The projection source derives the lifecycle from the store's registration, so a declared
+        // lifecycle the code does not use loses to it and is recorded, like any other scalar.
+        var viewLifecycle = mergeValue(EventModelRole.ViewLifecycle, ViewLifecycle, other.ViewLifecycle);
+
         // jasperfx#1203. Only a declaration names a stream lane, so lanes union rather than compete: the
         // code says which events are emitted and the declaration says where they go. When two sources put
         // the same event in different lanes, the side that wins EmittedEvents keeps its lane and the other
@@ -1448,6 +1493,11 @@ public sealed record EventModelSliceDescriptor(
             x => $"{x.Kind}:{(string.IsNullOrEmpty(x.Type.AssemblyName) ? x.Type.Name : x.Type.FullName)}:{x.Tag}:{x.Member}",
             x => $"{x.Type.Name} by {x.Tag}");
         var untaggedProjections = mergeTypes(EventModelRole.UntaggedProjections, UntaggedProjections, other.UntaggedProjections);
+
+        // jasperfx#1427. A key is one claim -- this read model, from this member -- merged as the reads above are.
+        var readKeys = mergeList(EventModelRole.ReadKeys, ReadKeys, other.ReadKeys,
+            x => $"{(string.IsNullOrEmpty(x.ReadModel.AssemblyName) ? x.ReadModel.Name : x.ReadModel.FullName)}:{x.Member}",
+            x => $"{x.ReadModel.Name} by {x.Member}");
 
         // jasperfx#1297. Reasons are vocabulary, not competing facts: they union whatever the rungs. What IS
         // recorded is a specification refusing for a reason the declared list lacks -- the model not knowing
@@ -1673,6 +1723,8 @@ public sealed record EventModelSliceDescriptor(
             AggregateDeclaration = aggregateDeclaration,
             DeciderModel = deciderModel,
             ViewProjection = viewProjection,
+            ViewLifecycle = viewLifecycle,
+            ReadKeys = readKeys,
             EventTags = eventTags,
             Reads = reads,
             UntaggedProjections = untaggedProjections,
@@ -1959,9 +2011,11 @@ public sealed record EventModelSliceDescriptor(
 
         // Same dedupe rule as consumed events, for the same reason: a slice that both reads and
         // produces one read model draws one sticky.
+        // jasperfx#1427. A keyed read carries its key on the card, so a viewer shows what identifies the view read.
         var readsFrom = ReadsFrom
             .Where(x => ReadModelTypes.All(r => !SameType(r, x)))
-            .Select(x => add(EventModelElement.ForType(Name, EventModelElementKind.ReadModel, x), EventModelRole.ReadsFrom))
+            .Select(x => add(EventModelElement.ForType(Name, EventModelElementKind.ReadModel, x) with { KeyMember = ReadKeyFor(x) },
+                EventModelRole.ReadsFrom))
             .ToList();
 
         var outboundSystems = ExternalSystems

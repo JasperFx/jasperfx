@@ -252,7 +252,11 @@ namespace EventTests.EventModeling
             // jasperfx#1297-#1299 appended eleven more, in issue order; DcbBoundaryTests pins each integer
             ((int)EventModelRole.EventTags).ShouldBe((int)EventModelRole.TriggeredBy + 1);
             ((int)EventModelRole.Fields).ShouldBe((int)EventModelRole.TriggeredBy + 11);
-            Enum.GetValues<EventModelRole>().Max().ShouldBe(EventModelRole.Fields);
+
+            // jasperfx#1427 appended the view lifecycle and the read keys; ViewLifecycleAndReadKeyTests pins each integer
+            ((int)EventModelRole.ViewLifecycle).ShouldBe((int)EventModelRole.Fields + 1);
+            ((int)EventModelRole.ReadKeys).ShouldBe((int)EventModelRole.Fields + 2);
+            Enum.GetValues<EventModelRole>().Max().ShouldBe(EventModelRole.ReadKeys);
         }
 
         [Fact]

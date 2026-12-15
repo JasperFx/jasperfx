@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using JasperFx.Descriptors;
 
 namespace JasperFx.Events.EventModeling;
@@ -130,6 +131,15 @@ public sealed record EventModelElement(
     /// owning slice so a viewer shows it on hover without a join.
     /// </summary>
     public string? Description { get; init; }
+
+    /// <summary>
+    /// On a <see cref="EventModelElementKind.ReadModel"/> the slice reads, the member of the slice's command or
+    /// trigger that identifies it, when the slice says (<see cref="EventModelSliceDescriptor.ReadKeys"/>,
+    /// jasperfx#1427). Null otherwise, and then not written. Stamped by the owning slice like
+    /// <see cref="Description"/>.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? KeyMember { get; init; }
 
     /// <summary>The role an element of <paramref name="kind"/> renders, for provenance lookup.</summary>
     /// <remarks>
