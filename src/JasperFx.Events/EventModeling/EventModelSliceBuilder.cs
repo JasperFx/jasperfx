@@ -42,6 +42,7 @@ public class EventModelSliceBuilder
     private bool _noAggregate;
     private TypeDescriptor? _deciderModel;
     private ViewProjection? _viewProjection;
+    private ViewLifecycle? _viewLifecycle;
     private readonly List<TypeDescriptor> _aggregateTypes = new();
     private readonly List<TypeDescriptor> _emittedEvents = new();
     private readonly List<EmittedEventStream> _emittedEventStreams = new();
@@ -56,6 +57,9 @@ public class EventModelSliceBuilder
     // jasperfx#1297
     private readonly List<EmittedEventTags> _eventTags = new();
     private readonly List<BoundaryReadDescriptor> _reads = new();
+
+    // jasperfx#1427
+    private readonly List<ReadKeyDescriptor> _readKeys = new();
     private readonly List<TypeDescriptor> _untaggedProjections = new();
     private readonly List<string> _rejectionReasons = new();
     private readonly List<RuleDescriptor> _rules = new();
@@ -296,6 +300,38 @@ public class EventModelSliceBuilder
     public EventModelSliceBuilder AsDcbModel() => ProjectedAs(ViewProjection.DcbModel);
 
     /// <summary>
+    /// When this view's read model is brought up to date: inline with the append, by the async daemon, or live on
+    /// demand (jasperfx#1427). A view that says nothing leaves it to the code. <see cref="Inline"/>,
+    /// <see cref="Async"/> and <see cref="Live"/> are the same call, shorter.
+    /// </summary>
+    /// <remarks>
+    /// The projection source derives the lifecycle from the store's registration. When both say, the declared one is
+    /// kept: it is what a scaffold advises from. A difference is not a hotspot yet (see
+    /// <see cref="EventModelSliceDescriptor.ViewLifecycle"/>).
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// model.View&lt;Inventories&gt;().From&lt;InventoryChanged&gt;().Inline();
+    /// model.View&lt;CartSummary&gt;().Lifecycle(ViewLifecycle.Async);
+    /// </code>
+    /// </example>
+    public EventModelSliceBuilder Lifecycle(ViewLifecycle lifecycle)
+    {
+        endHint();
+        _viewLifecycle = lifecycle;
+        return this;
+    }
+
+    /// <summary>The view is updated in the transaction that appends its events (jasperfx#1427).</summary>
+    public EventModelSliceBuilder Inline() => Lifecycle(ViewLifecycle.Inline);
+
+    /// <summary>The view is updated by the async daemon after its events are committed (jasperfx#1427).</summary>
+    public EventModelSliceBuilder Async() => Lifecycle(ViewLifecycle.Async);
+
+    /// <summary>The view is not stored, but folded from its events whenever it is read (jasperfx#1427).</summary>
+    public EventModelSliceBuilder Live() => Lifecycle(ViewLifecycle.Live);
+
+    /// <summary>
     /// An event the slice emits. Call once per event. An event type with <see cref="DcbTagAttribute" /> members is
     /// tagged by each member's tag type, as if <see cref="TaggedBy{TTag}" /> had been called for it (jasperfx#1342):
     /// the attribute is what the store tags the event with, so the model says the same.
@@ -439,6 +475,47 @@ public class EventModelSliceBuilder
 
     /// <summary>A read model the slice reads from, by name, before its type exists.</summary>
     public EventModelSliceBuilder Reads(string name) => read(BoundaryReadKind.Projection, Declared(name), _readsFrom);
+
+    /// <summary>
+    /// A read model the slice reads from, loaded by the identity in the member of <typeparamref name="TMessage"/> that
+    /// <paramref name="key"/> names — <c>x =&gt; x.ProductId</c> (jasperfx#1427). <typeparamref name="TMessage"/> is the
+    /// slice's command, or its trigger. The same read as <see cref="Reads{T}()"/>, plus the key, which Wolverine's
+    /// scaffold turns into <c>[Entity(nameof(AddItem.ProductId))]</c>.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// model.Command&lt;AddItem&gt;()
+    ///     .Reads&lt;Inventories, AddItem&gt;(x =&gt; x.ProductId)
+    ///     .Emits&lt;ItemAdded&gt;();
+    /// </code>
+    /// </example>
+    /// <typeparam name="TReadModel">The read model read.</typeparam>
+    /// <typeparam name="TMessage">The command or trigger whose member identifies it.</typeparam>
+    /// <exception cref="ArgumentException"><paramref name="key"/> does not name a member.</exception>
+    /// <exception cref="InvalidOperationException">The slice already reads the read model by a different member.</exception>
+    public EventModelSliceBuilder Reads<TReadModel, TMessage>(System.Linq.Expressions.Expression<Func<TMessage, object?>> key)
+        => readKeyed(TypeDescriptor.For(typeof(TReadModel)), MemberNameOf(key), TypeDescriptor.For(typeof(TMessage)));
+
+    /// <summary>
+    /// A read model the slice reads from, loaded by the identity in the command or trigger member named
+    /// <paramref name="keyMember"/> (jasperfx#1427) — the form for a slice whose command has no type yet. Pass
+    /// <c>nameof(AddItem.ProductId)</c> once it has one, or use <see cref="Reads{TReadModel,TMessage}"/>.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// model.Command("AddItem").Reads&lt;Inventories&gt;("ProductId").Emits("ItemAdded");
+    /// </code>
+    /// </example>
+    /// <exception cref="InvalidOperationException">The slice already reads the read model by a different member.</exception>
+    public EventModelSliceBuilder Reads<TReadModel>(string keyMember)
+        => readKeyed(TypeDescriptor.For(typeof(TReadModel)), keyMember, null);
+
+    /// <summary>
+    /// A read model the slice reads from, by name, loaded by the identity in the command or trigger member named
+    /// <paramref name="keyMember"/> (jasperfx#1427). Neither type exists yet.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The slice already reads the read model by a different member.</exception>
+    public EventModelSliceBuilder Reads(string name, string keyMember) => readKeyed(Declared(name), keyMember, null);
 
     /// <summary>
     /// This slice decides through the Dynamic Consistency Boundary decider model <typeparamref name="TModel"/>,
@@ -954,6 +1031,38 @@ public class EventModelSliceBuilder
         return add(list, type);
     }
 
+    private EventModelSliceBuilder readKeyed(TypeDescriptor readModel, string keyMember, TypeDescriptor? message)
+    {
+        if (string.IsNullOrWhiteSpace(keyMember))
+        {
+            throw new ArgumentException("A keyed read needs the name of the member that identifies the read model", nameof(keyMember));
+        }
+
+        keyMember = keyMember.Trim();
+        read(BoundaryReadKind.Projection, readModel, _readsFrom);
+
+        var existing = _readKeys.FindIndex(x => EventModelSliceDescriptor.SameType(x.ReadModel, readModel));
+        if (existing < 0)
+        {
+            _readKeys.Add(new ReadKeyDescriptor(readModel, keyMember) { Message = message });
+            return this;
+        }
+
+        if (!string.Equals(_readKeys[existing].Member, keyMember, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Slice '{_sliceName}' already reads {readModel.Name} by {_readKeys[existing].Member}, so it cannot also read it by {keyMember}");
+        }
+
+        // The same key again: keep the message type when either declaration named it
+        if (_readKeys[existing].Message is null && message is not null)
+        {
+            _readKeys[existing] = _readKeys[existing] with { Message = message };
+        }
+
+        return this;
+    }
+
     private EventModelSliceBuilder decides(TypeDescriptor model)
     {
         deciderModel(model);
@@ -1209,6 +1318,8 @@ public class EventModelSliceBuilder
             AggregateDeclaration = aggregateDeclaration,
             DeciderModel = _deciderModel,
             ViewProjection = _viewProjection,
+            ViewLifecycle = _viewLifecycle,
+            ReadKeys = _readKeys.ToList(),
             EmittedEvents = _emittedEvents.ToList(),
             EmittedEventStreams = _emittedEventStreams.ToList(),
             PublishedMessages = _publishedMessages.ToList(),

@@ -113,6 +113,13 @@ internal static class EventModelTypeMap
 
         all(slice.UntaggedProjections, rung, ref visitor);
 
+        var readKeys = slice.ReadKeys;
+        for (var i = 0; i < readKeys.Count; i++)
+        {
+            visitor.Visit(readKeys[i].ReadModel, rung);
+            one(readKeys[i].Message, rung, ref visitor);
+        }
+
         var hints = slice.InferredHints;
         for (var i = 0; i < hints.Count; i++) one(hints[i].Type, rung, ref visitor);
 
@@ -203,6 +210,7 @@ internal static class EventModelTypeMap
             EventTags = slice.EventTags.Select(x => x with { Event = map(x.Event, rung) }).ToList(),
             Reads = slice.Reads.Select(x => x with { Type = map(x.Type, rung), EventTypes = all(x.EventTypes, rung, map) }).ToList(),
             UntaggedProjections = all(slice.UntaggedProjections, rung, map),
+            ReadKeys = slice.ReadKeys.Select(x => x with { ReadModel = map(x.ReadModel, rung), Message = one(x.Message, rung, map) }).ToList(),
             InferredHints = slice.InferredHints.Select(x => x with { Type = one(x.Type, rung, map) }).ToList(),
             ExternalEvents = slice.ExternalEvents.Select(x => x with { Event = map(x.Event, rung) }).ToList(),
             ElementDescriptions = slice.ElementDescriptions.Select(x => x with { Type = map(x.Type, rung) }).ToList(),

@@ -277,6 +277,7 @@ public class LabelConsistencyTests
             EventTags = [new EmittedEventTags(next(), ["ClaimId"])],
             Reads = [new BoundaryReadDescriptor(BoundaryReadKind.Model, next(), "ClaimId") { EventTypes = [next()] }],
             UntaggedProjections = [next()],
+            ReadKeys = [new ReadKeyDescriptor(next(), "ClaimId") { Message = next() }],
             InferredHints = [new InferredHintDescriptor(EventModelRole.AggregateTypes, "Claim") { Type = next() }],
             ExternalEvents = [new ExternalEventDescriptor(next(), "Gutachterportal")],
             ElementDescriptions = [new ElementDescription(next(), "Der Schadenfall")],

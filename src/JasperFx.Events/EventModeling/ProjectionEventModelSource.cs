@@ -1,5 +1,6 @@
 using JasperFx.Descriptors;
 using JasperFx.Events.Descriptors;
+using JasperFx.Events.Projections;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace JasperFx.Events.EventModeling;
@@ -286,6 +287,9 @@ public sealed class ProjectionEventModelSource : IEventModelDefinitionSource
         var consumed = subscription.AppliedEvents.Where(x => !IsStreamLifecycleEvent(x)).ToArray();
         TypeDescriptor[] projections = subscription.ImplementationType is { } projection ? [projection] : [];
 
+        // jasperfx#1427. The registration says when the view is updated. A declared lifecycle still wins the merge
+        var lifecycle = ToViewLifecycle(subscription.Lifecycle);
+
         return documents
             .Select(document => EventModelSliceDescriptor.Named(document.Name) with
             {
@@ -293,9 +297,22 @@ public sealed class ProjectionEventModelSource : IEventModelDefinitionSource
                 ProjectionTypes = projections,
                 ReadModelTypes = [document],
                 ConsumedEvents = consumed,
+                ViewLifecycle = lifecycle,
             })
             .ToList();
     }
+
+    /// <summary>
+    /// The Event Model's spelling of a projection's <see cref="ProjectionLifecycle"/> (jasperfx#1427), or null for a
+    /// value this version does not know.
+    /// </summary>
+    public static ViewLifecycle? ToViewLifecycle(ProjectionLifecycle lifecycle) => lifecycle switch
+    {
+        ProjectionLifecycle.Inline => ViewLifecycle.Inline,
+        ProjectionLifecycle.Async => ViewLifecycle.Async,
+        ProjectionLifecycle.Live => ViewLifecycle.Live,
+        _ => null,
+    };
 
     private static readonly string _lifecycleAssembly = typeof(Archived).Assembly.GetName().Name ?? string.Empty;
 

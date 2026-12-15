@@ -235,7 +235,7 @@ public class EventModelBuilder
 
     /// <summary>
     /// Open a <see cref="SlicePattern.Query"/> slice — a read that changes no state (jasperfx#1003). Say what
-    /// it reads with <see cref="EventModelSliceBuilder.Reads{T}"/>, and what starts it with
+    /// it reads with <see cref="EventModelSliceBuilder.Reads{T}()"/>, and what starts it with
     /// <see cref="EventModelSliceBuilder.TriggeredBy(TriggerKind)"/>.
     /// </summary>
     /// <remarks>

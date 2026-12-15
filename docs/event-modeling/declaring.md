@@ -114,6 +114,8 @@ Every role takes either a type or a name:
 | `TaggedBy<TTag>()` | A consistency tag the event from the `Emits<T>()` just before carries -- see [Consistency boundaries](#consistency-boundaries) |
 | `Decides<TModel>()` / `ByTag<TTag>(...)` | The DCB decider model the slice decides through, read by tag |
 | `Reads<T>()` + `By<TTag>(...)` | A read model consulted *by tag*, inside the consistency boundary |
+| `Reads<TView, TCommand>(x => x.Key)` / `Reads<TView>("Key")` | A read model loaded by the identity in a member of the command or trigger -- see [Keyed reads and view lifecycles](#keyed-reads-and-view-lifecycles) |
+| `Inline()` / `Async()` / `Live()` (or `Lifecycle(ViewLifecycle)`) | When a view's read model is brought up to date |
 | `UntaggedProjection<T>()` | A projection the boundary deliberately leaves out |
 | `Refuses(reason)` | A way the command can refuse |
 | `Actor(name, roles...)` / `RequiringRole(role)` | Who triggers the slice -- see [Actors, screens, schedules and external events](#actors-screens-schedules-and-external-events) |
@@ -288,6 +290,60 @@ Three rules, and the first is the one borrowed from [dcb.events](https://dcb.eve
 The typed `By<TCommand, TTag>(x => x.AgentId)` says which command member supplies the tag value, so a rename keeps the model in step; `By<TTag>("AgentId")` and `By("agentId", "AgentId")` are the string forms, and `By<TTag>()` alone binds by convention. `UntaggedProjection<T>()` is the one that says "this projection is fed by the event but no decision depends on it", which is how a canvas tells a projection the boundary deliberately leaves out from one nobody has thought about.
 
 Once the code exists, Wolverine's derived model fills tags and reads from the store's registered tag types and tag rules, and the `EventTagQuery` a handler's `Load()` or `Before()` returns; a tag the declaration puts on an event that the code does not is a disagreement on `EventTags`, rendered like an [aggregate identity](#identity-types) disagreement, naming the event.
+
+## Keyed Reads and View Lifecycles
+
+Two more facts a view and the command reading it can state, both for code generation: which member of the command identifies the view it loads, and when the view is brought up to date.
+
+<!-- snippet: sample_keyed_read_stub_types -->
+<a id='snippet-sample_keyed_read_stub_types'></a>
+```cs
+public record ProductId(Guid Value);
+public record AddItem(Guid CartId, ProductId ProductId, int Quantity);
+public record ItemAdded(Guid CartId, ProductId ProductId, int Quantity);
+public record InventoryChanged(ProductId ProductId, int OnHand);
+
+// A view of what is in stock, one per product
+public class Inventories;
+
+// A view of one cart
+public class CartSummary;
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/KeyedReadSamples.cs#L8-L21' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_keyed_read_stub_types' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+<!-- snippet: sample_declaring_keyed_reads_and_view_lifecycles -->
+<a id='snippet-sample_declaring_keyed_reads_and_view_lifecycles'></a>
+```cs
+public class ShoppingCartModel : EventModelDefinition
+{
+    public override string Name => "ShoppingCart";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        // When each view is brought up to date: with the append, by the async daemon, or on demand
+        model.View<Inventories>().From<InventoryChanged>().Inline();
+        model.View<CartSummary>().From<ItemAdded>().Async();
+
+        model.Command<AddItem>()
+            // The Inventories view this command reads is the one whose identity is the command's ProductId
+            .Reads<Inventories, AddItem>(x => x.ProductId)
+            .Emits<ItemAdded>();
+
+        // Before the command has a type, name the member instead
+        model.Command("RemoveItem")
+            .Reads<Inventories>("ProductId")
+            .Emits("ItemRemoved");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/KeyedReadSamples.cs#L23-L47' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_keyed_reads_and_view_lifecycles' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+- **A keyed read** is a read model loaded whole by its identity. `Reads<TView, TCommand>(x => x.ProductId)` records it on the slice descriptor's `ReadKeys` (`ReadModel`, `Member`, and `Message`, the type the member belongs to), still lists the view in `ReadsFrom`, and puts `KeyMember` on the view's read model card; `ReadKeyFor(type)` reads one. `Reads<TView>("ProductId")` and `Reads("Inventories", "ProductId")` are the forms for a command or view without a type yet. Wolverine's scaffold writes `[Entity(nameof(AddItem.ProductId))]` from it. A keyed read is not a read *by tag*: it puts nothing in the consistency boundary, though `By<TTag>()` can still follow it. Reading the same view by a second, different member throws.
+- **A view's lifecycle** is `Inline()` (in the transaction that appends the events), `Async()` (by the async daemon afterwards) or `Live()` (folded on demand), or `Lifecycle(ViewLifecycle.X)`. It lands on the slice descriptor's `ViewLifecycle`, beside `ViewProjection`. A view that says nothing leaves it null.
+
+Both are optional. The store's registration of the projection says which lifecycle it runs with, and the projection source puts that on the View slice it derives; when a declaration says too, the merged slice keeps the declared lifecycle, since that is what code generation advises from. A key works the same way: per read model, the declared one wins. Neither is a provenance role, so neither appears in `ClaimedBy`, and a declared lifecycle the code does not use is not yet a hotspot.
 
 ## Actors, Screens, Schedules and External Events
 
