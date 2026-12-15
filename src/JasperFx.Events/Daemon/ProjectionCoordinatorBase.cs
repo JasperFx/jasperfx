@@ -227,6 +227,13 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
                 _logger.LogDebug(exception,
                     "Projection daemon was already disposed while pausing; this is benign during shutdown");
             }
+            catch (OperationCanceledException exception)
+            {
+                // jasperfx#1425: stopping a daemon's agents while pausing can surface their own cancellation.
+                // The pause asked for exactly that, so it is not an error either.
+                _logger.LogDebug(exception,
+                    "Projection daemon agents were cancelled while pausing; this is benign during a pause or shutdown");
+            }
             catch (Exception exception)
             {
                 _logger.LogError(exception, "Error while trying to stop daemon agents");
@@ -377,7 +384,10 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
                             return;
                         }
 
-                        _logger.LogError(e,
+                        // jasperfx#1409: Warning, not Error. The loop retries on its next pass and recovers by
+                        // itself once the database answers again (a transient connection failure is the usual
+                        // cause), so an Error here made a handled condition look like a service failure.
+                        _logger.LogWarning(e,
                             "Error trying to attain a lock for set {Name} and lock id {LockId}. Will retry later",
                             set.Names.Select(x => x.Identity).Join(", "), set.LockId);
                         await Task.Delay(_leadershipPollingTime, stoppingToken).ConfigureAwait(false);
@@ -519,18 +529,34 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
                 static (x, t) => new ValueTask(x.Daemon.StartAgentAsync(x.Name.Identity, t)),
                 new DaemonShardName(daemon, name), stoppingToken).ConfigureAwait(false);
         }
+        catch (OperationCanceledException e) when (stoppingToken.IsCancellationRequested)
+        {
+            // jasperfx#1425: PauseAsync/StopAsync cancelled the loop while this shard was starting. That is
+            // the pause doing its job, not a failed start, so it is logged at Debug. The shard is still
+            // cleaned up and the lock released exactly as for a failed start, so another node can take it.
+            _logger.LogDebug(e,
+                "Start of subscription {Name} on database {Database} was cancelled by the projection coordinator pausing or stopping",
+                name.Identity, set.Database.Identifier);
+            await releaseAfterUnstartedAgentAsync(distributor, daemon, name, set).ConfigureAwait(false);
+        }
         catch (Exception e)
         {
             _logger.LogError(e, "Error trying to start subscription {Name} on database {Database}", name.Identity,
                 set.Database.Identifier);
-            if (daemon.StatusFor(name.Identity) == AgentStatus.Paused)
-            {
-                // jasperfx#1414: the daemon checks the status again under its registry lock
-                await daemon.EjectPausedShardAsync(name.Identity).ConfigureAwait(false);
-            }
-
-            await distributor.ReleaseLockAsync(set).ConfigureAwait(false);
+            await releaseAfterUnstartedAgentAsync(distributor, daemon, name, set).ConfigureAwait(false);
         }
+    }
+
+    private static async Task releaseAfterUnstartedAgentAsync(IProjectionDistributor distributor,
+        IProjectionDaemon daemon, ShardName name, IProjectionSet set)
+    {
+        if (daemon.StatusFor(name.Identity) == AgentStatus.Paused)
+        {
+            // jasperfx#1414: the daemon checks the status again under its registry lock
+            await daemon.EjectPausedShardAsync(name.Identity).ConfigureAwait(false);
+        }
+
+        await distributor.ReleaseLockAsync(set).ConfigureAwait(false);
     }
 
     private record DaemonShardName(IProjectionDaemon Daemon, ShardName Name);
