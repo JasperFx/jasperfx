@@ -161,8 +161,16 @@ public class MessageDeliveryTests
         => MessageEndpointObservation.Sender(durability, outbox, endpoint) with { Redelivers = redelivers };
 
     private static MessageEndpointObservation listener(EndpointDurability durability, bool inbox = false,
-        bool deduplicated = false, bool? redelivers = null, string? endpoint = null)
-        => MessageEndpointObservation.Listener(durability, inbox, endpoint) with { Deduplicated = deduplicated, Redelivers = redelivers };
+        bool deduplicated = false, bool? redelivers = null, string? endpoint = null, bool acksAfterHandling = false)
+        => MessageEndpointObservation.Listener(durability, inbox, endpoint) with
+        {
+            Deduplicated = deduplicated, Redelivers = redelivers, AcknowledgesAfterHandling = acksAfterHandling,
+        };
+
+    // An inline or native-ack listener on a broker that redelivers what it does not acknowledge (3.29.1)
+    private static MessageEndpointObservation acking(bool deduplicated = false, bool? redelivers = null, string? endpoint = null)
+        => listener(EndpointDurability.Inline, deduplicated: deduplicated, redelivers: redelivers, endpoint: endpoint,
+            acksAfterHandling: true);
 
     public static IEnumerable<object[]> DeliveryCases()
     {
@@ -175,12 +183,23 @@ public class MessageDeliveryTests
         yield return [DeliveryGuarantee.AtLeastOnce, listener(EndpointDurability.Buffered), false];
         yield return [DeliveryGuarantee.AtLeastOnce, listener(EndpointDurability.Durable, inbox: false), false];
 
+        // 3.29.1: a listener that acknowledges after handling, on a broker that redelivers, is at least once on its side
+        yield return [DeliveryGuarantee.AtLeastOnce, acking(), true];
+        yield return [DeliveryGuarantee.AtLeastOnce, acking(redelivers: true), true];
+        yield return [DeliveryGuarantee.AtLeastOnce, listener(EndpointDurability.Inline), false];
+        yield return [DeliveryGuarantee.AtLeastOnce, listener(EndpointDurability.Inline, redelivers: true), false];
+        // A buffered listener acknowledges on receipt, whatever it says, and a sender is not a listener
+        yield return [DeliveryGuarantee.AtLeastOnce, listener(EndpointDurability.Buffered, acksAfterHandling: true), false];
+        yield return [DeliveryGuarantee.AtLeastOnce, sender(EndpointDurability.Inline) with { AcknowledgesAfterHandling = true }, false];
+
         // EffectivelyOnce: the same, plus de-duplication on the listener
         yield return [DeliveryGuarantee.EffectivelyOnce, sender(EndpointDurability.Durable, outbox: true), true];
         yield return [DeliveryGuarantee.EffectivelyOnce, sender(EndpointDurability.Buffered), false];
         yield return [DeliveryGuarantee.EffectivelyOnce, listener(EndpointDurability.Durable, inbox: true, deduplicated: true), true];
         yield return [DeliveryGuarantee.EffectivelyOnce, listener(EndpointDurability.Durable, inbox: true), false];
         yield return [DeliveryGuarantee.EffectivelyOnce, listener(EndpointDurability.Inline, deduplicated: true), false];
+        yield return [DeliveryGuarantee.EffectivelyOnce, acking(deduplicated: true), true];
+        yield return [DeliveryGuarantee.EffectivelyOnce, acking(), false];
 
         // AtMostOnce: an inline sender with no redelivery; an inline or buffered listener that does not retry
         yield return [DeliveryGuarantee.AtMostOnce, sender(EndpointDurability.Inline), true];
@@ -192,14 +211,18 @@ public class MessageDeliveryTests
         yield return [DeliveryGuarantee.AtMostOnce, listener(EndpointDurability.Buffered), true];
         yield return [DeliveryGuarantee.AtMostOnce, listener(EndpointDurability.Buffered, redelivers: true), false];
         yield return [DeliveryGuarantee.AtMostOnce, listener(EndpointDurability.Durable, inbox: true), false];
+        // The broker redelivers to a listener that acknowledges after handling, so it can handle a message twice
+        yield return [DeliveryGuarantee.AtMostOnce, acking(), false];
+        yield return [DeliveryGuarantee.AtMostOnce, acking(redelivers: false), false];
 
-        // FireAndForget: buffered on both sides
+        // FireAndForget asks nothing of an end: a guarantee is a floor, and every end delivers at least this
         yield return [DeliveryGuarantee.FireAndForget, sender(EndpointDurability.Buffered), true];
-        yield return [DeliveryGuarantee.FireAndForget, sender(EndpointDurability.Durable, outbox: true), false];
-        yield return [DeliveryGuarantee.FireAndForget, sender(EndpointDurability.Inline), false];
+        yield return [DeliveryGuarantee.FireAndForget, sender(EndpointDurability.Durable, outbox: true), true];
+        yield return [DeliveryGuarantee.FireAndForget, sender(EndpointDurability.Inline), true];
         yield return [DeliveryGuarantee.FireAndForget, listener(EndpointDurability.Buffered), true];
-        yield return [DeliveryGuarantee.FireAndForget, listener(EndpointDurability.Durable, inbox: true), false];
-        yield return [DeliveryGuarantee.FireAndForget, listener(EndpointDurability.Inline), false];
+        yield return [DeliveryGuarantee.FireAndForget, listener(EndpointDurability.Durable, inbox: true), true];
+        yield return [DeliveryGuarantee.FireAndForget, listener(EndpointDurability.Inline), true];
+        yield return [DeliveryGuarantee.FireAndForget, acking(), true];
     }
 
     [Theory]
@@ -264,18 +287,49 @@ public class MessageDeliveryTests
         yield return [new[] { sender(EndpointDurability.Inline), listener(EndpointDurability.Inline) }, DeliveryGuarantee.AtMostOnce, null];
         yield return [new[] { sender(EndpointDurability.Inline, redelivers: false), listener(EndpointDurability.Buffered) }, DeliveryGuarantee.AtMostOnce, null];
 
-        // Buffered on both ends: FireAndForget, and the ends agree, so there is no note
-        yield return [new[] { sender(EndpointDurability.Buffered), listener(EndpointDurability.Buffered) }, DeliveryGuarantee.FireAndForget, null];
+        // Buffered on both ends: FireAndForget. A buffered listener that nothing retries would be at most once on
+        // its own, so the note names the buffered sender, which may send again
+        yield return [new[] { sender(EndpointDurability.Buffered, endpoint: Queue), listener(EndpointDurability.Buffered) },
+            DeliveryGuarantee.FireAndForget, "the sender on rabbitmq://queue/carts is buffered"];
+        yield return [new[] { sender(EndpointDurability.Buffered), listener(EndpointDurability.Buffered, redelivers: true) },
+            DeliveryGuarantee.FireAndForget, null];
+
+        // 3.29.1: an inline listener that acknowledges after handling, on a broker that redelivers, with the durable
+        // outbox: AtLeastOnce, or EffectivelyOnce when the listener de-duplicates
+        yield return [new[] { sender(EndpointDurability.Durable, true), acking() }, DeliveryGuarantee.AtLeastOnce, null];
+        yield return [new[] { sender(EndpointDurability.Durable, true), acking(redelivers: true) }, DeliveryGuarantee.AtLeastOnce, null];
+        yield return [new[] { sender(EndpointDurability.Durable, true), acking(deduplicated: true) }, DeliveryGuarantee.EffectivelyOnce, null];
+        yield return [new[] { acking() }, DeliveryGuarantee.AtLeastOnce, null];
+
+        // The sender side is unchanged: without the outbox the message may be lost before it reaches the broker, and
+        // the broker may redeliver it, so the route is neither at least once nor at most once
+        yield return [new[] { sender(EndpointDurability.Inline, endpoint: Queue), acking(endpoint: Queue) },
+            DeliveryGuarantee.FireAndForget,
+            "the sender on rabbitmq://queue/carts is inline; the listener on rabbitmq://queue/carts may handle it twice when the broker redelivers it"];
+        yield return [new[] { sender(EndpointDurability.Buffered, endpoint: Queue), acking(endpoint: Queue) },
+            DeliveryGuarantee.FireAndForget, "the sender on rabbitmq://queue/carts is buffered"];
+
+        // A buffered listener is lossy whatever it says about acknowledging
+        yield return [new[] { sender(EndpointDurability.Durable, true), listener(EndpointDurability.Buffered, acksAfterHandling: true, endpoint: Local) },
+            DeliveryGuarantee.FireAndForget,
+            "the listener on local://carts is buffered; the sender may send it twice from the outbox"];
 
         // The ends disagree: the weakest link decides, and the note names it
         yield return [new[] { sender(EndpointDurability.Durable, true, endpoint: Queue), listener(EndpointDurability.Buffered, endpoint: Local) },
-            DeliveryGuarantee.FireAndForget, "the listener on local://carts is buffered"];
+            DeliveryGuarantee.FireAndForget,
+            "the listener on local://carts is buffered; the sender on rabbitmq://queue/carts may send it twice from the outbox"];
+        yield return [new[] { sender(EndpointDurability.Durable, true, endpoint: Queue), listener(EndpointDurability.Buffered, redelivers: true, endpoint: Local) },
+            DeliveryGuarantee.FireAndForget, "the listener on local://carts is buffered and retries"];
         yield return [new[] { sender(EndpointDurability.Buffered, endpoint: Queue), listener(EndpointDurability.Durable, true, endpoint: Queue) },
             DeliveryGuarantee.FireAndForget, "the sender on rabbitmq://queue/carts is buffered"];
+        // An end that can lose the message on a route where another can deliver it twice: neither at least once nor at
+        // most once, and the note names both
         yield return [new[] { sender(EndpointDurability.Durable, true, endpoint: Queue), listener(EndpointDurability.Inline, endpoint: Local) },
-            DeliveryGuarantee.AtMostOnce, "the listener on local://carts is inline"];
+            DeliveryGuarantee.FireAndForget,
+            "the listener on local://carts is inline; the sender on rabbitmq://queue/carts may send it twice from the outbox"];
         yield return [new[] { sender(EndpointDurability.Inline, endpoint: Queue), listener(EndpointDurability.Durable, true, endpoint: Queue) },
-            DeliveryGuarantee.AtMostOnce, "the sender on rabbitmq://queue/carts is inline"];
+            DeliveryGuarantee.FireAndForget,
+            "the sender on rabbitmq://queue/carts is inline; the listener on rabbitmq://queue/carts may handle it twice from the inbox"];
         yield return [new[] { sender(EndpointDurability.Inline), listener(EndpointDurability.Inline, redelivers: true, endpoint: Local) },
             DeliveryGuarantee.FireAndForget, "the listener on local://carts is inline and retries"];
         yield return [new[] { sender(EndpointDurability.Durable, false, endpoint: Queue), listener(EndpointDurability.Durable, true) },
@@ -288,6 +342,12 @@ public class MessageDeliveryTests
         yield return [new[] { sender(EndpointDurability.Buffered) }, DeliveryGuarantee.FireAndForget, null];
         yield return [new[] { listener(EndpointDurability.Durable, true, deduplicated: true) }, DeliveryGuarantee.EffectivelyOnce, null];
         yield return [new[] { listener(EndpointDurability.Inline) }, DeliveryGuarantee.AtMostOnce, null];
+        yield return [new[] { listener(EndpointDurability.Buffered) }, DeliveryGuarantee.AtMostOnce, null];
+        yield return [new[] { listener(EndpointDurability.Buffered, redelivers: true) }, DeliveryGuarantee.FireAndForget, null];
+
+        // An acknowledging listener without de-duplication next to one with it: the one without decides
+        yield return [new[] { sender(EndpointDurability.Durable, true), acking(endpoint: Queue), acking(deduplicated: true, endpoint: Local) },
+            DeliveryGuarantee.AtLeastOnce, "the listener on rabbitmq://queue/carts does not de-duplicate"];
     }
 
     [Theory]
@@ -377,27 +437,176 @@ public class MessageDeliveryTests
     private static readonly MessageEndpointObservation[] BufferedSenderEnds =
         [sender(EndpointDurability.Buffered, endpoint: Queue), listener(EndpointDurability.Durable, true, endpoint: Queue)];
 
+    // 3.29.1: the durable outbox and an inline listener that acknowledges after handling on a broker that redelivers
+    private static readonly MessageEndpointObservation[] AcknowledgingEnds =
+        [sender(EndpointDurability.Durable, true, endpoint: Queue), acking(endpoint: Queue)];
+
+    private static readonly MessageEndpointObservation[] BufferedListenerEnds =
+        [sender(EndpointDurability.Durable, true, endpoint: Queue), listener(EndpointDurability.Buffered, endpoint: Local)];
+
     public static IEnumerable<object?[]> DeclaredAgainstInferredCases()
     {
         yield return [DeliveryGuarantee.AtLeastOnce, AtLeastOnceEnds, null];
         yield return [DeliveryGuarantee.AtLeastOnce, EffectivelyOnceEnds, null];
         yield return [DeliveryGuarantee.AtLeastOnce, BufferedSenderEnds,
             "Delivery of CartPublished: declared AtLeastOnce, but the configuration delivers FireAndForget: the sender on rabbitmq://queue/carts is buffered"];
+        yield return [DeliveryGuarantee.AtLeastOnce, AcknowledgingEnds, null];
+        yield return [DeliveryGuarantee.AtLeastOnce, BufferedListenerEnds,
+            "Delivery of CartPublished: declared AtLeastOnce, but the configuration delivers FireAndForget: the listener on " +
+            "local://carts is buffered; the sender on rabbitmq://queue/carts may send it twice from the outbox"];
 
         yield return [DeliveryGuarantee.EffectivelyOnce, EffectivelyOnceEnds, null];
         yield return [DeliveryGuarantee.EffectivelyOnce, AtLeastOnceEnds,
             "Delivery of CartPublished: declared EffectivelyOnce, but the configuration delivers AtLeastOnce: observed " +
             "sender rabbitmq://queue/carts: Durable, outbox; listener rabbitmq://queue/carts: Durable, inbox"];
 
+        // A guarantee is a floor, except AtMostOnce: any redelivery can process the message twice, so a durable or
+        // redelivering route still disagrees with it
         yield return [DeliveryGuarantee.AtMostOnce, AtMostOnceEnds, null];
         yield return [DeliveryGuarantee.AtMostOnce, AtLeastOnceEnds,
             "Delivery of CartPublished: declared AtMostOnce, but the configuration delivers AtLeastOnce: observed " +
             "sender rabbitmq://queue/carts: Durable, outbox; listener rabbitmq://queue/carts: Durable, inbox"];
+        yield return [DeliveryGuarantee.AtMostOnce, EffectivelyOnceEnds,
+            "Delivery of CartPublished: declared AtMostOnce, but the configuration delivers EffectivelyOnce: observed " +
+            "sender rabbitmq://queue/carts: Durable, outbox; listener rabbitmq://queue/carts: Durable, inbox, deduplicated"];
+        yield return [DeliveryGuarantee.AtMostOnce, AcknowledgingEnds,
+            "Delivery of CartPublished: declared AtMostOnce, but the configuration delivers AtLeastOnce: observed " +
+            "sender rabbitmq://queue/carts: Durable, outbox; listener rabbitmq://queue/carts: Inline, no inbox, acks after handling"];
+        yield return [DeliveryGuarantee.AtMostOnce, FireAndForgetEnds,
+            "Delivery of CartPublished: declared AtMostOnce, but the configuration delivers FireAndForget: the sender on local://carts is buffered"];
 
+        // FireAndForget asks for nothing, so no configuration disagrees with it: the overhead shows in the inferred value
         yield return [DeliveryGuarantee.FireAndForget, FireAndForgetEnds, null];
-        yield return [DeliveryGuarantee.FireAndForget, AtMostOnceEnds,
-            "Delivery of CartPublished: declared FireAndForget, but the configuration delivers AtMostOnce: observed " +
+        yield return [DeliveryGuarantee.FireAndForget, AtMostOnceEnds, null];
+        yield return [DeliveryGuarantee.FireAndForget, AtLeastOnceEnds, null];
+        yield return [DeliveryGuarantee.FireAndForget, EffectivelyOnceEnds, null];
+        yield return [DeliveryGuarantee.FireAndForget, AcknowledgingEnds, null];
+
+        // AtLeastOnce is kept by EffectivelyOnce, not by AtMostOnce
+        yield return [DeliveryGuarantee.AtLeastOnce, AtMostOnceEnds,
+            "Delivery of CartPublished: declared AtLeastOnce, but the configuration delivers AtMostOnce: observed " +
             "sender rabbitmq://queue/carts: Inline, no outbox; listener rabbitmq://queue/carts: Inline, no inbox"];
+        yield return [DeliveryGuarantee.EffectivelyOnce, AcknowledgingEnds,
+            "Delivery of CartPublished: declared EffectivelyOnce, but the configuration delivers AtLeastOnce: observed " +
+            "sender rabbitmq://queue/carts: Durable, outbox; listener rabbitmq://queue/carts: Inline, no inbox, acks after handling"];
+    }
+
+    [Theory]
+    [InlineData(DeliveryGuarantee.FireAndForget, DeliveryGuarantee.FireAndForget, true)]
+    [InlineData(DeliveryGuarantee.FireAndForget, DeliveryGuarantee.AtMostOnce, true)]
+    [InlineData(DeliveryGuarantee.FireAndForget, DeliveryGuarantee.AtLeastOnce, true)]
+    [InlineData(DeliveryGuarantee.FireAndForget, DeliveryGuarantee.EffectivelyOnce, true)]
+    [InlineData(DeliveryGuarantee.AtMostOnce, DeliveryGuarantee.FireAndForget, false)]
+    [InlineData(DeliveryGuarantee.AtMostOnce, DeliveryGuarantee.AtMostOnce, true)]
+    [InlineData(DeliveryGuarantee.AtMostOnce, DeliveryGuarantee.AtLeastOnce, false)]
+    [InlineData(DeliveryGuarantee.AtMostOnce, DeliveryGuarantee.EffectivelyOnce, false)]
+    [InlineData(DeliveryGuarantee.AtLeastOnce, DeliveryGuarantee.FireAndForget, false)]
+    [InlineData(DeliveryGuarantee.AtLeastOnce, DeliveryGuarantee.AtMostOnce, false)]
+    [InlineData(DeliveryGuarantee.AtLeastOnce, DeliveryGuarantee.AtLeastOnce, true)]
+    [InlineData(DeliveryGuarantee.AtLeastOnce, DeliveryGuarantee.EffectivelyOnce, true)]
+    [InlineData(DeliveryGuarantee.EffectivelyOnce, DeliveryGuarantee.FireAndForget, false)]
+    [InlineData(DeliveryGuarantee.EffectivelyOnce, DeliveryGuarantee.AtMostOnce, false)]
+    [InlineData(DeliveryGuarantee.EffectivelyOnce, DeliveryGuarantee.AtLeastOnce, false)]
+    [InlineData(DeliveryGuarantee.EffectivelyOnce, DeliveryGuarantee.EffectivelyOnce, true)]
+    public void a_guarantee_is_a_floor_except_at_most_once(DeliveryGuarantee declared, DeliveryGuarantee inferred, bool kept)
+    {
+        MessageDeliveryDescriptor.InferredSatisfies(declared, inferred).ShouldBe(kept);
+    }
+
+    [Fact]
+    public void an_inline_listener_with_the_durable_outbox_is_at_least_once()
+    {
+        var message = new MessageDeliveryDescriptor(T<CartPublished>())
+        {
+            Guarantee = DeliveryGuarantee.AtLeastOnce,
+            Observations = [sender(EndpointDurability.Durable, true, endpoint: Queue), acking(endpoint: Queue)],
+        };
+
+        message.InferredGuarantee.ShouldBe(DeliveryGuarantee.AtLeastOnce);
+        message.InferredGuaranteeNote.ShouldBeNull();
+        message.Disagreements().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void a_buffered_listener_is_fire_and_forget()
+    {
+        var message = new MessageDeliveryDescriptor(T<CartPublished>())
+        {
+            Guarantee = DeliveryGuarantee.AtLeastOnce,
+            Observations = [sender(EndpointDurability.Durable, true, endpoint: Queue), listener(EndpointDurability.Buffered, endpoint: Local)],
+        };
+
+        message.InferredGuarantee.ShouldBe(DeliveryGuarantee.FireAndForget);
+        message.Disagreements().ShouldHaveSingleItem().MessageDisagreement.ShouldBe(MessageDisagreement.Delivery);
+    }
+
+    [Fact]
+    public void at_most_once_on_a_durable_route_is_a_disagreement()
+    {
+        var message = new MessageDeliveryDescriptor(T<CartPublished>())
+        {
+            Guarantee = DeliveryGuarantee.AtMostOnce, Observations = AtLeastOnceEnds,
+        };
+
+        message.Disagreements().ShouldHaveSingleItem().LosingClaim!.Value.ShouldBe("AtMostOnce");
+    }
+
+    [Fact]
+    public void fire_and_forget_on_a_durable_route_is_not_a_disagreement_and_still_shows_the_inferred_value()
+    {
+        var message = new MessageDeliveryDescriptor(T<CartPublished>())
+        {
+            Guarantee = DeliveryGuarantee.FireAndForget, Observations = AtLeastOnceEnds,
+        };
+
+        message.Disagreements().ShouldBeEmpty();
+        message.InferredGuarantee.ShouldBe(DeliveryGuarantee.AtLeastOnce);
+        message.Describe().ShouldBe(
+        [
+            "CartPublished: FireAndForget",
+            "inferred AtLeastOnce, unordered",
+            "observed sender rabbitmq://queue/carts: Durable, outbox",
+            "observed listener rabbitmq://queue/carts: Durable, inbox",
+        ]);
+    }
+
+    [Fact]
+    public void a_stronger_ordering_than_declared_is_not_a_disagreement()
+    {
+        var sequential = new MessageDeliveryDescriptor(T<CartPublished>())
+        {
+            Ordering = MessageOrdering.OrderedBy, OrderingKey = "CartId", Observations = [ordered(MessageOrdering.Sequential)],
+        };
+        sequential.Disagreements().ShouldBeEmpty();
+
+        var partitioned = new MessageDeliveryDescriptor(T<CartPublished>())
+        {
+            Ordering = MessageOrdering.OrderedBy, OrderingKey = "CartId", Observations = [ordered(MessageOrdering.OrderedBy, "CartId")],
+        };
+        partitioned.Disagreements().ShouldBeEmpty();
+
+        // Unordered asks for nothing; a sequential endpoint keeps it, and so does a partitioned one
+        MessageDeliveryDescriptor.InferredSatisfies(MessageOrdering.Unordered, null, MessageOrdering.Sequential, null).ShouldBeTrue();
+        MessageDeliveryDescriptor.InferredSatisfies(MessageOrdering.Unordered, null, MessageOrdering.OrderedBy, "CartId").ShouldBeTrue();
+
+        // A weaker one is
+        MessageDeliveryDescriptor.InferredSatisfies(MessageOrdering.Sequential, null, MessageOrdering.OrderedBy, "CartId").ShouldBeFalse();
+        MessageDeliveryDescriptor.InferredSatisfies(MessageOrdering.OrderedBy, "CartId", MessageOrdering.Unordered, null).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void acknowledging_after_handling_is_off_the_wire_for_an_older_reader_and_false_when_missing()
+    {
+        var observation = acking(endpoint: Queue);
+        var json = JsonSerializer.Serialize(observation, CamelCaseWire);
+        json.ShouldContain("\"acknowledgesAfterHandling\":true");
+        JsonSerializer.Deserialize<MessageEndpointObservation>(json, CamelCaseWire).ShouldBe(observation);
+
+        // What a 3.29.0 source writes has no such member, and reads as a listener that does not
+        var older = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+        older.Remove("acknowledgesAfterHandling");
+        JsonSerializer.Deserialize<MessageEndpointObservation>(older.ToJsonString(), CamelCaseWire)!
+            .AcknowledgesAfterHandling.ShouldBeFalse();
     }
 
     [Theory]
@@ -817,6 +1026,9 @@ public class MessageDeliveryTests
 
         (MessageEndpointObservation.Listener(EndpointDurability.Durable, true) with { Deduplicated = true, Ordering = MessageOrdering.Unordered })
             .Describe().ShouldBe("listener: Durable, inbox, deduplicated, unordered");
+
+        acking(deduplicated: true, endpoint: Queue)
+            .Describe().ShouldBe("listener rabbitmq://queue/carts: Inline, no inbox, acks after handling, deduplicated");
     }
 
     [Fact]
@@ -854,7 +1066,10 @@ public class MessageDeliveryTests
         new MessageDeliveryDescriptor(T<PriceChanged>()).DescribeDeclaration().ShouldBe("not declared");
 
         MessageDeliveryDescriptor.Expectation(DeliveryGuarantee.EffectivelyOnce, MessageEndpointSide.Listener)
-            .ShouldBe("a durable listener with the inbox and de-duplication");
+            .ShouldBe("a durable listener with the inbox, or an inline listener that acknowledges after handling on a broker that redelivers, with de-duplication");
+        MessageDeliveryDescriptor.Expectation(DeliveryGuarantee.AtLeastOnce, MessageEndpointSide.Listener)
+            .ShouldBe("a durable listener with the inbox, or an inline listener that acknowledges after handling on a broker that redelivers");
+        MessageDeliveryDescriptor.Expectation(DeliveryGuarantee.FireAndForget, MessageEndpointSide.Listener).ShouldBe("any listener");
         MessageDeliveryDescriptor.Expectation(DeliveryGuarantee.AtMostOnce, MessageEndpointSide.Sender)
             .ShouldBe("an inline sender that does not redeliver");
         MessageDeliveryDescriptor.Expectation(MessageOrdering.OrderedBy, "CartId").ShouldBe("processing in order per CartId");

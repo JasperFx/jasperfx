@@ -465,6 +465,11 @@ export interface MessageEndpointObservation {
   usesOutbox?: boolean
   usesInbox?: boolean
   deduplicated?: boolean
+  /**
+   * An inline listener that acknowledges only after handling, on a broker that redelivers what is not
+   * acknowledged: at least once on the listening side (JasperFx 3.29.1). Absent from an older source.
+   */
+  acknowledgesAfterHandling?: boolean
   redelivers?: boolean | null
   /** Absent when the endpoint says nothing about order. */
   ordering?: MessageOrdering | null

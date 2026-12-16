@@ -164,7 +164,8 @@ A source that sends no label for a type another source labelled hasn't disagreed
 
 A message type's [declared delivery guarantee and ordering](/event-modeling/declaring#delivery-and-ordering-of-messages)
 are compared with what the configuration delivers as built, inferred from what a code-derived source observes of the
-endpoints the type goes through, the weakest end deciding. A declared guarantee the inference doesn't keep is a
+endpoints the type goes through, the weakest end deciding. A guarantee is a floor, so a configuration that delivers
+more than was declared keeps it, except `AtMostOnce`, which any redelivery breaks. A declared guarantee the inference doesn't keep is a
 `SourceDisagreement` marked `MessageDisagreement = Delivery`, and a declared ordering it doesn't keep is one marked
 `MessageDisagreement = Ordering`. Both name the declared value, the inferred value and the endpoint, carry the message's
 name on `MessageType`, have no `Role`, and sit on the model, since the declaration belongs to the message type rather
@@ -177,8 +178,8 @@ than to one slice:
 The inferred value is the winning claim, because it's what runs, and the declaration the losing one, as in every
 disagreement between the code and the model. Winning doesn't make it right: the fix is either to change the
 configuration or to change a declaration that asked for more than the design needs, and only the team can say which.
-What each guarantee and ordering means, and why a stronger configuration still disagrees with a weaker declaration, is
-in [Declared and inferred](/event-modeling/declaring#declared-and-inferred). `HotspotDescriptor.DeliveryDisagreement(…)` and `OrderingDisagreement(…)`
+What each guarantee and ordering means, why a stronger configuration keeps a weaker declaration, and why `AtMostOnce`
+is the exception, is in [Declared and inferred](/event-modeling/declaring#declared-and-inferred). `HotspotDescriptor.DeliveryDisagreement(…)` and `OrderingDisagreement(…)`
 build them, so a source can raise one itself; `MessageDeliveryDescriptor.Disagreements()` is the comparison. Two
 declarations of one message that differ are the same kinds of disagreement, with the higher rung's declaration kept.
 

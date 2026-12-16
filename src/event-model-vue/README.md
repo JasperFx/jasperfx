@@ -80,8 +80,8 @@ pills on its head line:
 | Sequential | `1·2·3` |
 | OrderedBy | `by CartId` |
 
-A pill is **solid** (the card's edge colour) when the value was declared, and the configuration delivers it or
-nothing was observed yet; **outlined** when nothing was declared and the value is inferred from the configuration;
+A pill is **solid** (the card's edge colour) when the value was declared, and the configuration delivers it (or
+more: a guarantee is a floor, except AtMostOnce, which any redelivery breaks; 0.25.1) or nothing was observed yet; **outlined** when nothing was declared and the value is inferred from the configuration;
 **amber** (`--em-status-drift`, with `--em-drift-ink` for its text) when the declaration and the configuration
 disagree, or the model carries a delivery disagreement about the message. The badge's tooltip and accessible name
 say it in words: the declared value, the inferred value, and the weak endpoint, such as *Delivery of CartPublished:

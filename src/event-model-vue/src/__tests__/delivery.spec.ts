@@ -81,6 +81,22 @@ describe('delivery and ordering badges, computed (jasperfx#1438)', () => {
       badgesFor(modelWith([{ messageType: NOTIFY, guarantee: 'AtLeastOnce', inferredGuarantee: 'EffectivelyOnce' }]), element('Message'))!
         .delivery!.state
     ).toBe('declared')
+
+    // A guarantee is a floor (JasperFx 3.29.1): a stronger configuration keeps it, and the label shows the overhead
+    const stronger = badgesFor(
+      modelWith([{ messageType: NOTIFY, guarantee: 'FireAndForget', inferredGuarantee: 'AtLeastOnce', guaranteeSource: 'DeclaredAndInferred' }]),
+      element('Message')
+    )!
+    expect(stronger.delivery).toMatchObject({ guarantee: 'FireAndForget', state: 'declared' })
+    expect(stronger.delivery!.label).toBe(
+      'Delivery of NotifyBranch: fire and forget, declared; the configuration delivers more, at least once'
+    )
+
+    // ...except AtMostOnce, which a durable route breaks
+    expect(
+      badgesFor(modelWith([{ messageType: NOTIFY, guarantee: 'AtMostOnce', inferredGuarantee: 'AtLeastOnce' }]), element('Message'))!
+        .delivery!.state
+    ).toBe('disagreement')
   })
 
   it('is outlined when only inferred, and says so', () => {
@@ -172,7 +188,15 @@ describe('delivery and ordering badges, computed (jasperfx#1438)', () => {
   it('keeps a declaration by the same rules JasperFx applies', () => {
     expect(inferredKeepsGuarantee('AtLeastOnce', 'EffectivelyOnce')).toBe(true)
     expect(inferredKeepsGuarantee('EffectivelyOnce', 'AtLeastOnce')).toBe(false)
-    expect(inferredKeepsGuarantee('FireAndForget', 'AtMostOnce')).toBe(false)
+    // A guarantee is a floor (JasperFx 3.29.1), except AtMostOnce, which any redelivery breaks
+    expect(inferredKeepsGuarantee('FireAndForget', 'AtMostOnce')).toBe(true)
+    expect(inferredKeepsGuarantee('FireAndForget', 'AtLeastOnce')).toBe(true)
+    expect(inferredKeepsGuarantee('FireAndForget', 'EffectivelyOnce')).toBe(true)
+    expect(inferredKeepsGuarantee('AtMostOnce', 'AtMostOnce')).toBe(true)
+    expect(inferredKeepsGuarantee('AtMostOnce', 'AtLeastOnce')).toBe(false)
+    expect(inferredKeepsGuarantee('AtMostOnce', 'EffectivelyOnce')).toBe(false)
+    expect(inferredKeepsGuarantee('AtMostOnce', 'FireAndForget')).toBe(false)
+    expect(inferredKeepsGuarantee('AtLeastOnce', 'AtMostOnce')).toBe(false)
     expect(inferredKeepsOrdering('Unordered', null, 'Unordered', null)).toBe(true)
     expect(inferredKeepsOrdering('Sequential', null, 'OrderedBy', 'X')).toBe(false)
     expect(inferredKeepsOrdering('OrderedBy', 'CartId', 'Sequential', null)).toBe(true)

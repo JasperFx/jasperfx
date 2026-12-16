@@ -809,7 +809,9 @@ public class CartMessagesModel : EventModelDefinition
 
 `Delivery(…)` takes one of four guarantees. A guarantee is a promise about failure: what happens to a message when a
 process crashes, a broker drops a connection or a handler throws halfway through. Each stronger guarantee costs more,
-in storage, latency or code, so declare the weakest one the design can live with. From weakest to strongest:
+in storage, latency or code, so declare the weakest one the design can live with. A guarantee is a floor, the least the
+design needs, so a configuration that delivers more still keeps it, with one exception, `AtMostOnce`
+([Declared and inferred](#declared-and-inferred)). From weakest to strongest:
 
 | Guarantee | Can it be lost? | Can it be handled twice? | Choose it for |
 |-----------|-----------------|--------------------------|---------------|
@@ -836,9 +838,10 @@ can notice and fix; repeating one can't be taken back.
 #### AtLeastOnce
 
 The message is never lost once the transaction that sends it commits, but it may be handled more than once. The sender
-stores it with the work that sends it (an outbox), so it goes out if and only if that work commits; the listener stores
-it before handling it (an inbox), so a crash mid-handler means it is handled again after the restart, and a failure
-means it is retried. Choose it for most business messages: an order placed, a cart published, a payment received. The
+stores it with the work that sends it (an outbox), so it goes out if and only if that work commits. The listener keeps
+it safe until it is handled, in one of two ways: it stores it before handling it (an inbox), or it leaves it with a
+broker that redelivers what isn't acknowledged and acknowledges it only after the handler is done. Either way a crash
+mid-handler means it is handled again after the restart, and a failure means it is retried. Choose it for most business messages: an order placed, a cart published, a payment received. The
 price is that **the handler must be idempotent**. Handling the same message a second time has to leave the system as
 the first time did, by checking state before acting, by an upsert instead of an insert, or by a natural key the
 database refuses to store twice.
@@ -857,7 +860,9 @@ once, the delivery doesn't.
 :::
 
 The de-duplication has to be explicit, keyed on something that identifies the business message, such as an order
-number or an idempotency key the producer sets. An inbox that refuses a message id it has already stored doesn't count
+number or an idempotency key the producer sets. Only de-duplication the listener reports counts, `Deduplicated` on its
+observation, which Wolverine sets for a handler marked `[Deduplicated]`. There is no marker for "this handler is
+idempotent": an idempotent handler is what `AtLeastOnce` asks of you, and it never turns a route into `EffectivelyOnce`. An inbox that refuses a message id it has already stored doesn't count
 on its own: it only catches the *same* delivery arriving again, such as a broker redelivering after a lost
 acknowledgement, and not a producer that sends the same business message twice as two separate messages with two ids.
 A durable listener with an inbox delivers `AtLeastOnce`; only one that also de-duplicates delivers `EffectivelyOnce`.
@@ -891,7 +896,9 @@ The declaration lands on `EventModelDescriptor.Messages`, one `MessageDeliveryDe
 
 A code-derived source reports what it observes of each message type: the endpoints it is sent to and received from,
 how each holds the message (`EndpointDurability.Durable`, `Buffered` or `Inline`), whether the sender uses the outbox,
-whether the listener uses the inbox and de-duplicates, and the order the endpoint keeps. Wolverine does this from its
+whether the listener uses the inbox and de-duplicates, whether an inline listener acknowledges only after handling on a
+broker that redelivers what isn't acknowledged (`AcknowledgesAfterHandling`, <Badge type="tip" text="3.29.1" />), whether
+the endpoint tries a message again after a failure (`Redelivers`), and the order the endpoint keeps. Wolverine does this from its
 endpoint configuration; JasperFx defines the shape without knowing Wolverine:
 
 <!-- snippet: sample_observing_message_delivery -->
@@ -919,29 +926,46 @@ and `InferredOrdering`:
 
 | Configuration | Inferred |
 |---------------|----------|
-| durable sender with the outbox, durable listener with the inbox | `AtLeastOnce` |
+| durable sender with the outbox; a durable listener with the inbox, or an inline listener that acknowledges after handling on a broker that redelivers | `AtLeastOnce` |
 | the same, with de-duplication on the listener | `EffectivelyOnce` |
-| inline sender with no redelivery, listeners that don't retry | `AtMostOnce` |
-| buffered sender or buffered listener | `FireAndForget` |
+| inline sender with no redelivery; an inline or buffered listener that doesn't retry and that nothing redelivers to | `AtMostOnce` |
+| an end that can lose the message (a buffered sender or listener, an inline sender) on a route where an end can deliver it twice | `FireAndForget` |
 | sequential listeners (or one listener with no parallelism) | `Sequential` |
 | partitioning by a member, or a Kafka partition key | `OrderedBy(member)` |
 | anything else | `Unordered` |
 
 ### The weakest link decides
 
-A message's delivery is a chain, and a chain is as strong as its weakest link. A message that leaves a durable outbox
-and lands on a listener that buffers it in memory is lost if that listener's process dies, so the configuration as a
-whole delivers `FireAndForget`, however carefully the sender stores it. The inference therefore ranks every observed
-end, in the order `FireAndForget`, `AtMostOnce`, `AtLeastOnce`, `EffectivelyOnce`, and the weakest one decides.
-`InferredGuaranteeNote` names it: *the listener on local://carts is buffered*. Two details follow from what each guarantee
-means:
+A message's delivery is a chain, and a chain is as strong as its weakest link. The inference asks two questions of every
+observed end:
 
-- `AtMostOnce` needs every end on board: every sender sends inline and doesn't send again, and every listener is inline
-  or buffered and never retries. One end that redelivers can handle the message twice.
-- A durable sender with the outbox limits nothing on its own once a listener is observed: whether a redelivery is
-  harmless is decided where the message is handled. With only senders observed, it gives `AtLeastOnce`.
+- **Can a crash lose the message here?** Not at a durable sender with the outbox, a durable listener with the inbox, or
+  an inline listener that acknowledges after handling on a broker that redelivers what isn't acknowledged. Anywhere
+  else it can: a buffered sender or listener (a buffered listener acknowledges on receipt), an inline sender, and an
+  inline listener with nothing behind it, such as a local queue.
+- **Can it deliver or handle the message twice?** Every end that keeps the message safe can, since keeping it safe means
+  handing it over again after a crash: the outbox resends, the inbox replays, the broker redelivers. So can a buffered
+  sender, and any end whose `Redelivers` says it tries again after a failure.
 
-An endpoint that can't say whether it redelivers (`Redelivers` is null) never counts against `AtMostOnce`.
+The route delivers `AtLeastOnce` when no end can lose the message, and `EffectivelyOnce` when every listener also
+de-duplicates. It delivers `AtMostOnce` when no end can deliver it twice. Otherwise it delivers `FireAndForget`, which
+includes the mixed case: a message that leaves a durable outbox and lands on a listener that buffers it in memory is lost
+if that listener's process dies, and may arrive twice from the outbox, so it is neither. `InferredGuaranteeNote` names
+the ends that held the route below what another end delivers: *the listener on local://carts is buffered; the sender on
+rabbitmq://queue/carts may send it twice from the outbox*.
+
+A durable sender with the outbox limits nothing on its own once a listener is observed: whether a redelivery is harmless
+is decided where the message is handled. With only senders observed, it gives `AtLeastOnce`. An endpoint that can't say
+whether it redelivers (`Redelivers` is null) never counts against `AtMostOnce`.
+
+::: tip Acknowledging after handling is the listener's half of at-least-once (3.29.1)
+A listener that acknowledges a message only once the handler is done, on a broker that delivers it again when it isn't
+acknowledged, loses nothing to a crash: the broker still has it. On the listening side that is as good as an inbox, so
+such a listener counts as `AtLeastOnce` and needs no inbox. The sending side is unchanged: a message that must commit
+with the slice's events still needs the durable outbox, because nothing else stops it going out for work that rolled
+back, or not going out for work that committed. 3.29.0 read such a listener as an inline one that redelivers, which
+gave `FireAndForget`.
+:::
 
 Ordering works the same way. Every endpoint that reports an order has to keep it: one listener that processes in
 parallel makes the message `Unordered`, and `InferredOrderingNote` names it (*the listener on local://carts processes in
@@ -962,12 +986,22 @@ The fix is one of two. Either the configuration is wrong, and the team changes t
 stronger than the design needs, and the team changes the declaration. Which one is a conversation, not something a tool
 can decide.
 
-A guarantee is a decision, not a floor, so a stronger configuration doesn't keep a weaker declaration. A declared
-`AtMostOnce` on a durable endpoint disagrees, because a durable endpoint may handle the message twice, and a declared
-`FireAndForget` on a durable one disagrees too, since the team is paying for storage the design said it doesn't need. The
-one exception: `EffectivelyOnce` keeps a declared `AtLeastOnce`, since de-duplicating takes nothing away. Orderings do
-nest: sequential processing keeps every ordering, partitioning by the same key keeps `OrderedBy`, and `Unordered` asks
-for nothing, so nothing disagrees with it.
+A guarantee is a floor: the least the design needs. A configuration that delivers more keeps it and raises no hotspot,
+so a declared `FireAndForget` on a durable route isn't a disagreement, and `EffectivelyOnce` keeps a declared
+`AtLeastOnce`. The overhead of a stronger configuration isn't hidden: `describe-event-model` still shows the inferred
+value beside the declared one, so a team paying for storage the design doesn't need can see it without a warning.
+
+| Declared | Kept by |
+|----------|---------|
+| `FireAndForget` | anything |
+| `AtMostOnce` | `AtMostOnce` only |
+| `AtLeastOnce` | `AtLeastOnce`, `EffectivelyOnce` |
+| `EffectivelyOnce` | `EffectivelyOnce` |
+
+The exception is `AtMostOnce`. It is a promise that the message is never handled twice, and every stronger guarantee
+gets its strength by redelivering, so a declared `AtMostOnce` on a durable route, or on any route that redelivers,
+disagrees. Orderings are floors too: sequential processing keeps every ordering, partitioning by the same key keeps
+`OrderedBy`, and `Unordered` asks for nothing, so nothing disagrees with it.
 
 `GuaranteeSource` and `OrderingSource` say whether each value was `Declared`, `Inferred` or `DeclaredAndInferred`, and
 all of these go on the wire beside the declared values. With nothing declared, the inferred value is the model's answer
@@ -1020,10 +1054,10 @@ configuration like this:
 
 | Guarantee | Sender | Listener | Also |
 |-----------|--------|----------|------|
-| `FireAndForget` | a [buffered](https://wolverinefx.io/guide/runtime.html#endpoint-types) endpoint, `BufferedInMemory()` | `BufferedInMemory()` | nothing |
-| `AtMostOnce` | `SendInline()` on the subscriber rule, with no [sending failure rule](https://wolverinefx.io/guide/messaging/sending-error-handling.html) that retries | `ProcessInline()` or `BufferedInMemory()` | no [error policy](https://wolverinefx.io/guide/handlers/error-handling.html) that retries or requeues the message (`RetryTimes`, `RetryWithCooldown`, `ScheduleRetry`, `Requeue`, `MaximumAttempts` above 1), on the handler or globally |
-| `AtLeastOnce` | the [durable outbox](https://wolverinefx.io/guide/durability/#using-the-outbox-for-outgoing-messages): `UseDurableOutbox()`, or `opts.Policies.UseDurableOutboxOnAllSendingEndpoints()` | the [durable inbox](https://wolverinefx.io/guide/durability/#using-the-inbox-for-incoming-messages): `UseDurableInbox()`, or `opts.Policies.UseDurableInboxOnAllListeners()` | message persistence, such as `opts.PersistMessagesWithPostgresql(...)`; an [idempotent handler](https://wolverinefx.io/tutorials/idempotency.html) |
-| `EffectivelyOnce` | the durable outbox | the durable inbox | `[Deduplicated]` on the handler: [logical message de-duplication](https://wolverinefx.io/guide/durability/idempotency.html#logical-message-deduplication) by a business id |
+| `FireAndForget` | anything | anything | nothing: every configuration keeps it. A [buffered](https://wolverinefx.io/guide/runtime.html#endpoint-types) endpoint, `BufferedInMemory()`, is the cheapest |
+| `AtMostOnce` | `SendInline()` on the subscriber rule, with no [sending failure rule](https://wolverinefx.io/guide/messaging/sending-error-handling.html) that retries | `BufferedInMemory()`, which acknowledges on receipt, or `ProcessInline()` on an endpoint nothing redelivers to. Not an inline or native-ack listener on a broker that redelivers, and never the durable inbox | no [error policy](https://wolverinefx.io/guide/handlers/error-handling.html) that retries or requeues the message (`RetryTimes`, `RetryWithCooldown`, `ScheduleRetry`, `Requeue`, `MaximumAttempts` above 1), on the handler or globally |
+| `AtLeastOnce` | the [durable outbox](https://wolverinefx.io/guide/durability/#using-the-outbox-for-outgoing-messages): `UseDurableOutbox()`, or `opts.Policies.UseDurableOutboxOnAllSendingEndpoints()` | the [durable inbox](https://wolverinefx.io/guide/durability/#using-the-inbox-for-incoming-messages): `UseDurableInbox()`, or `opts.Policies.UseDurableInboxOnAllListeners()`; or `ProcessInline()` or a native-ack listener on a broker that redelivers what isn't acknowledged, since the listener acknowledges only after handling. A local queue has no broker behind it, so only the inbox counts there | message persistence for the outbox, such as `opts.PersistMessagesWithPostgresql(...)`; an [idempotent handler](https://wolverinefx.io/tutorials/idempotency.html) |
+| `EffectivelyOnce` | the durable outbox | as for `AtLeastOnce` | `[Deduplicated]` on the handler: [logical message de-duplication](https://wolverinefx.io/guide/durability/idempotency.html#logical-message-deduplication) by a business id |
 
 For a [local queue](https://wolverinefx.io/guide/messaging/transports/local.html#durable-local-messages) the sender and the
 listener are the same queue, so one switch covers both: `opts.LocalQueue("...").UseDurableInbox()`, or
@@ -1033,9 +1067,9 @@ persistence has neither an outbox nor an inbox, and is reported that way.
 Wolverine's inbox already discards a message id it has stored, and an
 [in-memory idempotency guard](https://wolverinefx.io/guide/messaging/listeners.html#in-memory-idempotency-guard),
 `WithInMemoryIdempotency()`, does the same on a buffered, inline or native-ack listener. Both key on the envelope id, so
-neither is the explicit de-duplication `EffectivelyOnce` asks for: Wolverine reports a guard on a non-durable listener
-as de-duplicating, but such a listener never reaches `AtLeastOnce`. In practice `EffectivelyOnce` means the durable
-inbox with `[Deduplicated]` on the handler.
+neither is the explicit de-duplication `EffectivelyOnce` asks for, and neither is an `[Idempotent]` marker of any kind;
+there is none. In practice `EffectivelyOnce` means an at-least-once listener, the durable inbox or an inline listener on
+a broker that redelivers, with `[Deduplicated]` on the handler.
 
 | Ordering | Listener | Also |
 |----------|----------|------|
