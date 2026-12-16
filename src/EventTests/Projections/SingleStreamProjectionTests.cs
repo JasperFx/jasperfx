@@ -158,6 +158,11 @@ public class SingleStreamProjectionTests
         ex.Event.Sequence.ShouldBe(2);
         ex.InnerException.ShouldBeOfType<InvalidOperationException>();
         ex.InnerException!.Message.ShouldBe("poison pill");
+
+        // jasperfx#1432: the message names the event, the document and what the Apply threw
+        ex.ProjectedType.ShouldBe(typeof(SelfAggregatingWithFailingApply));
+        ex.Message.ShouldStartWith(
+            $"Failure to apply event #2 Id({events[1].Id}) (BEvent) to SelfAggregatingWithFailingApply: InvalidOperationException: poison pill");
     }
 
     // Regression for #305: PR #304 wrapped the runtime adapter delegates but the
@@ -198,6 +203,10 @@ public class SingleStreamProjectionTests
         ex.Event.Sequence.ShouldBe(11);
         ex.InnerException.ShouldBeOfType<InvalidOperationException>();
         ex.InnerException!.Message.ShouldBe("You shall not pass!");
+
+        // jasperfx#1432: the SG-emitted override names the document it was building
+        ex.ProjectedType.ShouldBe(typeof(MyAggregate));
+        ex.Message.ShouldContain("(BEvent) to MyAggregate: InvalidOperationException: You shall not pass!");
     }
 
     // Regression for #886: the per-event dispatch PR #304 introduced kept whatever action the LAST

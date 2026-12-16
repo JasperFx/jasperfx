@@ -68,6 +68,7 @@ public sealed class FieldBuilder
     private bool _generated;
     private bool _pii;
     private FieldMappingDescriptor? _mapping;
+    private readonly List<TypeDescriptor> _accumulatedFrom = new();
     private string? _description;
     private string? _label;
 
@@ -169,6 +170,35 @@ public sealed class FieldBuilder
         return this;
     }
 
+    /// <summary>
+    /// The value is built up from <typeparamref name="TSource"/>'s data rather than read from one of its fields
+    /// (jasperfx#1431): a list of items an <c>ItemAdded</c> adds to and an <c>ItemRemoved</c> takes from, a running total,
+    /// an event's total worked out from the aggregate. Call once per type that feeds it —
+    /// <c>Field("Items").AccumulatedFrom&lt;ItemAdded&gt;().AccumulatedFrom&lt;ItemRemoved&gt;()</c>. The
+    /// information-completeness check counts the field as supplied when one of those types is among the slice's sources.
+    /// </summary>
+    public FieldBuilder AccumulatedFrom<TSource>() => accumulatedFrom(TypeDescriptor.For(typeof(TSource)));
+
+    /// <summary>
+    /// The value is built up from the data of the type named <paramref name="sourceTypeName"/>, before that type exists:
+    /// <c>AccumulatedFrom("ItemAdded")</c>.
+    /// </summary>
+    public FieldBuilder AccumulatedFrom(string sourceTypeName)
+    {
+        if (string.IsNullOrWhiteSpace(sourceTypeName))
+        {
+            throw new ArgumentException("An accumulation needs the source type's name", nameof(sourceTypeName));
+        }
+
+        return accumulatedFrom(EventModelSliceBuilder.Declared(sourceTypeName.Trim()));
+    }
+
+    private FieldBuilder accumulatedFrom(TypeDescriptor source)
+    {
+        if (!_accumulatedFrom.Any(x => EventModelSliceDescriptor.SameType(x, source))) _accumulatedFrom.Add(source);
+        return this;
+    }
+
     /// <summary>Describe the field in plain text or markdown (jasperfx#1298).</summary>
     public FieldBuilder Describe(string text)
     {
@@ -205,6 +235,7 @@ public sealed class FieldBuilder
             Generated = _generated,
             Pii = _pii,
             Mapping = _mapping,
+            AccumulatedFrom = _accumulatedFrom.Count == 0 ? null : _accumulatedFrom.ToList(),
             Description = _description,
             Label = _label,
         };

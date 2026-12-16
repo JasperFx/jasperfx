@@ -382,7 +382,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
                             // semantics of the pre-#276 reflection path in
                             // evolveDefaultAsync. See #303.
                             if (ProjectionExceptions.IsExceptionTransient(ex)) throw;
-                            throw new ApplyEventException(e, ex);
+                            throw new ApplyEventException(e, ex, typeof(TDoc));
                         }
                     }
 
@@ -427,17 +427,19 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
                         {
                             (snapshot, _) = evolver.DetermineAction(snapshot, id, single);
                         }
-                        catch (ApplyEventException)
+                        catch (ApplyEventException applyFailure)
                         {
                             // Already wrapped (either by the SG-emitted dispatcher
                             // per #305 or by user code throwing it explicitly); pass
-                            // through unchanged so we don't double-wrap.
+                            // through rather than double-wrap, naming the projected
+                            // type when the thrower did not (jasperfx#1432).
+                            applyFailure.ProjectedType ??= typeof(TDoc);
                             throw;
                         }
                         catch (Exception ex)
                         {
                             if (ProjectionExceptions.IsExceptionTransient(ex)) throw;
-                            throw new ApplyEventException(e, ex);
+                            throw new ApplyEventException(e, ex, typeof(TDoc));
                         }
                     }
 
@@ -485,17 +487,19 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
                         {
                             snapshot = await evolver.EvolveAsync(snapshot, id, e, session!, ct);
                         }
-                        catch (ApplyEventException)
+                        catch (ApplyEventException applyFailure)
                         {
                             // Already wrapped (either by the SG-emitted dispatcher
                             // per #305 or by user code throwing it explicitly); pass
-                            // through unchanged so we don't double-wrap.
+                            // through rather than double-wrap, naming the projected
+                            // type when the thrower did not (jasperfx#1432).
+                            applyFailure.ProjectedType ??= typeof(TDoc);
                             throw;
                         }
                         catch (Exception ex)
                         {
                             if (ProjectionExceptions.IsExceptionTransient(ex)) throw;
-                            throw new ApplyEventException(e, ex);
+                            throw new ApplyEventException(e, ex, typeof(TDoc));
                         }
                     }
 

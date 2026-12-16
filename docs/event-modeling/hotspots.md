@@ -219,9 +219,11 @@ It is raised only against a non-empty declared list: a model that declares no re
 
 With [shapes](/event-modeling/declaring#fields) on the model, the merge can ask where each field's value comes from. An `IncompleteInformation` hotspot is a view field that matches no field of an event the view consumes or a read model it reads (`Reads<T>()`), by name or mapping, or an emitted-event field that comes from none of the slice's sources (the command, the aggregate, an event the slice consumes, a read model it reads) and is not a `[Generated]` value:
 
-> ⚠ `OrderSummary.ShippedAt comes from none of the events the view consumes (OrderPlaced). Map it with Field("ShippedAt").From<…>(…), or consume the event that carries it`
+> ⚠ `OrderSummary.ShippedAt comes from none of the events the view consumes (OrderPlaced). Map it with Field("ShippedAt").From<…>(…), name the events that build it up with Field("ShippedAt").AccumulatedFrom<…>(), or consume the event that carries it`
 
-> ⚠ `OrderPlaced.Channel comes from none of the slice's sources (PlaceOrder, Order). Map it with Field("Channel").From<…>(…), mark it [Generated], or add it to the command`
+> ⚠ `OrderPlaced.Channel comes from none of the slice's sources (PlaceOrder, Order). Map it with Field("Channel").From<…>(…), name what it is worked out from with Field("Channel").AccumulatedFrom<…>(), mark it [Generated], or add it to the command`
+
+A field built up from several events -- a list of items, a running total -- has no one field to map from: declare the events that feed it with [`AccumulatedFrom<T>()`](/event-modeling/declaring#fields-built-up-from-several-events) and the question goes away once one of them is a source of the slice.
 
 The list in parentheses is every source the slice has. A view that reads another read model, a view built from a view, names it too: `comes from none of the events the view consumes or the read models it reads (OrderPlaced, CustomerProfile)`.
 

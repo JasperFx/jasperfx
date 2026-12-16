@@ -49,6 +49,10 @@ public class EventProjectionTests
         });
 
         ex.InnerException.ShouldBeOfType<InvalidOperationException>();
+
+        // jasperfx#1432: an event projection names itself as the projected type
+        ex.ProjectedType.ShouldBe(typeof(ErrorCausingProjection));
+        ex.Message.ShouldContain("(BEvent) to ErrorCausingProjection: InvalidOperationException: ");
     }
 }
 

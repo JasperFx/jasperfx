@@ -597,6 +597,11 @@ export interface FieldDescriptor {
   generated?: boolean
   pii?: boolean
   mapping?: FieldMappingDescriptor | null
+  /**
+   * The types whose data builds the value up when no single field maps onto it: a list built from several
+   * events, a running total (jasperfx#1431). Absent when none was declared.
+   */
+  accumulatedFrom?: TypeDescriptor[] | null
   description?: string | null
   /**
    * The text a reader sees for the field, in the domain's own language (`[EventModelLabel]` on the member, or

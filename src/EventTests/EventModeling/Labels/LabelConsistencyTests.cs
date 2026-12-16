@@ -244,7 +244,10 @@ public class LabelConsistencyTests
             [
                 new TypeShapeDescriptor(next(),
                 [
-                    new FieldDescriptor("Claim", next()) { Mapping = new FieldMappingDescriptor(next(), "Claim") },
+                    new FieldDescriptor("Claim", next())
+                    {
+                        Mapping = new FieldMappingDescriptor(next(), "Claim"), AccumulatedFrom = [next()],
+                    },
                 ]),
             ],
         };

@@ -80,7 +80,7 @@ public sealed class EventModelDiscoveryGenerator : IIncrementalGenerator
     {
         "Command", "Against", "UsesAggregate", "StartsStream", "DeciderModel", "DcbModel", "Decides",
         "Emits", "Publishes", "On", "From", "Reads", "Produces", "View", "Query", "Automation",
-        "Aggregate", "ForAggregate", "Shape", "TriggeredBy", "Describe",
+        "Aggregate", "ForAggregate", "Shape", "TriggeredBy", "Describe", "AccumulatedFrom",
     };
 
     /// <summary>

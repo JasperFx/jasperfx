@@ -58,6 +58,10 @@ internal static class EventModelTypeMap
                 var field = fields[j];
                 visitor.Visit(field.Type, rung);
                 if (field.Mapping is not null) visitor.Visit(field.Mapping.Source, rung);
+                if (field.AccumulatedFrom is { } accumulated)
+                {
+                    for (var k = 0; k < accumulated.Count; k++) visitor.Visit(accumulated[k], rung);
+                }
             }
         }
     }
@@ -173,6 +177,7 @@ internal static class EventModelTypeMap
                     {
                         Type = map(f.Type, rung),
                         Mapping = f.Mapping is null ? null : f.Mapping with { Source = map(f.Mapping.Source, rung) },
+                        AccumulatedFrom = f.AccumulatedFrom is null ? null : all(f.AccumulatedFrom, rung, map),
                     }).ToList(),
                 };
             }).ToList(),

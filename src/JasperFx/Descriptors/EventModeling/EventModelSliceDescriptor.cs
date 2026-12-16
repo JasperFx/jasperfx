@@ -2356,7 +2356,8 @@ public sealed record EventModelDescriptor(
     /// Two questions, one per direction of a slice. A <see cref="SlicePattern.View"/>'s read-model field that matches
     /// no field of an event the view consumes or of a read model it reads (<see cref="EventModelSliceDescriptor.ReadsFrom"/>
     /// or by tag, <see cref="EventModelSliceDescriptor.Reads"/>), by name (case-insensitive) or by
-    /// <see cref="FieldDescriptor.Mapping"/>: where does the view get it? An emitted event's field that comes from none
+    /// <see cref="FieldDescriptor.Mapping"/>, or built up from one of them (<see cref="FieldDescriptor.AccumulatedFrom"/>):
+    /// where does the view get it? An emitted event's field that comes from none
     /// of the slice's sources — the command, an aggregate or decider model the slice decides against, an event it
     /// consumes, a read model it reads — and is not a <c>[Generated]</c> value: where does the event get it?
     /// </para>
@@ -2410,7 +2411,8 @@ public sealed record EventModelDescriptor(
                         $"{readModel.Name}.{field.Name} comes from none of the events the view consumes" +
                         (readsReadModels ? " or the read models it reads" : "") +
                         (sources.Count == 0 ? "" : $" ({string.Join(", ", sources.Select(x => x.Name))})") +
-                        ". Map it with Field(\"" + field.Name + "\").From<…>(…), or consume the event that carries it"));
+                        ". Map it with Field(\"" + field.Name + "\").From<…>(…), name the events that build it up with Field(\"" +
+                        field.Name + "\").AccumulatedFrom<…>(), or consume the event that carries it"));
                 }
             }
         }
@@ -2443,7 +2445,8 @@ public sealed record EventModelDescriptor(
 
                     questions.Add(HotspotDescriptor.IncompleteInformation(slice.Name, emitted.Name, field.Name,
                         $"{emitted.Name}.{field.Name} comes from none of the slice's sources" +
-                        $" ({string.Join(", ", sources.Select(x => x.Name))}). Map it with Field(\"{field.Name}\").From<…>(…), mark it [Generated], or add it to the command"));
+                        $" ({string.Join(", ", sources.Select(x => x.Name))}). Map it with Field(\"{field.Name}\").From<…>(…)," +
+                        $" name what it is worked out from with Field(\"{field.Name}\").AccumulatedFrom<…>(), mark it [Generated], or add it to the command"));
                 }
             }
         }
@@ -2459,12 +2462,19 @@ public sealed record EventModelDescriptor(
         => slice.ReadsFrom.Concat(slice.Reads.Select(x => x.Type));
 
     /// <summary>
-    /// Whether <paramref name="field"/> is supplied by one of <paramref name="sources"/>: by its mapping, when the
+    /// Whether <paramref name="field"/> is supplied by one of <paramref name="sources"/>: by an accumulation, when one of
+    /// the types it is <see cref="FieldDescriptor.AccumulatedFrom"/> is a source (jasperfx#1431); by its mapping, when the
     /// mapping names one of them; else by a field of the same name (case-insensitive) on a source whose shape the
-    /// model carries. A source with no shape cannot vouch for a field, except through a mapping.
+    /// model carries. A source with no shape cannot vouch for a field, except through a mapping or an accumulation.
     /// </summary>
     private bool comesFrom(FieldDescriptor field, IReadOnlyList<TypeDescriptor> sources)
     {
+        if (field.AccumulatedFrom is { Count: > 0 } accumulated
+            && accumulated.Any(a => sources.Any(x => EventModelSliceDescriptor.SameType(a, x))))
+        {
+            return true;
+        }
+
         if (field.Mapping is { } mapping)
         {
             foreach (var source in sources)

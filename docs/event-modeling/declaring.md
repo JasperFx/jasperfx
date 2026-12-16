@@ -508,9 +508,45 @@ public class HelpdeskShapes : EventModelDefinition
 
 `Shape<T>()` opens a shape on the model; each `Field(name)` takes a type (`OfType<T>()`, default `string`), a cardinality (`Many()`), and the flags (`Optional()`, `Identity()`, `Tagged<TTag>()`, `Generated()`, `Pii()`), plus `Label("…")` for the text a reader sees ([Labels in the Domain Language](#labels-in-the-domain-language)). `From<TSource>(x => x.Member)` is the board's *mapping*: where the value comes from when the names differ, which is what the information-completeness check follows. Example values stay on the scenario, never on the field.
 
+### Fields built up from several events
+
+A view's list of items or its running total is built up by several events, so no single field of any one of them maps onto it, and `From` maps one member to one member. Say which types feed it with `AccumulatedFrom<TSource>()`, once per type:
+
+<!-- snippet: sample_declaring_accumulated_fields -->
+<a id='snippet-sample_declaring_accumulated_fields'></a>
+```cs
+public class CartItemsModel : EventModelDefinition
+{
+    public override string Name => "ShoppingCart";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        model.Command<AddItem>().Against<Cart>().Emits<ItemAdded>();
+        model.Command<RemoveItem>().Against<Cart>().Emits<ItemRemoved>();
+        model.Command<SubmitCart>().Against<Cart>().Emits<CartSubmitted>();
+
+        model.View<CartItems>().From<ItemAdded>().From<ItemRemoved>();
+
+        model.Shape<CartItems>()
+            .Field("Id").OfType<Guid>().Identity()
+            // No event has an Items or a TotalPrice field: the view builds them up
+            .Field("Items").OfType<Guid>().Many().AccumulatedFrom<ItemAdded>().AccumulatedFrom<ItemRemoved>()
+            .Field("TotalPrice").OfType<decimal>().AccumulatedFrom<ItemAdded>().AccumulatedFrom<ItemRemoved>();
+
+        // An emitted event's value the slice works out from the aggregate's state
+        model.Shape<CartSubmitted>()
+            .Field("TotalPrice").OfType<decimal>().AccumulatedFrom<Cart>();
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/AccumulatedFieldSamples.cs#L16-L41' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_accumulated_fields' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+The types land on the field's `AccumulatedFrom` (`accumulatedFrom` on the wire, left out when a field declares none). The information-completeness check counts the field as supplied when one of them is among the slice's sources -- an event the view consumes, or the command, aggregate or read model of a command slice -- so a type the slice never sees leaves the question standing. `AccumulatedFrom("ItemAdded")` names a type that doesn't exist yet. Like a mapping, it is declared-only detail that travels onto the field the code derives, and it adds no `EventModelRole`.
+
 Two rules decide what happens when the code shows up:
 
-- **A declared field the code lacks is a disagreement; a derived field the declaration lacks is not.** The merge keeps the code's fields per type and records every declared field with no counterpart as a model-level `SourceDisagreement` on `Fields`. Code may carry more than the board knew, so the other direction is silent. A declared field's mapping, tag, description and label travel onto the derived field, as a stream lane travels onto a derived event.
+- **A declared field the code lacks is a disagreement; a derived field the declaration lacks is not.** The merge keeps the code's fields per type and records every declared field with no counterpart as a model-level `SourceDisagreement` on `Fields`. Code may carry more than the board knew, so the other direction is silent. A declared field's mapping, accumulation, tag, description and label travel onto the derived field, as a stream lane travels onto a derived event.
 - **A field from nowhere is a question.** Once the slices and shapes are merged, the model asks where each view field and each emitted-event field comes from -- see [A field from nowhere is a question](/event-modeling/hotspots#a-field-from-nowhere-is-a-question). Only for a slice with a declared or specified rung: a purely derived model gets none.
 
 An empty stub record is a type. Its derived shape has no fields, so every field the board declares on it is a disagreement until the stub is typed -- which is the to-do list, on purpose. `critterstack import-event-model` writes typed stubs from the board's fields, so an imported model starts with none of these; a stub you wrote by hand picks them up as you fill it in.
