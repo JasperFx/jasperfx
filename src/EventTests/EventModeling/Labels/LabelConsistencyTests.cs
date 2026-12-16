@@ -250,6 +250,8 @@ public class LabelConsistencyTests
                     },
                 ]),
             ],
+            // jasperfx#1438
+            Messages = [new MessageDeliveryDescriptor(next()) { Guarantee = DeliveryGuarantee.AtLeastOnce }],
         };
     }
 

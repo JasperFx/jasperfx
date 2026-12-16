@@ -387,6 +387,88 @@ public sealed record HotspotDescriptor(
     public bool IsQuestion { get; init; }
 
     /// <summary>
+    /// The message type a delivery hotspot is about, by name, when the hotspot is a
+    /// <see cref="DeliveryDisagreement"/>, an <see cref="OrderingDisagreement"/> or the
+    /// <see cref="UndeclaredDelivery"/> question; otherwise null (jasperfx#1438). Not written when null, so every
+    /// other hotspot goes on the wire as before.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MessageType { get; init; }
+
+    /// <summary>
+    /// Which declaration of <see cref="MessageType"/> a <see cref="HotspotOrigin.SourceDisagreement"/> is about — its
+    /// delivery guarantee or its ordering — when it is a <see cref="DeliveryDisagreement"/> or an
+    /// <see cref="OrderingDisagreement"/>; otherwise null (jasperfx#1438).
+    /// </summary>
+    /// <remarks>
+    /// A marker on a disagreement rather than an origin or a role of its own, for the reason <see cref="IsQuestion"/>
+    /// is one: a reader that predates it reads the origin it has always known, skips a member it has never heard of,
+    /// and draws the disagreement it has always drawn, where an origin or a role it has no name for would fail to
+    /// read on a wire that writes enums as strings. Not written when null.
+    /// </remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MessageDisagreement? MessageDisagreement { get; init; }
+
+    /// <summary>
+    /// A message type's declared <see cref="DeliveryGuarantee"/> that the configuration, as built, does not deliver, or
+    /// two declarations of it that differ (jasperfx#1438): a <see cref="HotspotOrigin.SourceDisagreement"/> marked
+    /// <see cref="Events.EventModeling.MessageDisagreement.Delivery"/>.
+    /// </summary>
+    /// <remarks>
+    /// Against the configuration, <paramref name="winner"/> is the inferred value with the endpoint behind it, which is what runs, and
+    /// <paramref name="loser"/> the declaration; <see cref="MessageDeliveryDescriptor.Disagreements"/> raises it that
+    /// way. A derived source may raise it itself. It has no <see cref="Role"/>: a declaration about a message type
+    /// is the type's, not one slice role's.
+    /// </remarks>
+    /// <param name="messageType">The message type's name.</param>
+    /// <param name="winner">The claim that stands: the value inferred from the configuration, or the declaration a merge kept.</param>
+    /// <param name="loser">The claim it contradicts: the declaration, or the declaration a merge dropped.</param>
+    /// <param name="text">The text to show; by default the two claims, as every disagreement renders them.</param>
+    public static HotspotDescriptor DeliveryDisagreement(string messageType, EventModelClaim winner,
+        EventModelClaim loser, string? text = null)
+        => messageDisagreement(Events.EventModeling.MessageDisagreement.Delivery, "Delivery", messageType, winner, loser, text);
+
+    /// <summary>
+    /// A message type's declared <see cref="MessageOrdering"/> that the configuration, as built, does not keep, or two
+    /// declarations of it that differ (jasperfx#1438): a <see cref="HotspotOrigin.SourceDisagreement"/> marked
+    /// <see cref="Events.EventModeling.MessageDisagreement.Ordering"/>. The claims are as on
+    /// <see cref="DeliveryDisagreement"/>.
+    /// </summary>
+    /// <param name="messageType">The message type's name.</param>
+    /// <param name="winner">The claim that stands: the value inferred from the configuration, or the declaration a merge kept.</param>
+    /// <param name="loser">The claim it contradicts: the declaration, or the declaration a merge dropped.</param>
+    /// <param name="text">The text to show; by default the two claims, as every disagreement renders them.</param>
+    public static HotspotDescriptor OrderingDisagreement(string messageType, EventModelClaim winner,
+        EventModelClaim loser, string? text = null)
+        => messageDisagreement(Events.EventModeling.MessageDisagreement.Ordering, "Ordering", messageType, winner, loser, text);
+
+    private static HotspotDescriptor messageDisagreement(MessageDisagreement kind, string subject, string messageType,
+        EventModelClaim winner, EventModelClaim loser, string? text)
+    {
+        if (string.IsNullOrWhiteSpace(messageType)) throw new ArgumentException("A message type needs a name", nameof(messageType));
+        ArgumentNullException.ThrowIfNull(winner);
+        ArgumentNullException.ThrowIfNull(loser);
+
+        return new HotspotDescriptor(HotspotOrigin.SourceDisagreement,
+            string.IsNullOrWhiteSpace(text) ? TextFor($"{subject} of {messageType}", winner, loser) : text)
+        {
+            WinningClaim = winner,
+            LosingClaim = loser,
+            MessageType = messageType,
+            MessageDisagreement = kind,
+        };
+    }
+
+    /// <summary>
+    /// The standard question for a message nobody declared a delivery guarantee for that crosses a commit boundary
+    /// (jasperfx#1438): a <see cref="Question"/> whose text is <see cref="MessageDeliveryDescriptor.UndeclaredQuestion"/>,
+    /// with <see cref="MessageType"/> set. Whether it applies is the deriving source's decision.
+    /// </summary>
+    /// <param name="messageType">The message type's name.</param>
+    public static HotspotDescriptor UndeclaredDelivery(string messageType)
+        => Question(MessageDeliveryDescriptor.UndeclaredQuestion(messageType)) with { MessageType = messageType.Trim() };
+
+    /// <summary>
     /// An Example Mapping question on a slice — a <see cref="HotspotOrigin.Prose"/> hotspot marked
     /// <see cref="IsQuestion"/> (jasperfx#1307). A question is a conversation, not a test: nothing retires it but
     /// the person who answers it.
@@ -612,6 +694,8 @@ public sealed record HotspotDescriptor(
            && Field == other.Field
            && Rule == other.Rule
            && IsQuestion == other.IsQuestion
+           && MessageType == other.MessageType
+           && MessageDisagreement == other.MessageDisagreement
            && CollapsedModelNames.SequenceEqual(other.CollapsedModelNames, StringComparer.Ordinal);
 
     /// <inheritdoc />
@@ -629,6 +713,8 @@ public sealed record HotspotDescriptor(
         hash.Add(Field);
         hash.Add(Rule);
         hash.Add(IsQuestion);
+        hash.Add(MessageType);
+        hash.Add(MessageDisagreement);
         foreach (var name in CollapsedModelNames) hash.Add(name, StringComparer.Ordinal);
 
         return hash.ToHashCode();

@@ -44,6 +44,15 @@ foreach (var source in provider.GetServices<IEventModelDefinitionSource>())
         Console.Error.WriteLine("MISBEHAVED: expected model Claims: slices [ReportClaim], shapes [ClaimReported, ReportClaim]");
         failures++;
     }
+
+    // jasperfx#1438: a message's delivery, its ordering key named by expression, read under AOT
+    var messages = string.Join("; ", (model.Messages ?? []).Select(x => x.Describe()[0]));
+    Console.WriteLine($"model {model.Name}: messages [{messages}]");
+    if (messages != "ClaimReported: AtLeastOnce, ordered by ClaimId")
+    {
+        Console.Error.WriteLine("MISBEHAVED: expected messages [ClaimReported: AtLeastOnce, ordered by ClaimId]");
+        failures++;
+    }
 }
 
 if (provider.GetServices<IEventModelDefinitionSource>().Count() != 1)
@@ -82,6 +91,9 @@ namespace Claims
         public override string Name => "Claims";
 
         public override void Configure(EventModelBuilder model)
-            => model.Command<ReportClaim>().Emits<ClaimReported>();
+        {
+            model.Command<ReportClaim>().Emits<ClaimReported>();
+            model.Message<ClaimReported>().Delivery(DeliveryGuarantee.AtLeastOnce).OrderedBy(x => x.ClaimId);
+        }
     }
 }

@@ -23,6 +23,9 @@ public class EventModelBuilder
     private readonly List<EventTagDescriptor> _tags = new();
     private readonly List<TypeShapeBuilder> _shapes = new();
 
+    // jasperfx#1438. Message deliveries, in the order declared; declaring a type again replaces its entry in place
+    private readonly List<MessageDeliveryBuilder> _messages = new();
+
     // jasperfx#1368. Fluent type labels, in the order declared; a later label for the same type replaces an earlier one
     private readonly List<(TypeDescriptor Type, string Label)> _labels = new();
     private string? _defaultDomain;
@@ -429,6 +432,48 @@ public class EventModelBuilder
     }
 
     /// <summary>
+    /// Declare how <typeparamref name="T"/> has to be delivered and in what order it is processed (jasperfx#1438): its
+    /// <see cref="DeliveryGuarantee"/> and its <see cref="MessageOrdering"/>. Every slice that publishes or handles the
+    /// type inherits the declaration.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// model.Message&lt;CartPublished&gt;().Delivery(DeliveryGuarantee.AtLeastOnce).OrderedBy(x => x.CartId);
+    /// model.Message&lt;PriceChanged&gt;().Delivery(DeliveryGuarantee.FireAndForget);
+    /// </code>
+    /// </example>
+    /// <remarks>
+    /// <para>
+    /// Declaring the same type again replaces the earlier declaration; it never adds a second one.
+    /// </para>
+    /// <para>
+    /// Once a source such as Wolverine reports the endpoints the type goes through, one that does not deliver the
+    /// guarantee or keep the order is a <see cref="HotspotDescriptor.DeliveryDisagreement"/> or
+    /// <see cref="HotspotDescriptor.OrderingDisagreement"/> on the model. A type with no declaration has none.
+    /// </para>
+    /// </remarks>
+    /// <typeparam name="T">The message type.</typeparam>
+    public MessageDeliveryBuilder<T> Message<T>() => new(message(TypeDescriptor.For(typeof(T))));
+
+    /// <summary>
+    /// <see cref="Message{T}"/> for a message type that has no type yet, declared by name:
+    /// <c>model.Message("ExternalInventoryChanged").Delivery(DeliveryGuarantee.EffectivelyOnce).Sequential()</c>.
+    /// </summary>
+    /// <param name="messageTypeName">The message type's name.</param>
+    public MessageDeliveryBuilder Message(string messageTypeName)
+        => message(EventModelSliceBuilder.Declared(messageTypeName?.Trim() ?? string.Empty));
+
+    private MessageDeliveryBuilder message(TypeDescriptor type)
+    {
+        var builder = new MessageDeliveryBuilder(type);
+        var index = _messages.FindIndex(x => EventModelSliceDescriptor.SameType(x.MessageType, type));
+        if (index < 0) _messages.Add(builder);
+        else _messages[index] = builder;
+
+        return builder;
+    }
+
+    /// <summary>
     /// The text a canvas shows for <typeparamref name="T"/>, in the domain's own language, when the code is written
     /// in another one: <c>model.Label&lt;ClaimReported&gt;("Schaden gemeldet")</c>. What
     /// <see cref="EventModelLabelAttribute"/> says on the type, for a type that can't carry the attribute: one
@@ -583,6 +628,8 @@ public class EventModelBuilder
             DomainAssignments = _domainAssignments.ToList(),
             Tags = buildTags(),
             Shapes = _shapes.Select(x => x.Build()).ToList(),
+            // Null when nothing is declared, so the model goes on the wire as before (jasperfx#1438)
+            Messages = _messages.Count == 0 ? null : _messages.Select(x => x.Build()).ToList(),
         };
 
         return _labels.Count == 0 ? model : withLabels(model);

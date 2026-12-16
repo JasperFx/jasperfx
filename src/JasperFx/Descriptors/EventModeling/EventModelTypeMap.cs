@@ -64,6 +64,15 @@ internal static class EventModelTypeMap
                 }
             }
         }
+
+        // jasperfx#1438
+        if (model.Messages is { } messages)
+        {
+            for (var i = 0; i < messages.Count; i++)
+            {
+                visitor.Visit(messages[i].MessageType, messages[i].Provenance ?? EventModelProvenance.Declared);
+            }
+        }
     }
 
     /// <summary>
@@ -146,7 +155,7 @@ internal static class EventModelTypeMap
         for (var i = 0; i < types.Count; i++) visitor.Visit(types[i], rung);
     }
 
-    /// <summary>The model with every stored type mapped. The rung is that of the slice, aggregate, tag or shape the type sits in.</summary>
+    /// <summary>The model with every stored type mapped. The rung is that of the slice, aggregate, tag, shape or message the type sits in.</summary>
     public static EventModelDescriptor Map(EventModelDescriptor model,
         Func<TypeDescriptor, EventModelProvenance, TypeDescriptor> map)
         => model with
@@ -181,6 +190,9 @@ internal static class EventModelTypeMap
                     }).ToList(),
                 };
             }).ToList(),
+            // jasperfx#1438
+            Messages = model.Messages?.Select(x =>
+                x with { MessageType = map(x.MessageType, x.Provenance ?? EventModelProvenance.Declared) }).ToList(),
         };
 
     /// <summary>The slice with every stored type mapped. The rung is the slice's own, unattributed reading as declared.</summary>

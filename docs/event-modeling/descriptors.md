@@ -213,6 +213,27 @@ The generator also writes `ProjectionShapes`: the shapes of the documents the as
 
 > ⚠ `Fields of OrderPlaced: Derived claims OrderId, Total, PlacedAt; Declared also declares Note, which Derived lacks`
 
+### Messages <Badge type="tip" text="3.29" />
+
+`EventModelDescriptor.Messages` is one `MessageDeliveryDescriptor` per message type whose delivery the model declares
+or a source observed ([Delivery and Ordering of Messages](/event-modeling/declaring#delivery-and-ordering-of-messages)):
+the `MessageType`, the declared `Guarantee` (`DeliveryGuarantee?`), `Ordering` (`MessageOrdering`, `Unordered` by
+default) and `OrderingKey`, the `Observations` and a `Provenance`. A `MessageEndpointObservation` is a `Side` (`Sender`
+or `Listener`) and a `Durability` (`Durable`, `Buffered`, `Inline`), plus `Endpoint`, `UsesOutbox`, `UsesInbox`,
+`Deduplicated`, `Redelivers`, `Ordering`, `OrderingKey` and `Provenance`. `MessageOf(type)` finds one, and
+`model.Observe(type, observation)` adds an observation.
+
+Computed from the observations on every read, and written beside the declared values (ignored coming back in, like
+`Links`): `InferredGuarantee` and `InferredGuaranteeNote`, `InferredOrdering`, `InferredOrderingKey` and
+`InferredOrderingNote`, and `GuaranteeSource` and `OrderingSource` (`MessageFactSource`: `Declared`, `Inferred` or
+`DeclaredAndInferred`). `EffectiveGuarantee`, `EffectiveOrdering` and `EffectiveOrderingKey` are the model's answer, the
+declared value else the inferred one; they stay off the wire.
+
+`Merge` unions messages by type: the observations union, a declaration on one side is kept, and two different
+declarations keep the higher rung's with the other recorded as a disagreement. It then records each declared value the
+inference doesn't keep on the model's `Hotspots`. `Messages` is null, and not written, when the model says nothing about
+any message, so such a model goes on the wire as before.
+
 ### `IncompleteInformation`
 
 Computed on the model, like `PatternViolations` is on a slice: one `IncompleteInformation` hotspot per field the model cannot source, each with `SliceName` and `Field` (`{Type}.{Field}`) as the structured form. A View slice's read-model field is sourced when a consumed event or a read model the view reads (`ReadsFrom`, or by tag in `Reads`; never the read model itself) has a field of the same name, or the field's `Mapping` names one of them, or one of the types on its `AccumulatedFrom` is one of them; an emitted-event field when the command, an aggregate or decider model the slice decides against, a consumed event, or a read model the slice reads (`ReadsFrom`, or by tag in `Reads`) supplies it, or the field is `Generated`. A mapping counts when it names one of those sources, and so does an accumulation (`AccumulatedFrom`) naming one. Only slices with a `Declared` or `Specified` rung are asked (`slice.HasRung`), and only about types whose shape the model carries. The question text lists the sources it checked: "comes from none of the slice's sources (…)" for an emitted event, "comes from none of the events the view consumes (…)" for a view, with "or the read models it reads" added when the view reads any. `IncompleteInformationFor(slice)` is the per-slice form.
