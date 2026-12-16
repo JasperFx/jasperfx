@@ -201,7 +201,7 @@ public class InferredHintTests
         var ex = Should.Throw<InvalidOperationException>(() => new EventModelSliceBuilder("Confirm").Inferred());
 
         ex.Message.ShouldBe(
-            "Slice 'Confirm' calls Inferred() with no hint straight before it to mark. Inferred() marks the hint written just before it, and can follow Against(), StartsStream(), Pattern(), TriggeredBy() or Decides()");
+            "Slice 'Confirm' calls Inferred() with no hint straight before it to mark. Inferred() marks the hint written just before it, and can follow Against(), StartsStream(), StartsOrAppendsTo(), Pattern(), TriggeredBy() or Decides()");
     }
 
     [Fact]
@@ -210,7 +210,7 @@ public class InferredHintTests
         var model = new EventModelBuilder();
 
         Should.Throw<InvalidOperationException>(() => model.Command<ConfirmAppointment>().Against<Appointment>().Emits<AppointmentConfirmed>().Inferred())
-            .Message.ShouldContain("Against(), StartsStream(), Pattern(), TriggeredBy() or Decides()");
+            .Message.ShouldContain("Against(), StartsStream(), StartsOrAppendsTo(), Pattern(), TriggeredBy() or Decides()");
         Should.Throw<InvalidOperationException>(() => model.Command<ConfirmAppointment>().InChapter("Booking").Inferred());
         Should.Throw<InvalidOperationException>(() => model.Slice("Assign").Reads<Schedule>().By<AppointmentId>().Inferred());
         Should.Throw<InvalidOperationException>(() => model.Slice("Assign").Against<Appointment>().NoteOnly().Inferred());
@@ -224,7 +224,7 @@ public class InferredHintTests
     [Fact]
     public void every_verb_that_is_not_a_markable_hint_ends_the_hint_before_it()
     {
-        string[] markable = ["Against", "UsesAggregate", "StartsStream", "Pattern", "TriggeredBy", "Decides", "DeciderModel", "DcbModel"];
+        string[] markable = ["Against", "UsesAggregate", "StartsStream", "StartsOrAppendsTo", "Pattern", "TriggeredBy", "Decides", "DeciderModel", "DcbModel"];
 
         var verbs = typeof(EventModelSliceBuilder)
             .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)

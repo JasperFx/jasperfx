@@ -101,6 +101,7 @@ Every role takes either a type or a name:
 | `HandledBy<T>()` | The handler or endpoint type |
 | `Against<T>()` (or `UsesAggregate<T>()`) | An aggregate the slice decides against |
 | `StartsStream<T>()` | The aggregate whose stream the slice *starts* -- see below |
+| `StartsOrAppendsTo<T>()` | The aggregate whose stream the slice starts when it is missing and appends to when it exists -- see below |
 | `NoAggregate()` | Deliberately no aggregate -- see [A default aggregate](#a-default-aggregate) |
 | `DeciderModel<T>()` | The DCB decider model the slice decides through, rather than single-stream aggregates |
 | `Emits<T>()` | An event the slice writes |
@@ -197,6 +198,28 @@ A typo in a name is just a second, mysterious box on the diagram. A typo in a ty
 `StartsStream<T>()` says this slice *starts* a new stream for the aggregate rather than appending to an existing one. That's a different design decision than `Against<T>()`, and the code is different too: there's no existing stream to load, and you have to decide what the new stream's identity will be. Wolverine's scaffolding reads this role to write a `StartStream` instead of a write-model handler.
 
 The aggregate is also recorded as one of the slice's aggregates, so any viewer that doesn't know about this role still draws it.
+
+### Starting a stream, or adding to it <Badge type="tip" text="3.28" />
+
+Some slices start the stream only the first time: a cart begins with its first item, and every later item goes into the
+same cart; a product's stream begins with whichever report about it arrives first. `StartsStream<T>()` can't say that,
+and adding `Against<T>()` beside it reads exactly the same. Declare it with `StartsOrAppendsTo<T>()`:
+
+```csharp
+model.Command<AddItem>()
+    .StartsOrAppendsTo<Cart>()
+    .Emits<CartCreated>()
+    .Emits<ItemAdded>();
+```
+
+It records the aggregate as the stream the slice starts, with the same one-start-per-slice rule as `StartsStream`, and
+sets `StartsOrAppends` on the slice's descriptor. Wolverine's scaffold then writes a nullable write model,
+`[WriteModel] Cart? cart`, appending the creation events as well when the cart is missing, instead of a `StartStream` that
+would collide on the second call. `StartsOrAppendsTo("Cart")` names the aggregate before its type exists, and
+`.Inferred()` can mark it, like `StartsStream`.
+
+`StartsOrAppends` is a plain field rather than a role, so a JasperFx 3.27 reader of the model still reads it, without the
+fact; it is written only when true.
 
 ## Which Stream an Event Goes To
 
@@ -985,7 +1008,7 @@ public class ImportedIncidentAssignment : EventModelDefinition
 <sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/ExampleMappingSamples.cs#L78-L102' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_marking_inferred_hints' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
-- **It marks the hint straight before it.** It can follow `Against`, `StartsStream`, `Pattern`, `TriggeredBy` and `Decides`. A `By` or `ByTag` after a `Decides` is part of that hint. Straight after the opener, as in `model.Command<AssignIncident>().Inferred()`, it marks the pattern the opener declared. Anywhere else it throws when the definition is built, and the message names the hints it can follow.
+- **It marks the hint straight before it.** It can follow `Against`, `StartsStream`, `StartsOrAppendsTo`, `Pattern`, `TriggeredBy` and `Decides`. A `By` or `ByTag` after a `Decides` is part of that hint. Straight after the opener, as in `model.Command<AssignIncident>().Inferred()`, it marks the pattern the opener declared. Anywhere else it throws when the definition is built, and the message names the hints it can follow.
 - **Each marker is a hotspot until you delete it.** Deleting `Inferred()` is how you say "decided". See [hotspots](/event-modeling/hotspots#an-inferred-hint-is-a-hotspot).
 - **`ForAggregate<T>().Inferred()` marks the chapter's default.** Every command that takes the default takes the marker with it, and one deletion decides it for all of them. A slice that says its own `Against`, `StartsStream` or `NoAggregate` didn't take the guess, so it isn't marked.
 
