@@ -160,6 +160,30 @@ A label declared by name, with no type behind it, settles by rung like any other
 
 A source that sends no label for a type another source labelled hasn't disagreed with it: the label goes on every card of the type.
 
+### A delivery the configuration breaks is a hotspot <Badge type="tip" text="3.29" />
+
+A message type's [declared delivery guarantee and ordering](/event-modeling/declaring#delivery-and-ordering-of-messages)
+are compared with what a code-derived source observes of the endpoints the type goes through. Each endpoint that
+doesn't deliver the declared guarantee is a `SourceDisagreement` marked `MessageDisagreement = Delivery`, and each one
+that doesn't keep the declared order is one marked `MessageDisagreement = Ordering`. Both carry the message's name on
+`MessageType`, have no `Role`, and sit on the model, since the declaration belongs to the message type rather than to
+one slice:
+
+> ⚠ `Delivery of CartPublished: declared AtLeastOnce needs a durable sender with the outbox; observed sender rabbitmq://queue/carts: Buffered, no outbox`
+>
+> ⚠ `Ordering of CartPublished: declared sequential needs sequential processing; observed listener local://carts: Buffered, no inbox, unordered`
+
+The observed endpoint is the winning claim, because it's what runs, and the declaration the losing one, as in every
+disagreement between the code and the model. `HotspotDescriptor.DeliveryDisagreement(…)` and `OrderingDisagreement(…)`
+build them, so a source can raise one itself; `MessageDeliveryDescriptor.Disagreements()` is the comparison. Two
+declarations of one message that differ are the same kinds of disagreement, with the higher rung's declaration kept.
+
+The kind is a marker rather than a new origin or role, like `IsQuestion`: a reader older than 3.29 skips the member it
+doesn't know and draws the disagreement it always drew. A message nobody declared has no disagreement, however it's
+configured. For one that crosses a commit boundary, the deriving source can ask the standard question,
+`HotspotDescriptor.UndeclaredDelivery("CartPublished")`, a [question](#a-question-is-the-red-card) with
+`MessageType` set.
+
 ### How the canvas draws a disagreement
 
 `@jasperfx/event-model-vue` (0.16.0 and later) draws a source disagreement as a small muted **≠** on the card that renders the disputed role, not as a red sticky of its own. A disagreement is often benign, for example two sources naming one handler differently, and a canvas of red stickies teaches operators to ignore all of them. The handler card carries a `HandlerType` disagreement, the event cards an `EmittedEvents` one, and a role with no card (`Origin`, `TriggerKind`, `Pattern`, …) badges the slice header, as does a label disagreement, which has no role. In the behaviour view (0.24.0, the toolbar's **Hide implementation**), the canvas draws no handler, aggregate, message or projection cards, so a disagreement about one of them badges the slice header too. Both claims go on the tooltip. The other hotspot kinds are findings and keep their stickies. A host that wants the old rendering passes `disagreement-presentation="sticky"`.

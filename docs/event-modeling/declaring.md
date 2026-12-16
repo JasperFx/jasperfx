@@ -539,7 +539,7 @@ public class CartItemsModel : EventModelDefinition
     }
 }
 ```
-<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/AccumulatedFieldSamples.cs#L16-L41' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_accumulated_fields' title='Start of snippet'>anchor</a></sup>
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/AccumulatedFieldSamples.cs#L16-L42' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_accumulated_fields' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
 The types land on the field's `AccumulatedFrom` (`accumulatedFrom` on the wire, left out when a field declares none). The information-completeness check counts the field as supplied when one of them is among the slice's sources -- an event the view consumes, or the command, aggregate or read model of a command slice -- so a type the slice never sees leaves the question standing. `AccumulatedFrom("ItemAdded")` names a type that doesn't exist yet. Like a mapping, it is declared-only detail that travels onto the field the code derives, and it adds no `EventModelRole`.
@@ -760,6 +760,129 @@ A title matches a label after both are trimmed, Unicode-normalised and have thei
 <!-- Jeremy to review -->
 
 Re-importing stays stable. A title that matched no label the first time becomes a stub named after the title, say `SchadenStorniert`; the next import finds that stub by name and says nothing more about it. Rename the stub to `ClaimCancelled` and give it `[EventModelLabel("Schaden storniert")]`, and the import after that follows the label. A model without a single label resolves every title exactly as it did before labels existed.
+
+## Delivery and Ordering of Messages <Badge type="tip" text="3.29" />
+
+A message a slice publishes, or a command it handles, carries a design decision the cards don't show: what its delivery
+has to survive, and whether it has to be processed in order. Declare both once per message type, on the model, with
+`Message<T>()`. Wolverine routes by message type, so every slice that publishes or handles the type inherits the
+declaration, and there is no per-slice override:
+
+<!-- snippet: sample_message_delivery_stub_types -->
+<a id='snippet-sample_message_delivery_stub_types'></a>
+```cs
+public record CartPublished(Guid CartId, decimal Total);
+
+public record PriceChanged(string Sku, decimal Price);
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/MessageDeliverySamples.cs#L8-L14' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_message_delivery_stub_types' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+<!-- snippet: sample_declaring_message_delivery -->
+<a id='snippet-sample_declaring_message_delivery'></a>
+```cs
+public class CartMessagesModel : EventModelDefinition
+{
+    public override string Name => "Carts";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        // Must commit with the work that publishes it, and be handled in order per cart
+        model.Message<CartPublished>()
+            .Delivery(DeliveryGuarantee.AtLeastOnce)
+            .OrderedBy(x => x.CartId);
+
+        // A ticker: losing one is fine, and the next one replaces it anyway
+        model.Message<PriceChanged>().Delivery(DeliveryGuarantee.FireAndForget);
+
+        // A message with no type yet, by name: redelivery must not apply it twice, and order matters
+        model.Message("ExternalInventoryChanged")
+            .Delivery(DeliveryGuarantee.EffectivelyOnce)
+            .Sequential();
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/MessageDeliverySamples.cs#L16-L39' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_message_delivery' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+`Delivery(…)` takes one of four guarantees, and each asks for its own configuration of the endpoints the message goes
+through:
+
+| Guarantee | Sender | Listener | Extra |
+|-----------|--------|----------|-------|
+| `AtLeastOnce` | durable, with the outbox | durable, with the inbox | |
+| `EffectivelyOnce` | durable, with the outbox | durable, with the inbox | de-duplication on the listener |
+| `AtMostOnce` | inline, with no redelivery | inline or buffered | |
+| `FireAndForget` | buffered | buffered | |
+
+The ordering is `Unordered()`, the default (any order, in parallel), `Sequential()` (one at a time, in the order sent)
+or `OrderedBy(x => x.CartId)` (in order per key, so different carts run in parallel). `OrderedBy("CartId")` names the
+member as a string, and `Message("Name")` declares a message whose type doesn't exist yet. Declaring the same message
+again replaces the earlier declaration as a whole; it never adds a second one.
+
+The declaration lands on `EventModelDescriptor.Messages`, one `MessageDeliveryDescriptor` per type: the
+`MessageType`, the `Guarantee` (null when only an ordering was declared), the `Ordering` and the `OrderingKey`.
+
+### What the code does with it
+
+A code-derived source reports what it observes of each message type: the endpoints it is sent to and received from,
+how each holds the message (`EndpointDurability.Durable`, `Buffered` or `Inline`), whether the sender uses the outbox,
+whether the listener uses the inbox and de-duplicates, and the order the endpoint keeps. Wolverine does this from its
+endpoint configuration; JasperFx defines the shape without knowing Wolverine:
+
+<!-- snippet: sample_observing_message_delivery -->
+<a id='snippet-sample_observing_message_delivery'></a>
+```cs
+// What a code-derived source reports for each endpoint a message type goes through. Wolverine maps its
+// endpoint modes onto EndpointDurability; JasperFx knows nothing about Wolverine.
+var cartPublished = TypeDescriptor.For(typeof(CartPublished));
+
+derived = derived
+    .Observe(cartPublished,
+        MessageEndpointObservation.Sender(EndpointDurability.Buffered, usesOutbox: false, "rabbitmq://queue/carts"))
+    .Observe(cartPublished,
+        MessageEndpointObservation.Listener(EndpointDurability.Durable, usesInbox: true, "rabbitmq://queue/carts") with
+        {
+            Ordering = MessageOrdering.OrderedBy,
+            OrderingKey = "CartId",
+        });
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/MessageDeliverySamples.cs#L45-L61' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_observing_message_delivery' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+When the model is assembled, the declaration and the observations fold into one descriptor per type, and every endpoint
+that doesn't deliver what was declared becomes a disagreement on the model's hotspots, beside the others
+([A delivery the configuration breaks is a hotspot](/event-modeling/hotspots#a-delivery-the-configuration-breaks-is-a-hotspot)):
+
+> ⚠ `Delivery of CartPublished: declared AtLeastOnce needs a durable sender with the outbox; observed sender rabbitmq://queue/carts: Buffered, no outbox`
+
+Sequential processing keeps every ordering, and processing partitioned by the same key keeps `OrderedBy`. `Unordered`
+asks for nothing, so nothing disagrees with it. A message nobody declared has no disagreement, however it's configured;
+for one that crosses a commit boundary, a source can ask the standard question instead,
+`HotspotDescriptor.UndeclaredDelivery("CartPublished")`:
+
+> ❓ `Must CartPublished commit with the slice's events? Declare its delivery guarantee: model.Message<CartPublished>().Delivery(DeliveryGuarantee.…)`
+
+Wolverine decides when that question applies. Each message also describes itself for a report such as
+`describe-event-model`, with its declaration and what was observed:
+
+<!-- snippet: sample_describing_message_delivery -->
+<a id='snippet-sample_describing_message_delivery'></a>
+```cs
+foreach (var message in model.Messages ?? [])
+{
+    // "CartPublished: AtLeastOnce, ordered by CartId", then one "observed …" line per endpoint
+    foreach (var line in message.Describe()) Console.WriteLine(line);
+}
+
+// The disagreements are model-level hotspots, beside the others
+foreach (var hotspot in model.Hotspots.Where(x => x.MessageDisagreement is not null))
+{
+    Console.WriteLine($"{hotspot.MessageDisagreement} of {hotspot.MessageType}: {hotspot.Text}");
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/MessageDeliverySamples.cs#L68-L82' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_describing_message_delivery' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
 
 ## Rules and Questions
 

@@ -2221,6 +2221,54 @@ public sealed record EventModelDescriptor(
     /// </remarks>
     public IReadOnlyList<TypeShapeDescriptor> Shapes { get; init; } = Array.Empty<TypeShapeDescriptor>();
 
+    /// <summary>
+    /// The message types whose delivery the model declares or a source observed: the declared
+    /// <see cref="DeliveryGuarantee"/> and <see cref="MessageOrdering"/>, and the endpoints each type goes through
+    /// (jasperfx#1438). One per type, model level because Wolverine routes by message type.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Declared with <c>EventModelBuilder.Message&lt;T&gt;()</c>; observed by a code-derived source, which reports
+    /// <see cref="MessageDeliveryDescriptor.Observations"/> (<see cref="Observe"/>). <see cref="Merge"/> unions them
+    /// by type and records every endpoint that does not deliver what was declared as a
+    /// <see cref="HotspotDescriptor.DeliveryDisagreement"/> or <see cref="HotspotDescriptor.OrderingDisagreement"/>
+    /// on <see cref="Hotspots"/>.
+    /// </para>
+    /// <para>
+    /// Null when the model says nothing about any message, and then not written, so a model that does not use it goes
+    /// on the wire exactly as before. <see cref="MessageOf"/> reads it without the null check.
+    /// </para>
+    /// </remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<MessageDeliveryDescriptor>? Messages { get; init; }
+
+    /// <summary>The delivery declared or observed for <paramref name="messageType"/>, or null (jasperfx#1438).</summary>
+    public MessageDeliveryDescriptor? MessageOf(TypeDescriptor messageType)
+    {
+        ArgumentNullException.ThrowIfNull(messageType);
+        return Messages?.FirstOrDefault(x => EventModelSliceDescriptor.SameType(x.MessageType, messageType));
+    }
+
+    /// <summary>
+    /// This model with <paramref name="observation"/> reported for <paramref name="messageType"/> (jasperfx#1438): what
+    /// a code-derived source calls for each endpoint a message type is sent to or received from. The type's entry on
+    /// <see cref="Messages"/> is added when missing; an equal observation is not added twice.
+    /// </summary>
+    /// <param name="messageType">The message type.</param>
+    /// <param name="observation">The endpoint, and what it does to keep the message.</param>
+    public EventModelDescriptor Observe(TypeDescriptor messageType, MessageEndpointObservation observation)
+    {
+        ArgumentNullException.ThrowIfNull(messageType);
+        ArgumentNullException.ThrowIfNull(observation);
+
+        var messages = Messages?.ToList() ?? new List<MessageDeliveryDescriptor>();
+        var index = messages.FindIndex(x => EventModelSliceDescriptor.SameType(x.MessageType, messageType));
+        if (index < 0) messages.Add(MessageDeliveryDescriptor.Observed(messageType, observation));
+        else messages[index] = messages[index].Observe(observation);
+
+        return this with { Messages = messages };
+    }
+
     /// <summary>The shape recorded for <paramref name="type"/>, or null when the model carries none (jasperfx#1299).</summary>
     public TypeShapeDescriptor? ShapeOf(TypeDescriptor type)
         => Shapes.FirstOrDefault(x => EventModelSliceDescriptor.SameType(x.Type, type));
@@ -2531,6 +2579,12 @@ public sealed record EventModelDescriptor(
             // jasperfx#1297, jasperfx#1299: the tag catalogue and the shapes rank their claims the same way.
             Tags = Tags.Select(x => x.Provenance is null ? x with { Provenance = provenance } : x).ToList(),
             Shapes = Shapes.Select(x => x.Provenance is null ? x with { Provenance = provenance } : x).ToList(),
+            // jasperfx#1438: a message's declaration and each observation rank by the rung of the source too
+            Messages = Messages?.Select(x => x with
+            {
+                Provenance = x.Provenance ?? provenance,
+                Observations = x.Observations.Select(o => o.Provenance is null ? o with { Provenance = provenance } : o).ToList(),
+            }).ToList(),
         };
 
     /// <summary>
@@ -2597,6 +2651,7 @@ public sealed record EventModelDescriptor(
         var declaredAggregates = new List<TypeDescriptor>();
         var tags = new List<EventTagDescriptor>();
         var shapes = new List<TypeShapeDescriptor>();
+        List<MessageDeliveryDescriptor>? messages = null;
 
         // Event Model labels, from every source before any merge drops a losing copy of a type. The label order
         // counts first; a descriptor it leaves out is collected after, in the loop below (again is harmless)
@@ -2642,6 +2697,18 @@ public sealed record EventModelDescriptor(
                 }
 
                 shapes[existing] = shapes[existing].Merge(shape, record);
+            }
+
+            // jasperfx#1438. Message deliveries union by type; MessageDeliveryDescriptor.Merge holds the rule
+            if (descriptor.Messages is { } incoming)
+            {
+                messages ??= new List<MessageDeliveryDescriptor>();
+                foreach (var message in incoming)
+                {
+                    var existing = messages.FindIndex(x => EventModelSliceDescriptor.SameType(x.MessageType, message.MessageType));
+                    if (existing < 0) messages.Add(message);
+                    else messages[existing] = messages[existing].Merge(message, record);
+                }
             }
 
             // jasperfx#1117. Only aggregates a person declared count: the store derives one for every
@@ -2705,10 +2772,16 @@ public sealed record EventModelDescriptor(
         // only those about a type no slice holds
         foreach (var disagreement in labels.PlaceDisagreements(slices)) record(disagreement);
 
+        // jasperfx#1438. A declaration the observed configuration does not deliver is a disagreement on the model
+        if (messages is not null)
+        {
+            foreach (var disagreement in messages.SelectMany(x => x.Disagreements())) record(disagreement);
+        }
+
         var model = new EventModelDescriptor(name, slices)
         {
             Aggregates = aggregates, Hotspots = hotspots, DomainAssignments = domainAssignments,
-            Tags = tags, Shapes = shapes,
+            Tags = tags, Shapes = shapes, Messages = messages,
         };
 
         // One label per type across the canvas: every copy of a labelled type shows it, whichever source sent it.

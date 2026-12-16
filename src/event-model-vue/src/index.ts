@@ -187,6 +187,14 @@ export type {
   RuleDescriptor,
   // jasperfx#1308
   InferredHintDescriptor,
+  // jasperfx#1438
+  DeliveryGuarantee,
+  EndpointDurability,
+  MessageDeliveryDescriptor,
+  MessageDisagreement,
+  MessageEndpointObservation,
+  MessageEndpointSide,
+  MessageOrdering,
   TriggerKind,
   TypeDescriptor
 } from './types'

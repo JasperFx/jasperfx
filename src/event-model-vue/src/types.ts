@@ -430,6 +430,56 @@ export interface HotspotDescriptor {
    * from any producer below the JasperFx release that added it, where every prose hotspot is a note.
    */
   isQuestion?: boolean | null
+  /**
+   * The message type a delivery hotspot is about, by name: a `SourceDisagreement` marked with `messageDisagreement`,
+   * or the undeclared-delivery question (jasperfx#1438). Absent on every other hotspot.
+   */
+  messageType?: string | null
+  /**
+   * Which declaration of `messageType` a `SourceDisagreement` is about, its delivery guarantee or its ordering
+   * (jasperfx#1438). A marker rather than a role, so the disagreement has no `role`. Absent on every other hotspot.
+   */
+  messageDisagreement?: MessageDisagreement | null
+}
+
+/** What a message's delivery has to survive (jasperfx#1438). */
+export type DeliveryGuarantee = 'FireAndForget' | 'AtMostOnce' | 'AtLeastOnce' | 'EffectivelyOnce'
+
+/** The order a message type's messages are processed in (jasperfx#1438). `Unordered` asks for nothing. */
+export type MessageOrdering = 'Unordered' | 'Sequential' | 'OrderedBy'
+
+/** How an endpoint holds a message on its way (jasperfx#1438). */
+export type EndpointDurability = 'Durable' | 'Buffered' | 'Inline'
+
+/** Which end of a message's journey an observation describes (jasperfx#1438). */
+export type MessageEndpointSide = 'Sender' | 'Listener'
+
+/** Which declaration a delivery disagreement is about (jasperfx#1438). */
+export type MessageDisagreement = 'Delivery' | 'Ordering'
+
+/** One endpoint a source observed a message type going through (jasperfx#1438). */
+export interface MessageEndpointObservation {
+  side: MessageEndpointSide
+  durability: EndpointDurability
+  endpoint?: string | null
+  usesOutbox?: boolean
+  usesInbox?: boolean
+  deduplicated?: boolean
+  redelivers?: boolean | null
+  /** Absent when the endpoint says nothing about order. */
+  ordering?: MessageOrdering | null
+  orderingKey?: string | null
+  provenance?: EventModelProvenance | null
+}
+
+/** A message type's declared delivery and ordering, and what the sources observed of it (jasperfx#1438). */
+export interface MessageDeliveryDescriptor {
+  messageType: TypeDescriptor
+  guarantee?: DeliveryGuarantee | null
+  ordering?: MessageOrdering
+  orderingKey?: string | null
+  observations?: MessageEndpointObservation[]
+  provenance?: EventModelProvenance | null
 }
 
 /**
@@ -838,6 +888,11 @@ export interface EventModelDescriptor {
   tags?: EventTagDescriptor[]
   /** The fields of the model's types, one shape per type (jasperfx#1299). */
   shapes?: TypeShapeDescriptor[]
+  /**
+   * The message types whose delivery the model declares or a source observed, one per type (jasperfx#1438). Absent
+   * when the model says nothing about any message.
+   */
+  messages?: MessageDeliveryDescriptor[] | null
   /**
    * Fields whose value comes from nowhere the model can see, as `IncompleteInformation` hotspots
    * computed upstream (jasperfx#1299). Each names its `sliceName` and `field`; a viewer joins on those.
