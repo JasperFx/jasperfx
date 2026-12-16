@@ -175,7 +175,10 @@ than to one slice:
 > ⚠ `Ordering of CartPublished: declared sequential, but the configuration is unordered: observed listener local://carts: Buffered, no inbox, unordered`
 
 The inferred value is the winning claim, because it's what runs, and the declaration the losing one, as in every
-disagreement between the code and the model. `HotspotDescriptor.DeliveryDisagreement(…)` and `OrderingDisagreement(…)`
+disagreement between the code and the model. Winning doesn't make it right: the fix is either to change the
+configuration or to change a declaration that asked for more than the design needs, and only the team can say which.
+What each guarantee and ordering means, and why a stronger configuration still disagrees with a weaker declaration, is
+in [Declared and inferred](/event-modeling/declaring#declared-and-inferred). `HotspotDescriptor.DeliveryDisagreement(…)` and `OrderingDisagreement(…)`
 build them, so a source can raise one itself; `MessageDeliveryDescriptor.Disagreements()` is the comparison. Two
 declarations of one message that differ are the same kinds of disagreement, with the higher rung's declaration kept.
 
@@ -183,7 +186,8 @@ The kind is a marker rather than a new origin or role, like `IsQuestion`: a read
 doesn't know and draws the disagreement it always drew. A message nobody declared has no disagreement, however it's
 configured. For one that crosses a commit boundary, the deriving source can ask the standard question,
 `HotspotDescriptor.UndeclaredDelivery("CartPublished")`, a [question](#a-question-is-the-red-card) with
-`MessageType` set.
+`MessageType` set. Why that case gets a question is in
+[A message nobody declared](/event-modeling/declaring#a-message-nobody-declared).
 
 ### How the canvas draws a disagreement
 
