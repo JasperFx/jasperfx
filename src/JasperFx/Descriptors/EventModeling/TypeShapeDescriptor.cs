@@ -119,20 +119,37 @@ public sealed record TypeShapeDescriptor(TypeDescriptor Type, IReadOnlyList<Fiel
     }
 
     /// <summary>
-    /// The declared-only detail a lower-rung field carries onto the one that won: a mapping, a tag, a
-    /// description — nothing the code could have said. And its Event Model label, settled as labels are.
+    /// The declared-only detail a lower-rung field carries onto the one that won: a mapping, what it is
+    /// accumulated from, a tag, a description — nothing the code could have said. And its Event Model label, settled as labels are.
     /// </summary>
     private static FieldDescriptor carryOver(TypeDescriptor type, FieldDescriptor kept, EventModelProvenance keptRung,
         FieldDescriptor from, EventModelProvenance fromRung, Action<HotspotDescriptor>? disagreement)
         => kept with
         {
             Mapping = kept.Mapping ?? from.Mapping,
+            AccumulatedFrom = accumulatedFrom(kept.AccumulatedFrom, from.AccumulatedFrom),
             Tag = kept.Tag ?? from.Tag,
             Description = richer(kept.Description, from.Description),
             Generated = kept.Generated || from.Generated,
             Pii = kept.Pii || from.Pii,
             Label = label(type, kept, keptRung, from, fromRung, disagreement),
         };
+
+    // jasperfx#1431. Declared-only, like a mapping: both sides' sources, the kept side's first
+    private static IReadOnlyList<TypeDescriptor>? accumulatedFrom(IReadOnlyList<TypeDescriptor>? kept,
+        IReadOnlyList<TypeDescriptor>? from)
+    {
+        if (from is null || from.Count == 0) return kept;
+        if (kept is null || kept.Count == 0) return from;
+
+        var merged = kept.ToList();
+        foreach (var source in from)
+        {
+            if (!merged.Any(x => EventModelSliceDescriptor.SameType(x, source))) merged.Add(source);
+        }
+
+        return merged;
+    }
 
     /// <summary>
     /// A field's label after a merge: whichever side has one, and of two different ones the declared label, else the

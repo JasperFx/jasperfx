@@ -72,6 +72,20 @@ public sealed record FieldDescriptor(string Name, TypeDescriptor Type)
     /// <summary>Where the value comes from, when a declaration said and the names differ. Null otherwise.</summary>
     public FieldMappingDescriptor? Mapping { get; init; }
 
+    /// <summary>
+    /// The types whose data builds this value up, when no single field maps onto it (jasperfx#1431): a view's list of
+    /// items built from <c>ItemAdded</c> and shrunk by <c>ItemRemoved</c>, a running total, an emitted event's total worked
+    /// out from the aggregate's state. Null when none was declared, and then not written, so a field that does not use it
+    /// goes on the wire as it always has.
+    /// </summary>
+    /// <remarks>
+    /// Declared with <c>Field("Items").AccumulatedFrom&lt;ItemAdded&gt;().AccumulatedFrom&lt;ItemRemoved&gt;()</c>. The
+    /// information-completeness check treats the field as supplied when one of these types is among the slice's sources;
+    /// a <see cref="Mapping"/> is still the form for a value read from one member of one source.
+    /// </remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TypeDescriptor>? AccumulatedFrom { get; init; }
+
     /// <summary>Plain text or markdown describing the field (jasperfx#1298). Null when none.</summary>
     public string? Description { get; init; }
 

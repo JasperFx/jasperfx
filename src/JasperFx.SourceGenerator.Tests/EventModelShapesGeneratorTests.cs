@@ -150,6 +150,28 @@ public class EventModelShapesGeneratorTests
     }
 
     [Fact]
+    public void a_type_named_only_by_AccumulatedFrom_gets_a_shape()
+    {
+        // jasperfx#1431: a field built up from an event the definition names nowhere else
+        var (_, output, errors) = Run(Preamble + """
+            public record ItemAdded(Guid ItemId, decimal Price);
+            public class CartItems { public List<Guid> Items { get; set; } = []; }
+
+            public class CartModel : EventModelDefinition
+            {
+                public override void Configure(EventModelBuilder model)
+                {
+                    model.View<CartItems>();
+                    model.Shape<CartItems>().Field("Items").Many().AccumulatedFrom<ItemAdded>();
+                }
+            }
+            """);
+
+        errors.ShouldBeEmpty();
+        LoadShapes(output).Values.Single().Select(x => x.Type.Name).ShouldBe(["CartItems", "ItemAdded"]);
+    }
+
+    [Fact]
     public void handler_and_tag_types_get_no_shape()
     {
         var (manifest, output, _) = Run(Orders);

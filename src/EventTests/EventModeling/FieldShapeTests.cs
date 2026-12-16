@@ -260,7 +260,7 @@ public class FieldShapeTests
         question.Role.ShouldBe(EventModelRole.Fields);
         question.SliceName.ShouldBe("OrderSummary");
         question.Field.ShouldBe("OrderSummary.ShippedAt");
-        question.Text.ShouldBe("OrderSummary.ShippedAt comes from none of the events the view consumes (OrderPlaced). Map it with Field(\"ShippedAt\").From<…>(…), or consume the event that carries it");
+        question.Text.ShouldBe("OrderSummary.ShippedAt comes from none of the events the view consumes (OrderPlaced). Map it with Field(\"ShippedAt\").From<…>(…), name the events that build it up with Field(\"ShippedAt\").AccumulatedFrom<…>(), or consume the event that carries it");
 
         // Graded as a question, like Prose: it is on the model's computed list, never in a slice's Hotspots
         descriptor.Slices.SelectMany(x => x.Hotspots).ShouldBeEmpty();
@@ -309,7 +309,7 @@ public class FieldShapeTests
         var question = model.Build("Orders").IncompleteInformation.ShouldHaveSingleItem();
         question.SliceName.ShouldBe("PlaceOrder");
         question.Field.ShouldBe("OrderPlaced.Channel");
-        question.Text.ShouldBe("OrderPlaced.Channel comes from none of the slice's sources (PlaceOrder, Order). Map it with Field(\"Channel\").From<…>(…), mark it [Generated], or add it to the command");
+        question.Text.ShouldBe("OrderPlaced.Channel comes from none of the slice's sources (PlaceOrder, Order). Map it with Field(\"Channel\").From<…>(…), name what it is worked out from with Field(\"Channel\").AccumulatedFrom<…>(), mark it [Generated], or add it to the command");
     }
 
     [Fact]
@@ -384,7 +384,7 @@ public class FieldShapeTests
         var question = model.Build("Orders").IncompleteInformation.ShouldHaveSingleItem();
         question.SliceName.ShouldBe("ShipOrder");
         question.Field.ShouldBe("OrderShipped.TrackingNumber");
-        question.Text.ShouldBe("OrderShipped.TrackingNumber comes from none of the slice's sources (OrderPacked, ShippingQuote). Map it with Field(\"TrackingNumber\").From<…>(…), mark it [Generated], or add it to the command");
+        question.Text.ShouldBe("OrderShipped.TrackingNumber comes from none of the slice's sources (OrderPacked, ShippingQuote). Map it with Field(\"TrackingNumber\").From<…>(…), name what it is worked out from with Field(\"TrackingNumber\").AccumulatedFrom<…>(), mark it [Generated], or add it to the command");
     }
 
     [Fact]
@@ -476,7 +476,7 @@ public class FieldShapeTests
         var question = model.Build("Orders").IncompleteInformation.ShouldHaveSingleItem();
         question.SliceName.ShouldBe("OrderCard");
         question.Field.ShouldBe("OrderCard.ShippedAt");
-        question.Text.ShouldBe("OrderCard.ShippedAt comes from none of the events the view consumes or the read models it reads (OrderPlaced, CustomerProfile). Map it with Field(\"ShippedAt\").From<…>(…), or consume the event that carries it");
+        question.Text.ShouldBe("OrderCard.ShippedAt comes from none of the events the view consumes or the read models it reads (OrderPlaced, CustomerProfile). Map it with Field(\"ShippedAt\").From<…>(…), name the events that build it up with Field(\"ShippedAt\").AccumulatedFrom<…>(), or consume the event that carries it");
     }
 
     [Fact]
