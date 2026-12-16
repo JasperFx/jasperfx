@@ -187,6 +187,25 @@ public class AsyncOptions
         }
     }
 
+    /// <summary>
+    /// wolverine#6713: a bare projection -- an <c>IProjection</c> that writes its documents in its own code and is not a
+    /// <see cref="ProjectionBase" /> -- says what it writes by implementing <see cref="IPublishesTypes" />. A wrapper
+    /// records each of those types here as it would one named with <see cref="DeleteViewTypeOnTeardown(Type)" />: a
+    /// teardown target of a rebuild, and one of the wrapper's published types, which the projection's
+    /// <c>SubscriptionDescriptor.PublishedTypes</c>, and so its Event Model View slices, are read from. A
+    /// <see cref="ProjectionBase" /> is left alone, because a wrapper adopts its published types and options already.
+    /// </summary>
+    internal void DeleteTypesPublishedBy(object projection)
+    {
+        if (projection is ProjectionBase || projection is not IPublishesTypes publisher) return;
+
+        foreach (var type in publisher.PublishedTypes() ?? [])
+        {
+            if (type is null || StorageTypes.Contains(type)) continue;
+            DeleteViewTypeOnTeardown(type);
+        }
+    }
+
     internal async Task<Position> DetermineStartingPositionAsync(long highWaterMark, ShardName name, ShardExecutionMode mode,
         IEventDatabase database,
         CancellationToken token)

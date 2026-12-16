@@ -10,6 +10,12 @@ namespace JasperFx.Events.Projections;
 /// implements: every <see cref="IProjectionSource{TOperations,TQuerySession}" /> is one of these with
 /// nothing further to do (jasperfx#1102).
 /// </summary>
+/// <remarks>
+/// wolverine#6713: a bare projection -- a batch <c>IProjection</c> that writes its documents in its own code -- implements
+/// this to say which documents it writes. Every wrapper a store registers it through reads them, records each as a
+/// teardown target of a rebuild (as <see cref="AsyncOptions.DeleteViewTypeOnTeardown(Type)" /> does) and reports them
+/// in <c>SubscriptionDescriptor.PublishedTypes</c>, where the Event Model makes a View slice of each.
+/// </remarks>
 public interface IPublishesTypes
 {
     IEnumerable<Type> PublishedTypes();

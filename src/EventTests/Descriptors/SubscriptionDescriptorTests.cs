@@ -298,6 +298,82 @@ public class SubscriptionDescriptorPublishedTypesTests
         publishedBy(wrapper.Describe(theStore)).ShouldBe(namesOf(typeof(DocTwo)));
     }
 
+    // ---- wolverine#6713: a bare projection names what it writes with IPublishesTypes ----
+
+    [Fact]
+    public void projection_wrapper_reads_what_a_bare_projection_publishes()
+    {
+        var wrapper = new ProjectionWrapper<FakeOperations, FakeSession>(new BarePublishingProjection(),
+            ProjectionLifecycle.Async);
+
+        var descriptor = wrapper.Describe(theStore);
+
+        publishedBy(descriptor).ShouldBe(namesOf(typeof(DocOne), typeof(DocTwo)));
+        descriptor.AggregateType.ShouldBeNull();
+        descriptor.ImplementationType!.Name.ShouldBe(nameof(BarePublishingProjection));
+    }
+
+    [Fact]
+    public void a_bare_projection_that_publishes_makes_a_view_slice_per_document()
+    {
+        var wrapper = new ProjectionWrapper<FakeOperations, FakeSession>(new BarePublishingProjection(),
+            ProjectionLifecycle.Async);
+
+        var slices = JasperFx.Events.EventModeling.ProjectionEventModelSource.ToSlices(wrapper.Describe(theStore));
+
+        slices.Select(x => x.Name).ShouldBe([nameof(DocOne), nameof(DocTwo)]);
+        slices.ShouldAllBe(x => x.ProjectionTypes.Single().Name == nameof(BarePublishingProjection));
+    }
+
+    [Fact]
+    public void what_a_bare_projection_publishes_is_torn_down_on_a_rebuild()
+    {
+        var wrapper = new ProjectionWrapper<FakeOperations, FakeSession>(new BarePublishingProjection(),
+            ProjectionLifecycle.Async);
+
+        wrapper.Options.StorageTypes.ShouldBe([typeof(DocTwo), typeof(DocOne)]);
+        wrapper.Options.CleanUps.OfType<DeleteDocuments>().Select(x => x.DocumentType)
+            .ShouldBe([typeof(DocTwo), typeof(DocOne)]);
+    }
+
+    [Fact]
+    public void a_teardown_rule_at_registration_adds_to_what_a_bare_projection_publishes()
+    {
+        var wrapper = new ProjectionWrapper<FakeOperations, FakeSession>(new BarePublishingProjection(),
+            ProjectionLifecycle.Async);
+
+        wrapper.Options.DeleteViewTypeOnTeardown<Day>();
+
+        publishedBy(wrapper.Describe(theStore)).ShouldBe(namesOf(typeof(Day), typeof(DocOne), typeof(DocTwo)));
+    }
+
+    [Fact]
+    public void a_projection_base_is_adopted_as_before_and_not_recorded_as_teardown_targets()
+    {
+        var wrapper = new ProjectionWrapper<FakeOperations, FakeSession>(new DocumentWritingProjection(),
+            ProjectionLifecycle.Inline);
+
+        publishedBy(wrapper.Describe(theStore)).ShouldBe(namesOf(typeof(DocOne), typeof(DocTwo)));
+        wrapper.Options.CleanUps.OfType<DeleteDocuments>().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void composite_projection_source_reads_what_a_bare_projection_publishes()
+    {
+        var source = new CompositeProjectionSource<FakeOperations, FakeSession>(new BarePublishingProjection());
+
+        publishedBy(source.Describe(theStore)).ShouldBe(namesOf(typeof(DocOne), typeof(DocTwo)));
+    }
+
+    [Fact]
+    public void scoped_projection_wrapper_reads_what_a_bare_projection_publishes()
+    {
+        using var services = servicesWith<BarePublishingProjection>();
+        var wrapper = new ScopedProjectionWrapper<BarePublishingProjection, FakeOperations, FakeSession>(services);
+
+        publishedBy(wrapper.Describe(theStore)).ShouldBe(namesOf(typeof(DocOne), typeof(DocTwo)));
+    }
+
     [Fact]
     public void composite_projection_source_forwards_a_projection_base()
     {
@@ -641,6 +717,15 @@ public class SubscriptionDescriptorPublishedTypesTests
     {
         public Task ApplyAsync(FakeOperations operations, IReadOnlyList<IEvent> events, CancellationToken cancellation)
             => Task.CompletedTask;
+    }
+
+    /// <summary>wolverine#6713: a batch projection that writes its documents in its own code, and says which.</summary>
+    public class BarePublishingProjection : IJasperFxProjection<FakeOperations>, IPublishesTypes
+    {
+        public Task ApplyAsync(FakeOperations operations, IReadOnlyList<IEvent> events, CancellationToken cancellation)
+            => Task.CompletedTask;
+
+        public IEnumerable<Type> PublishedTypes() => [typeof(DocTwo), typeof(DocOne)];
     }
 
     /// <summary>A hand-written projection, which only ever reaches a graph through a ProjectionWrapper.</summary>
