@@ -550,6 +550,20 @@ var json = JsonSerializer.Serialize(model, options);
 
 Because `Elements`, `Edges`, `Links`, `PatternViolations`, `BoundaryQuery` and `IncompleteInformation` are computed properties, they go **out** on the wire — a viewer gets the rendering contract without a second transform — and are ignored coming back in. A payload whose `links` disagree with its roles is recomputed rather than believed.
 
+### Roles a reader does not know <Badge type="tip" text="3.28" />
+
+An `EventModelRole` goes on the wire by name: always as a `claimedBy` key, and as a hotspot's or an inferred hint's
+`role` under a `JsonStringEnumConverter`, as on CritterWatch's wire. From 3.28 a reader that meets a role it does not
+know, written by a newer JasperFx, reads the rest of the model and leaves only that role out:
+
+- a `claimedBy` entry for it is dropped, so `ProvenanceFor` falls back to the slice's `Provenance` for it;
+- a hotspot naming it keeps its origin and text, with a null `Role`;
+- an inferred hint of it is dropped, since a hint names nothing without its role.
+
+Before 3.28 the whole payload failed to deserialize. What is written is unchanged. New roles are only added once
+readers in the field tolerate them ([jasperfx#1429](https://github.com/JasperFx/jasperfx/issues/1429)), which is why
+a declared view lifecycle and a keyed read (3.27) are plain fields for now.
+
 ## Where the slices come from
 
 Four rungs write into this vocabulary, and a slice is usually assembled from more than one:
