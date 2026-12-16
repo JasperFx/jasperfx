@@ -284,6 +284,7 @@ public sealed record HotspotDescriptor(
     /// Also null on a disagreement about a type's Event Model label (<see cref="LabelDisagreement"/>): a label is
     /// the type's wherever it appears, not one role's.
     /// </remarks>
+    [JsonConverter(typeof(TolerantHotspotRoleConverter))] // jasperfx#1429: a role this build does not know reads as null
     public EventModelRole? Role { get; init; }
 
     /// <summary>

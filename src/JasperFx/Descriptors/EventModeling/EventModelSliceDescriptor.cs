@@ -678,6 +678,7 @@ public sealed record EventModelSliceDescriptor(
     /// hotspot on <see cref="InferredHintHotspots"/> until its <c>Inferred()</c> is deleted from the definition.
     /// </para>
     /// </remarks>
+    [JsonConverter(typeof(TolerantInferredHintsConverter))] // jasperfx#1429: a hint of a role this build does not know is left out
     public IReadOnlyList<InferredHintDescriptor> InferredHints { get; init; } = Array.Empty<InferredHintDescriptor>();
 
     /// <summary>
@@ -896,6 +897,7 @@ public sealed record EventModelSliceDescriptor(
     /// <see cref="ProvenanceFor"/> derives the answer from <see cref="Provenance"/> and whether the
     /// role is claimed at all. Prefer <see cref="ProvenanceFor"/> over reading this directly.
     /// </remarks>
+    [JsonConverter(typeof(TolerantClaimedByConverter))] // jasperfx#1429: a role this build does not know is left out
     public IReadOnlyDictionary<EventModelRole, EventModelProvenance> ClaimedBy { get; init; }
         = new Dictionary<EventModelRole, EventModelProvenance>();
 
