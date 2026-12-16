@@ -68,6 +68,18 @@ export {
   placeDisagreements
 } from './disagreements'
 export type { DisagreementPlacement, DisagreementPresentation } from './disagreements'
+// jasperfx#1438 — a message's delivery guarantee and ordering, as badges on its card.
+export {
+  badgesFor,
+  hasDeliveryBadges,
+  inferredKeepsGuarantee,
+  inferredKeepsOrdering,
+  messageDeliveryFor,
+  DELIVERY_GLYPH,
+  DELIVERY_TEXT,
+  SEQUENTIAL_GLYPH
+} from './delivery'
+export type { BadgeState, DeliveryBadge, MessageBadges, OrderingBadge } from './delivery'
 // issue #296 — navigation. The decisions are pure functions so a host can round-trip a viewport
 // through a URL without re-deriving what a focus or a level of detail means.
 export {
@@ -194,6 +206,7 @@ export type {
   MessageDisagreement,
   MessageEndpointObservation,
   MessageEndpointSide,
+  MessageFactSource,
   MessageOrdering,
   TriggerKind,
   TypeDescriptor

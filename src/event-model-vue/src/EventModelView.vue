@@ -59,6 +59,7 @@ import {
   type DisagreementPresentation
 } from './disagreements'
 import { TECHNICAL_KINDS } from './technical'
+import { badgesFor, DELIVERY_GLYPH, DELIVERY_TEXT, SEQUENTIAL_GLYPH, type MessageBadges } from './delivery'
 import {
   LANE_LABEL,
   PROVENANCE_LABEL,
@@ -879,6 +880,26 @@ function hotspotFor(node: { element: EventModelElement; sliceName: string }): Ho
   return (slice ? hotspotsOf(slice.descriptor) : []).find((h) => h.text === node.element.label) ?? null
 }
 
+// ------------------------------------------------------------ jasperfx#1438: delivery and ordering
+
+/**
+ * The delivery and ordering badges a message card shows (`delivery.ts`). Null for a card that is not a
+ * message, and for a message that stays in the process, which shows nothing.
+ */
+function cardBadges(node: { element: EventModelElement }): MessageBadges | null {
+  return props.descriptor ? badgesFor(props.descriptor, node.element) : null
+}
+
+/** The legend is drawn when a card on the canvas carries a badge, so a model without them is unchanged. */
+const showDeliveryLegend = computed(() => graph.value.nodes.some((node) => cardBadges(node) !== null))
+
+/** The legend's glyphs, in the order the guarantees strengthen. */
+const DELIVERY_LEGEND = (['FireAndForget', 'AtMostOnce', 'AtLeastOnce', 'EffectivelyOnce'] as const).map((g) => ({
+  guarantee: g,
+  glyph: DELIVERY_GLYPH[g],
+  text: DELIVERY_TEXT[g]
+}))
+
 /**
  * Tooltip text. The type's full name stays the headline where there is one; the ladder rung and a
  * disagreement's two claims are appended, because both are exactly the kind of thing you want on
@@ -909,6 +930,11 @@ function titleFor(node: { id: string; element: EventModelElement; sliceName: str
   // jasperfx#1084 — the disagreements this card's badge stands for.
   const disagreements = cardDisagreements(node)
   if (disagreements.length > 0) parts.push('Sources disagree', ...disagreementLines(disagreements))
+
+  // jasperfx#1438 — the delivery and ordering badges, in words: the glyphs are never the only signal.
+  const badges = cardBadges(node)
+  if (badges?.delivery) parts.push(badges.delivery.label)
+  if (badges?.ordering) parts.push(badges.ordering.label)
 
   // jasperfx#1298 — the description, on hover rather than on the card: a card is a name.
   if (node.element.description) parts.push(node.element.description)
@@ -1481,6 +1507,46 @@ function outcomeFor(sliceName: string): string | null {
         <button type="button" class="em-zoom em-zoom-fit" title="Fit to width" @click="fitToWidth">
           Fit
         </button>
+      </div>
+
+      <!-- jasperfx#1438 — what the delivery and ordering badges mean. Drawn only when a card carries one. -->
+      <div
+        v-if="showDeliveryLegend"
+        class="em-delivery-legend"
+        data-testid="delivery-legend"
+        role="note"
+        aria-label="Delivery and ordering badges"
+      >
+        <span class="em-delivery-legend-title">Delivery</span>
+        <span
+          v-for="entry in DELIVERY_LEGEND"
+          :key="entry.guarantee"
+          class="em-delivery-legend-entry"
+          :data-guarantee="entry.guarantee"
+        >
+          <span class="em-delivery-badge" data-state="declared" aria-hidden="true">{{ entry.glyph }}</span>
+          {{ entry.text }}
+        </span>
+        <span class="em-delivery-legend-entry" data-ordering="Sequential">
+          <span class="em-ordering-badge" data-state="declared" aria-hidden="true">{{ SEQUENTIAL_GLYPH }}</span>
+          sequential
+        </span>
+        <span class="em-delivery-legend-entry" data-ordering="OrderedBy">
+          <span class="em-ordering-badge" data-state="declared" aria-hidden="true">by Key</span>
+          in order per key
+        </span>
+        <span class="em-delivery-legend-entry" data-state-key="declared">
+          <span class="em-delivery-badge" data-state="declared" aria-hidden="true">≥1</span>
+          declared
+        </span>
+        <span class="em-delivery-legend-entry" data-state-key="inferred">
+          <span class="em-delivery-badge" data-state="inferred" aria-hidden="true">≥1</span>
+          inferred from the configuration
+        </span>
+        <span class="em-delivery-legend-entry" data-state-key="disagreement">
+          <span class="em-delivery-badge" data-state="disagreement" aria-hidden="true">≥1</span>
+          declared, but the configuration disagrees
+        </span>
       </div>
 
       <!-- issue #194 — zoom cannot make 106 slices navigable, so narrow the model instead.
@@ -2083,6 +2149,39 @@ function outcomeFor(sliceName: string): string | null {
                   :title="actorTitle(sliceOf(node)!) ?? undefined"
                   >{{ actorFor(node) }}</span
                 >
+                <!-- jasperfx#1438 — what delivering this message has to survive, and the order it keeps.
+                     Solid when declared (and confirmed, or not yet observed), outlined when only inferred
+                     from the configuration, amber when the two disagree. The words are the badge's
+                     accessible name and tooltip, so the glyph is never the only signal. -->
+                <span
+                  v-if="cardBadges(node)"
+                  class="em-delivery"
+                  data-testid="card-delivery"
+                  :data-message-type="cardBadges(node)!.messageType"
+                >
+                  <span
+                    v-if="cardBadges(node)!.delivery"
+                    class="em-delivery-badge"
+                    data-testid="delivery-badge"
+                    role="img"
+                    :data-guarantee="cardBadges(node)!.delivery!.guarantee"
+                    :data-state="cardBadges(node)!.delivery!.state"
+                    :aria-label="cardBadges(node)!.delivery!.label"
+                    :title="cardBadges(node)!.delivery!.label"
+                    >{{ cardBadges(node)!.delivery!.glyph }}</span
+                  >
+                  <span
+                    v-if="cardBadges(node)!.ordering"
+                    class="em-ordering-badge"
+                    data-testid="ordering-badge"
+                    role="img"
+                    :data-ordering="cardBadges(node)!.ordering!.ordering"
+                    :data-state="cardBadges(node)!.ordering!.state"
+                    :aria-label="cardBadges(node)!.ordering!.label"
+                    :title="cardBadges(node)!.ordering!.label"
+                    >{{ cardBadges(node)!.ordering!.text }}</span
+                  >
+                </span>
                 <!-- jasperfx#1084 — the sources disagree about what this card renders. Muted, because a
                      disagreement is often benign; the claims are on the card's tooltip. -->
                 <span
@@ -3341,6 +3440,87 @@ function outcomeFor(sliceName: string): string | null {
   padding-bottom: 16px !important;
 }
 
+/* jasperfx#1438 — a message's delivery guarantee and ordering, on the card's head line. A pill like a tag
+   chip. Solid (the card's edge colour, filled) when declared; outlined when only inferred from the
+   configuration; amber, the drift colour, when the declaration and the configuration disagree. The words
+   are on the badge's tooltip and accessible name. */
+.em-delivery {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  margin-left: auto;
+  align-items: center;
+}
+.em-delivery ~ .em-disagreement {
+  margin-left: 0;
+}
+.em-origin ~ .em-delivery,
+.em-actor ~ .em-delivery {
+  margin-left: 0;
+}
+.em-delivery-badge,
+.em-ordering-badge {
+  display: inline-block;
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: help;
+}
+.em-delivery-badge[data-state='declared'],
+.em-ordering-badge[data-state='declared'] {
+  border-color: var(--_em-card-edge, currentColor);
+  background: var(--_em-card-edge, currentColor);
+  color: var(--em-card-ground, var(--_em-card-ground, #ffffff));
+}
+.em-delivery-badge[data-state='inferred'],
+.em-ordering-badge[data-state='inferred'] {
+  background: transparent;
+}
+.em-delivery-badge[data-state='disagreement'],
+.em-ordering-badge[data-state='disagreement'] {
+  border-color: var(--em-status-drift, var(--_em-status-drift, #e8930c));
+  background: var(--em-status-drift, var(--_em-status-drift, #e8930c));
+  /* Dark on the amber, in both palettes */
+  color: var(--em-drift-ink, var(--_em-drift-ink, #1f2933));
+}
+/* FireAndForget's glyph is a dashed arrow; its pill is dashed too, so the "send and forget" reads at a glance. */
+.em-delivery-badge[data-guarantee='FireAndForget'] {
+  border-style: dashed;
+}
+.em-delivery-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  margin: 4px 0;
+  font-size: 11px;
+  opacity: 0.85;
+}
+.em-delivery-legend-title {
+  font-weight: 650;
+}
+.em-delivery-legend-entry {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+/* The legend sits outside any card, so "declared" there is drawn in the canvas ink. */
+.em-delivery-legend .em-delivery-badge[data-state='declared'],
+.em-delivery-legend .em-ordering-badge[data-state='declared'] {
+  border-color: currentColor;
+  background: currentColor;
+}
+.em-delivery-legend .em-delivery-badge[data-state='declared'] {
+  color: var(--em-canvas-bg, var(--em-card-ground, var(--_em-card-ground, #ffffff)));
+}
+.em-delivery-legend .em-ordering-badge[data-state='declared'] {
+  color: var(--em-canvas-bg, var(--em-card-ground, var(--_em-card-ground, #ffffff)));
+}
+
 /* jasperfx#1298 — a named screen: the trigger's tone, told apart by a double frame, since it is the
    wireframe the trigger happens on. The inner frame is the card's own edge colour, so a dark host sees
    it too. */
@@ -3816,6 +3996,7 @@ function outcomeFor(sliceName: string): string | null {
   --_em-lane-command: rgba(96, 165, 250, 0.04);
   --_em-lane-event: rgba(245, 165, 36, 0.045);
   --_em-pill-ink: #a3a8b0;
+  --_em-drift-ink: #1f2933;
 }
 @media (prefers-color-scheme: dark) {
   .em-canvas[data-em-theme='auto'] {
@@ -3872,6 +4053,7 @@ function outcomeFor(sliceName: string): string | null {
     --_em-lane-command: rgba(96, 165, 250, 0.04);
     --_em-lane-event: rgba(245, 165, 36, 0.045);
     --_em-pill-ink: #a3a8b0;
+    --_em-drift-ink: #1f2933;
   }
 }
 .em-canvas[data-em-theme='light'] {

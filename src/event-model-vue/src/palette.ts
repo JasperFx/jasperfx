@@ -164,7 +164,8 @@ export const EVENT_MODEL_THEME_TOKENS: readonly EventModelThemeToken[] = [
   { name: '--em-lane-wireframe', light: 'rgba(120, 113, 108, 0.035)', dark: 'rgba(255, 255, 255, 0.02)', paints: 'the tint of the wireframe lane' },
   { name: '--em-lane-command', light: 'rgba(59, 130, 246, 0.03)', dark: 'rgba(96, 165, 250, 0.04)', paints: 'the tint of the command and read-model lanes' },
   { name: '--em-lane-event', light: 'rgba(245, 159, 0, 0.045)', dark: 'rgba(245, 165, 36, 0.045)', paints: 'the tint of the event lane' },
-  { name: '--em-pill-ink', light: '#61666f', dark: '#a3a8b0', paints: 'the text of a slice pattern pill' }
+  { name: '--em-pill-ink', light: '#61666f', dark: '#a3a8b0', paints: 'the text of a slice pattern pill' },
+  { name: '--em-drift-ink', light: '#1f2933', dark: '#1f2933', paints: 'the text on an amber delivery or ordering badge, whose declaration the configuration does not keep' }
 ]
 
 const CAPTIONS: Partial<Record<EventModelElementKind, string>> = {

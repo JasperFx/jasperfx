@@ -480,7 +480,25 @@ export interface MessageDeliveryDescriptor {
   orderingKey?: string | null
   observations?: MessageEndpointObservation[]
   provenance?: EventModelProvenance | null
+  /**
+   * What the observed configuration delivers as built, computed upstream from `observations`, the weakest end
+   * deciding. Absent when nothing was observed (a message that stays in the process).
+   */
+  inferredGuarantee?: DeliveryGuarantee | null
+  /** When the ends disagree, the weak end that decided `inferredGuarantee`: `the listener on X is buffered`. */
+  inferredGuaranteeNote?: string | null
+  /** Whether the guarantee was declared, inferred, or both. */
+  guaranteeSource?: MessageFactSource | null
+  /** The order the observed configuration keeps, computed upstream. */
+  inferredOrdering?: MessageOrdering | null
+  inferredOrderingKey?: string | null
+  inferredOrderingNote?: string | null
+  /** Whether the ordering was declared (anything but `Unordered`), inferred, or both. */
+  orderingSource?: MessageFactSource | null
 }
+
+/** Where a message's guarantee or ordering came from (jasperfx#1438). */
+export type MessageFactSource = 'Declared' | 'Inferred' | 'DeclaredAndInferred'
 
 /**
  * One hint of a slice marked as a guess rather than a decision (jasperfx#1308): which aggregate a command
@@ -893,6 +911,11 @@ export interface EventModelDescriptor {
    * when the model says nothing about any message.
    */
   messages?: MessageDeliveryDescriptor[] | null
+  /**
+   * The hotspots about the model as a whole, rather than one slice: model-level prose, a collapsed model set, and
+   * the disagreements about a message's delivery (`messageDisagreement`, jasperfx#1438).
+   */
+  hotspots?: HotspotDescriptor[]
   /**
    * Fields whose value comes from nowhere the model can see, as `IncompleteInformation` hotspots
    * computed upstream (jasperfx#1299). Each names its `sliceName` and `field`; a viewer joins on those.

@@ -59,6 +59,46 @@ unmarked rather than defaulting to green.
 `vue` is the one peer dependency — a consumer supplies its own, because bundling a
 second copy of Vue gives you two reactivity systems that cannot see each other.
 
+## Delivery and ordering badges on a message (0.25.0, jasperfx#1438)
+
+JasperFx 3.29 puts a message type's delivery guarantee and ordering on the model, `messages`: what a model
+definition declared (`model.Message<T>().Delivery(…)`), and what the configuration delivers as built, inferred
+from the endpoints a source such as Wolverine observed (`inferredGuarantee`, `inferredOrdering`, with a note
+naming the weak end when the ends disagree). A `Message` or `Command` card for such a type carries two small
+pills on its head line:
+
+| delivery | glyph |
+|----------|-------|
+| AtMostOnce | `≤1` |
+| AtLeastOnce | `≥1` |
+| EffectivelyOnce | `=1` |
+| FireAndForget | `⇢`, in a dashed pill |
+
+| ordering | pill |
+|----------|------|
+| Unordered | none |
+| Sequential | `1·2·3` |
+| OrderedBy | `by CartId` |
+
+A pill is **solid** (the card's edge colour) when the value was declared, and the configuration delivers it or
+nothing was observed yet; **outlined** when nothing was declared and the value is inferred from the configuration;
+**amber** (`--em-status-drift`, with `--em-drift-ink` for its text) when the declaration and the configuration
+disagree, or the model carries a delivery disagreement about the message. The badge's tooltip and accessible name
+say it in words: the declared value, the inferred value, and the weak endpoint, such as *Delivery of CartPublished:
+declared at least once, but the configuration delivers fire and forget (the sender on rabbitmq://queue/carts is
+buffered)*. The card's own tooltip carries the same lines, so a glyph is never the only signal.
+
+The quiet default: a delivery badge shows only for a message that crosses a queue, a transport or a commit boundary
+(something declared its guarantee, or a source observed an endpoint it goes through), and an ordering badge only
+when the order is not Unordered. A message that stays in the process shows nothing. When any card carries a badge,
+a legend row under the toolbar (`data-testid="delivery-legend"`) says what the glyphs and the three styles mean. A
+model without `messages` draws exactly as before, and the badges change no geometry. Message cards belong to the
+implementation view; a command card shows its badges in the behaviour view too.
+
+`badgesFor(model, element)` is the pure function behind the pills, exported with `messageDeliveryFor`,
+`hasDeliveryBadges`, `inferredKeepsGuarantee`, `inferredKeepsOrdering`, `DELIVERY_GLYPH`, `DELIVERY_TEXT` and
+`SEQUENTIAL_GLYPH`, for a host that draws the same facts elsewhere.
+
 ## The filter bar: labelled groups, and an active chip you can read (0.24.0, jasperfx#1387)
 
 The chips follow different orders: domains A to Z, chapters and actors in the order of the board, the status
@@ -293,6 +333,7 @@ page, and every sticky's ink is at WCAG AA (4.5:1) or better. `theme.spec.ts` pi
 | `--em-lane-command` | `rgba(59, 130, 246, 0.03)` | `rgba(96, 165, 250, 0.04)` | the tint of the command and read-model lanes |
 | `--em-lane-event` | `rgba(245, 159, 0, 0.045)` | `rgba(245, 165, 36, 0.045)` | the tint of the event lane |
 | `--em-pill-ink` | `#61666f` | `#a3a8b0` | the text of a slice pattern pill |
+| `--em-drift-ink` | `#1f2933` | `#1f2933` | the text on an amber delivery or ordering badge, whose declaration the configuration does not keep |
 | `--em-edge` | `#8c919a` | `#6f757e` | an edge inside a slice, and its arrowhead |
 | `--em-link-event-triggers` | `#d97706` | `#f08a24` | an EventTriggers link between slices, and its arrowhead |
 | `--em-link-message-triggers` | `#7b5be4` | `#9b84ff` | a MessageTriggers link between slices, and its arrowhead |
