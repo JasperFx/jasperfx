@@ -26,10 +26,20 @@ public class bug_1435_codegen_markup_with_redirected_output : IDisposable
         theOriginalAnsiConsole = AnsiConsole.Console;
         theOriginalWithinCodegenCommand = DynamicCodeBuilder.WithinCodegenCommand;
 
-        // What a redirected stdout looks like to Spectre: a writer that is not a terminal
+        useConsole(AnsiSupport.No);
+    }
+
+    /// <summary>
+    /// What Spectre decides for a redirected stdout on a plain machine is no ANSI (AnsiSupport.No). Said outright rather than
+    /// detected: Spectre's detection turns ANSI on under CI (GITHUB_ACTIONS and friends) even for a StringWriter.
+    /// </summary>
+    private void useConsole(AnsiSupport ansi)
+    {
         AnsiConsole.Console = AnsiConsole.Create(new AnsiConsoleSettings
         {
-            Out = new AnsiConsoleOutput(theOutput)
+            Out = new AnsiConsoleOutput(theOutput),
+            Ansi = ansi,
+            ColorSystem = ansi == AnsiSupport.No ? ColorSystemSupport.NoColors : ColorSystemSupport.Standard
         });
     }
 
@@ -48,12 +58,21 @@ public class bug_1435_codegen_markup_with_redirected_output : IDisposable
         };
     }
 
-    private static void shouldBePlainText(string output)
+    /// <summary>
+    /// The one line of output that carries <paramref name="text"/>. AnsiConsole.Console is static and tests outside this collection
+    /// may write to it while these run, so each test looks at its own line rather than at everything written.
+    /// </summary>
+    private string lineWith(string text)
     {
-        output.ShouldNotContain("[green]");
-        output.ShouldNotContain("[red]");
-        output.ShouldNotContain("[/]");
-        output.ShouldNotContain("\u001b[", Case.Sensitive, "no ANSI escape codes in redirected output");
+        var lines = theOutput.ToString().Split('\n').Where(x => x.Contains(text)).ToArray();
+        lines.Length.ShouldBe(1, $"one line saying '{text}' in:\n{theOutput}");
+        return lines[0].TrimEnd('\r');
+    }
+
+    /// <summary>The line is exactly the message: no markup tags, no ANSI escape codes.</summary>
+    private void shouldBePlainText(string message)
+    {
+        lineWith(message).ShouldBe(message);
     }
 
     [Fact]
@@ -73,9 +92,21 @@ public class bug_1435_codegen_markup_with_redirected_output : IDisposable
 
         new GenerateCodeCommand().Execute(inputFor(host, CodeAction.test)).ShouldBeTrue();
 
-        var output = theOutput.ToString();
-        output.ShouldContain("Success!");
-        shouldBePlainText(output);
+        shouldBePlainText("Success!");
+    }
+
+    [Fact]
+    public void codegen_test_on_a_terminal_renders_the_markup_as_colour()
+    {
+        useConsole(AnsiSupport.Yes);
+        using var host = Host.CreateDefaultBuilder().Build();
+
+        new GenerateCodeCommand().Execute(inputFor(host, CodeAction.test)).ShouldBeFalse();
+
+        var line = lineWith($"No registered {nameof(ICodeFileCollection)} services were detected, aborting.");
+        line.ShouldContain("\u001b[", Case.Sensitive, "rendered as colour, not printed as markup");
+        line.ShouldNotContain("[red]");
+        line.ShouldNotContain("[/]");
     }
 
     [Fact]
@@ -85,9 +116,7 @@ public class bug_1435_codegen_markup_with_redirected_output : IDisposable
 
         new GenerateCodeCommand().Execute(inputFor(host, CodeAction.test)).ShouldBeFalse();
 
-        var output = theOutput.ToString();
-        output.ShouldContain($"No registered {nameof(ICodeFileCollection)} services were detected, aborting.");
-        shouldBePlainText(output);
+        shouldBePlainText($"No registered {nameof(ICodeFileCollection)} services were detected, aborting.");
     }
 
     [Fact]
@@ -102,8 +131,10 @@ public class bug_1435_codegen_markup_with_redirected_output : IDisposable
         input.LanguageFlag = CodegenLanguage.fsharp;
         new GenerateCodeCommand().Execute(input).ShouldBeFalse();
 
-        var output = theOutput.ToString();
-        output.ShouldContain("'codegen test' does not support --language fsharp");
-        shouldBePlainText(output);
+        // Long enough that Spectre wraps it at the console's width, so only its start is one line
+        var line = lineWith("'codegen test' does not support --language fsharp");
+        line.ShouldStartWith("'codegen test' does not support --language fsharp");
+        line.ShouldNotContain("[red]");
+        line.ShouldNotContain("\u001b[");
     }
 }

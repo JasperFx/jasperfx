@@ -9,6 +9,9 @@ using Spectre.Console;
 
 namespace CommandLineTests.Descriptions
 {
+    // describe --file records through the static AnsiConsole (Record() then ExportHtml()/ExportText()), so it shares the
+    // collection of the tests that swap AnsiConsole.Console: a swap between the two used to fail the export (jasperfx#1435)
+    [Collection("SetConsoleOutput")]
     public class DescribeCommandTests
     {
         private readonly ISystemPart[] theParts = new[]
