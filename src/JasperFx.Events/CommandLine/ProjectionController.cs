@@ -160,7 +160,8 @@ public class ProjectionController
                 else
                 {
                     _view.DisplayRebuildIsComplete();
-                    AnsiConsole.WriteLine($"[purple]Finished rebuild in {stopwatch.ElapsedMilliseconds} ms[/]");
+                    // jasperfx#1435: WriteLine prints markup literally, MarkupLine renders it
+                    AnsiConsole.MarkupLine($"[purple]Finished rebuild in {stopwatch.ElapsedMilliseconds} ms[/]");
                 }
             }
             catch (Exception e)
