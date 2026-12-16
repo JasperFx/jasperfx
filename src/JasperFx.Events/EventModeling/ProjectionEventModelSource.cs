@@ -260,8 +260,10 @@ public sealed class ProjectionEventModelSource : IEventModelDefinitionSource
     /// </para>
     /// <para>
     /// A projection that names nothing it writes still makes no slice. Its registration name is not a document
-    /// type, and a slice named after it could merge with a declared slice of a different read model; declare the
-    /// view with <c>Projects&lt;TProjection&gt;()</c> instead.
+    /// type, and a slice named after it could merge with a declared slice of a different read model. A batch
+    /// <c>IProjection</c> names what it writes by implementing <see cref="JasperFx.Events.Projections.IPublishesTypes" />, or at registration
+    /// with <c>DeleteViewTypeOnTeardown&lt;T&gt;()</c> (wolverine#6713); otherwise declare the view with
+    /// <c>Projects&lt;TProjection&gt;()</c>.
     /// </para>
     /// <para>
     /// Nor does a <see cref="SubscriptionType.CompositeProjection"/> make one per published document: what it

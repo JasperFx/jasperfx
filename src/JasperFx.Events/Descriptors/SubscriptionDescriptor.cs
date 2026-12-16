@@ -220,7 +220,9 @@ public class SubscriptionDescriptor : OptionsDescription
     /// <para>
     /// <b>Empty is a legitimate answer</b> and does not mean "writes nothing". A subscription writes
     /// nothing, but a flat table projection writes rows that have no type, and a bare
-    /// <c>IProjection</c> or an EF Core event projection never says what it writes.
+    /// <c>IProjection</c> or an EF Core event projection says what it writes only when it implements
+    /// <see cref="IPublishesTypes" /> or its registration names a type with
+    /// <see cref="AsyncOptions.DeleteViewTypeOnTeardown(Type)" /> (wolverine#6713).
     /// </para>
     /// </remarks>
     public TypeDescriptor[] PublishedTypes

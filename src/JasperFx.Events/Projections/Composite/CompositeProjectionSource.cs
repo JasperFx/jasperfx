@@ -59,9 +59,9 @@ public class CompositeProjectionSource<TOperations, TQuerySession> :
         // ShardName.Identity, and changing them would orphan every existing progression row.
         //
         // A raw projection that is not a ProjectionBase declares neither storage nor teardown, so
-        // there is nothing to adopt and nothing this wrapper can invent. Declare it at registration
-        // instead -- each store's composite exposes an Add(projection, Action<AsyncOptions>) overload
-        // for exactly that.
+        // there is nothing to adopt and nothing this wrapper can invent -- unless it implements
+        // IPublishesTypes (wolverine#6713, below). Otherwise declare it at registration -- each store's
+        // composite exposes an Add(projection, Action<AsyncOptions>) overload for exactly that.
         if (projection is ProjectionBase source)
         {
             replaceOptions(source.Options);
@@ -73,6 +73,9 @@ public class CompositeProjectionSource<TOperations, TQuerySession> :
         }
 
         Options.DeleteTablesPublishedBy(projection);
+
+        // wolverine#6713: a bare projection names the documents it writes by implementing IPublishesTypes
+        Options.DeleteTypesPublishedBy(projection);
     }
 
     public SubscriptionType Type => SubscriptionType.EventProjection;

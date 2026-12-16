@@ -610,4 +610,27 @@ Slices are named after the **document type**, which is how a declared View slice
 
 `ConsumedEvents` on a derived slice is the projection's apply set **minus the stream lifecycle events** — `Archived` and `Compacted<T>`, which every aggregation projection handles whether or not the aggregate declares an `Apply` for them. They are honest about what the projection handles and are not what a canvas means by the events a read model consumes: no command slice emits them, so they would render as stickies that link to nothing. `SubscriptionDescriptor.AppliedEvents` still carries them for consumers asking the wider question.
 
-A derived slice names one document, from `SubscriptionDescriptor.AggregateType`. A projection with no aggregate type that declares what it writes, a batch `IProjection` or an `EventProjection`, gets one View slice per document in its `PublishedTypes` instead, each handled by that projection (`ToSlices(subscription)` returns them all). A composite gets no slice of its own, because its events are every member's, and neither does a projection that names nothing it writes: declare that view with `Projects<TProjection>()`. `SubscriptionDescriptor.PublishedTypes` is the list for a consumer that wants every type a projection writes: the aggregate document, each document an event projection creates, what a composite's members write, flattened, and anything the composite names for teardown itself. It is distinct, ordered by full name, and empty for a subscription. Empty does not always mean "writes nothing", because a flat table projection writes rows with no type behind them, and a bare `IProjection` never says what it writes. An EF Core projection reports its entity type, which belongs to its `DbContext` rather than to the store's document mappings.
+A derived slice names one document, from `SubscriptionDescriptor.AggregateType`. A projection with no aggregate type that declares what it writes, a batch `IProjection` or an `EventProjection`, gets one View slice per document in its `PublishedTypes` instead, each handled by that projection (`ToSlices(subscription)` returns them all). A composite gets no slice of its own, because its events are every member's, and neither does a projection that names nothing it writes: declare that view with `Projects<TProjection>()`. `SubscriptionDescriptor.PublishedTypes` is the list for a consumer that wants every type a projection writes: the aggregate document, each document an event projection creates, what a composite's members write, flattened, and anything the composite names for teardown itself. It is distinct, ordered by full name, and empty for a subscription. Empty does not always mean "writes nothing", because a flat table projection writes rows with no type behind them, and a bare `IProjection` says what it writes only when it is told to (below). An EF Core projection reports its entity type, which belongs to its `DbContext` rather than to the store's document mappings.
+
+### A batch `IProjection` names the documents it writes
+
+A batch `IProjection` writes its documents in its own code, so nothing in its registration says what they are, and a declared View of its read model stays "declared only" (wolverine#6713). Say what it writes in one of two ways, and the store derives a View slice per document, handled by the projection, which merges with the declared slice of the same name:
+
+```cs
+// 1. On the projection: implement IPublishesTypes
+public class CleaningScheduleProjection : IProjection, IPublishesTypes
+{
+    public IEnumerable<Type> PublishedTypes() => [typeof(CleaningSchedule)];
+
+    public Task ApplyAsync(IDocumentOperations operations, IReadOnlyList<IEvent> events, CancellationToken cancellation)
+    {
+        // ...
+    }
+}
+
+// 2. At registration: name the document as a teardown target
+opts.Projections.Add(new CleaningScheduleProjection(), ProjectionLifecycle.Async, "CleaningSchedule",
+    asyncConfiguration: x => x.DeleteViewTypeOnTeardown<CleaningSchedule>());
+```
+
+Both make the document a teardown target, so a rebuild of the projection deletes the documents it wrote before it replays, which a batch projection needs anyway. `IPublishesTypes` is read the same way by Marten, Polecat and Fisher, through `ProjectionWrapper`, the container-scoped wrapper and a composite's member wrapper. A projection that derives from `ProjectionBase` (an `EventProjection`, an aggregation) declares its types through `RegisterPublishedType` as before; the interface is for the projection that does not.

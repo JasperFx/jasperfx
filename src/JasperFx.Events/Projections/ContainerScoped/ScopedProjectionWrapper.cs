@@ -67,6 +67,9 @@ public class ScopedProjectionWrapper<TProjection, TOperations, TQuerySession> : 
 
         Options.DeleteTablesPublishedBy(raw);
 
+        // wolverine#6713: a bare projection names the documents it writes by implementing IPublishesTypes
+        Options.DeleteTypesPublishedBy(raw);
+
         base.Version = 1;
         if (typeof(TProjection).TryGetAttribute<ProjectionVersionAttribute>(out var att))
         {

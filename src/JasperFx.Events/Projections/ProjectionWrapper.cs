@@ -82,6 +82,9 @@ public class ProjectionWrapper<TOperations, TQuerySession> :
         }
 
         Options.DeleteTablesPublishedBy(projection);
+
+        // wolverine#6713: a bare projection names the documents it writes by implementing IPublishesTypes
+        Options.DeleteTypesPublishedBy(projection);
     }
 
     [ChildDescription] public IJasperFxProjection<TOperations> Inner { get; }
