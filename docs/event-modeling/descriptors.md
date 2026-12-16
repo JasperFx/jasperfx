@@ -216,7 +216,8 @@ The generator also writes `ProjectionShapes`: the shapes of the documents the as
 ### Messages <Badge type="tip" text="3.29" />
 
 `EventModelDescriptor.Messages` is one `MessageDeliveryDescriptor` per message type whose delivery the model declares
-or a source observed ([Delivery and Ordering of Messages](/event-modeling/declaring#delivery-and-ordering-of-messages)):
+or a source observed ([Delivery and Ordering of Messages](/event-modeling/declaring#delivery-and-ordering-of-messages),
+which also says what each guarantee and ordering means):
 the `MessageType`, the declared `Guarantee` (`DeliveryGuarantee?`), `Ordering` (`MessageOrdering`, `Unordered` by
 default) and `OrderingKey`, the `Observations` and a `Provenance`. A `MessageEndpointObservation` is a `Side` (`Sender`
 or `Listener`) and a `Durability` (`Durable`, `Buffered`, `Inline`), plus `Endpoint`, `UsesOutbox`, `UsesInbox`,

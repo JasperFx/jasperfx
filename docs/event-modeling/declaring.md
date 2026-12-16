@@ -805,20 +805,84 @@ public class CartMessagesModel : EventModelDefinition
 <sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/MessageDeliverySamples.cs#L16-L39' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_declaring_message_delivery' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
-`Delivery(…)` takes one of four guarantees, and each asks for its own configuration of the endpoints the message goes
-through:
+### What each guarantee means
 
-| Guarantee | Sender | Listener | Extra |
-|-----------|--------|----------|-------|
-| `AtLeastOnce` | durable, with the outbox | durable, with the inbox | |
-| `EffectivelyOnce` | durable, with the outbox | durable, with the inbox | de-duplication on the listener |
-| `AtMostOnce` | inline, with no redelivery | inline or buffered | |
-| `FireAndForget` | buffered | buffered | |
+`Delivery(…)` takes one of four guarantees. A guarantee is a promise about failure: what happens to a message when a
+process crashes, a broker drops a connection or a handler throws halfway through. Each stronger guarantee costs more,
+in storage, latency or code, so declare the weakest one the design can live with. From weakest to strongest:
 
-The ordering is `Unordered()`, the default (any order, in parallel), `Sequential()` (one at a time, in the order sent)
-or `OrderedBy(x => x.CartId)` (in order per key, so different carts run in parallel). `OrderedBy("CartId")` names the
-member as a string, and `Message("Name")` declares a message whose type doesn't exist yet. Declaring the same message
-again replaces the earlier declaration as a whole; it never adds a second one.
+| Guarantee | Can it be lost? | Can it be handled twice? | Choose it for |
+|-----------|-----------------|--------------------------|---------------|
+| `FireAndForget` | yes | yes, if an end retries | telemetry, cache invalidation, notifications whose loss is harmless |
+| `AtMostOnce` | yes | no | side effects that must not repeat, where a duplicate is worse than a miss |
+| `AtLeastOnce` | no, once the sending transaction commits | yes | most business messages, with an idempotent handler |
+| `EffectivelyOnce` | no, once the sending transaction commits | yes, but the second delivery has no effect | business messages whose producer may send the same thing twice |
+
+#### FireAndForget
+
+The message may be lost on a crash or a broker failure, and nothing tries it again. Nothing is stored on either side,
+so it is the cheapest guarantee and the fastest. Choose it when a lost message costs nothing, usually because another
+one replaces it soon: a price ticker, a metrics sample, a "this cache entry is stale" notice, a toast in a UI. A
+`PriceChanged` message is the example above: if one goes missing, the next one carries the current price anyway.
+
+#### AtMostOnce
+
+The message is never handled twice, but it may be lost. Nothing redelivers it and nothing retries it: the sender sends
+it once, as the work happens, and the listener handles it once or not at all. Choose it for a side effect that must not
+repeat, where a duplicate does more harm than a miss: charging a card through a payment API that is not idempotent,
+sending an SMS that costs money, firing a physical device. Losing one shows up as a gap a person or a reconciliation job
+can notice and fix; repeating one can't be taken back.
+
+#### AtLeastOnce
+
+The message is never lost once the transaction that sends it commits, but it may be handled more than once. The sender
+stores it with the work that sends it (an outbox), so it goes out if and only if that work commits; the listener stores
+it before handling it (an inbox), so a crash mid-handler means it is handled again after the restart, and a failure
+means it is retried. Choose it for most business messages: an order placed, a cart published, a payment received. The
+price is that **the handler must be idempotent**. Handling the same message a second time has to leave the system as
+the first time did, by checking state before acting, by an upsert instead of an insert, or by a natural key the
+database refuses to store twice.
+
+#### EffectivelyOnce
+
+`AtLeastOnce`, plus explicit de-duplication on the listener: a duplicate is recognised and skipped, so it has no
+effect. Choose it when the handler can't be made idempotent cheaply and the producer can send the same business message
+twice: a user who clicks *Submit* twice, an upstream system that republishes after a timeout, a scheduler that fires
+the same occurrence again after a failover.
+
+::: warning EffectivelyOnce is not exactly-once delivery
+No messaging system can promise that a message crosses a network exactly once. `EffectivelyOnce` still delivers at
+least once; what it adds is that the second delivery is recognised by an identity and does nothing. The effect happens
+once, the delivery doesn't.
+:::
+
+The de-duplication has to be explicit, keyed on something that identifies the business message, such as an order
+number or an idempotency key the producer sets. An inbox that refuses a message id it has already stored doesn't count
+on its own: it only catches the *same* delivery arriving again, such as a broker redelivering after a lost
+acknowledgement, and not a producer that sends the same business message twice as two separate messages with two ids.
+A durable listener with an inbox delivers `AtLeastOnce`; only one that also de-duplicates delivers `EffectivelyOnce`.
+
+### What each ordering means
+
+The ordering says whether the messages of a type have to be processed in a particular order:
+
+| Ordering | Meaning | Throughput | Choose it for |
+|----------|---------|------------|---------------|
+| `Unordered()` | any order, in parallel. The default | as many at a time as the listener allows | messages that don't depend on each other |
+| `Sequential()` | one at a time, in the order they arrive | one at a time: a slow or failing message holds up every message behind it | a small stream where every message depends on the one before it |
+| `OrderedBy(x => x.CartId)` | in order for each key, in parallel across keys | parallel across keys; a slow key holds up only its own messages | messages about one thing (a cart, an account, a stream) that must apply in order |
+
+`OrderedBy(key)` is usually what a design means when it says "in order": the messages about one cart must apply in the
+order they were sent, but two carts have nothing to do with each other. Pick the key that matches the consistency
+boundary, often the stream or aggregate id. `Sequential()` costs all parallelism, so declare it only when every message
+of the type really does depend on the one before it. `OrderedBy("CartId")` names the member as a string, and
+`Message("Name")` declares a message whose type doesn't exist yet. Declaring the same message again replaces the earlier
+declaration as a whole; it never adds a second one.
+
+Ordering is a promise about the messages that succeed. A message retried in place holds up the messages behind it, but
+one scheduled for a later retry, put back at the end of the queue or moved to a dead letter queue gives up its place, and
+the messages behind it run first. A handler that can't tolerate a gap checks for it, usually with a version or sequence
+number on the message.
 
 The declaration lands on `EventModelDescriptor.Messages`, one `MessageDeliveryDescriptor` per type: the
 `MessageType`, the `Guarantee` (null when only an ordering was declared), the `Ordering` and the `OrderingKey`.
@@ -863,28 +927,71 @@ and `InferredOrdering`:
 | partitioning by a member, or a Kafka partition key | `OrderedBy(member)` |
 | anything else | `Unordered` |
 
-When the ends disagree, the weakest one decides, and `InferredGuaranteeNote` (or `InferredOrderingNote`) names it:
-*the listener on local://carts is buffered*. A message nothing observed, one that never leaves the process, has no
-inferred value. `GuaranteeSource` and `OrderingSource` say whether each value was `Declared`, `Inferred` or
-`DeclaredAndInferred`, and all of these go on the wire beside the declared values. With nothing declared, the inferred
-value is the model's answer (`EffectiveGuarantee`, `EffectiveOrdering`).
+### The weakest link decides
 
-When the model is assembled, a declared value the inferred one doesn't keep becomes a disagreement on the model's
-hotspots, beside the others, naming both values and the endpoint
+A message's delivery is a chain, and a chain is as strong as its weakest link. A message that leaves a durable outbox
+and lands on a listener that buffers it in memory is lost if that listener's process dies, so the configuration as a
+whole delivers `FireAndForget`, however carefully the sender stores it. The inference therefore ranks every observed
+end, in the order `FireAndForget`, `AtMostOnce`, `AtLeastOnce`, `EffectivelyOnce`, and the weakest one decides.
+`InferredGuaranteeNote` names it: *the listener on local://carts is buffered*. Two details follow from what each guarantee
+means:
+
+- `AtMostOnce` needs every end on board: every sender sends inline and doesn't send again, and every listener is inline
+  or buffered and never retries. One end that redelivers can handle the message twice.
+- A durable sender with the outbox limits nothing on its own once a listener is observed: whether a redelivery is
+  harmless is decided where the message is handled. With only senders observed, it gives `AtLeastOnce`.
+
+An endpoint that can't say whether it redelivers (`Redelivers` is null) never counts against `AtMostOnce`.
+
+Ordering works the same way. Every endpoint that reports an order has to keep it: one listener that processes in
+parallel makes the message `Unordered`, and `InferredOrderingNote` names it (*the listener on local://carts processes in
+parallel*). Endpoints that partition by different members keep no order at all. A sender that says nothing about order
+leaves it to the listener.
+
+### Declared and inferred
+
+The two values answer different questions. The **declared** value is what the design needs, written by the people who
+know the domain. The **inferred** value is what the configuration delivers **as built**, worked out from what the code
+does. Neither is right by default, so when they differ the model doesn't pick one silently: it records a disagreement
+on the model's hotspots, beside the others, naming both values and the endpoint
 ([A delivery the configuration breaks is a hotspot](/event-modeling/hotspots#a-delivery-the-configuration-breaks-is-a-hotspot)):
 
 > ⚠ `Delivery of CartPublished: declared AtLeastOnce, but the configuration delivers FireAndForget: the sender on rabbitmq://queue/carts is buffered`
 
-`EffectivelyOnce` keeps a declared `AtLeastOnce`, since de-duplicating takes nothing away; sequential processing keeps
-every ordering, and partitioning by the same key keeps `OrderedBy`. `Unordered` asks for nothing, so nothing disagrees
-with it. A message nobody declared has no disagreement, however it's configured;
-for one that crosses a commit boundary, a source can ask the standard question instead,
-`HotspotDescriptor.UndeclaredDelivery("CartPublished")`:
+The fix is one of two. Either the configuration is wrong, and the team changes the endpoint, or the declaration was
+stronger than the design needs, and the team changes the declaration. Which one is a conversation, not something a tool
+can decide.
+
+A guarantee is a decision, not a floor, so a stronger configuration doesn't keep a weaker declaration. A declared
+`AtMostOnce` on a durable endpoint disagrees, because a durable endpoint may handle the message twice, and a declared
+`FireAndForget` on a durable one disagrees too, since the team is paying for storage the design said it doesn't need. The
+one exception: `EffectivelyOnce` keeps a declared `AtLeastOnce`, since de-duplicating takes nothing away. Orderings do
+nest: sequential processing keeps every ordering, partitioning by the same key keeps `OrderedBy`, and `Unordered` asks
+for nothing, so nothing disagrees with it.
+
+`GuaranteeSource` and `OrderingSource` say whether each value was `Declared`, `Inferred` or `DeclaredAndInferred`, and
+all of these go on the wire beside the declared values. With nothing declared, the inferred value is the model's answer
+(`EffectiveGuarantee`, `EffectiveOrdering`), and nothing disagrees. A message nothing observed, one that never leaves the
+process, has no inferred value.
+
+### A message nobody declared
+
+A message nobody declared has no disagreement, however it's configured. One case is worth asking about all the same: a
+slice that appends events **and** publishes or sends a message has made a promise it may not know about. If the events
+commit and the message is lost, or the message goes out and the events roll back, the rest of the system sees something
+that didn't happen. Whether the message must commit with the events is the outbox question, so the model asks it as a
+standard [question](/event-modeling/hotspots#a-question-is-the-red-card), `HotspotDescriptor.UndeclaredDelivery("CartPublished")`:
 
 > ❓ `Must CartPublished commit with the slice's events? Declare its delivery guarantee: model.Message<CartPublished>().Delivery(DeliveryGuarantee.…)`
 
-Wolverine decides when that question applies. Each message also describes itself for a report such as
-`describe-event-model`, with its declaration, what was inferred, and what was observed:
+The answer is a declared guarantee: `AtLeastOnce` or `EffectivelyOnce` when the message must commit with the events,
+`FireAndForget` or `AtMostOnce` when it doesn't have to. Declaring an ordering alone doesn't answer it. The deriving
+source decides when the question applies; Wolverine asks it for exactly that case, and for nothing else.
+
+### Describing a message
+
+Each message describes itself for a report such as `describe-event-model`, with its declaration, what was
+inferred, and what was observed:
 
 <!-- snippet: sample_describing_message_delivery -->
 <a id='snippet-sample_describing_message_delivery'></a>
@@ -903,6 +1010,52 @@ foreach (var hotspot in model.Hotspots.Where(x => x.MessageDisagreement is not n
 ```
 <sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/MessageDeliverySamples.cs#L68-L82' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_describing_message_delivery' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
+
+### What it means for Wolverine
+
+JasperFx only defines the declarations and the inference. [Wolverine](https://wolverinefx.io) reads its own endpoint
+configuration and reports an observation for every endpoint a message type crosses: the endpoints it is routed to, and
+the endpoints its handler listens on, local queues included. Each guarantee and each ordering maps onto Wolverine
+configuration like this:
+
+| Guarantee | Sender | Listener | Also |
+|-----------|--------|----------|------|
+| `FireAndForget` | a [buffered](https://wolverinefx.io/guide/runtime.html#endpoint-types) endpoint, `BufferedInMemory()` | `BufferedInMemory()` | nothing |
+| `AtMostOnce` | `SendInline()` on the subscriber rule, with no [sending failure rule](https://wolverinefx.io/guide/messaging/sending-error-handling.html) that retries | `ProcessInline()` or `BufferedInMemory()` | no [error policy](https://wolverinefx.io/guide/handlers/error-handling.html) that retries or requeues the message (`RetryTimes`, `RetryWithCooldown`, `ScheduleRetry`, `Requeue`, `MaximumAttempts` above 1), on the handler or globally |
+| `AtLeastOnce` | the [durable outbox](https://wolverinefx.io/guide/durability/#using-the-outbox-for-outgoing-messages): `UseDurableOutbox()`, or `opts.Policies.UseDurableOutboxOnAllSendingEndpoints()` | the [durable inbox](https://wolverinefx.io/guide/durability/#using-the-inbox-for-incoming-messages): `UseDurableInbox()`, or `opts.Policies.UseDurableInboxOnAllListeners()` | message persistence, such as `opts.PersistMessagesWithPostgresql(...)`; an [idempotent handler](https://wolverinefx.io/tutorials/idempotency.html) |
+| `EffectivelyOnce` | the durable outbox | the durable inbox | `[Deduplicated]` on the handler: [logical message de-duplication](https://wolverinefx.io/guide/durability/idempotency.html#logical-message-deduplication) by a business id |
+
+For a [local queue](https://wolverinefx.io/guide/messaging/transports/local.html#durable-local-messages) the sender and the
+listener are the same queue, so one switch covers both: `opts.LocalQueue("...").UseDurableInbox()`, or
+`opts.Policies.UseDurableLocalQueues()` for every local queue. A durable endpoint in an application with no message
+persistence has neither an outbox nor an inbox, and is reported that way.
+
+Wolverine's inbox already discards a message id it has stored, and an
+[in-memory idempotency guard](https://wolverinefx.io/guide/messaging/listeners.html#in-memory-idempotency-guard),
+`WithInMemoryIdempotency()`, does the same on a buffered, inline or native-ack listener. Both key on the envelope id, so
+neither is the explicit de-duplication `EffectivelyOnce` asks for: Wolverine reports a guard on a non-durable listener
+as de-duplicating, but such a listener never reaches `AtLeastOnce`. In practice `EffectivelyOnce` means the durable
+inbox with `[Deduplicated]` on the handler.
+
+| Ordering | Listener | Also |
+|----------|----------|------|
+| `Unordered()` | nothing: listeners process in parallel by default | |
+| `Sequential()` | `Sequential()` with one listener (`ListenerCount(1)`), `opts.LocalQueue("...").Sequential()`, or [`ListenWithStrictOrdering()`](https://wolverinefx.io/guide/messaging/listeners.html#strictly-ordered-listeners) | sequential processing is per node: across a cluster only `ListenWithStrictOrdering()`, which listens on one node, keeps one sequence |
+| `OrderedBy(key)` | [`PartitionProcessingByGroupId(...)`](https://wolverinefx.io/guide/messaging/partitioning.html#partitioned-processing-at-any-endpoint) on the listener | a [message partitioning rule](https://wolverinefx.io/guide/messaging/partitioning.html#specifying-grouping-rules) that groups the message by the key, such as `opts.MessagePartitioning.ByMessage<T>(x => x.Key.ToString())`; a [partitioned topology](https://wolverinefx.io/guide/messaging/partitioning.html#global-partitioning) or a [Kafka topic](https://wolverinefx.io/guide/messaging/transports/kafka.html#publishing-by-partition-key), which keys each record by the group id, keeps the order on the way there. Partitioned processing on one listener is per node too: across a cluster, pin the listener with `ExclusiveNodeWithParallelism()` or use global partitioning |
+
+::: warning The outbox and the inbox are your choice, per route
+The durable outbox and inbox cost a database write per message on each side. They are a choice the team makes for each
+route, and Wolverine never turns them on because a model declares `AtLeastOnce`. They are never defaults, and Wolverine's
+`scaffold` command never changes configuration: for each declaration the configuration doesn't meet, it prints a notice
+naming the configuration line that would meet it and the endpoint it belongs on, and leaves the decision to you.
+:::
+
+Wolverine's documentation has the details: what it reads from each endpoint and how `describe-event-model` shows it in
+[Delivery guarantees and ordering](https://wolverinefx.io/guide/command-line.html#delivery-guarantees-and-ordering), the
+`scaffold` notices in
+[Delivery and ordering notices](https://wolverinefx.io/guide/command-line.html#delivery-and-ordering-notices), and a worked
+introduction in the
+[Event Modeling tutorial](https://wolverinefx.io/tutorials/event-modeling.html#delivery-guarantees-and-ordering).
 
 ## Rules and Questions
 
