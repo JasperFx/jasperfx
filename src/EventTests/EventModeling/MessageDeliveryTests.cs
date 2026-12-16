@@ -172,6 +172,13 @@ public class MessageDeliveryTests
         => listener(EndpointDurability.Inline, deduplicated: deduplicated, redelivers: redelivers, endpoint: endpoint,
             acksAfterHandling: true);
 
+    // A buffered listener that settles each message only once it is handled, such as Kafka's, whose committed offset
+    // never passes a record still in its buffer (3.29.2, wolverine#6715)
+    private static MessageEndpointObservation bufferedAcking(bool deduplicated = false, bool? redelivers = null,
+        string? endpoint = null)
+        => listener(EndpointDurability.Buffered, deduplicated: deduplicated, redelivers: redelivers, endpoint: endpoint,
+            acksAfterHandling: true);
+
     public static IEnumerable<object[]> DeliveryCases()
     {
         // AtLeastOnce: durable outbox, durable inbox
@@ -188,9 +195,15 @@ public class MessageDeliveryTests
         yield return [DeliveryGuarantee.AtLeastOnce, acking(redelivers: true), true];
         yield return [DeliveryGuarantee.AtLeastOnce, listener(EndpointDurability.Inline), false];
         yield return [DeliveryGuarantee.AtLeastOnce, listener(EndpointDurability.Inline, redelivers: true), false];
-        // A buffered listener acknowledges on receipt, whatever it says, and a sender is not a listener
-        yield return [DeliveryGuarantee.AtLeastOnce, listener(EndpointDurability.Buffered, acksAfterHandling: true), false];
+        // 3.29.2: when the listener acknowledges decides, not its mode. A buffered listener that acknowledges after
+        // handling is at least once on its side; one that acknowledges on receipt is not. A sender is not a listener
+        yield return [DeliveryGuarantee.AtLeastOnce, bufferedAcking(), true];
+        yield return [DeliveryGuarantee.AtLeastOnce, bufferedAcking(redelivers: true), true];
+        yield return [DeliveryGuarantee.AtLeastOnce, listener(EndpointDurability.Buffered, acksAfterHandling: false), false];
         yield return [DeliveryGuarantee.AtLeastOnce, sender(EndpointDurability.Inline) with { AcknowledgesAfterHandling = true }, false];
+        yield return [DeliveryGuarantee.AtLeastOnce, sender(EndpointDurability.Buffered) with { AcknowledgesAfterHandling = true }, false];
+        // The inbox decides a durable listener, whatever it says about acknowledging
+        yield return [DeliveryGuarantee.AtLeastOnce, listener(EndpointDurability.Durable, inbox: false, acksAfterHandling: true), false];
 
         // EffectivelyOnce: the same, plus de-duplication on the listener
         yield return [DeliveryGuarantee.EffectivelyOnce, sender(EndpointDurability.Durable, outbox: true), true];
@@ -200,6 +213,9 @@ public class MessageDeliveryTests
         yield return [DeliveryGuarantee.EffectivelyOnce, listener(EndpointDurability.Inline, deduplicated: true), false];
         yield return [DeliveryGuarantee.EffectivelyOnce, acking(deduplicated: true), true];
         yield return [DeliveryGuarantee.EffectivelyOnce, acking(), false];
+        yield return [DeliveryGuarantee.EffectivelyOnce, bufferedAcking(deduplicated: true), true];
+        yield return [DeliveryGuarantee.EffectivelyOnce, bufferedAcking(), false];
+        yield return [DeliveryGuarantee.EffectivelyOnce, listener(EndpointDurability.Buffered, deduplicated: true), false];
 
         // AtMostOnce: an inline sender with no redelivery; an inline or buffered listener that does not retry
         yield return [DeliveryGuarantee.AtMostOnce, sender(EndpointDurability.Inline), true];
@@ -214,6 +230,8 @@ public class MessageDeliveryTests
         // The broker redelivers to a listener that acknowledges after handling, so it can handle a message twice
         yield return [DeliveryGuarantee.AtMostOnce, acking(), false];
         yield return [DeliveryGuarantee.AtMostOnce, acking(redelivers: false), false];
+        yield return [DeliveryGuarantee.AtMostOnce, bufferedAcking(), false];
+        yield return [DeliveryGuarantee.AtMostOnce, bufferedAcking(redelivers: false), false];
 
         // FireAndForget asks nothing of an end: a guarantee is a floor, and every end delivers at least this
         yield return [DeliveryGuarantee.FireAndForget, sender(EndpointDurability.Buffered), true];
@@ -223,6 +241,7 @@ public class MessageDeliveryTests
         yield return [DeliveryGuarantee.FireAndForget, listener(EndpointDurability.Durable, inbox: true), true];
         yield return [DeliveryGuarantee.FireAndForget, listener(EndpointDurability.Inline), true];
         yield return [DeliveryGuarantee.FireAndForget, acking(), true];
+        yield return [DeliveryGuarantee.FireAndForget, bufferedAcking(), true];
     }
 
     [Theory]
@@ -276,6 +295,7 @@ public class MessageDeliveryTests
 
     private const string Queue = "rabbitmq://queue/carts";
     private const string Local = "local://carts";
+    private const string Topic = "kafka://topic/carts";
 
     public static IEnumerable<object?[]> GuaranteeInferenceCases()
     {
@@ -309,10 +329,25 @@ public class MessageDeliveryTests
         yield return [new[] { sender(EndpointDurability.Buffered, endpoint: Queue), acking(endpoint: Queue) },
             DeliveryGuarantee.FireAndForget, "the sender on rabbitmq://queue/carts is buffered"];
 
-        // A buffered listener is lossy whatever it says about acknowledging
-        yield return [new[] { sender(EndpointDurability.Durable, true), listener(EndpointDurability.Buffered, acksAfterHandling: true, endpoint: Local) },
+        // 3.29.2: a buffered listener that acknowledges after handling (a Kafka listener) is at least once on its side,
+        // and effectively once when it de-duplicates
+        yield return [new[] { sender(EndpointDurability.Durable, true), bufferedAcking() }, DeliveryGuarantee.AtLeastOnce, null];
+        yield return [new[] { sender(EndpointDurability.Durable, true), bufferedAcking(redelivers: true) }, DeliveryGuarantee.AtLeastOnce, null];
+        yield return [new[] { sender(EndpointDurability.Durable, true), bufferedAcking(deduplicated: true) }, DeliveryGuarantee.EffectivelyOnce, null];
+        yield return [new[] { bufferedAcking() }, DeliveryGuarantee.AtLeastOnce, null];
+        yield return [new[] { sender(EndpointDurability.Durable, true), bufferedAcking(endpoint: Topic), acking(deduplicated: true, endpoint: Queue) },
+            DeliveryGuarantee.AtLeastOnce, "the listener on kafka://topic/carts does not de-duplicate"];
+        yield return [new[] { sender(EndpointDurability.Inline, endpoint: Topic), bufferedAcking(endpoint: Topic) },
+            DeliveryGuarantee.FireAndForget,
+            "the sender on kafka://topic/carts is inline; the listener on kafka://topic/carts may handle it twice when the broker redelivers it"];
+
+        // A buffered listener that acknowledges on receipt stays lossy: FireAndForget behind the outbox, AtMostOnce
+        // when nothing retries
+        yield return [new[] { sender(EndpointDurability.Durable, true), listener(EndpointDurability.Buffered, acksAfterHandling: false, endpoint: Local) },
             DeliveryGuarantee.FireAndForget,
             "the listener on local://carts is buffered; the sender may send it twice from the outbox"];
+        yield return [new[] { sender(EndpointDurability.Inline, redelivers: false), listener(EndpointDurability.Buffered, acksAfterHandling: false) },
+            DeliveryGuarantee.AtMostOnce, null];
 
         // The ends disagree: the weakest link decides, and the note names it
         yield return [new[] { sender(EndpointDurability.Durable, true, endpoint: Queue), listener(EndpointDurability.Buffered, endpoint: Local) },

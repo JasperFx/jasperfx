@@ -27,9 +27,9 @@ public enum DeliveryGuarantee
 
     /// <summary>
     /// The message is never lost, and may arrive more than once: a durable sender with the outbox, so it commits
-    /// with the work that sent it, and on the listening side a durable listener with the inbox, or a listener that
-    /// acknowledges a message only after handling it on a broker that redelivers what is not acknowledged
-    /// (<see cref="MessageEndpointObservation.AcknowledgesAfterHandling"/>).
+    /// with the work that sent it, and on the listening side a durable listener with the inbox, or an inline or
+    /// buffered listener that acknowledges a message only after handling it on a broker that redelivers what is not
+    /// acknowledged (<see cref="MessageEndpointObservation.AcknowledgesAfterHandling"/>).
     /// </summary>
     AtLeastOnce,
 
@@ -144,13 +144,17 @@ public sealed record MessageEndpointObservation(MessageEndpointSide Side, Endpoi
     public bool Deduplicated { get; init; }
 
     /// <summary>
-    /// An <see cref="EndpointDurability.Inline"/> listener only (jasperfx#1438, 3.29.1): the listener acknowledges a
-    /// message to the broker only after the handler is done with it, and the broker delivers it again when it is not
+    /// An <see cref="EndpointDurability.Inline"/> or <see cref="EndpointDurability.Buffered"/> listener only
+    /// (jasperfx#1438, 3.29.1; buffered listeners since 3.29.2, wolverine#6715): the listener acknowledges a message to
+    /// the broker only after the handler is done with it, and the broker delivers it again when it is not
     /// acknowledged, after a crash, a lost connection or a nack. The broker holds the message until it is handled, as
-    /// an inbox would, so the listener delivers <see cref="DeliveryGuarantee.AtLeastOnce"/> on its side. Wolverine sets
-    /// it for an inline or native-ack listener on a broker that redelivers; a local queue has no broker behind it and
-    /// never does. Ignored on a buffered listener, which acknowledges on receipt, and on a sender. False when the
-    /// source does not say, which is how a source older than 3.29.1 reads.
+    /// an inbox would, so the listener delivers <see cref="DeliveryGuarantee.AtLeastOnce"/> on its side. What counts is
+    /// when the acknowledgement happens, not the endpoint's mode: Wolverine sets it for an inline or native-ack
+    /// listener on a broker that redelivers, and for a buffered listener that settles each message only once it is
+    /// handled, such as a Kafka listener, whose committed offset never passes a record still in its buffer. A
+    /// buffered listener that acknowledges on receipt does not set it, and stays lossy; a local queue has no broker
+    /// behind it and never does. Ignored on a durable listener, which the inbox decides, and on a sender. False when
+    /// the source does not say, which is how a source older than 3.29.1 reads.
     /// </summary>
     /// <remarks>
     /// Separate from <see cref="Redelivers"/>, which says the endpoint may try a message again after a failure, such as
@@ -250,7 +254,7 @@ public sealed record MessageEndpointObservation(MessageEndpointSide Side, Endpoi
 /// <para>
 /// <b>The expected configuration</b> per end (<see cref="Satisfies(DeliveryGuarantee, MessageEndpointObservation)"/>):
 /// <see cref="DeliveryGuarantee.AtLeastOnce"/> needs a durable sender with the outbox, and a durable listener with the
-/// inbox or an inline listener that acknowledges after handling on a broker that redelivers
+/// inbox or an inline or buffered listener that acknowledges after handling on a broker that redelivers
 /// (<see cref="MessageEndpointObservation.AcknowledgesAfterHandling"/>); <see cref="DeliveryGuarantee.EffectivelyOnce"/>
 /// the same, with de-duplication on the listener; <see cref="DeliveryGuarantee.AtMostOnce"/> an inline sender that does
 /// not redeliver and an inline or buffered listener that does not retry and that nothing redelivers to;
@@ -319,8 +323,8 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
     /// <remarks>
     /// <para>
     /// Each end either holds the message until it is done with it, so a crash cannot lose it (a durable sender with the
-    /// outbox; a durable listener with the inbox, or an inline listener that acknowledges after handling on a broker
-    /// that redelivers), or it can lose it. Each end either never delivers the message twice (an inline sender that
+    /// outbox; a durable listener with the inbox, or an inline or buffered listener that acknowledges after handling on
+    /// a broker that redelivers), or it can lose it. Each end either never delivers the message twice (an inline sender that
     /// does not redeliver; an inline or buffered listener that does not retry and that nothing redelivers to), or it can.
     /// </para>
     /// <para>
@@ -461,8 +465,10 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
 
     /// <summary>
     /// Whether a listener keeps a message safe until it is handled, so a crash cannot lose it: a durable listener with
-    /// the inbox, or an inline listener that acknowledges after handling on a broker that redelivers
-    /// (<see cref="MessageEndpointObservation.AcknowledgesAfterHandling"/>). False for a sender.
+    /// the inbox, or an inline or buffered listener that acknowledges after handling on a broker that redelivers
+    /// (<see cref="MessageEndpointObservation.AcknowledgesAfterHandling"/>). It is when the listener acknowledges that
+    /// decides, not its mode (3.29.2): a buffered listener that acknowledges on receipt can still lose what sits in its
+    /// buffer. False for a sender.
     /// </summary>
     public static bool HoldsUntilHandled(MessageEndpointObservation observation)
     {
@@ -470,7 +476,8 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
         if (observation.Side != MessageEndpointSide.Listener) return false;
 
         return (observation.Durability == EndpointDurability.Durable && observation.UsesInbox)
-               || (observation.Durability == EndpointDurability.Inline && observation.AcknowledgesAfterHandling);
+               || (observation.Durability is EndpointDurability.Inline or EndpointDurability.Buffered
+                   && observation.AcknowledgesAfterHandling);
     }
 
     private static DeliveryGuarantee levelOf(MessageEndpointObservation observation, EndFacts facts)
@@ -495,10 +502,10 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
             (EndpointDurability.Durable, false) when !observation.UsesInbox => "is durable but does not use the inbox",
             (EndpointDurability.Durable, false) when !observation.Deduplicated => "does not de-duplicate",
             (EndpointDurability.Durable, _) => "is durable",
+            (EndpointDurability.Inline or EndpointDurability.Buffered, false) when observation.AcknowledgesAfterHandling && !observation.Deduplicated => "does not de-duplicate",
+            (EndpointDurability.Inline or EndpointDurability.Buffered, false) when observation.AcknowledgesAfterHandling => "acknowledges after handling",
             (EndpointDurability.Buffered, _) when observation.Redelivers == true => sender ? "is buffered and redelivers" : "is buffered and retries",
             (EndpointDurability.Buffered, _) => "is buffered",
-            (EndpointDurability.Inline, false) when observation.AcknowledgesAfterHandling && !observation.Deduplicated => "does not de-duplicate",
-            (EndpointDurability.Inline, false) when observation.AcknowledgesAfterHandling => "acknowledges after handling",
             (EndpointDurability.Inline, _) when observation.Redelivers == true => sender ? "is inline and redelivers" : "is inline and retries",
             _ => "is inline",
         };
