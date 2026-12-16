@@ -222,7 +222,8 @@ the `MessageType`, the declared `Guarantee` (`DeliveryGuarantee?`), `Ordering` (
 default) and `OrderingKey`, the `Observations` and a `Provenance`. A `MessageEndpointObservation` is a `Side` (`Sender`
 or `Listener`) and a `Durability` (`Durable`, `Buffered`, `Inline`), plus `Endpoint`, `UsesOutbox`, `UsesInbox`,
 `Deduplicated`, `AcknowledgesAfterHandling` (3.29.1: an inline listener that acknowledges only after handling, on a
-broker that redelivers what isn't acknowledged; false when a source doesn't say), `Redelivers`, `Ordering`,
+broker that redelivers what isn't acknowledged, and since 3.29.2 a buffered one that does; false when a source doesn't
+say), `Redelivers`, `Ordering`,
 `OrderingKey` and `Provenance`. `MessageDeliveryDescriptor.HoldsUntilHandled(observation)` says whether a listener keeps
 a message safe until it is handled, with the inbox or with such a broker. `MessageOf(type)` finds one, and
 `model.Observe(type, observation)` adds an observation.

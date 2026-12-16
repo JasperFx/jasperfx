@@ -896,8 +896,9 @@ The declaration lands on `EventModelDescriptor.Messages`, one `MessageDeliveryDe
 
 A code-derived source reports what it observes of each message type: the endpoints it is sent to and received from,
 how each holds the message (`EndpointDurability.Durable`, `Buffered` or `Inline`), whether the sender uses the outbox,
-whether the listener uses the inbox and de-duplicates, whether an inline listener acknowledges only after handling on a
-broker that redelivers what isn't acknowledged (`AcknowledgesAfterHandling`, <Badge type="tip" text="3.29.1" />), whether
+whether the listener uses the inbox and de-duplicates, whether an inline or buffered listener acknowledges only after
+handling on a broker that redelivers what isn't acknowledged (`AcknowledgesAfterHandling`, <Badge type="tip" text="3.29.1" />,
+buffered listeners <Badge type="tip" text="3.29.2" />), whether
 the endpoint tries a message again after a failure (`Redelivers`), and the order the endpoint keeps. Wolverine does this from its
 endpoint configuration; JasperFx defines the shape without knowing Wolverine:
 
@@ -926,10 +927,10 @@ and `InferredOrdering`:
 
 | Configuration | Inferred |
 |---------------|----------|
-| durable sender with the outbox; a durable listener with the inbox, or an inline listener that acknowledges after handling on a broker that redelivers | `AtLeastOnce` |
+| durable sender with the outbox; a durable listener with the inbox, or an inline or buffered listener that acknowledges after handling on a broker that redelivers | `AtLeastOnce` |
 | the same, with de-duplication on the listener | `EffectivelyOnce` |
-| inline sender with no redelivery; an inline or buffered listener that doesn't retry and that nothing redelivers to | `AtMostOnce` |
-| an end that can lose the message (a buffered sender or listener, an inline sender) on a route where an end can deliver it twice | `FireAndForget` |
+| inline sender with no redelivery; an inline listener, or a buffered listener that acknowledges on receipt, that doesn't retry and that nothing redelivers to | `AtMostOnce` |
+| an end that can lose the message (a buffered sender, a buffered listener that acknowledges on receipt, an inline sender) on a route where an end can deliver it twice | `FireAndForget` |
 | sequential listeners (or one listener with no parallelism) | `Sequential` |
 | partitioning by a member, or a Kafka partition key | `OrderedBy(member)` |
 | anything else | `Unordered` |
@@ -940,9 +941,9 @@ A message's delivery is a chain, and a chain is as strong as its weakest link. T
 observed end:
 
 - **Can a crash lose the message here?** Not at a durable sender with the outbox, a durable listener with the inbox, or
-  an inline listener that acknowledges after handling on a broker that redelivers what isn't acknowledged. Anywhere
-  else it can: a buffered sender or listener (a buffered listener acknowledges on receipt), an inline sender, and an
-  inline listener with nothing behind it, such as a local queue.
+  an inline or buffered listener that acknowledges after handling on a broker that redelivers what isn't acknowledged.
+  Anywhere else it can: a buffered sender, a buffered listener that acknowledges on receipt (what sits in its memory
+  dies with the process), an inline sender, and an inline listener with nothing behind it, such as a local queue.
 - **Can it deliver or handle the message twice?** Every end that keeps the message safe can, since keeping it safe means
   handing it over again after a crash: the outbox resends, the inbox replays, the broker redelivers. So can a buffered
   sender, and any end whose `Redelivers` says it tries again after a failure.
@@ -965,6 +966,13 @@ such a listener counts as `AtLeastOnce` and needs no inbox. The sending side is 
 with the slice's events still needs the durable outbox, because nothing else stops it going out for work that rolled
 back, or not going out for work that committed. 3.29.0 read such a listener as an inline one that redelivers, which
 gave `FireAndForget`.
+
+What decides is **when** the listener acknowledges, not its mode <Badge type="tip" text="3.29.2" />. Most buffered
+listeners acknowledge a message as soon as it is in memory, so a crash loses whatever is still queued, and they stay
+lossy: `FireAndForget` behind the outbox, `AtMostOnce` when nothing retries. A buffered listener that settles each
+message only once it is handled, such as Wolverine's Kafka listener, whose committed offset never passes a record still
+in its buffer, reports `AcknowledgesAfterHandling` and counts as `AtLeastOnce` on the listening side, like an inline
+one. 3.29.1 ignored the flag on a buffered listener.
 :::
 
 Ordering works the same way. Every endpoint that reports an order has to keep it: one listener that processes in
