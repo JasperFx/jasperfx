@@ -221,7 +221,10 @@ which also says what each guarantee and ordering means):
 the `MessageType`, the declared `Guarantee` (`DeliveryGuarantee?`), `Ordering` (`MessageOrdering`, `Unordered` by
 default) and `OrderingKey`, the `Observations` and a `Provenance`. A `MessageEndpointObservation` is a `Side` (`Sender`
 or `Listener`) and a `Durability` (`Durable`, `Buffered`, `Inline`), plus `Endpoint`, `UsesOutbox`, `UsesInbox`,
-`Deduplicated`, `Redelivers`, `Ordering`, `OrderingKey` and `Provenance`. `MessageOf(type)` finds one, and
+`Deduplicated`, `AcknowledgesAfterHandling` (3.29.1: an inline listener that acknowledges only after handling, on a
+broker that redelivers what isn't acknowledged; false when a source doesn't say), `Redelivers`, `Ordering`,
+`OrderingKey` and `Provenance`. `MessageDeliveryDescriptor.HoldsUntilHandled(observation)` says whether a listener keeps
+a message safe until it is handled, with the inbox or with such a broker. `MessageOf(type)` finds one, and
 `model.Observe(type, observation)` adds an observation.
 
 Computed from the observations on every read, and written beside the declared values (ignored coming back in, like
@@ -232,7 +235,8 @@ declared value else the inferred one; they stay off the wire.
 
 `Merge` unions messages by type: the observations union, a declaration on one side is kept, and two different
 declarations keep the higher rung's with the other recorded as a disagreement. It then records each declared value the
-inference doesn't keep on the model's `Hotspots`. `Messages` is null, and not written, when the model says nothing about
+inference doesn't keep on the model's `Hotspots`. A declared value is a floor: `InferredSatisfies(declared, inferred)`
+keeps it for a stronger inferred guarantee or ordering, except a declared `AtMostOnce`, which only `AtMostOnce` keeps. `Messages` is null, and not written, when the model says nothing about
 any message, so such a model goes on the wire as before.
 
 ### `IncompleteInformation`

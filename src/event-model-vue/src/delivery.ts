@@ -91,11 +91,20 @@ export function messageDeliveryFor(
 }
 
 /**
- * Whether a configuration that delivers `inferred` keeps the `declared` guarantee: the same one, or
- * EffectivelyOnce for a declared AtLeastOnce. The rule `MessageDeliveryDescriptor.InferredSatisfies` applies.
+ * Whether a configuration that delivers `inferred` keeps the `declared` guarantee. A guarantee is a floor
+ * (JasperFx 3.29.1): FireAndForget is kept by anything, AtLeastOnce by AtLeastOnce or EffectivelyOnce, and
+ * EffectivelyOnce by itself. The exception is AtMostOnce, kept only by AtMostOnce, since any redelivery can
+ * process a message twice. The rule `MessageDeliveryDescriptor.InferredSatisfies` applies.
  */
 export function inferredKeepsGuarantee(declared: DeliveryGuarantee, inferred: DeliveryGuarantee): boolean {
-  return declared === inferred || (declared === 'AtLeastOnce' && inferred === 'EffectivelyOnce')
+  switch (declared) {
+    case 'FireAndForget':
+      return true
+    case 'AtLeastOnce':
+      return inferred === 'AtLeastOnce' || inferred === 'EffectivelyOnce'
+    default:
+      return declared === inferred
+  }
 }
 
 /** Whether an inferred ordering keeps a declared one: Sequential keeps any, the same key keeps OrderedBy. */
@@ -146,9 +155,11 @@ function deliveryBadge(model: EventModelDescriptor, message: MessageDeliveryDesc
       guarantee: declared,
       glyph: DELIVERY_GLYPH[declared],
       state: 'declared',
-      label: inferred
-        ? `Delivery of ${name}: ${DELIVERY_TEXT[declared]}, declared and delivered by the configuration`
-        : `Delivery of ${name}: ${DELIVERY_TEXT[declared]}, declared; nothing observed yet`
+      label: !inferred
+        ? `Delivery of ${name}: ${DELIVERY_TEXT[declared]}, declared; nothing observed yet`
+        : inferred === declared
+          ? `Delivery of ${name}: ${DELIVERY_TEXT[declared]}, declared and delivered by the configuration`
+          : `Delivery of ${name}: ${DELIVERY_TEXT[declared]}, declared; the configuration delivers more, ${DELIVERY_TEXT[inferred]}`
     }
   }
 

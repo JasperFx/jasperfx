@@ -13,26 +13,30 @@ namespace JasperFx.Events.EventModeling;
 public enum DeliveryGuarantee
 {
     /// <summary>
-    /// Losing the message is acceptable and nothing waits for it: a buffered sender and a buffered listener, no
-    /// storage on either side. A price ticker, a cache refresh.
+    /// Losing the message is acceptable and nothing waits for it. A price ticker, a cache refresh. A guarantee is a
+    /// floor, and this one asks nothing of the configuration, so every configuration keeps it.
     /// </summary>
     FireAndForget,
 
     /// <summary>
     /// The message is never processed twice, at the price of sometimes not at all: an inline sender that does not
-    /// redeliver, and an inline or buffered listener.
+    /// redeliver, and an inline or buffered listener that does not retry and that nothing redelivers to. The one
+    /// guarantee a stronger configuration does not keep, since any redelivery can process the message twice.
     /// </summary>
     AtMostOnce,
 
     /// <summary>
     /// The message is never lost, and may arrive more than once: a durable sender with the outbox, so it commits
-    /// with the work that sent it, and a durable listener with the inbox.
+    /// with the work that sent it, and on the listening side a durable listener with the inbox, or a listener that
+    /// acknowledges a message only after handling it on a broker that redelivers what is not acknowledged
+    /// (<see cref="MessageEndpointObservation.AcknowledgesAfterHandling"/>).
     /// </summary>
     AtLeastOnce,
 
     /// <summary>
-    /// <see cref="AtLeastOnce"/> delivery plus required de-duplication on the listener, so a redelivered message
-    /// has no second effect.
+    /// <see cref="AtLeastOnce"/> delivery plus explicit de-duplication on the listener
+    /// (<see cref="MessageEndpointObservation.Deduplicated"/>), so a redelivered message has no second effect. An
+    /// idempotent handler is not enough on its own: only de-duplication the listener reports counts.
     /// </summary>
     EffectivelyOnce,
 }
@@ -132,8 +136,28 @@ public sealed record MessageEndpointObservation(MessageEndpointSide Side, Endpoi
     /// <summary>A listener only: the message is stored in the inbox before it is handled.</summary>
     public bool UsesInbox { get; init; }
 
-    /// <summary>A listener only: a message already handled is recognised and not handled again.</summary>
+    /// <summary>
+    /// A listener only: a message already handled is recognised and not handled again. The one thing that turns
+    /// <see cref="DeliveryGuarantee.AtLeastOnce"/> into <see cref="DeliveryGuarantee.EffectivelyOnce"/>; Wolverine
+    /// sets it for a handler marked <c>[Deduplicated]</c>.
+    /// </summary>
     public bool Deduplicated { get; init; }
+
+    /// <summary>
+    /// An <see cref="EndpointDurability.Inline"/> listener only (jasperfx#1438, 3.29.1): the listener acknowledges a
+    /// message to the broker only after the handler is done with it, and the broker delivers it again when it is not
+    /// acknowledged, after a crash, a lost connection or a nack. The broker holds the message until it is handled, as
+    /// an inbox would, so the listener delivers <see cref="DeliveryGuarantee.AtLeastOnce"/> on its side. Wolverine sets
+    /// it for an inline or native-ack listener on a broker that redelivers; a local queue has no broker behind it and
+    /// never does. Ignored on a buffered listener, which acknowledges on receipt, and on a sender. False when the
+    /// source does not say, which is how a source older than 3.29.1 reads.
+    /// </summary>
+    /// <remarks>
+    /// Separate from <see cref="Redelivers"/>, which says the endpoint may try a message again after a failure, such as
+    /// an error policy retrying in the process: that can process a message twice, but does nothing for a message a
+    /// crash takes with it.
+    /// </remarks>
+    public bool AcknowledgesAfterHandling { get; init; }
 
     /// <summary>
     /// Whether the endpoint tries a message again after a failure, so it may be processed twice: a sender's resend, a
@@ -193,6 +217,7 @@ public sealed record MessageEndpointObservation(MessageEndpointSide Side, Endpoi
         else
         {
             facts.Add(UsesInbox ? "inbox" : "no inbox");
+            if (AcknowledgesAfterHandling) facts.Add("acks after handling");
             if (Deduplicated) facts.Add("deduplicated");
         }
 
@@ -224,10 +249,19 @@ public sealed record MessageEndpointObservation(MessageEndpointSide Side, Endpoi
 /// </para>
 /// <para>
 /// <b>The expected configuration</b> per end (<see cref="Satisfies(DeliveryGuarantee, MessageEndpointObservation)"/>):
-/// <see cref="DeliveryGuarantee.AtLeastOnce"/> needs a durable sender with the outbox and a durable listener with the
-/// inbox; <see cref="DeliveryGuarantee.EffectivelyOnce"/> the same, with de-duplication on the listener;
-/// <see cref="DeliveryGuarantee.AtMostOnce"/> an inline sender that does not redeliver and an inline or buffered
-/// listener that does not retry; <see cref="DeliveryGuarantee.FireAndForget"/> a buffered sender and a buffered listener.
+/// <see cref="DeliveryGuarantee.AtLeastOnce"/> needs a durable sender with the outbox, and a durable listener with the
+/// inbox or an inline listener that acknowledges after handling on a broker that redelivers
+/// (<see cref="MessageEndpointObservation.AcknowledgesAfterHandling"/>); <see cref="DeliveryGuarantee.EffectivelyOnce"/>
+/// the same, with de-duplication on the listener; <see cref="DeliveryGuarantee.AtMostOnce"/> an inline sender that does
+/// not redeliver and an inline or buffered listener that does not retry and that nothing redelivers to;
+/// <see cref="DeliveryGuarantee.FireAndForget"/> nothing at all.
+/// </para>
+/// <para>
+/// <b>A guarantee is a floor</b> (3.29.1): a configuration that delivers more than was declared keeps the declaration,
+/// so a declared <see cref="DeliveryGuarantee.FireAndForget"/> on a durable route is no disagreement, and
+/// <see cref="DeliveryGuarantee.EffectivelyOnce"/> keeps a declared <see cref="DeliveryGuarantee.AtLeastOnce"/>. The
+/// exception is <see cref="DeliveryGuarantee.AtMostOnce"/>: any redelivery can process a message twice, so only a route
+/// that never delivers it twice keeps it. Orderings are floors too.
 /// </para>
 /// </remarks>
 /// <param name="MessageType">The message type, real or declared by name.</param>
@@ -284,15 +318,18 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A durable sender with the outbox and a durable listener with the inbox deliver
-    /// <see cref="DeliveryGuarantee.AtLeastOnce"/>, or <see cref="DeliveryGuarantee.EffectivelyOnce"/> when the listener
-    /// also de-duplicates. An inline sender that does not redeliver, with listeners that do not retry, delivers
-    /// <see cref="DeliveryGuarantee.AtMostOnce"/>. A buffered sender or listener delivers
-    /// <see cref="DeliveryGuarantee.FireAndForget"/>.
+    /// Each end either holds the message until it is done with it, so a crash cannot lose it (a durable sender with the
+    /// outbox; a durable listener with the inbox, or an inline listener that acknowledges after handling on a broker
+    /// that redelivers), or it can lose it. Each end either never delivers the message twice (an inline sender that
+    /// does not redeliver; an inline or buffered listener that does not retry and that nothing redelivers to), or it can.
     /// </para>
     /// <para>
-    /// When the ends disagree, the weakest one decides, in the order FireAndForget, AtMostOnce, AtLeastOnce,
-    /// EffectivelyOnce, and <see cref="InferredGuaranteeNote"/> names it. With only one end observed, that end decides.
+    /// The route delivers <see cref="DeliveryGuarantee.AtLeastOnce"/> when no end can lose the message, and
+    /// <see cref="DeliveryGuarantee.EffectivelyOnce"/> when every listener also de-duplicates;
+    /// <see cref="DeliveryGuarantee.AtMostOnce"/> when no end can deliver it twice; otherwise
+    /// <see cref="DeliveryGuarantee.FireAndForget"/>, including an end that can lose the message on a route where
+    /// another can deliver it twice. With only one end observed, that end decides. <see cref="InferredGuaranteeNote"/>
+    /// names the ends that held the route below what another end delivers.
     /// </para>
     /// </remarks>
     public DeliveryGuarantee? InferredGuarantee => inferGuarantee().Guarantee;
@@ -354,55 +391,98 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
     {
         if (Observations.Count == 0) return (null, null);
 
-        var senders = Observations.Where(x => x.Side == MessageEndpointSide.Sender).ToList();
-        var listeners = Observations.Where(x => x.Side == MessageEndpointSide.Listener).ToList();
+        var ends = Observations.Select(x => (Observation: x, Facts: factsOf(x))).ToList();
+        var listeners = ends.Where(x => x.Observation.Side == MessageEndpointSide.Listener).ToList();
 
-        // An inline sender that sends once, and listeners that hold the message no longer than it takes and never
-        // try it twice: each message is processed at most once
-        if (senders.Count > 0
-            && senders.All(x => x.Durability == EndpointDurability.Inline && x.Redelivers != true)
-            && listeners.All(x => x.Durability is EndpointDurability.Inline or EndpointDurability.Buffered && x.Redelivers != true))
+        // No end can lose it: at least once, effectively once when every listener de-duplicates. No end can deliver it
+        // twice: at most once. An end that loses it on a route where another redelivers it: neither
+        DeliveryGuarantee guarantee;
+        if (ends.All(x => x.Facts.Lossless))
         {
-            return (DeliveryGuarantee.AtMostOnce, null);
+            guarantee = listeners.Count > 0 && listeners.All(x => x.Facts.Deduplicates)
+                ? DeliveryGuarantee.EffectivelyOnce
+                : DeliveryGuarantee.AtLeastOnce;
+        }
+        else
+        {
+            guarantee = ends.All(x => x.Facts.NeverTwice) ? DeliveryGuarantee.AtMostOnce : DeliveryGuarantee.FireAndForget;
         }
 
-        // What each end delivers on its own. A durable sender with the outbox limits nothing when listeners are
-        // observed (they decide whether a redelivery is de-duplicated), and gives AtLeastOnce when it is all there is
-        var ends = Observations.Select(x => (Observation: x, Level: levelOf(x, listeners.Count > 0))).ToList();
-        var guarantee = ends.Where(x => x.Level is not null).Min(x => x.Level!.Value);
+        // What each end delivers on its own, for the note. A durable sender with the outbox limits nothing when
+        // listeners are observed (they decide whether a redelivery is de-duplicated)
+        var levels = ends.Select(x => (x.Observation, x.Facts,
+            Level: x.Observation.Side == MessageEndpointSide.Sender && x.Facts.Lossless && listeners.Count > 0
+                ? (DeliveryGuarantee?)null
+                : levelOf(x.Observation, x.Facts))).ToList();
 
-        // The note names the weak end, when another end would have delivered more. A durable sender with the outbox
+        // The note names the weak ends, when another end would have delivered more. A durable sender with the outbox
         // counts as AtLeastOnce here, so plain at-least-once delivery has no note
-        var stronger = ends.Any(x => (x.Level ?? DeliveryGuarantee.AtLeastOnce) > guarantee);
-        var note = stronger
-            ? string.Join("; ", ends.Where(x => x.Level == guarantee).Select(x => weakness(x.Observation)))
-            : null;
+        if (!levels.Any(x => (x.Level ?? DeliveryGuarantee.AtLeastOnce) > guarantee)) return (guarantee, null);
 
+        var weak = levels.Where(x => x.Level == guarantee).Select(x => weakness(x.Observation)).ToList();
+        if (weak.Count == 0)
+        {
+            // No end is this weak on its own: one end can lose the message and another can deliver it twice
+            weak = levels.Where(x => !x.Facts.Lossless).Select(x => weakness(x.Observation))
+                .Concat(levels.Where(x => x.Facts.Lossless && !x.Facts.NeverTwice).Select(x => twice(x.Observation)))
+                .ToList();
+        }
+
+        var note = string.Join("; ", weak);
         return (guarantee, string.IsNullOrEmpty(note) ? null : note);
     }
 
-    private static DeliveryGuarantee? levelOf(MessageEndpointObservation observation, bool listenersObserved)
+    // What one end does to a message on its own: whether a crash can lose it there, whether it can deliver or handle it
+    // twice, and whether it de-duplicates (a listener only)
+    private readonly record struct EndFacts(bool Lossless, bool NeverTwice, bool Deduplicates);
+
+    private static EndFacts factsOf(MessageEndpointObservation observation)
     {
         if (observation.Side == MessageEndpointSide.Sender)
         {
-            if (observation.Durability == EndpointDurability.Durable && observation.UsesOutbox)
-            {
-                return listenersObserved ? null : DeliveryGuarantee.AtLeastOnce;
-            }
+            // The outbox sends again whatever was not acknowledged
+            if (observation.Durability == EndpointDurability.Durable && observation.UsesOutbox) return new(true, false, false);
 
-            return observation.Durability == EndpointDurability.Inline && observation.Redelivers != true
-                ? DeliveryGuarantee.AtMostOnce
-                : DeliveryGuarantee.FireAndForget;
+            // An inline send happens once unless something retries it; a buffered sender, or a durable one with no
+            // outbox, keeps nothing and may send again
+            return observation.Durability == EndpointDurability.Inline
+                ? new(false, observation.Redelivers != true, false)
+                : new(false, false, false);
         }
 
-        if (observation.Durability == EndpointDurability.Durable && observation.UsesInbox)
+        // The inbox, or the broker until the listener acknowledges, holds the message until it is handled, and hands it
+        // over again after a crash
+        if (HoldsUntilHandled(observation)) return new(true, false, observation.Deduplicated);
+
+        return observation.Durability is EndpointDurability.Inline or EndpointDurability.Buffered
+            ? new(false, observation.Redelivers != true, false)
+            : new(false, false, false);
+    }
+
+    /// <summary>
+    /// Whether a listener keeps a message safe until it is handled, so a crash cannot lose it: a durable listener with
+    /// the inbox, or an inline listener that acknowledges after handling on a broker that redelivers
+    /// (<see cref="MessageEndpointObservation.AcknowledgesAfterHandling"/>). False for a sender.
+    /// </summary>
+    public static bool HoldsUntilHandled(MessageEndpointObservation observation)
+    {
+        ArgumentNullException.ThrowIfNull(observation);
+        if (observation.Side != MessageEndpointSide.Listener) return false;
+
+        return (observation.Durability == EndpointDurability.Durable && observation.UsesInbox)
+               || (observation.Durability == EndpointDurability.Inline && observation.AcknowledgesAfterHandling);
+    }
+
+    private static DeliveryGuarantee levelOf(MessageEndpointObservation observation, EndFacts facts)
+    {
+        if (facts.Lossless)
         {
-            return observation.Deduplicated ? DeliveryGuarantee.EffectivelyOnce : DeliveryGuarantee.AtLeastOnce;
+            return observation.Side == MessageEndpointSide.Listener && facts.Deduplicates
+                ? DeliveryGuarantee.EffectivelyOnce
+                : DeliveryGuarantee.AtLeastOnce;
         }
 
-        return observation.Durability == EndpointDurability.Inline && observation.Redelivers != true
-            ? DeliveryGuarantee.AtMostOnce
-            : DeliveryGuarantee.FireAndForget;
+        return facts.NeverTwice ? DeliveryGuarantee.AtMostOnce : DeliveryGuarantee.FireAndForget;
     }
 
     // The weak end, in words: "the listener on local://carts is buffered"
@@ -417,9 +497,23 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
             (EndpointDurability.Durable, _) => "is durable",
             (EndpointDurability.Buffered, _) when observation.Redelivers == true => sender ? "is buffered and redelivers" : "is buffered and retries",
             (EndpointDurability.Buffered, _) => "is buffered",
+            (EndpointDurability.Inline, false) when observation.AcknowledgesAfterHandling && !observation.Deduplicated => "does not de-duplicate",
+            (EndpointDurability.Inline, false) when observation.AcknowledgesAfterHandling => "acknowledges after handling",
             (EndpointDurability.Inline, _) when observation.Redelivers == true => sender ? "is inline and redelivers" : "is inline and retries",
             _ => "is inline",
         };
+
+        return $"{endpointName(observation)} {what}";
+    }
+
+    // An end that can deliver the message twice, in words: "the listener on rabbitmq://queue/carts may handle it twice"
+    private static string twice(MessageEndpointObservation observation)
+    {
+        var what = observation.Side == MessageEndpointSide.Sender
+            ? "may send it twice from the outbox"
+            : observation.Durability == EndpointDurability.Durable
+                ? "may handle it twice from the inbox"
+                : "may handle it twice when the broker redelivers it";
 
         return $"{endpointName(observation)} {what}";
     }
@@ -470,14 +564,24 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
 
     /// <summary>
     /// Whether the configuration delivering <paramref name="inferred"/> keeps the <paramref name="declared"/>
-    /// guarantee: the same guarantee, or <see cref="DeliveryGuarantee.EffectivelyOnce"/> for a declared
-    /// <see cref="DeliveryGuarantee.AtLeastOnce"/>, since de-duplicating a redelivery takes nothing away.
+    /// guarantee. A guarantee is a floor: <see cref="DeliveryGuarantee.FireAndForget"/> is kept by anything,
+    /// <see cref="DeliveryGuarantee.AtLeastOnce"/> by AtLeastOnce or <see cref="DeliveryGuarantee.EffectivelyOnce"/>,
+    /// and EffectivelyOnce by itself. The exception is <see cref="DeliveryGuarantee.AtMostOnce"/>, kept only by
+    /// AtMostOnce: the stronger guarantees redeliver, and any redelivery can process the message twice.
     /// </summary>
     public static bool InferredSatisfies(DeliveryGuarantee declared, DeliveryGuarantee inferred)
-        => declared == inferred || (declared == DeliveryGuarantee.AtLeastOnce && inferred == DeliveryGuarantee.EffectivelyOnce);
+        => declared switch
+        {
+            DeliveryGuarantee.FireAndForget => true,
+            DeliveryGuarantee.AtMostOnce => inferred == DeliveryGuarantee.AtMostOnce,
+            DeliveryGuarantee.AtLeastOnce => inferred is DeliveryGuarantee.AtLeastOnce or DeliveryGuarantee.EffectivelyOnce,
+            DeliveryGuarantee.EffectivelyOnce => inferred == DeliveryGuarantee.EffectivelyOnce,
+            _ => declared == inferred,
+        };
 
     /// <summary>
-    /// Whether the configuration keeping <paramref name="inferred"/> keeps the <paramref name="declared"/> ordering.
+    /// Whether the configuration keeping <paramref name="inferred"/> keeps the <paramref name="declared"/> ordering. An
+    /// ordering is a floor, so a stronger order than declared keeps it:
     /// <see cref="MessageOrdering.Unordered"/> asks for nothing; Sequential processing keeps every ordering; processing
     /// ordered by a key keeps <see cref="MessageOrdering.OrderedBy"/> the same key (ignoring case, and matching when
     /// either side cannot name it).
@@ -545,29 +649,22 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
 
     /// <summary>
     /// Whether <paramref name="observation"/> delivers <paramref name="guarantee"/>, by the side it is on (see the
-    /// remarks on <see cref="MessageDeliveryDescriptor"/> for the table).
+    /// remarks on <see cref="MessageDeliveryDescriptor"/> for the table). A guarantee is a floor: an end that delivers
+    /// more keeps it, except <see cref="DeliveryGuarantee.AtMostOnce"/>, which an end that can deliver the message twice
+    /// never keeps. <see cref="DeliveryGuarantee.FireAndForget"/> asks nothing of an end.
     /// </summary>
     public static bool Satisfies(DeliveryGuarantee guarantee, MessageEndpointObservation observation)
     {
         ArgumentNullException.ThrowIfNull(observation);
-        var sender = observation.Side == MessageEndpointSide.Sender;
+        var facts = factsOf(observation);
 
         return guarantee switch
         {
-            DeliveryGuarantee.AtLeastOnce => sender
-                ? observation.Durability == EndpointDurability.Durable && observation.UsesOutbox
-                : observation.Durability == EndpointDurability.Durable && observation.UsesInbox,
-
-            DeliveryGuarantee.EffectivelyOnce => sender
-                ? observation.Durability == EndpointDurability.Durable && observation.UsesOutbox
-                : observation.Durability == EndpointDurability.Durable && observation.UsesInbox && observation.Deduplicated,
-
-            DeliveryGuarantee.AtMostOnce => sender
-                ? observation.Durability == EndpointDurability.Inline && observation.Redelivers != true
-                : observation.Durability is EndpointDurability.Inline or EndpointDurability.Buffered && observation.Redelivers != true,
-
-            DeliveryGuarantee.FireAndForget => observation.Durability == EndpointDurability.Buffered,
-
+            DeliveryGuarantee.AtLeastOnce => facts.Lossless,
+            DeliveryGuarantee.EffectivelyOnce => facts.Lossless
+                                                 && (observation.Side == MessageEndpointSide.Sender || facts.Deduplicates),
+            DeliveryGuarantee.AtMostOnce => facts.NeverTwice,
+            DeliveryGuarantee.FireAndForget => true,
             _ => true,
         };
     }
@@ -603,13 +700,15 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
         {
             (DeliveryGuarantee.AtLeastOnce or DeliveryGuarantee.EffectivelyOnce, MessageEndpointSide.Sender)
                 => "a durable sender with the outbox",
-            (DeliveryGuarantee.AtLeastOnce, MessageEndpointSide.Listener) => "a durable listener with the inbox",
+            (DeliveryGuarantee.AtLeastOnce, MessageEndpointSide.Listener)
+                => "a durable listener with the inbox, or an inline listener that acknowledges after handling on a broker that redelivers",
             (DeliveryGuarantee.EffectivelyOnce, MessageEndpointSide.Listener)
-                => "a durable listener with the inbox and de-duplication",
+                => "a durable listener with the inbox, or an inline listener that acknowledges after handling on a broker that redelivers, with de-duplication",
             (DeliveryGuarantee.AtMostOnce, MessageEndpointSide.Sender) => "an inline sender that does not redeliver",
-            (DeliveryGuarantee.AtMostOnce, MessageEndpointSide.Listener) => "an inline or buffered listener",
-            (DeliveryGuarantee.FireAndForget, MessageEndpointSide.Sender) => "a buffered sender",
-            (DeliveryGuarantee.FireAndForget, MessageEndpointSide.Listener) => "a buffered listener",
+            (DeliveryGuarantee.AtMostOnce, MessageEndpointSide.Listener)
+                => "an inline or buffered listener that does not retry and that nothing redelivers to",
+            (DeliveryGuarantee.FireAndForget, MessageEndpointSide.Sender) => "any sender",
+            (DeliveryGuarantee.FireAndForget, MessageEndpointSide.Listener) => "any listener",
             _ => guarantee.ToString(),
         };
 
