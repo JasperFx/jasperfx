@@ -664,7 +664,7 @@ internal static class EvolverCodeEmitter
         sb.AppendLine("            catch (global::System.Exception __ex)");
         sb.AppendLine("                when (!global::JasperFx.Events.Projections.ProjectionExceptions.IsExceptionTransient(__ex))");
         sb.AppendLine("            {");
-        sb.AppendLine("                throw new global::JasperFx.Events.Daemon.ApplyEventException(e, __ex);");
+        sb.AppendLine($"                throw new global::JasperFx.Events.Daemon.ApplyEventException(e, __ex, typeof({docType}));");
         sb.AppendLine("            }");
         sb.AppendLine("        }");
         sb.AppendLine();
@@ -1357,7 +1357,7 @@ internal static class EvolverCodeEmitter
         sb.AppendLine("            catch (global::System.Exception __ex)");
         sb.AppendLine("                when (!global::JasperFx.Events.Projections.ProjectionExceptions.IsExceptionTransient(__ex))");
         sb.AppendLine("            {");
-        sb.AppendLine("                throw new global::JasperFx.Events.Daemon.ApplyEventException(e, __ex);");
+        sb.AppendLine($"                throw new global::JasperFx.Events.Daemon.ApplyEventException(e, __ex, typeof({docType}));");
         sb.AppendLine("            }");
         sb.AppendLine("        }");
         sb.AppendLine();
@@ -1963,7 +1963,7 @@ internal static class EvolverCodeEmitter
         sb.AppendLine("            catch (global::System.Exception __ex)");
         sb.AppendLine("                when (!global::JasperFx.Events.Projections.ProjectionExceptions.IsExceptionTransient(__ex))");
         sb.AppendLine("            {");
-        sb.AppendLine("                throw new global::JasperFx.Events.Daemon.ApplyEventException(e, __ex);");
+        sb.AppendLine($"                throw new global::JasperFx.Events.Daemon.ApplyEventException(e, __ex, typeof({docType}));");
         sb.AppendLine("            }");
         sb.AppendLine("        }");
         sb.AppendLine();
@@ -2413,7 +2413,7 @@ internal static class EvolverCodeEmitter
         sb.AppendLine("            catch (global::System.Exception __ex)");
         sb.AppendLine("                when (!global::JasperFx.Events.Projections.ProjectionExceptions.IsExceptionTransient(__ex))");
         sb.AppendLine("            {");
-        sb.AppendLine("                throw new global::JasperFx.Events.Daemon.ApplyEventException(e, __ex);");
+        sb.AppendLine($"                throw new global::JasperFx.Events.Daemon.ApplyEventException(e, __ex, typeof({docType}));");
         sb.AppendLine("            }");
         sb.AppendLine("        }");
         sb.AppendLine();

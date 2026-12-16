@@ -133,7 +133,7 @@ public abstract class JasperFxEventProjectionBase<TOperations, TQuerySession> :
                 }
                 else
                 {
-                    throw new ApplyEventException(e, ex);
+                    throw new ApplyEventException(e, ex, GetType());
                 }
             }
         }

@@ -2,7 +2,13 @@
 
 `JasperFx.Events.Daemon.ApplyEventException` in the `JasperFx.Events` package.
 
-Your projection or subscription code threw while applying one event, the classic "poison pill". The message names the event's sequence and id, `Event` carries the event, and `InnerException` is the error your code threw.
+Your projection or subscription code threw while applying one event, the classic "poison pill". The message names the event's sequence, id and type, the aggregate, view or projection it was being applied to, and what your code threw:
+
+```
+Failure to apply event #1 Id(ef14f530-…) (CartCreated) to CartItems: NotImplementedException: TODO: CartItems.Apply(CartCreated)
+```
+
+`Event` carries the event, `ProjectedType` the type it was being applied to (null when the code that caught the failure didn't know it, such as a subscription's dead letter), and `InnerException` is the error your code threw.
 
 What happens next depends on the projection's error handling (`ApplyErrors`):
 
@@ -16,7 +22,7 @@ A database failure that would fail every event the same way, such as a missing c
 
 ## What to do
 
-- Read the `InnerException`. That's the actual bug.
+- Read the part of the message after the projected type, or the `InnerException` itself. That's the actual bug. A scaffolded `TODO: X.Apply(Y)` placeholder says which method to write.
 - Fix the projection code, or the data it can't handle, and redeploy.
 - Then restart the paused shard, or replay (or discard) the parked identities. See [Parking a Failing Identity](/events/parked-identities).
 

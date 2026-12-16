@@ -29,7 +29,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
                     throw;
                 }
 
-                throw new ApplyEventException(@event, e);
+                throw new ApplyEventException(@event, e, typeof(TDoc));
             }
         }
 
@@ -54,7 +54,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
                     throw;
                 }
 
-                throw new ApplyEventException(@event, e);
+                throw new ApplyEventException(@event, e, typeof(TDoc));
             }
         }
         
