@@ -36,7 +36,9 @@ public class GenerateCodeCommand : JasperFxCommand<GenerateCodeInput>
         var collections = host.Services.GetServices<ICodeFileCollection>().ToArray();
         if (!collections.Any())
         {
-            AnsiConsole.Write($"[red]No registered {nameof(ICodeFileCollection)} services were detected, aborting.[/]");
+            // jasperfx#1435: MarkupLine, not Write. Write(string) prints its text as it is, so the markup came out literally;
+            // MarkupLine renders it, as colour on a terminal and as plain text when the output is redirected
+            AnsiConsole.MarkupLine($"[red]No registered {nameof(ICodeFileCollection)} services were detected, aborting.[/]");
             return false;
         }
 
@@ -73,7 +75,7 @@ public class GenerateCodeCommand : JasperFxCommand<GenerateCodeInput>
             case CodeAction.test:
                 Console.WriteLine("Trying to generate all code and compile, this might take a bit.");
                 builder.TryBuildAndCompileAll((a, s) => host.Services.GetRequiredService<IAssemblyGenerator>().Compile(a, s));
-                AnsiConsole.Write("[green]Success![/]");
+                AnsiConsole.MarkupLine("[green]Success![/]");
                 break;
 
             default:
