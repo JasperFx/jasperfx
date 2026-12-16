@@ -2229,10 +2229,10 @@ public sealed record EventModelDescriptor(
     /// <remarks>
     /// <para>
     /// Declared with <c>EventModelBuilder.Message&lt;T&gt;()</c>; observed by a code-derived source, which reports
-    /// <see cref="MessageDeliveryDescriptor.Observations"/> (<see cref="Observe"/>). <see cref="Merge"/> unions them
-    /// by type and records every endpoint that does not deliver what was declared as a
-    /// <see cref="HotspotDescriptor.DeliveryDisagreement"/> or <see cref="HotspotDescriptor.OrderingDisagreement"/>
-    /// on <see cref="Hotspots"/>.
+    /// <see cref="MessageDeliveryDescriptor.Observations"/> (<see cref="Observe"/>), from which each message infers what
+    /// the configuration delivers as built. <see cref="Merge"/> unions them by type and records every declaration the
+    /// inference does not keep as a <see cref="HotspotDescriptor.DeliveryDisagreement"/> or
+    /// <see cref="HotspotDescriptor.OrderingDisagreement"/> on <see cref="Hotspots"/>.
     /// </para>
     /// <para>
     /// Null when the model says nothing about any message, and then not written, so a model that does not use it goes
@@ -2772,7 +2772,7 @@ public sealed record EventModelDescriptor(
         // only those about a type no slice holds
         foreach (var disagreement in labels.PlaceDisagreements(slices)) record(disagreement);
 
-        // jasperfx#1438. A declaration the observed configuration does not deliver is a disagreement on the model
+        // jasperfx#1438. A declaration the configuration, as built, does not keep is a disagreement on the model
         if (messages is not null)
         {
             foreach (var disagreement in messages.SelectMany(x => x.Disagreements())) record(disagreement);

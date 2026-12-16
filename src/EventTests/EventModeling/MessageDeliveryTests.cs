@@ -154,13 +154,15 @@ public class MessageDeliveryTests
         build(m => m.Command("PlaceOrder").Emits("OrderPlaced")).Messages.ShouldBeNull();
     }
 
-    // ---- the expected configuration, guarantee by guarantee ----------------------------------------
+    // ---- the expected configuration, end by end ---------------------------------------------------
 
-    private static MessageEndpointObservation sender(EndpointDurability durability, bool outbox = false, bool? redelivers = null)
-        => MessageEndpointObservation.Sender(durability, outbox) with { Redelivers = redelivers };
+    private static MessageEndpointObservation sender(EndpointDurability durability, bool outbox = false,
+        bool? redelivers = null, string? endpoint = null)
+        => MessageEndpointObservation.Sender(durability, outbox, endpoint) with { Redelivers = redelivers };
 
-    private static MessageEndpointObservation listener(EndpointDurability durability, bool inbox = false, bool deduplicated = false)
-        => MessageEndpointObservation.Listener(durability, inbox) with { Deduplicated = deduplicated };
+    private static MessageEndpointObservation listener(EndpointDurability durability, bool inbox = false,
+        bool deduplicated = false, bool? redelivers = null, string? endpoint = null)
+        => MessageEndpointObservation.Listener(durability, inbox, endpoint) with { Deduplicated = deduplicated, Redelivers = redelivers };
 
     public static IEnumerable<object[]> DeliveryCases()
     {
@@ -180,7 +182,7 @@ public class MessageDeliveryTests
         yield return [DeliveryGuarantee.EffectivelyOnce, listener(EndpointDurability.Durable, inbox: true), false];
         yield return [DeliveryGuarantee.EffectivelyOnce, listener(EndpointDurability.Inline, deduplicated: true), false];
 
-        // AtMostOnce: an inline sender with no redelivery; an inline or buffered listener
+        // AtMostOnce: an inline sender with no redelivery; an inline or buffered listener that does not retry
         yield return [DeliveryGuarantee.AtMostOnce, sender(EndpointDurability.Inline), true];
         yield return [DeliveryGuarantee.AtMostOnce, sender(EndpointDurability.Inline, redelivers: false), true];
         yield return [DeliveryGuarantee.AtMostOnce, sender(EndpointDurability.Inline, redelivers: true), false];
@@ -188,6 +190,7 @@ public class MessageDeliveryTests
         yield return [DeliveryGuarantee.AtMostOnce, sender(EndpointDurability.Durable, outbox: true), false];
         yield return [DeliveryGuarantee.AtMostOnce, listener(EndpointDurability.Inline), true];
         yield return [DeliveryGuarantee.AtMostOnce, listener(EndpointDurability.Buffered), true];
+        yield return [DeliveryGuarantee.AtMostOnce, listener(EndpointDurability.Buffered, redelivers: true), false];
         yield return [DeliveryGuarantee.AtMostOnce, listener(EndpointDurability.Durable, inbox: true), false];
 
         // FireAndForget: buffered on both sides
@@ -201,35 +204,17 @@ public class MessageDeliveryTests
 
     [Theory]
     [MemberData(nameof(DeliveryCases))]
-    public void each_guarantee_expects_its_configuration(DeliveryGuarantee guarantee, MessageEndpointObservation observation,
-        bool matches)
+    public void each_guarantee_expects_its_configuration_of_an_end(DeliveryGuarantee guarantee,
+        MessageEndpointObservation observation, bool matches)
     {
         MessageDeliveryDescriptor.Satisfies(guarantee, observation).ShouldBe(matches);
-
-        var declared = new MessageDeliveryDescriptor(T<CartPublished>()) { Guarantee = guarantee, Observations = [observation] };
-        var disagreements = declared.Disagreements();
-
-        if (matches)
-        {
-            disagreements.ShouldBeEmpty();
-            return;
-        }
-
-        var hotspot = disagreements.ShouldHaveSingleItem();
-        hotspot.Origin.ShouldBe(HotspotOrigin.SourceDisagreement);
-        hotspot.MessageDisagreement.ShouldBe(MessageDisagreement.Delivery);
-        hotspot.MessageType.ShouldBe(nameof(CartPublished));
-        hotspot.Role.ShouldBeNull();
-        hotspot.WinningClaim.ShouldBe(new EventModelClaim(EventModelProvenance.Derived, observation.Describe()));
-        hotspot.LosingClaim.ShouldBe(new EventModelClaim(EventModelProvenance.Declared, guarantee.ToString()));
-        hotspot.Text.ShouldBe($"Delivery of CartPublished: declared {guarantee} needs " +
-                              $"{MessageDeliveryDescriptor.Expectation(guarantee, observation.Side)}; observed {observation.Describe()}");
     }
 
-    // ---- the expected order, ordering by ordering --------------------------------------------------
-
-    private static MessageEndpointObservation ordered(MessageOrdering? ordering, string? key = null)
-        => MessageEndpointObservation.Listener(EndpointDurability.Durable, usesInbox: true) with { Ordering = ordering, OrderingKey = key };
+    private static MessageEndpointObservation ordered(MessageOrdering? ordering, string? key = null, string? endpoint = null)
+        => MessageEndpointObservation.Listener(EndpointDurability.Durable, usesInbox: true, endpoint) with
+        {
+            Ordering = ordering, OrderingKey = key,
+        };
 
     public static IEnumerable<object?[]> OrderingCases()
     {
@@ -258,18 +243,174 @@ public class MessageDeliveryTests
 
     [Theory]
     [MemberData(nameof(OrderingCases))]
-    public void each_ordering_expects_its_order(MessageOrdering ordering, string? key, MessageEndpointObservation observation,
-        bool matches)
+    public void each_ordering_expects_its_order_of_an_end(MessageOrdering ordering, string? key,
+        MessageEndpointObservation observation, bool matches)
     {
         MessageDeliveryDescriptor.Satisfies(ordering, key, observation).ShouldBe(matches);
+    }
 
-        var declared = new MessageDeliveryDescriptor(T<CartPublished>())
-        {
-            Ordering = ordering, OrderingKey = key, Observations = [observation],
-        };
-        var disagreements = declared.Disagreements();
+    // ---- inferring the guarantee and the order as built --------------------------------------------
 
-        if (matches)
+    private const string Queue = "rabbitmq://queue/carts";
+    private const string Local = "local://carts";
+
+    public static IEnumerable<object?[]> GuaranteeInferenceCases()
+    {
+        // Durable outbox and durable inbox: AtLeastOnce, or EffectivelyOnce with de-duplication
+        yield return [new[] { sender(EndpointDurability.Durable, true), listener(EndpointDurability.Durable, true) }, DeliveryGuarantee.AtLeastOnce, null];
+        yield return [new[] { sender(EndpointDurability.Durable, true), listener(EndpointDurability.Durable, true, deduplicated: true) }, DeliveryGuarantee.EffectivelyOnce, null];
+
+        // An inline sender with no redelivery, and listeners that do not retry: AtMostOnce
+        yield return [new[] { sender(EndpointDurability.Inline), listener(EndpointDurability.Inline) }, DeliveryGuarantee.AtMostOnce, null];
+        yield return [new[] { sender(EndpointDurability.Inline, redelivers: false), listener(EndpointDurability.Buffered) }, DeliveryGuarantee.AtMostOnce, null];
+
+        // Buffered on both ends: FireAndForget, and the ends agree, so there is no note
+        yield return [new[] { sender(EndpointDurability.Buffered), listener(EndpointDurability.Buffered) }, DeliveryGuarantee.FireAndForget, null];
+
+        // The ends disagree: the weakest link decides, and the note names it
+        yield return [new[] { sender(EndpointDurability.Durable, true, endpoint: Queue), listener(EndpointDurability.Buffered, endpoint: Local) },
+            DeliveryGuarantee.FireAndForget, "the listener on local://carts is buffered"];
+        yield return [new[] { sender(EndpointDurability.Buffered, endpoint: Queue), listener(EndpointDurability.Durable, true, endpoint: Queue) },
+            DeliveryGuarantee.FireAndForget, "the sender on rabbitmq://queue/carts is buffered"];
+        yield return [new[] { sender(EndpointDurability.Durable, true, endpoint: Queue), listener(EndpointDurability.Inline, endpoint: Local) },
+            DeliveryGuarantee.AtMostOnce, "the listener on local://carts is inline"];
+        yield return [new[] { sender(EndpointDurability.Inline, endpoint: Queue), listener(EndpointDurability.Durable, true, endpoint: Queue) },
+            DeliveryGuarantee.AtMostOnce, "the sender on rabbitmq://queue/carts is inline"];
+        yield return [new[] { sender(EndpointDurability.Inline), listener(EndpointDurability.Inline, redelivers: true, endpoint: Local) },
+            DeliveryGuarantee.FireAndForget, "the listener on local://carts is inline and retries"];
+        yield return [new[] { sender(EndpointDurability.Durable, false, endpoint: Queue), listener(EndpointDurability.Durable, true) },
+            DeliveryGuarantee.FireAndForget, "the sender on rabbitmq://queue/carts is durable but does not use the outbox"];
+        yield return [new[] { sender(EndpointDurability.Durable, true), listener(EndpointDurability.Durable, true, endpoint: Queue), listener(EndpointDurability.Durable, true, deduplicated: true, endpoint: Local) },
+            DeliveryGuarantee.AtLeastOnce, "the listener on rabbitmq://queue/carts does not de-duplicate"];
+
+        // One end observed: that end decides
+        yield return [new[] { sender(EndpointDurability.Durable, true) }, DeliveryGuarantee.AtLeastOnce, null];
+        yield return [new[] { sender(EndpointDurability.Buffered) }, DeliveryGuarantee.FireAndForget, null];
+        yield return [new[] { listener(EndpointDurability.Durable, true, deduplicated: true) }, DeliveryGuarantee.EffectivelyOnce, null];
+        yield return [new[] { listener(EndpointDurability.Inline) }, DeliveryGuarantee.AtMostOnce, null];
+    }
+
+    [Theory]
+    [MemberData(nameof(GuaranteeInferenceCases))]
+    public void the_guarantee_is_inferred_from_the_configuration_with_the_weakest_link_deciding(
+        MessageEndpointObservation[] observations, DeliveryGuarantee expected, string? note)
+    {
+        var message = MessageDeliveryDescriptor.Observed(T<CartPublished>(), observations);
+
+        message.InferredGuarantee.ShouldBe(expected);
+        message.InferredGuaranteeNote.ShouldBe(note);
+        message.GuaranteeSource.ShouldBe(MessageFactSource.Inferred);
+        message.EffectiveGuarantee.ShouldBe(expected);
+        message.Disagreements().ShouldBeEmpty();
+    }
+
+    public static IEnumerable<object?[]> OrderingInferenceCases()
+    {
+        yield return [new[] { ordered(MessageOrdering.Sequential) }, MessageOrdering.Sequential, null, null];
+        yield return [new[] { ordered(MessageOrdering.OrderedBy, "CartId") }, MessageOrdering.OrderedBy, "CartId", null];
+        yield return [new[] { ordered(MessageOrdering.Unordered) }, MessageOrdering.Unordered, null, null];
+
+        // A listener that reports nothing processes in parallel
+        yield return [new[] { ordered(null) }, MessageOrdering.Unordered, null, null];
+
+        // A Kafka partition key on the sender, a sequential listener: ordered per key
+        yield return [new[] { sender(EndpointDurability.Durable, true, endpoint: "kafka://topic/carts") with { Ordering = MessageOrdering.OrderedBy, OrderingKey = "CartId" }, ordered(MessageOrdering.Sequential) },
+            MessageOrdering.OrderedBy, "CartId", "the sender on kafka://topic/carts only keeps order per CartId"];
+
+        // The weakest endpoint decides
+        yield return [new[] { ordered(MessageOrdering.Sequential, endpoint: Queue), ordered(MessageOrdering.Unordered, endpoint: Local) },
+            MessageOrdering.Unordered, null, "the listener on local://carts processes in parallel"];
+        yield return [new[] { ordered(MessageOrdering.OrderedBy, "CartId"), ordered(MessageOrdering.OrderedBy, "CustomerId") },
+            MessageOrdering.Unordered, null, "the endpoints partition by different members: CartId, CustomerId"];
+    }
+
+    [Theory]
+    [MemberData(nameof(OrderingInferenceCases))]
+    public void the_ordering_is_inferred_from_the_configuration(MessageEndpointObservation[] observations,
+        MessageOrdering expected, string? key, string? note)
+    {
+        var message = MessageDeliveryDescriptor.Observed(T<CartPublished>(), observations);
+
+        message.InferredOrdering.ShouldBe(expected);
+        message.InferredOrderingKey.ShouldBe(key);
+        message.InferredOrderingNote.ShouldBe(note);
+        message.OrderingSource.ShouldBe(MessageFactSource.Inferred);
+        message.EffectiveOrdering.ShouldBe(expected);
+        message.EffectiveOrderingKey.ShouldBe(key);
+    }
+
+    [Fact]
+    public void a_message_that_never_leaves_the_process_has_nothing_inferred()
+    {
+        var message = build(m => m.Message<CartPublished>().Delivery(DeliveryGuarantee.AtLeastOnce).Sequential()).Messages!.Single();
+
+        message.InferredGuarantee.ShouldBeNull();
+        message.InferredOrdering.ShouldBeNull();
+        message.GuaranteeSource.ShouldBe(MessageFactSource.Declared);
+        message.OrderingSource.ShouldBe(MessageFactSource.Declared);
+        message.Disagreements().ShouldBeEmpty();
+
+        new MessageDeliveryDescriptor(T<CartPublished>()).GuaranteeSource.ShouldBeNull();
+    }
+
+    [Fact]
+    public void a_lone_sender_leaves_order_to_whoever_receives_the_message()
+    {
+        MessageDeliveryDescriptor.Observed(T<CartPublished>(), sender(EndpointDurability.Durable, true))
+            .InferredOrdering.ShouldBeNull();
+    }
+
+    // ---- comparing the declaration with the inference ----------------------------------------------
+
+    private static readonly MessageEndpointObservation[] AtLeastOnceEnds =
+        [sender(EndpointDurability.Durable, true, endpoint: Queue), listener(EndpointDurability.Durable, true, endpoint: Queue)];
+
+    private static readonly MessageEndpointObservation[] EffectivelyOnceEnds =
+        [sender(EndpointDurability.Durable, true, endpoint: Queue), listener(EndpointDurability.Durable, true, deduplicated: true, endpoint: Queue)];
+
+    private static readonly MessageEndpointObservation[] AtMostOnceEnds =
+        [sender(EndpointDurability.Inline, endpoint: Queue), listener(EndpointDurability.Inline, endpoint: Queue)];
+
+    private static readonly MessageEndpointObservation[] FireAndForgetEnds =
+        [sender(EndpointDurability.Buffered, endpoint: Local), listener(EndpointDurability.Buffered, endpoint: Local)];
+
+    private static readonly MessageEndpointObservation[] BufferedSenderEnds =
+        [sender(EndpointDurability.Buffered, endpoint: Queue), listener(EndpointDurability.Durable, true, endpoint: Queue)];
+
+    public static IEnumerable<object?[]> DeclaredAgainstInferredCases()
+    {
+        yield return [DeliveryGuarantee.AtLeastOnce, AtLeastOnceEnds, null];
+        yield return [DeliveryGuarantee.AtLeastOnce, EffectivelyOnceEnds, null];
+        yield return [DeliveryGuarantee.AtLeastOnce, BufferedSenderEnds,
+            "Delivery of CartPublished: declared AtLeastOnce, but the configuration delivers FireAndForget: the sender on rabbitmq://queue/carts is buffered"];
+
+        yield return [DeliveryGuarantee.EffectivelyOnce, EffectivelyOnceEnds, null];
+        yield return [DeliveryGuarantee.EffectivelyOnce, AtLeastOnceEnds,
+            "Delivery of CartPublished: declared EffectivelyOnce, but the configuration delivers AtLeastOnce: observed " +
+            "sender rabbitmq://queue/carts: Durable, outbox; listener rabbitmq://queue/carts: Durable, inbox"];
+
+        yield return [DeliveryGuarantee.AtMostOnce, AtMostOnceEnds, null];
+        yield return [DeliveryGuarantee.AtMostOnce, AtLeastOnceEnds,
+            "Delivery of CartPublished: declared AtMostOnce, but the configuration delivers AtLeastOnce: observed " +
+            "sender rabbitmq://queue/carts: Durable, outbox; listener rabbitmq://queue/carts: Durable, inbox"];
+
+        yield return [DeliveryGuarantee.FireAndForget, FireAndForgetEnds, null];
+        yield return [DeliveryGuarantee.FireAndForget, AtMostOnceEnds,
+            "Delivery of CartPublished: declared FireAndForget, but the configuration delivers AtMostOnce: observed " +
+            "sender rabbitmq://queue/carts: Inline, no outbox; listener rabbitmq://queue/carts: Inline, no inbox"];
+    }
+
+    [Theory]
+    [MemberData(nameof(DeclaredAgainstInferredCases))]
+    public void a_declared_guarantee_the_configuration_does_not_deliver_is_a_disagreement(DeliveryGuarantee declared,
+        MessageEndpointObservation[] observations, string? text)
+    {
+        var message = new MessageDeliveryDescriptor(T<CartPublished>()) { Guarantee = declared, Observations = observations };
+        message.GuaranteeSource.ShouldBe(MessageFactSource.DeclaredAndInferred);
+        message.EffectiveGuarantee.ShouldBe(declared);
+
+        var disagreements = message.Disagreements();
+        if (text is null)
         {
             disagreements.ShouldBeEmpty();
             return;
@@ -277,10 +418,60 @@ public class MessageDeliveryTests
 
         var hotspot = disagreements.ShouldHaveSingleItem();
         hotspot.Origin.ShouldBe(HotspotOrigin.SourceDisagreement);
-        hotspot.MessageDisagreement.ShouldBe(MessageDisagreement.Ordering);
+        hotspot.MessageDisagreement.ShouldBe(MessageDisagreement.Delivery);
         hotspot.MessageType.ShouldBe(nameof(CartPublished));
-        hotspot.LosingClaim!.Value.ShouldBe(MessageDeliveryDescriptor.DescribeOrdering(ordering, key));
-        hotspot.WinningClaim!.Value.ShouldBe(observation.Describe());
+        hotspot.Role.ShouldBeNull();
+        hotspot.Text.ShouldBe(text);
+        hotspot.WinningClaim!.Provenance.ShouldBe(EventModelProvenance.Derived);
+        hotspot.WinningClaim.Value.ShouldStartWith(message.InferredGuarantee.ToString()!);
+        hotspot.LosingClaim.ShouldBe(new EventModelClaim(EventModelProvenance.Declared, declared.ToString()));
+    }
+
+    public static IEnumerable<object?[]> DeclaredOrderingAgainstInferredCases()
+    {
+        // Unordered asks for nothing
+        yield return [MessageOrdering.Unordered, null, ordered(MessageOrdering.Sequential), null];
+        yield return [MessageOrdering.Unordered, null, ordered(MessageOrdering.Unordered), null];
+
+        yield return [MessageOrdering.Sequential, null, ordered(MessageOrdering.Sequential), null];
+        yield return [MessageOrdering.Sequential, null, ordered(MessageOrdering.Unordered, endpoint: Local),
+            "Ordering of CartPublished: declared sequential, but the configuration is unordered: observed " +
+            "listener local://carts: Durable, inbox, unordered"];
+        yield return [MessageOrdering.Sequential, null, ordered(MessageOrdering.OrderedBy, "CartId", Local),
+            "Ordering of CartPublished: declared sequential, but the configuration is ordered by CartId: observed " +
+            "listener local://carts: Durable, inbox, ordered by CartId"];
+
+        yield return [MessageOrdering.OrderedBy, "CartId", ordered(MessageOrdering.OrderedBy, "CartId"), null];
+        yield return [MessageOrdering.OrderedBy, "CartId", ordered(MessageOrdering.Sequential), null];
+        yield return [MessageOrdering.OrderedBy, "CartId", ordered(MessageOrdering.OrderedBy, "CustomerId", Local),
+            "Ordering of CartPublished: declared ordered by CartId, but the configuration is ordered by CustomerId: observed " +
+            "listener local://carts: Durable, inbox, ordered by CustomerId"];
+        yield return [MessageOrdering.OrderedBy, "CartId", ordered(null, endpoint: Local),
+            "Ordering of CartPublished: declared ordered by CartId, but the configuration is unordered: observed " +
+            "listener local://carts: Durable, inbox"];
+    }
+
+    [Theory]
+    [MemberData(nameof(DeclaredOrderingAgainstInferredCases))]
+    public void a_declared_ordering_the_configuration_does_not_keep_is_a_disagreement(MessageOrdering declared, string? key,
+        MessageEndpointObservation observation, string? text)
+    {
+        var message = new MessageDeliveryDescriptor(T<CartPublished>())
+        {
+            Ordering = declared, OrderingKey = key, Observations = [observation],
+        };
+
+        var disagreements = message.Disagreements();
+        if (text is null)
+        {
+            disagreements.ShouldBeEmpty();
+            return;
+        }
+
+        var hotspot = disagreements.ShouldHaveSingleItem();
+        hotspot.MessageDisagreement.ShouldBe(MessageDisagreement.Ordering);
+        hotspot.Text.ShouldBe(text);
+        hotspot.LosingClaim!.Value.ShouldBe(MessageDeliveryDescriptor.DescribeOrdering(declared, key));
     }
 
     [Fact]
@@ -290,18 +481,12 @@ public class MessageDeliveryTests
             sender(EndpointDurability.Inline, redelivers: true), ordered(MessageOrdering.Unordered));
 
         observed.IsDeclared.ShouldBeFalse();
+        observed.InferredGuarantee.ShouldBe(DeliveryGuarantee.FireAndForget);
         observed.Disagreements().ShouldBeEmpty();
     }
 
     [Fact]
-    public void a_declaration_with_nothing_observed_has_no_disagreement()
-    {
-        new MessageDeliveryDescriptor(T<CartPublished>()) { Guarantee = DeliveryGuarantee.AtLeastOnce, Ordering = MessageOrdering.Sequential }
-            .Disagreements().ShouldBeEmpty();
-    }
-
-    [Fact]
-    public void one_endpoint_can_disagree_about_delivery_and_ordering_at_once()
+    public void one_message_can_disagree_about_delivery_and_ordering_at_once()
     {
         var declared = new MessageDeliveryDescriptor(T<CartPublished>())
         {
@@ -362,8 +547,8 @@ public class MessageDeliveryTests
             hotspot.Origin.ShouldBe(HotspotOrigin.SourceDisagreement);
             hotspot.MessageDisagreement.ShouldBe(MessageDisagreement.Delivery);
             hotspot.MessageType.ShouldBe(nameof(CartPublished));
-            hotspot.Text.ShouldBe("Delivery of CartPublished: declared AtLeastOnce needs a durable sender with the outbox; " +
-                                  "observed sender rabbitmq://queue/carts: Buffered, no outbox");
+            hotspot.Text.ShouldBe("Delivery of CartPublished: declared AtLeastOnce, but the configuration delivers " +
+                                  "FireAndForget: the sender on rabbitmq://queue/carts is buffered");
         }
     }
 
@@ -408,18 +593,35 @@ public class MessageDeliveryTests
     [Fact]
     public void a_declaration_by_name_meets_the_real_type_a_source_observes()
     {
-        var declared = build(m => m.Message("CartPublished").Delivery(DeliveryGuarantee.FireAndForget));
+        var declared = build(m => m.Message("CartPublished").Delivery(DeliveryGuarantee.AtMostOnce));
 
         var merged = EventModelDescriptor.Merge("Carts", [declared, derivedModel()]);
 
         var cart = merged.MessageOf(T<CartPublished>()).ShouldNotBeNull();
         cart.MessageType.ShouldBe(T<CartPublished>());
-        cart.Guarantee.ShouldBe(DeliveryGuarantee.FireAndForget);
+        cart.Guarantee.ShouldBe(DeliveryGuarantee.AtMostOnce);
+        cart.GuaranteeSource.ShouldBe(MessageFactSource.DeclaredAndInferred);
 
-        // FireAndForget wants a buffered listener; the observed one is durable
         merged.Hotspots.ShouldHaveSingleItem().Text
-            .ShouldBe("Delivery of CartPublished: declared FireAndForget needs a buffered listener; " +
-                      "observed listener rabbitmq://queue/carts: Durable, inbox, ordered by CartId");
+            .ShouldBe("Delivery of CartPublished: declared AtMostOnce, but the configuration delivers FireAndForget: " +
+                      "the sender on rabbitmq://queue/carts is buffered");
+    }
+
+    [Fact]
+    public void with_nothing_declared_the_inferred_value_is_the_models_answer()
+    {
+        var merged = EventModelDescriptor.Merge("Carts", [declaredModel(), derivedModel()]);
+
+        var abandoned = merged.MessageOf(T<CartAbandoned>()).ShouldNotBeNull();
+        abandoned.Guarantee.ShouldBeNull();
+        abandoned.InferredGuarantee.ShouldBe(DeliveryGuarantee.AtMostOnce);
+        abandoned.GuaranteeSource.ShouldBe(MessageFactSource.Inferred);
+        abandoned.EffectiveGuarantee.ShouldBe(DeliveryGuarantee.AtMostOnce);
+
+        // A declaration the configuration delivers is confirmed
+        var price = merged.MessageOf(T<PriceChanged>()).ShouldNotBeNull();
+        price.GuaranteeSource.ShouldBe(MessageFactSource.DeclaredAndInferred);
+        price.InferredGuarantee.ShouldBe(price.Guarantee);
     }
 
     [Fact]
@@ -447,7 +649,7 @@ public class MessageDeliveryTests
             .AddEventModelSource(new ObservingSource())
             .BuildServiceProvider();
 
-        var model = (await EventModelDiscovery.AssembleAsync(services)).Single();
+        var model = (await EventModelDiscovery.AssembleAsync(services, TestContext.Current.CancellationToken)).Single();
 
         model.MessageOf(T<CartPublished>()).ShouldNotBeNull().Observations.Count.ShouldBe(2);
         model.Hotspots.ShouldHaveSingleItem().MessageDisagreement.ShouldBe(MessageDisagreement.Delivery);
@@ -492,7 +694,7 @@ public class MessageDeliveryTests
     public void messages_and_their_disagreements_round_trip(JsonSerializerOptions options)
     {
         var model = wireModel();
-        model.Hotspots.Count.ShouldBe(2);
+        model.Hotspots.ShouldHaveSingleItem().MessageDisagreement.ShouldBe(MessageDisagreement.Delivery);
 
         var back = JsonSerializer.Deserialize<EventModelDescriptor>(JsonSerializer.Serialize(model, options), options)!;
 
@@ -500,8 +702,23 @@ public class MessageDeliveryTests
         back.Hotspots.ShouldBe(model.Hotspots);
         back.Slices.Single().Hotspots.ShouldBe(model.Slices.Single().Hotspots);
 
+        // The inference is recomputed from the observations that came back, and agrees
+        back.Messages![0].DescribeInference().ShouldBe(model.Messages![0].DescribeInference());
+        back.Messages[0].GuaranteeSource.ShouldBe(MessageFactSource.DeclaredAndInferred);
+
         // Merging what came back reaches the same answer
         EventModelDescriptor.Merge("Carts", [back]).Hotspots.ShouldBe(model.Hotspots);
+    }
+
+    [Fact]
+    public void an_inference_on_the_wire_is_ignored_and_recomputed()
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(wireModel(), CamelCaseWire))!;
+        node["messages"]![0]!["inferredGuarantee"] = "effectivelyOnce";
+
+        var back = JsonSerializer.Deserialize<EventModelDescriptor>(node.ToJsonString(), CamelCaseWire)!;
+
+        back.Messages![0].InferredGuarantee.ShouldBe(DeliveryGuarantee.FireAndForget);
     }
 
     [Fact]
@@ -515,6 +732,15 @@ public class MessageDeliveryTests
         cart.GetProperty("ordering").GetString().ShouldBe("orderedBy");
         cart.GetProperty("orderingKey").GetString().ShouldBe("CartId");
         cart.TryGetProperty("isDeclared", out _).ShouldBeFalse();
+
+        // What the configuration delivers as built, beside what was declared, and where each came from
+        cart.GetProperty("inferredGuarantee").GetString().ShouldBe("fireAndForget");
+        cart.GetProperty("inferredGuaranteeNote").GetString().ShouldBe("the sender on rabbitmq://queue/carts is buffered");
+        cart.GetProperty("guaranteeSource").GetString().ShouldBe("declaredAndInferred");
+        cart.GetProperty("inferredOrdering").GetString().ShouldBe("orderedBy");
+        cart.GetProperty("inferredOrderingKey").GetString().ShouldBe("CartId");
+        cart.GetProperty("orderingSource").GetString().ShouldBe("declaredAndInferred");
+        cart.TryGetProperty("effectiveGuarantee", out _).ShouldBeFalse();
 
         var observation = cart.GetProperty("observations")[0];
         observation.GetProperty("side").GetString().ShouldBe("sender");
@@ -548,7 +774,7 @@ public class MessageDeliveryTests
 
         var old = JsonSerializer.Deserialize<PredatingModel>(json, CamelCaseWire)!;
 
-        old.Hotspots.Select(x => x.Origin).ShouldBe([HotspotOrigin.SourceDisagreement, HotspotOrigin.SourceDisagreement]);
+        old.Hotspots.Select(x => x.Origin).ShouldBe([HotspotOrigin.SourceDisagreement]);
         old.Hotspots.ShouldAllBe(x => x.Text.Length > 0);
     }
 
@@ -566,6 +792,7 @@ public class MessageDeliveryTests
         merged.MessageOf(T<CartPublished>())!.Describe().ShouldBe(
         [
             "CartPublished: AtLeastOnce, ordered by CartId",
+            "inferred FireAndForget, ordered by CartId (the sender on rabbitmq://queue/carts is buffered)",
             "observed sender rabbitmq://queue/carts: Buffered, no outbox",
             "observed listener rabbitmq://queue/carts: Durable, inbox, ordered by CartId",
         ]);
@@ -573,6 +800,7 @@ public class MessageDeliveryTests
         merged.MessageOf(T<CartAbandoned>())!.Describe().ShouldBe(
         [
             "CartAbandoned: not declared",
+            "inferred AtMostOnce",
             "observed sender local://abandoned: Inline, no outbox",
         ]);
 

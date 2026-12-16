@@ -850,21 +850,41 @@ derived = derived
 <sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/MessageDeliverySamples.cs#L45-L61' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_observing_message_delivery' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
-When the model is assembled, the declaration and the observations fold into one descriptor per type, and every endpoint
-that doesn't deliver what was declared becomes a disagreement on the model's hotspots, beside the others
+From the observations, each message infers what the configuration delivers **as built**, on `InferredGuarantee`
+and `InferredOrdering`:
+
+| Configuration | Inferred |
+|---------------|----------|
+| durable sender with the outbox, durable listener with the inbox | `AtLeastOnce` |
+| the same, with de-duplication on the listener | `EffectivelyOnce` |
+| inline sender with no redelivery, listeners that don't retry | `AtMostOnce` |
+| buffered sender or buffered listener | `FireAndForget` |
+| sequential listeners (or one listener with no parallelism) | `Sequential` |
+| partitioning by a member, or a Kafka partition key | `OrderedBy(member)` |
+| anything else | `Unordered` |
+
+When the ends disagree, the weakest one decides, and `InferredGuaranteeNote` (or `InferredOrderingNote`) names it:
+*the listener on local://carts is buffered*. A message nothing observed, one that never leaves the process, has no
+inferred value. `GuaranteeSource` and `OrderingSource` say whether each value was `Declared`, `Inferred` or
+`DeclaredAndInferred`, and all of these go on the wire beside the declared values. With nothing declared, the inferred
+value is the model's answer (`EffectiveGuarantee`, `EffectiveOrdering`).
+
+When the model is assembled, a declared value the inferred one doesn't keep becomes a disagreement on the model's
+hotspots, beside the others, naming both values and the endpoint
 ([A delivery the configuration breaks is a hotspot](/event-modeling/hotspots#a-delivery-the-configuration-breaks-is-a-hotspot)):
 
-> ⚠ `Delivery of CartPublished: declared AtLeastOnce needs a durable sender with the outbox; observed sender rabbitmq://queue/carts: Buffered, no outbox`
+> ⚠ `Delivery of CartPublished: declared AtLeastOnce, but the configuration delivers FireAndForget: the sender on rabbitmq://queue/carts is buffered`
 
-Sequential processing keeps every ordering, and processing partitioned by the same key keeps `OrderedBy`. `Unordered`
-asks for nothing, so nothing disagrees with it. A message nobody declared has no disagreement, however it's configured;
+`EffectivelyOnce` keeps a declared `AtLeastOnce`, since de-duplicating takes nothing away; sequential processing keeps
+every ordering, and partitioning by the same key keeps `OrderedBy`. `Unordered` asks for nothing, so nothing disagrees
+with it. A message nobody declared has no disagreement, however it's configured;
 for one that crosses a commit boundary, a source can ask the standard question instead,
 `HotspotDescriptor.UndeclaredDelivery("CartPublished")`:
 
 > ❓ `Must CartPublished commit with the slice's events? Declare its delivery guarantee: model.Message<CartPublished>().Delivery(DeliveryGuarantee.…)`
 
 Wolverine decides when that question applies. Each message also describes itself for a report such as
-`describe-event-model`, with its declaration and what was observed:
+`describe-event-model`, with its declaration, what was inferred, and what was observed:
 
 <!-- snippet: sample_describing_message_delivery -->
 <a id='snippet-sample_describing_message_delivery'></a>

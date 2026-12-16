@@ -410,18 +410,18 @@ public sealed record HotspotDescriptor(
     public MessageDisagreement? MessageDisagreement { get; init; }
 
     /// <summary>
-    /// A message type's declared <see cref="DeliveryGuarantee"/> that an endpoint it goes through does not deliver, or
+    /// A message type's declared <see cref="DeliveryGuarantee"/> that the configuration, as built, does not deliver, or
     /// two declarations of it that differ (jasperfx#1438): a <see cref="HotspotOrigin.SourceDisagreement"/> marked
     /// <see cref="Events.EventModeling.MessageDisagreement.Delivery"/>.
     /// </summary>
     /// <remarks>
-    /// Against the configuration, <paramref name="winner"/> is the observed endpoint, which is what runs, and
+    /// Against the configuration, <paramref name="winner"/> is the inferred value with the endpoint behind it, which is what runs, and
     /// <paramref name="loser"/> the declaration; <see cref="MessageDeliveryDescriptor.Disagreements"/> raises it that
     /// way. A derived source may raise it itself. It has no <see cref="Role"/>: a declaration about a message type
     /// is the type's, not one slice role's.
     /// </remarks>
     /// <param name="messageType">The message type's name.</param>
-    /// <param name="winner">The claim that stands: the observed configuration, or the declaration a merge kept.</param>
+    /// <param name="winner">The claim that stands: the value inferred from the configuration, or the declaration a merge kept.</param>
     /// <param name="loser">The claim it contradicts: the declaration, or the declaration a merge dropped.</param>
     /// <param name="text">The text to show; by default the two claims, as every disagreement renders them.</param>
     public static HotspotDescriptor DeliveryDisagreement(string messageType, EventModelClaim winner,
@@ -429,13 +429,13 @@ public sealed record HotspotDescriptor(
         => messageDisagreement(Events.EventModeling.MessageDisagreement.Delivery, "Delivery", messageType, winner, loser, text);
 
     /// <summary>
-    /// A message type's declared <see cref="MessageOrdering"/> that an endpoint it goes through does not keep, or two
+    /// A message type's declared <see cref="MessageOrdering"/> that the configuration, as built, does not keep, or two
     /// declarations of it that differ (jasperfx#1438): a <see cref="HotspotOrigin.SourceDisagreement"/> marked
     /// <see cref="Events.EventModeling.MessageDisagreement.Ordering"/>. The claims are as on
     /// <see cref="DeliveryDisagreement"/>.
     /// </summary>
     /// <param name="messageType">The message type's name.</param>
-    /// <param name="winner">The claim that stands: the observed configuration, or the declaration a merge kept.</param>
+    /// <param name="winner">The claim that stands: the value inferred from the configuration, or the declaration a merge kept.</param>
     /// <param name="loser">The claim it contradicts: the declaration, or the declaration a merge dropped.</param>
     /// <param name="text">The text to show; by default the two claims, as every disagreement renders them.</param>
     public static HotspotDescriptor OrderingDisagreement(string messageType, EventModelClaim winner,

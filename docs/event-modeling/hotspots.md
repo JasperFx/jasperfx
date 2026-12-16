@@ -163,17 +163,18 @@ A source that sends no label for a type another source labelled hasn't disagreed
 ### A delivery the configuration breaks is a hotspot <Badge type="tip" text="3.29" />
 
 A message type's [declared delivery guarantee and ordering](/event-modeling/declaring#delivery-and-ordering-of-messages)
-are compared with what a code-derived source observes of the endpoints the type goes through. Each endpoint that
-doesn't deliver the declared guarantee is a `SourceDisagreement` marked `MessageDisagreement = Delivery`, and each one
-that doesn't keep the declared order is one marked `MessageDisagreement = Ordering`. Both carry the message's name on
-`MessageType`, have no `Role`, and sit on the model, since the declaration belongs to the message type rather than to
-one slice:
+are compared with what the configuration delivers as built, inferred from what a code-derived source observes of the
+endpoints the type goes through, the weakest end deciding. A declared guarantee the inference doesn't keep is a
+`SourceDisagreement` marked `MessageDisagreement = Delivery`, and a declared ordering it doesn't keep is one marked
+`MessageDisagreement = Ordering`. Both name the declared value, the inferred value and the endpoint, carry the message's
+name on `MessageType`, have no `Role`, and sit on the model, since the declaration belongs to the message type rather
+than to one slice:
 
-> ⚠ `Delivery of CartPublished: declared AtLeastOnce needs a durable sender with the outbox; observed sender rabbitmq://queue/carts: Buffered, no outbox`
+> ⚠ `Delivery of CartPublished: declared AtLeastOnce, but the configuration delivers FireAndForget: the sender on rabbitmq://queue/carts is buffered`
 >
-> ⚠ `Ordering of CartPublished: declared sequential needs sequential processing; observed listener local://carts: Buffered, no inbox, unordered`
+> ⚠ `Ordering of CartPublished: declared sequential, but the configuration is unordered: observed listener local://carts: Buffered, no inbox, unordered`
 
-The observed endpoint is the winning claim, because it's what runs, and the declaration the losing one, as in every
+The inferred value is the winning claim, because it's what runs, and the declaration the losing one, as in every
 disagreement between the code and the model. `HotspotDescriptor.DeliveryDisagreement(…)` and `OrderingDisagreement(…)`
 build them, so a source can raise one itself; `MessageDeliveryDescriptor.Disagreements()` is the comparison. Two
 declarations of one message that differ are the same kinds of disagreement, with the higher rung's declaration kept.

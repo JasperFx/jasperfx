@@ -223,9 +223,15 @@ or `Listener`) and a `Durability` (`Durable`, `Buffered`, `Inline`), plus `Endpo
 `Deduplicated`, `Redelivers`, `Ordering`, `OrderingKey` and `Provenance`. `MessageOf(type)` finds one, and
 `model.Observe(type, observation)` adds an observation.
 
+Computed from the observations on every read, and written beside the declared values (ignored coming back in, like
+`Links`): `InferredGuarantee` and `InferredGuaranteeNote`, `InferredOrdering`, `InferredOrderingKey` and
+`InferredOrderingNote`, and `GuaranteeSource` and `OrderingSource` (`MessageFactSource`: `Declared`, `Inferred` or
+`DeclaredAndInferred`). `EffectiveGuarantee`, `EffectiveOrdering` and `EffectiveOrderingKey` are the model's answer, the
+declared value else the inferred one; they stay off the wire.
+
 `Merge` unions messages by type: the observations union, a declaration on one side is kept, and two different
-declarations keep the higher rung's with the other recorded as a disagreement. It then records each observation that
-breaks the declaration on the model's `Hotspots`. `Messages` is null, and not written, when the model says nothing about
+declarations keep the higher rung's with the other recorded as a disagreement. It then records each declared value the
+inference doesn't keep on the model's `Hotspots`. `Messages` is null, and not written, when the model says nothing about
 any message, so such a model goes on the wire as before.
 
 ### `IncompleteInformation`

@@ -96,6 +96,24 @@ public enum MessageDisagreement
 }
 
 /// <summary>
+/// Where a message's delivery guarantee or ordering on <see cref="MessageDeliveryDescriptor"/> comes from (jasperfx#1438):
+/// <see cref="MessageDeliveryDescriptor.GuaranteeSource"/> and <see cref="MessageDeliveryDescriptor.OrderingSource"/>.
+/// </summary>
+public enum MessageFactSource
+{
+    /// <summary>Declared on the model, with nothing observed to infer from.</summary>
+    Declared,
+
+    /// <summary>Inferred from the observed configuration, with nothing declared: the model's answer, as built.</summary>
+    Inferred,
+
+    /// <summary>
+    /// Declared and inferred. Whether the two agree is <see cref="MessageDeliveryDescriptor.Disagreements"/>' business.
+    /// </summary>
+    DeclaredAndInferred,
+}
+
+/// <summary>
 /// One endpoint a source observed a message type going through (jasperfx#1438): a sender the application routes it
 /// to, or a listener it is handled from, with what that endpoint does to keep it. Reported by a code-derived source
 /// such as Wolverine's onto <see cref="MessageDeliveryDescriptor.Observations"/>; the model compares it with the
@@ -118,8 +136,9 @@ public sealed record MessageEndpointObservation(MessageEndpointSide Side, Endpoi
     public bool Deduplicated { get; init; }
 
     /// <summary>
-    /// A sender only: whether it retries or resends a message after a failure, so the message may arrive twice.
-    /// Null when the source cannot tell, which never counts against <see cref="DeliveryGuarantee.AtMostOnce"/>.
+    /// Whether the endpoint tries a message again after a failure, so it may be processed twice: a sender's resend, a
+    /// listener's retry or requeue. Null when the source cannot tell, which never counts against
+    /// <see cref="DeliveryGuarantee.AtMostOnce"/>.
     /// </summary>
     public bool? Redelivers { get; init; }
 
@@ -192,20 +211,23 @@ public sealed record MessageEndpointObservation(MessageEndpointSide Side, Endpoi
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Declared and observed.</b> A model definition declares the guarantee and ordering with
+/// <b>Declared, observed and inferred.</b> A model definition declares the guarantee and ordering with
 /// <c>model.Message&lt;T&gt;()</c>; a code-derived source (Wolverine) reports <see cref="Observations"/> of the
-/// endpoints the type goes through. <see cref="EventModelDescriptor.Merge"/> folds both into one descriptor per type
-/// and records each endpoint that does not deliver what the declaration asks as a
-/// <see cref="HotspotDescriptor.DeliveryDisagreement"/> or <see cref="HotspotDescriptor.OrderingDisagreement"/> on
-/// the model's hotspots (<see cref="Disagreements"/>). A type nobody declared has no disagreements, however it is
-/// configured.
+/// endpoints the type goes through, and from those the descriptor infers what the configuration delivers as built
+/// (<see cref="InferredGuarantee"/>, <see cref="InferredOrdering"/>), the weakest end deciding.
+/// <see cref="EventModelDescriptor.Merge"/> folds the sources into one descriptor per type and records a declaration
+/// the inference does not keep as a <see cref="HotspotDescriptor.DeliveryDisagreement"/> or
+/// <see cref="HotspotDescriptor.OrderingDisagreement"/> on the model's hotspots (<see cref="Disagreements"/>). With
+/// nothing declared, the inferred value is the model's answer (<see cref="GuaranteeSource"/> is
+/// <see cref="MessageFactSource.Inferred"/>), and there is no disagreement. With nothing observed, as for a message that
+/// never leaves the process, nothing is inferred.
 /// </para>
 /// <para>
-/// <b>The expected configuration</b> (<see cref="Satisfies(DeliveryGuarantee, MessageEndpointObservation)"/>):
+/// <b>The expected configuration</b> per end (<see cref="Satisfies(DeliveryGuarantee, MessageEndpointObservation)"/>):
 /// <see cref="DeliveryGuarantee.AtLeastOnce"/> needs a durable sender with the outbox and a durable listener with the
 /// inbox; <see cref="DeliveryGuarantee.EffectivelyOnce"/> the same, with de-duplication on the listener;
 /// <see cref="DeliveryGuarantee.AtMostOnce"/> an inline sender that does not redeliver and an inline or buffered
-/// listener; <see cref="DeliveryGuarantee.FireAndForget"/> a buffered sender and a buffered listener.
+/// listener that does not retry; <see cref="DeliveryGuarantee.FireAndForget"/> a buffered sender and a buffered listener.
 /// </para>
 /// </remarks>
 /// <param name="MessageType">The message type, real or declared by name.</param>
@@ -256,42 +278,266 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
     }
 
     /// <summary>
-    /// The disagreements between the declaration and the observations: one
-    /// <see cref="HotspotDescriptor.DeliveryDisagreement"/> per observed endpoint that does not deliver the declared
-    /// guarantee, one <see cref="HotspotDescriptor.OrderingDisagreement"/> per endpoint whose order does not keep the
-    /// declared ordering. Empty when nothing is declared or nothing observed.
+    /// The guarantee the observed configuration delivers, worked out from <see cref="Observations"/> (as built). Null
+    /// when nothing was observed, as for a message that never leaves the process. Computed on every read, so it goes on
+    /// the wire beside <see cref="Guarantee"/> and is recomputed coming back in.
     /// </summary>
     /// <remarks>
-    /// The observed configuration is the winning claim, because it is what runs, and the declaration the losing one,
-    /// as in every disagreement between the code and the model. <see cref="EventModelDescriptor.Merge"/> records these
-    /// on the model's <see cref="EventModelDescriptor.Hotspots"/>; a source can call this itself to raise them sooner.
+    /// <para>
+    /// A durable sender with the outbox and a durable listener with the inbox deliver
+    /// <see cref="DeliveryGuarantee.AtLeastOnce"/>, or <see cref="DeliveryGuarantee.EffectivelyOnce"/> when the listener
+    /// also de-duplicates. An inline sender that does not redeliver, with listeners that do not retry, delivers
+    /// <see cref="DeliveryGuarantee.AtMostOnce"/>. A buffered sender or listener delivers
+    /// <see cref="DeliveryGuarantee.FireAndForget"/>.
+    /// </para>
+    /// <para>
+    /// When the ends disagree, the weakest one decides, in the order FireAndForget, AtMostOnce, AtLeastOnce,
+    /// EffectivelyOnce, and <see cref="InferredGuaranteeNote"/> names it. With only one end observed, that end decides.
+    /// </para>
+    /// </remarks>
+    public DeliveryGuarantee? InferredGuarantee => inferGuarantee().Guarantee;
+
+    /// <summary>
+    /// When the ends of the message disagree about what they deliver, the weak end that decided
+    /// <see cref="InferredGuarantee"/>: <c>the listener on local://carts is buffered</c>. Null otherwise.
+    /// </summary>
+    public string? InferredGuaranteeNote => inferGuarantee().Note;
+
+    /// <summary>Whether the guarantee was declared, inferred from the configuration, or both. Null when neither.</summary>
+    public MessageFactSource? GuaranteeSource => sourceOf(Guarantee is not null, InferredGuarantee is not null);
+
+    /// <summary>
+    /// The order the observed configuration keeps, worked out from <see cref="Observations"/>: every endpoint that
+    /// reports an order processing <see cref="MessageOrdering.Sequential"/>ly gives Sequential; partitioning by one
+    /// member (a partitioned queue, a Kafka partition key) gives <see cref="MessageOrdering.OrderedBy"/>; anything else,
+    /// <see cref="MessageOrdering.Unordered"/>. The weakest endpoint decides, and <see cref="InferredOrderingNote"/>
+    /// names it. Null when nothing observed reports an order and no listener was observed.
+    /// </summary>
+    public MessageOrdering? InferredOrdering => inferOrdering().Ordering;
+
+    /// <summary>The member <see cref="InferredOrdering"/> partitions by when it is <see cref="MessageOrdering.OrderedBy"/>.</summary>
+    public string? InferredOrderingKey => inferOrdering().Key;
+
+    /// <summary>When the endpoints disagree about order, the weak one that decided <see cref="InferredOrdering"/>.</summary>
+    public string? InferredOrderingNote => inferOrdering().Note;
+
+    /// <summary>
+    /// Whether the ordering was declared (anything but <see cref="MessageOrdering.Unordered"/>), inferred from the
+    /// configuration, or both. Null when neither.
+    /// </summary>
+    public MessageFactSource? OrderingSource
+        => sourceOf(Ordering != MessageOrdering.Unordered, InferredOrdering is not null);
+
+    /// <summary>The model's answer: the declared guarantee, else the inferred one.</summary>
+    [JsonIgnore]
+    public DeliveryGuarantee? EffectiveGuarantee => Guarantee ?? InferredGuarantee;
+
+    /// <summary>The model's answer: the declared ordering when one was declared, else the inferred one, else Unordered.</summary>
+    [JsonIgnore]
+    public MessageOrdering EffectiveOrdering
+        => Ordering != MessageOrdering.Unordered ? Ordering : InferredOrdering ?? MessageOrdering.Unordered;
+
+    /// <summary>The key of <see cref="EffectiveOrdering"/> when it is <see cref="MessageOrdering.OrderedBy"/>.</summary>
+    [JsonIgnore]
+    public string? EffectiveOrderingKey => Ordering != MessageOrdering.Unordered ? OrderingKey : InferredOrderingKey;
+
+    private static MessageFactSource? sourceOf(bool declared, bool inferred)
+        => (declared, inferred) switch
+        {
+            (true, true) => MessageFactSource.DeclaredAndInferred,
+            (true, false) => MessageFactSource.Declared,
+            (false, true) => MessageFactSource.Inferred,
+            _ => null,
+        };
+
+    private (DeliveryGuarantee? Guarantee, string? Note) inferGuarantee()
+    {
+        if (Observations.Count == 0) return (null, null);
+
+        var senders = Observations.Where(x => x.Side == MessageEndpointSide.Sender).ToList();
+        var listeners = Observations.Where(x => x.Side == MessageEndpointSide.Listener).ToList();
+
+        // An inline sender that sends once, and listeners that hold the message no longer than it takes and never
+        // try it twice: each message is processed at most once
+        if (senders.Count > 0
+            && senders.All(x => x.Durability == EndpointDurability.Inline && x.Redelivers != true)
+            && listeners.All(x => x.Durability is EndpointDurability.Inline or EndpointDurability.Buffered && x.Redelivers != true))
+        {
+            return (DeliveryGuarantee.AtMostOnce, null);
+        }
+
+        // What each end delivers on its own. A durable sender with the outbox limits nothing when listeners are
+        // observed (they decide whether a redelivery is de-duplicated), and gives AtLeastOnce when it is all there is
+        var ends = Observations.Select(x => (Observation: x, Level: levelOf(x, listeners.Count > 0))).ToList();
+        var guarantee = ends.Where(x => x.Level is not null).Min(x => x.Level!.Value);
+
+        // The note names the weak end, when another end would have delivered more. A durable sender with the outbox
+        // counts as AtLeastOnce here, so plain at-least-once delivery has no note
+        var stronger = ends.Any(x => (x.Level ?? DeliveryGuarantee.AtLeastOnce) > guarantee);
+        var note = stronger
+            ? string.Join("; ", ends.Where(x => x.Level == guarantee).Select(x => weakness(x.Observation)))
+            : null;
+
+        return (guarantee, string.IsNullOrEmpty(note) ? null : note);
+    }
+
+    private static DeliveryGuarantee? levelOf(MessageEndpointObservation observation, bool listenersObserved)
+    {
+        if (observation.Side == MessageEndpointSide.Sender)
+        {
+            if (observation.Durability == EndpointDurability.Durable && observation.UsesOutbox)
+            {
+                return listenersObserved ? null : DeliveryGuarantee.AtLeastOnce;
+            }
+
+            return observation.Durability == EndpointDurability.Inline && observation.Redelivers != true
+                ? DeliveryGuarantee.AtMostOnce
+                : DeliveryGuarantee.FireAndForget;
+        }
+
+        if (observation.Durability == EndpointDurability.Durable && observation.UsesInbox)
+        {
+            return observation.Deduplicated ? DeliveryGuarantee.EffectivelyOnce : DeliveryGuarantee.AtLeastOnce;
+        }
+
+        return observation.Durability == EndpointDurability.Inline && observation.Redelivers != true
+            ? DeliveryGuarantee.AtMostOnce
+            : DeliveryGuarantee.FireAndForget;
+    }
+
+    // The weak end, in words: "the listener on local://carts is buffered"
+    private static string weakness(MessageEndpointObservation observation)
+    {
+        var sender = observation.Side == MessageEndpointSide.Sender;
+        var what = (observation.Durability, sender) switch
+        {
+            (EndpointDurability.Durable, true) when !observation.UsesOutbox => "is durable but does not use the outbox",
+            (EndpointDurability.Durable, false) when !observation.UsesInbox => "is durable but does not use the inbox",
+            (EndpointDurability.Durable, false) when !observation.Deduplicated => "does not de-duplicate",
+            (EndpointDurability.Durable, _) => "is durable",
+            (EndpointDurability.Buffered, _) when observation.Redelivers == true => sender ? "is buffered and redelivers" : "is buffered and retries",
+            (EndpointDurability.Buffered, _) => "is buffered",
+            (EndpointDurability.Inline, _) when observation.Redelivers == true => sender ? "is inline and redelivers" : "is inline and retries",
+            _ => "is inline",
+        };
+
+        return $"{endpointName(observation)} {what}";
+    }
+
+    private static string endpointName(MessageEndpointObservation observation)
+    {
+        var side = observation.Side == MessageEndpointSide.Sender ? "sender" : "listener";
+        return string.IsNullOrWhiteSpace(observation.Endpoint) ? $"the {side}" : $"the {side} on {observation.Endpoint}";
+    }
+
+    private (MessageOrdering? Ordering, string? Key, string? Note) inferOrdering()
+    {
+        if (Observations.Count == 0) return (null, null, null);
+
+        var reporting = Observations.Where(x => x.Ordering is not null).ToList();
+        if (reporting.Count == 0)
+        {
+            // A listener that says nothing about order processes in parallel; a lone sender leaves order to whoever
+            // receives the message, so nothing is inferred
+            return Observations.Any(x => x.Side == MessageEndpointSide.Listener) ? (MessageOrdering.Unordered, null, null) : (null, null, null);
+        }
+
+        var unordered = reporting.Where(x => x.Ordering == MessageOrdering.Unordered).ToList();
+        if (unordered.Count > 0)
+        {
+            var note = unordered.Count < reporting.Count
+                ? string.Join("; ", unordered.Select(x => $"{endpointName(x)} processes in parallel"))
+                : null;
+            return (MessageOrdering.Unordered, null, note);
+        }
+
+        var partitioned = reporting.Where(x => x.Ordering == MessageOrdering.OrderedBy).ToList();
+        if (partitioned.Count == 0) return (MessageOrdering.Sequential, null, null);
+
+        var keys = partitioned.Select(x => x.OrderingKey?.Trim()).Where(x => !string.IsNullOrEmpty(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (keys.Count > 1)
+        {
+            return (MessageOrdering.Unordered, null,
+                $"the endpoints partition by different members: {string.Join(", ", keys)}");
+        }
+
+        var weak = partitioned.Count < reporting.Count
+            ? string.Join("; ", partitioned.Select(x => $"{endpointName(x)} only keeps order per {x.OrderingKey ?? "key"}"))
+            : null;
+        return (MessageOrdering.OrderedBy, keys.SingleOrDefault(), weak);
+    }
+
+    /// <summary>
+    /// Whether the configuration delivering <paramref name="inferred"/> keeps the <paramref name="declared"/>
+    /// guarantee: the same guarantee, or <see cref="DeliveryGuarantee.EffectivelyOnce"/> for a declared
+    /// <see cref="DeliveryGuarantee.AtLeastOnce"/>, since de-duplicating a redelivery takes nothing away.
+    /// </summary>
+    public static bool InferredSatisfies(DeliveryGuarantee declared, DeliveryGuarantee inferred)
+        => declared == inferred || (declared == DeliveryGuarantee.AtLeastOnce && inferred == DeliveryGuarantee.EffectivelyOnce);
+
+    /// <summary>
+    /// Whether the configuration keeping <paramref name="inferred"/> keeps the <paramref name="declared"/> ordering.
+    /// <see cref="MessageOrdering.Unordered"/> asks for nothing; Sequential processing keeps every ordering; processing
+    /// ordered by a key keeps <see cref="MessageOrdering.OrderedBy"/> the same key (ignoring case, and matching when
+    /// either side cannot name it).
+    /// </summary>
+    public static bool InferredSatisfies(MessageOrdering declared, string? declaredKey, MessageOrdering inferred,
+        string? inferredKey)
+        => declared switch
+        {
+            MessageOrdering.Unordered => true,
+            MessageOrdering.Sequential => inferred == MessageOrdering.Sequential,
+            MessageOrdering.OrderedBy => inferred == MessageOrdering.Sequential
+                                         || (inferred == MessageOrdering.OrderedBy && sameKey(declaredKey, inferredKey)),
+            _ => true,
+        };
+
+    private static bool sameKey(string? first, string? second)
+        => string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second)
+           || string.Equals(first.Trim(), second.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The disagreements between the declaration and what the configuration delivers as built: a
+    /// <see cref="HotspotDescriptor.DeliveryDisagreement"/> when <see cref="InferredGuarantee"/> does not keep the
+    /// declared <see cref="Guarantee"/>, an <see cref="HotspotDescriptor.OrderingDisagreement"/> when
+    /// <see cref="InferredOrdering"/> does not keep the declared <see cref="Ordering"/>. Each names both values and the
+    /// endpoint: the weak end when the ends disagree, otherwise every observed endpoint. Empty when nothing is
+    /// declared, or nothing inferred.
+    /// </summary>
+    /// <remarks>
+    /// The inferred value is the winning claim, because it is what runs, and the declaration the losing one, as in
+    /// every disagreement between the code and the model. <see cref="EventModelDescriptor.Merge"/> records these on the
+    /// model's <see cref="EventModelDescriptor.Hotspots"/>; a source can call this itself to raise them sooner.
     /// </remarks>
     public IReadOnlyList<HotspotDescriptor> Disagreements()
     {
         if (!IsDeclared || Observations.Count == 0) return Array.Empty<HotspotDescriptor>();
 
         var declaredRung = Provenance ?? EventModelProvenance.Declared;
+        var observedRung = Observations.Select(x => x.Provenance ?? EventModelProvenance.Derived).Max();
+        var observed = string.Join("; ", Observations.Select(x => x.Describe()));
         var hotspots = new List<HotspotDescriptor>();
 
-        foreach (var observation in Observations)
+        if (Guarantee is { } guarantee && InferredGuarantee is { } inferred && !InferredSatisfies(guarantee, inferred))
         {
-            var observed = new EventModelClaim(observation.Provenance ?? EventModelProvenance.Derived, observation.Describe());
+            var because = InferredGuaranteeNote ?? $"observed {observed}";
+            hotspots.Add(HotspotDescriptor.DeliveryDisagreement(MessageType.Name,
+                new EventModelClaim(observedRung, $"{inferred} ({because})"),
+                new EventModelClaim(declaredRung, guarantee.ToString()),
+                $"Delivery of {MessageType.Name}: declared {guarantee}, but the configuration delivers {inferred}: {because}"));
+        }
 
-            if (Guarantee is { } guarantee && !Satisfies(guarantee, observation))
-            {
-                var expectation = Expectation(guarantee, observation.Side);
-                hotspots.Add(HotspotDescriptor.DeliveryDisagreement(MessageType.Name, observed,
-                    new EventModelClaim(declaredRung, guarantee.ToString()),
-                    $"Delivery of {MessageType.Name}: declared {guarantee} needs {expectation}; observed {observation.Describe()}"));
-            }
-
-            if (Ordering != MessageOrdering.Unordered && !Satisfies(Ordering, OrderingKey, observation))
-            {
-                var declared = DescribeOrdering(Ordering, OrderingKey);
-                hotspots.Add(HotspotDescriptor.OrderingDisagreement(MessageType.Name, observed,
-                    new EventModelClaim(declaredRung, declared),
-                    $"Ordering of {MessageType.Name}: declared {declared} needs {Expectation(Ordering, OrderingKey)}; observed {observation.Describe()}"));
-            }
+        if (Ordering != MessageOrdering.Unordered && InferredOrdering is { } ordering
+            && !InferredSatisfies(Ordering, OrderingKey, ordering, InferredOrderingKey))
+        {
+            var declared = DescribeOrdering(Ordering, OrderingKey);
+            var actual = DescribeOrdering(ordering, InferredOrderingKey);
+            var because = InferredOrderingNote ?? $"observed {observed}";
+            hotspots.Add(HotspotDescriptor.OrderingDisagreement(MessageType.Name,
+                new EventModelClaim(observedRung, $"{actual} ({because})"),
+                new EventModelClaim(declaredRung, declared),
+                $"Ordering of {MessageType.Name}: declared {declared}, but the configuration is {actual}: {because}"));
         }
 
         return hotspots;
@@ -318,7 +564,7 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
 
             DeliveryGuarantee.AtMostOnce => sender
                 ? observation.Durability == EndpointDurability.Inline && observation.Redelivers != true
-                : observation.Durability is EndpointDurability.Inline or EndpointDurability.Buffered,
+                : observation.Durability is EndpointDurability.Inline or EndpointDurability.Buffered && observation.Redelivers != true,
 
             DeliveryGuarantee.FireAndForget => observation.Durability == EndpointDurability.Buffered,
 
@@ -346,10 +592,6 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
                                          || (observed == MessageOrdering.OrderedBy && sameKey(orderingKey, observation.OrderingKey)),
             _ => true,
         };
-
-        static bool sameKey(string? declared, string? observedKey)
-            => string.IsNullOrWhiteSpace(declared) || string.IsNullOrWhiteSpace(observedKey)
-               || string.Equals(declared.Trim(), observedKey.Trim(), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -420,15 +662,39 @@ public sealed record MessageDeliveryDescriptor(TypeDescriptor MessageType)
     }
 
     /// <summary>
+    /// What the configuration delivers as built, in words: <c>FireAndForget, ordered by CartId (the sender on
+    /// rabbitmq://queue/carts is buffered)</c>, or <c>nothing inferred</c> when nothing was observed.
+    /// </summary>
+    public string DescribeInference()
+    {
+        if (InferredGuarantee is null && InferredOrdering is null) return "nothing inferred";
+
+        var parts = new List<string>();
+        if (InferredGuarantee is { } guarantee) parts.Add(guarantee.ToString());
+        if (InferredOrdering is { } ordering) parts.Add(DescribeOrdering(ordering, InferredOrderingKey));
+
+        var notes = new[] { InferredGuaranteeNote, InferredOrderingNote }.Where(x => x is not null).ToList();
+        var text = string.Join(", ", parts);
+        return notes.Count == 0 ? text : $"{text} ({string.Join("; ", notes)})";
+    }
+
+    /// <summary>
     /// The message as a report shows it: a heading with the declaration — <c>CartPublished: AtLeastOnce, ordered by
-    /// CartId</c> — then one <c>observed …</c> line per endpoint, or <c>nothing observed</c>. Unindented, for the
-    /// caller to lay out.
+    /// CartId</c> — then, when anything was observed, an <c>inferred …</c> line with what the configuration delivers as
+    /// built and one <c>observed …</c> line per endpoint; else <c>nothing observed</c>. Unindented, for the caller to
+    /// lay out.
     /// </summary>
     public IReadOnlyList<string> Describe()
     {
         var lines = new List<string> { $"{MessageType.Name}: {DescribeDeclaration()}" };
-        if (Observations.Count == 0) lines.Add("nothing observed");
-        else lines.AddRange(Observations.Select(x => $"observed {x.Describe()}"));
+        if (Observations.Count == 0)
+        {
+            lines.Add("nothing observed");
+            return lines;
+        }
+
+        lines.Add($"inferred {DescribeInference()}");
+        lines.AddRange(Observations.Select(x => $"observed {x.Describe()}"));
         return lines;
     }
 
