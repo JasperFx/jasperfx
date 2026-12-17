@@ -1,6 +1,6 @@
 {
   "name": "@jasperfx/event-model-vue",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "description": "Vue renderer for a JasperFx.Events EventModelDescriptor. Lives beside the descriptor it draws, so every viewer — Stoat's design-time canvas, CritterWatch's runtime canvas — renders one descriptor the same way.",
   "license": "MIT",
   "type": "module",
