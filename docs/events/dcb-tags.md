@@ -64,6 +64,8 @@ The JasperFx.Events source generator, which every Critter Stack store already br
 
 `Emits<T>()` in an `EventModelDefinition` picks up the event's `[DcbTag]` members, so the slice reports those tags for the event exactly as if you'd written `.TaggedBy<TTag>()` for each one. `DcbTagMembers.TagTypesOf(eventType)` gives you the same list if you're building a model some other way.
 
+A boundary that reads only some of the events carrying a tag, the way `EventTagQuery.For(room).AndEventsOfType<RoomAdded, RoomBooked, CheckedOut>()` does in a `Load()`, says so in the model with `.ByTag<…>(…).Of<RoomAdded, RoomBooked, CheckedOut>()`. See [Narrowing a boundary by event type](/event-modeling/declaring#narrowing-a-boundary-by-event-type).
+
 ## Deriving tags with tag rules
 
 When an event names its identifiers as plain `Guid` or `string` values, or when you'd rather keep the tagging rules in one place in your configuration, register a tag rule:

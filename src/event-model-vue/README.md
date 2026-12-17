@@ -514,6 +514,16 @@ pure function behind it; the slice's own `boundaryQuery` is computed upstream an
 read models fold, from `aggregates[].appliedEvents` and the producing View slice. No tag lanes: an event
 belongs to several boundaries at once.
 
+**Narrowed boundaries (jasperfx#1445).** A read narrowed by event type upstream (`.Of<…>()`, carried on the read's
+`eventTypes`) shows `only RoomAdded, RoomBooked, CheckedOut` in the panel's Folds column, with `data-narrowed="true"`
+on the cell. What the code reads through the boundary arrives on the read's `derivedEventTypes` (or
+`derivedEventTypesUnknown`), joins `folded`, and is on each `ResolvedBoundaryRead` as `derived` and `unknown`.
+`boundaryReadText(read)` renders a resolved read the way `describe-event-model` prints it:
+`RoomAvailability (model) reads [RoomAdded, RoomBooked, CheckedOut] by roomNumber from RoomNumber`. Where the two
+differ, the slice's computed `boundaryDisagreements` are `SourceDisagreement` hotspots on `Reads`, marked with
+`boundaryReadType`; `disagreementsOf(slice)` and `hotspotsOf(slice)` include them, so they badge the slice header
+like any other disagreement about a role with no card.
+
 **Structure (jasperfx#1298).** The trigger card badges its `actor`, and the filter bar offers one chip per
 actor — the grouping an actor lane gives a board, as a filter (`actorsOf`, `SliceFilter.actors`). A scheduled
 automation's header shows its cadence (`scheduleLabel`: `every 5m`, `cron 0 9 * * MON`, or the schedule's

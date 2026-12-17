@@ -114,6 +114,7 @@ Every role takes either a type or a name:
 | `ExternalSystem(name, direction)` | A system outside on one end of the slice |
 | `TaggedBy<TTag>()` | A consistency tag the event from the `Emits<T>()` just before carries -- see [Consistency boundaries](#consistency-boundaries) |
 | `Decides<TModel>()` / `ByTag<TTag>(...)` | The DCB decider model the slice decides through, read by tag |
+| `Of<T1, …>()` / `Of("…")` | The event types the read by tag just before selects ([narrowing a boundary](#narrowing-a-boundary-by-event-type)) |
 | `Reads<T>()` + `By<TTag>(...)` | A read model consulted *by tag*, inside the consistency boundary |
 | `Reads<TView, TCommand>(x => x.Key)` / `Reads<TView>("Key")` | A read model loaded by the identity in a member of the command or trigger -- see [Keyed reads and view lifecycles](#keyed-reads-and-view-lifecycles) |
 | `Inline()` / `Async()` / `Live()` (or `Lifecycle(ViewLifecycle)`) | When a view's read model is brought up to date |
@@ -313,6 +314,84 @@ Three rules, and the first is the one borrowed from [dcb.events](https://dcb.eve
 The typed `By<TCommand, TTag>(x => x.AgentId)` says which command member supplies the tag value, so a rename keeps the model in step; `By<TTag>("AgentId")` and `By("agentId", "AgentId")` are the string forms, and `By<TTag>()` alone binds by convention. `UntaggedProjection<T>()` is the one that says "this projection is fed by the event but no decision depends on it", which is how a canvas tells a projection the boundary deliberately leaves out from one nobody has thought about.
 
 Once the code exists, Wolverine's derived model fills tags and reads from the store's registered tag types and tag rules, and the `EventTagQuery` a handler's `Load()` or `Before()` returns; a tag the declaration puts on an event that the code does not is a disagreement on `EventTags`, rendered like an [aggregate identity](#identity-types) disagreement, naming the event.
+
+### Narrowing a boundary by event type <Badge type="tip" text="3.30" />
+
+A decider model is often folded over only *some* of the events that carry its tag. Room availability cares whether a room was added, booked or checked out of, but not that a guest checked in. Left unsaid, the boundary takes every event the model folds that can carry the tag, and races every unrelated event with that tag. `Of<…>()` after a `ByTag` (or `By`) says which event types the read selects, the "reads [RoomAdded, RoomBooked, CheckedOut] by roomNumber" of a [dcb.events](https://dcb.events) model:
+
+<!-- snippet: sample_boundary_narrowing_stub_types -->
+<a id='snippet-sample_boundary_narrowing_stub_types'></a>
+```cs
+public record RoomNumber(int Value);
+
+public record BookRoom(RoomNumber RoomNumber, string GuestEmail);
+public record RoomAdded(RoomNumber RoomNumber);
+public record RoomBooked(RoomNumber RoomNumber, string GuestEmail);
+public record CheckedIn(RoomNumber RoomNumber);
+public record CheckedOut(RoomNumber RoomNumber);
+
+// The decider model: is the room free? Folded over the room's events, but not every one of them
+public class RoomAvailability;
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/BoundaryNarrowingSamples.cs#L8-L21' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_boundary_narrowing_stub_types' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+<!-- snippet: sample_narrowing_a_boundary_by_event_type -->
+<a id='snippet-sample_narrowing_a_boundary_by_event_type'></a>
+```cs
+public class RoomBooking : EventModelDefinition
+{
+    public override string Name => "Hotel";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        model.Tag<RoomNumber, int>();
+
+        model.Command<BookRoom>()
+            // Reads the room's availability by its number, and only these three of the room's events:
+            // a CheckedIn tagged with the same room is outside this boundary
+            .Decides<RoomAvailability>().ByTag<BookRoom, RoomNumber>(x => x.RoomNumber)
+                .Of<RoomAdded, RoomBooked, CheckedOut>()
+            .Emits<RoomBooked>().TaggedBy<RoomNumber>()
+            .Refuses("Room is already booked");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/BoundaryNarrowingSamples.cs#L23-L43' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_narrowing_a_boundary_by_event_type' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+Before the types exist, `Of("…")` takes the names, the same way every other verb has a name form:
+
+<!-- snippet: sample_narrowing_a_boundary_by_event_name -->
+<a id='snippet-sample_narrowing_a_boundary_by_event_name'></a>
+```cs
+public class RoomBookingStubs : EventModelDefinition
+{
+    public override string Name => "Hotel";
+
+    public override void Configure(EventModelBuilder model)
+    {
+        // Before any of the types exist: the same boundary, by name
+        model.Command("BookRoom")
+            .Decides("RoomAvailability").ByTag("roomNumber", "RoomNumber").Of("RoomAdded", "RoomBooked", "CheckedOut")
+            .Emits("RoomBooked").TaggedBy("roomNumber");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/BoundaryNarrowingSamples.cs#L45-L60' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_narrowing_a_boundary_by_event_name' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+| Signature | Narrows |
+|-----------|---------|
+| `Of<T1>()` … `Of<T1, T2, T3, T4, T5, T6>()` | The read by tag declared last, to these event types |
+| `Of(params string[] eventNames)` | The same, by name, before the types exist |
+
+- **One `Of` per read.** It narrows the read the last `By`/`ByTag` recorded, as `EventTagQuery.AndEventsOfType<…>()` narrows the tag before it, so write it straight after that call. A model read by two tags takes one `Of` after each. Calls add up, so a list longer than six types can be split over several, and a type named twice is kept once. `Of` before any read by tag, or right after a `Reads`/`Decides` that has no tag yet, throws.
+- **It narrows the boundary query.** The narrowing goes on the read's `BoundaryReadDescriptor.EventTypes`, so `BoundaryQuery` and `BoundaryQueryFor(slice)` select exactly those types under the tag instead of everything the model folds. Wolverine's scaffold writes the `Load()` with `AndEventsOfType<…>()` and only those `Apply` methods.
+- **The code is compared with it.** Once the code exists, Wolverine's derived model (7.2 and later) says which events the boundary model folds (the parameter types of its `Apply`, `Create` and `Evolve` methods) on `BoundaryReadDescriptor.DerivedEventTypes`. When the two differ, the slice has a [boundary disagreement](/event-modeling/hotspots#a-boundary-the-code-does-not-read-is-a-hotspot).
+- **It's detail of the read.** `Decides<T>().ByTag<…>(…).Of<…>().Inferred()` still marks the decider model as a guess, as `ByTag` does.
+
+`describe-event-model` prints a narrowed read as `RoomAvailability (model) reads [RoomAdded, RoomBooked, CheckedOut] by roomNumber from RoomNumber` (`BoundaryReadDescriptor.ToString()`), and the canvas's consistency-boundary panel lists `only RoomAdded, RoomBooked, CheckedOut` where it otherwise lists what the model folds.
 
 ## Keyed Reads and View Lifecycles
 

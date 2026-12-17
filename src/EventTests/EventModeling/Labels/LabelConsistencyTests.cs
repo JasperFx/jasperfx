@@ -280,7 +280,7 @@ public class LabelConsistencyTests
             EmittedEventStreams = [new EmittedEventStream(next(), next())],
             DeciderModel = next(),
             EventTags = [new EmittedEventTags(next(), ["ClaimId"])],
-            Reads = [new BoundaryReadDescriptor(BoundaryReadKind.Model, next(), "ClaimId") { EventTypes = [next()] }],
+            Reads = [new BoundaryReadDescriptor(BoundaryReadKind.Model, next(), "ClaimId") { EventTypes = [next()], DerivedEventTypes = [next()] }],
             UntaggedProjections = [next()],
             ReadKeys = [new ReadKeyDescriptor(next(), "ClaimId") { Message = next() }],
             InferredHints = [new InferredHintDescriptor(EventModelRole.AggregateTypes, "Claim") { Type = next() }],

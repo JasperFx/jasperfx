@@ -486,6 +486,91 @@ public sealed record EventModelSliceDescriptor(
     }
 
     /// <summary>
+    /// Where the slice's declared consistency boundary and the boundary the code reads differ, as
+    /// <see cref="HotspotDescriptor.BoundaryDisagreement"/> hotspots (jasperfx#1445). Computed from <see cref="Reads"/>
+    /// on every read, like <see cref="PatternViolations"/>, so a deserializer ignores it and recomputes; each one
+    /// also renders as a <see cref="EventModelElementKind.Hotspot"/> element.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// One comparison per model or projection the slice reads by tag: the event types its reads declare
+    /// (<see cref="BoundaryReadDescriptor.EventTypes"/>, from <c>.Of&lt;…&gt;()</c>) against the event types a derived
+    /// source says the code reads through it (<see cref="BoundaryReadDescriptor.DerivedEventTypes"/>; Wolverine names
+    /// what the boundary aggregate folds). A hotspot when the code reads an event the declaration does not name, or
+    /// does not read one it names. A model read by several tags is compared over the union of its reads.
+    /// </para>
+    /// <para>
+    /// Nothing is raised while either side is silent: when one of the model's reads declares no event types, when no
+    /// derived source named any, or when one marked them unknown
+    /// (<see cref="BoundaryReadDescriptor.DerivedEventTypesUnknown"/>, an <c>Evolve(object)</c> or a fold over the
+    /// whole batch).
+    /// </para>
+    /// </remarks>
+    public IReadOnlyList<HotspotDescriptor> BoundaryDisagreements
+    {
+        get
+        {
+            if (Reads.Count == 0) return Array.Empty<HotspotDescriptor>();
+
+            var hotspots = new List<HotspotDescriptor>();
+            var compared = new List<BoundaryReadDescriptor>();
+
+            foreach (var first in Reads)
+            {
+                if (compared.Any(x => x.Kind == first.Kind && SameType(x.Type, first.Type))) continue;
+                compared.Add(first);
+
+                var reads = Reads.Where(x => x.Kind == first.Kind && SameType(x.Type, first.Type)).ToList();
+
+                // Undeclared, unknown, or never derived: nothing to compare
+                if (reads.Any(x => x.EventTypes.Count == 0)) continue;
+                if (reads.Any(x => x.DerivedEventTypesUnknown)) continue;
+                if (reads.All(x => x.DerivedEventTypes is null)) continue;
+
+                var declared = distinctTypes(reads.SelectMany(x => x.EventTypes));
+                var derived = distinctTypes(reads.SelectMany(x => x.DerivedEventTypes ?? Array.Empty<TypeDescriptor>()));
+
+                var unnamed = derived.Where(x => !declared.Any(d => SameType(d, x))).ToList();
+                var unread = declared.Where(x => !derived.Any(d => SameType(d, x))).ToList();
+                if (unnamed.Count == 0 && unread.Count == 0) continue;
+
+                var tags = string.Join(", ", reads.Select(x => x.Tag).Distinct(StringComparer.Ordinal));
+                var findings = new List<string>();
+                if (unnamed.Count > 0)
+                {
+                    findings.Add($"the code reads {render(unnamed, x => x.Name)}, which the declaration does not name");
+                }
+
+                if (unread.Count > 0)
+                {
+                    findings.Add($"the declaration names {render(unread, x => x.Name)}, which the code does not read");
+                }
+
+                var text = $"Boundary of {first.Type.Name} by {tags}: {string.Join("; ", findings)}. "
+                           + "Correct the .Of<…>() or the events the code folds";
+
+                hotspots.Add(HotspotDescriptor.BoundaryDisagreement(first.Type.Name,
+                    new EventModelClaim(EventModelProvenance.Derived, $"[{render(derived, x => x.Name)}]"),
+                    new EventModelClaim(EventModelProvenance.Declared, $"[{render(declared, x => x.Name)}]"),
+                    text) with { SliceName = Name });
+            }
+
+            return hotspots;
+
+            static List<TypeDescriptor> distinctTypes(IEnumerable<TypeDescriptor> types)
+            {
+                var list = new List<TypeDescriptor>();
+                foreach (var type in types)
+                {
+                    if (!list.Any(x => SameType(x, type))) list.Add(type);
+                }
+
+                return list;
+            }
+        }
+    }
+
+    /// <summary>
     /// Projections this slice declares to be <em>outside</em> its consistency boundary — read models fed by
     /// the slice's events that no decision depends on (jasperfx#1297). Empty when nothing said.
     /// </summary>
@@ -1543,6 +1628,11 @@ public sealed record EventModelSliceDescriptor(
         var reads = mergeList(EventModelRole.Reads, Reads, other.Reads,
             x => $"{x.Kind}:{(string.IsNullOrEmpty(x.Type.AssemblyName) ? x.Type.Name : x.Type.FullName)}:{x.Tag}:{x.Member}",
             x => $"{x.Type.Name} by {x.Tag}");
+
+        // jasperfx#1445. Which events a read selects is detail of the read, as a route name is of the origin: the
+        // declared narrowing (EventTypes) and what the code reads (DerivedEventTypes) each travel onto the winning
+        // read of the same type by the same tag, so both sides are there for BoundaryDisagreements to compare.
+        reads = carryBoundaryEventTypes(reads, Reads, other.Reads);
         var untaggedProjections = mergeTypes(EventModelRole.UntaggedProjections, UntaggedProjections, other.UntaggedProjections);
 
         // jasperfx#1427. Outside the ladder for the reason the lifecycle is (see above): per read model, the declared
@@ -1870,6 +1960,45 @@ public sealed record EventModelSliceDescriptor(
             ? string.Equals(a.Name, b.Name, StringComparison.Ordinal)
             : string.Equals(a.FullName, b.FullName, StringComparison.Ordinal);
 
+    // jasperfx#1445. Fill each merged read with what either side said about the events it selects: the first declared
+    // narrowing when the winner names none, and the code's events -- unknown when any side could not tell, otherwise
+    // the union of what the sides named.
+    private static IReadOnlyList<BoundaryReadDescriptor> carryBoundaryEventTypes(IReadOnlyList<BoundaryReadDescriptor> merged,
+        IReadOnlyList<BoundaryReadDescriptor> mine, IReadOnlyList<BoundaryReadDescriptor> theirs)
+    {
+        if (merged.Count == 0) return merged;
+
+        var all = mine.Concat(theirs).ToList();
+        if (all.All(x => x.EventTypes.Count == 0 && x.DerivedEventTypes is null && !x.DerivedEventTypesUnknown)) return merged;
+
+        return merged.Select(read =>
+        {
+            var same = all.Where(x => x.Kind == read.Kind && SameType(x.Type, read.Type)
+                                      && string.Equals(x.Tag, read.Tag, StringComparison.Ordinal)).ToList();
+
+            if (read.EventTypes.Count == 0 && same.FirstOrDefault(x => x.EventTypes.Count > 0) is { } declared)
+            {
+                read = read with { EventTypes = declared.EventTypes };
+            }
+
+            if (same.Any(x => x.DerivedEventTypesUnknown)) read = read with { DerivedEventTypesUnknown = true };
+
+            var derived = same.Where(x => x.DerivedEventTypes is not null).ToList();
+            if (derived.Count > 0)
+            {
+                var types = new List<TypeDescriptor>();
+                foreach (var type in derived.SelectMany(x => x.DerivedEventTypes!))
+                {
+                    if (!types.Any(x => SameType(x, type))) types.Add(type);
+                }
+
+                read = read with { DerivedEventTypes = types };
+            }
+
+            return read;
+        }).ToList();
+    }
+
     private static string render<T>(IReadOnlyList<T> items, Func<T, string> display)
         => string.Join(", ", items.Select(display));
 
@@ -2046,6 +2175,15 @@ public sealed record EventModelSliceDescriptor(
             {
                 Provenance = EventModelProvenance.Declared,
             });
+        }
+
+        // jasperfx#1445. A declared boundary the code does not read renders the same way, attributed to the rung
+        // that claims the reads.
+        foreach (var disagreement in BoundaryDisagreements)
+        {
+            if (Hotspots.Any(x => string.Equals(x.Text, disagreement.Text, StringComparison.Ordinal))) continue;
+
+            add(EventModelElement.ForLabel(Name, EventModelElementKind.Hotspot, disagreement.Text), EventModelRole.Reads);
         }
 
         // Command lane: command, handler, aggregates
@@ -2364,7 +2502,8 @@ public sealed record EventModelDescriptor(
     /// The events the thing a boundary read reads is folded from, as the model knows them (jasperfx#1297): an
     /// aggregate's applied events for a <see cref="BoundaryReadKind.Model"/> read, the consumed events of the View
     /// slices producing the read model (or the projection's own consumed events) for a
-    /// <see cref="BoundaryReadKind.Projection"/> read. Empty when the model cannot say.
+    /// <see cref="BoundaryReadKind.Projection"/> read, and what a derived source says the code folds through the read
+    /// (<see cref="BoundaryReadDescriptor.DerivedEventTypes"/>, jasperfx#1445). Empty when the model cannot say.
     /// </summary>
     public IReadOnlyList<TypeDescriptor> FoldedEventsOf(BoundaryReadDescriptor read)
     {
@@ -2383,6 +2522,9 @@ public sealed record EventModelDescriptor(
         {
             take(aggregate.AppliedEvents);
         }
+
+        // jasperfx#1445. What a derived source says the code folds through this read
+        if (read.HasDerivedEventTypes) take(read.DerivedEventTypes!);
 
         foreach (var slice in Slices)
         {

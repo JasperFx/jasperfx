@@ -2262,7 +2262,12 @@ function outcomeFor(sliceName: string): string | null {
           <tbody>
             <tr v-for="(read, index) in boundary.reads" :key="`${read.tag}-${index}`" class="em-boundary-read" :data-kind="read.kind">
               <td><span class="em-boundary-kind">{{ read.kind }}</span> {{ typeLabel(read.type) }}</td>
-              <td>{{ read.folded.map(typeLabel).join(', ') || '—' }}</td>
+              <!-- jasperfx#1445: a read narrowed with .Of<…>() selects only those, whatever its model folds -->
+              <td :data-narrowed="read.declared.length > 0 ? 'true' : undefined">{{
+                read.declared.length > 0
+                  ? `only ${read.declared.map(typeLabel).join(', ')}`
+                  : read.folded.map(typeLabel).join(', ') || '—'
+              }}</td>
               <td><span class="em-tag" :data-tag="read.tag">{{ read.tag }}</span></td>
               <td>{{ read.member ? `command.${read.member}` : 'by convention' }}</td>
             </tr>

@@ -47,9 +47,14 @@ export interface DisagreementPlacement {
   header: HotspotDescriptor[]
 }
 
-/** The slice's `SourceDisagreement` hotspots, in descriptor order. */
+/**
+ * The slice's `SourceDisagreement` hotspots, in descriptor order: the stored ones, then its computed boundary
+ * disagreements (jasperfx#1445).
+ */
 export function disagreementsOf(slice: EventModelSliceDescriptor): HotspotDescriptor[] {
-  return (slice.hotspots ?? []).filter((h) => h.origin === 'SourceDisagreement')
+  const stored = (slice.hotspots ?? []).filter((h) => h.origin === 'SourceDisagreement')
+  const boundary = (slice.boundaryDisagreements ?? []).filter((h) => !stored.some((s) => s.text === h.text))
+  return [...stored, ...boundary]
 }
 
 /**

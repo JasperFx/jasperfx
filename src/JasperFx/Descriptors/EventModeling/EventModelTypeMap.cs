@@ -122,6 +122,9 @@ internal static class EventModelTypeMap
         {
             visitor.Visit(reads[i].Type, rung);
             all(reads[i].EventTypes, rung, ref visitor);
+
+            // jasperfx#1445. What the code reads is the derived rung's claim, whichever rung won the read
+            if (reads[i].DerivedEventTypes is { } derived) all(derived, EventModelProvenance.Derived, ref visitor);
         }
 
         all(slice.UntaggedProjections, rung, ref visitor);
@@ -225,7 +228,12 @@ internal static class EventModelTypeMap
                 .Select(x => x with { Event = map(x.Event, rung), Aggregate = map(x.Aggregate, rung) }).ToList(),
             DeciderModel = one(slice.DeciderModel, rung, map),
             EventTags = slice.EventTags.Select(x => x with { Event = map(x.Event, rung) }).ToList(),
-            Reads = slice.Reads.Select(x => x with { Type = map(x.Type, rung), EventTypes = all(x.EventTypes, rung, map) }).ToList(),
+            Reads = slice.Reads.Select(x => x with
+            {
+                Type = map(x.Type, rung),
+                EventTypes = all(x.EventTypes, rung, map),
+                DerivedEventTypes = x.DerivedEventTypes is null ? null : all(x.DerivedEventTypes, EventModelProvenance.Derived, map),
+            }).ToList(),
             UntaggedProjections = all(slice.UntaggedProjections, rung, map),
             ReadKeys = slice.ReadKeys.Select(x => x with { ReadModel = map(x.ReadModel, rung), Message = one(x.Message, rung, map) }).ToList(),
             InferredHints = slice.InferredHints.Select(x => x with { Type = one(x.Type, rung, map) }).ToList(),
