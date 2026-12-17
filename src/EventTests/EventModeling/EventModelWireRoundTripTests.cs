@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using JasperFx.Descriptors;
@@ -231,6 +232,25 @@ public class EventModelWireRoundTripTests
         // them deserializes to the same answer the roles produce, exactly as elements and edges do.
         back.Links.ShouldBe(model.Links);
         back.Links.ShouldNotBeEmpty();
+    }
+
+    /// <summary>
+    /// jasperfx#1449: Marten and CritterWatch read a stored model from a stream, and there no reader STJ hands a
+    /// converter is on its final block. A small buffer makes that true of every member, so the model has to read
+    /// from a stream exactly as it reads from its text.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Options))]
+    public async Task the_model_reads_from_a_stream_as_it_reads_from_text(JsonSerializerOptions options)
+    {
+        var json = JsonSerializer.Serialize(fullModel(), options);
+        var fromText = JsonSerializer.Deserialize<EventModelDescriptor>(json, options)!;
+
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        var fromStream = (await JsonSerializer.DeserializeAsync<EventModelDescriptor>(stream,
+            new JsonSerializerOptions(options) { DefaultBufferSize = 16 }))!;
+
+        JsonSerializer.Serialize(fromStream, options).ShouldBe(JsonSerializer.Serialize(fromText, options));
     }
 
     /// <summary>
