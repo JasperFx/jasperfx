@@ -440,6 +440,12 @@ export interface HotspotDescriptor {
    * (jasperfx#1438). A marker rather than a role, so the disagreement has no `role`. Absent on every other hotspot.
    */
   messageDisagreement?: MessageDisagreement | null
+  /**
+   * The model or projection a boundary disagreement is about, by name: a `SourceDisagreement` on `Reads` between the
+   * event types a read declares (`.Of<…>()`) and the ones the code reads through it (jasperfx#1445). Absent on every
+   * other hotspot.
+   */
+  boundaryReadType?: string | null
 }
 
 /** What a message's delivery has to survive (jasperfx#1438). */
@@ -589,6 +595,16 @@ export interface BoundaryReadDescriptor {
    * present it wins over what the read model folds.
    */
   eventTypes?: TypeDescriptor[] | null
+  /**
+   * The event types the code reads through this boundary, as a derived source sees them (jasperfx#1445): Wolverine
+   * names what the boundary aggregate folds. Absent when no derived source said; an empty list is a known answer.
+   */
+  derivedEventTypes?: TypeDescriptor[] | null
+  /**
+   * A derived source looked and could not tell which events the code reads (an `Evolve(object)`, a fold over the
+   * whole batch), so no disagreement is raised against it (jasperfx#1445). Absent when false.
+   */
+  derivedEventTypesUnknown?: boolean | null
 }
 
 /** One term of the derived boundary query: the events carrying `tag` (jasperfx#1297). */
@@ -786,6 +802,12 @@ export interface EventModelSliceDescriptor {
   reads?: BoundaryReadDescriptor[] | null
   /** The boundary the reads imply, computed upstream on every read. */
   boundaryQuery?: BoundaryQueryDescriptor | null
+  /**
+   * Where the declared narrowing of a read (`eventTypes`) and what the code reads (`derivedEventTypes`) differ, as
+   * `SourceDisagreement` hotspots marked with `boundaryReadType` (jasperfx#1445). Computed upstream on every read; each
+   * is also a `Hotspot` element. Absent from any producer below the release that added it.
+   */
+  boundaryDisagreements?: HotspotDescriptor[] | null
   /** Projections the boundary deliberately leaves out. */
   untaggedProjections?: TypeDescriptor[] | null
   /** The ways a command slice can refuse — "Course is full". */

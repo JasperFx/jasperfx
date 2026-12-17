@@ -71,6 +71,9 @@ public class EventModelSliceBuilder
     private readonly List<(EventModelRole Role, TypeDescriptor? Type)> _inferred = new();
     private (BoundaryReadKind kind, TypeDescriptor type)? _lastBoundaryRead;
 
+    // jasperfx#1445. The read by tag Of() narrows: the one the last By()/ByTag() recorded, until the next Reads()/Decides()
+    private int? _lastTagRead;
+
     // jasperfx#1298
     private string? _actorName;
     private readonly List<string> _requiredRoles = new();
@@ -604,6 +607,70 @@ public class EventModelSliceBuilder
     public EventModelSliceBuilder ByTag(string tag, string commandMember) => By(tag, commandMember);
 
     /// <summary>
+    /// The read by tag declared just before this call selects only events of type <typeparamref name="T1"/>
+    /// (jasperfx#1445): the boundary's narrowing by event type, as <c>EventTagQuery.AndEventsOfType&lt;…&gt;()</c>
+    /// narrows the query a <c>Load()</c> builds. It narrows the read the last <see cref="By{TTag}()"/> or
+    /// <see cref="ByTag{TTag}()"/> (or any of their overloads) recorded, so write it straight after that call; a read by
+    /// several tags takes one <c>Of</c> per tag. Calls add up, so a long list can be split over several.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// model.Command&lt;BookRoom&gt;()
+    ///     .Decides&lt;RoomAvailability&gt;().ByTag&lt;BookRoom, RoomNumber&gt;(x =&gt; x.RoomNumber)
+    ///         .Of&lt;RoomAdded, RoomBooked, CheckedOut&gt;()
+    ///     .Emits&lt;RoomBooked&gt;().TaggedBy&lt;RoomNumber&gt;();
+    /// </code>
+    /// </example>
+    /// <remarks>
+    /// Recorded on <see cref="BoundaryReadDescriptor.EventTypes"/>. The derived boundary query then selects exactly these
+    /// under the tag instead of everything the model folds, Wolverine's scaffold writes the <c>Load()</c> with
+    /// <c>AndEventsOfType</c> and only these <c>Apply</c> methods, and when a derived source names the events the code
+    /// reads through the boundary, a difference is a <see cref="HotspotDescriptor.BoundaryDisagreement"/>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">No read by tag has been declared since the last <c>Reads</c> or <c>Decides</c>.</exception>
+    public EventModelSliceBuilder Of<T1>() => of(typeof(T1));
+
+    /// <summary>The read by tag declared just before this call selects only these event types — see <see cref="Of{T1}"/>.</summary>
+    public EventModelSliceBuilder Of<T1, T2>() => of(typeof(T1), typeof(T2));
+
+    /// <summary>The read by tag declared just before this call selects only these event types — see <see cref="Of{T1}"/>.</summary>
+    public EventModelSliceBuilder Of<T1, T2, T3>() => of(typeof(T1), typeof(T2), typeof(T3));
+
+    /// <summary>The read by tag declared just before this call selects only these event types — see <see cref="Of{T1}"/>.</summary>
+    public EventModelSliceBuilder Of<T1, T2, T3, T4>() => of(typeof(T1), typeof(T2), typeof(T3), typeof(T4));
+
+    /// <summary>The read by tag declared just before this call selects only these event types — see <see cref="Of{T1}"/>.</summary>
+    public EventModelSliceBuilder Of<T1, T2, T3, T4, T5>()
+        => of(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5));
+
+    /// <summary>The read by tag declared just before this call selects only these event types — see <see cref="Of{T1}"/>.</summary>
+    public EventModelSliceBuilder Of<T1, T2, T3, T4, T5, T6>()
+        => of(typeof(T1), typeof(T2), typeof(T3), typeof(T4), typeof(T5), typeof(T6));
+
+    /// <summary>
+    /// The read by tag declared just before this call selects only the event types named <paramref name="eventNames"/>,
+    /// before the types exist (jasperfx#1445) — the form for declared stubs and imports. See <see cref="Of{T1}"/>.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// model.Command("BookRoom")
+    ///     .Decides("RoomAvailability").ByTag("roomNumber", "RoomNumber").Of("RoomAdded", "RoomBooked", "CheckedOut")
+    ///     .Emits("RoomBooked").TaggedBy("roomNumber");
+    /// </code>
+    /// </example>
+    /// <exception cref="ArgumentException">No name is given, or one is blank.</exception>
+    /// <exception cref="InvalidOperationException">No read by tag has been declared since the last <c>Reads</c> or <c>Decides</c>.</exception>
+    public EventModelSliceBuilder Of(params string[] eventNames)
+    {
+        if (eventNames is null || eventNames.Length == 0)
+        {
+            throw new ArgumentException("Of() needs at least one event type name", nameof(eventNames));
+        }
+
+        return of(eventNames.Select(Declared).ToArray());
+    }
+
+    /// <summary>
     /// A projection fed by this slice's events that sits <em>outside</em> its consistency boundary — informational,
     /// consulted by no decision (jasperfx#1297). Also records it as a projection of the slice.
     /// </summary>
@@ -1050,6 +1117,7 @@ public class EventModelSliceBuilder
     {
         endHint();
         _lastBoundaryRead = (kind, type);
+        _lastTagRead = null;
         return add(list, type);
     }
 
@@ -1089,6 +1157,7 @@ public class EventModelSliceBuilder
     {
         deciderModel(model);
         _lastBoundaryRead = (BoundaryReadKind.Model, model);
+        _lastTagRead = null;
         return this;
     }
 
@@ -1108,13 +1177,43 @@ public class EventModelSliceBuilder
         }
 
         var read = new BoundaryReadDescriptor(last.kind, last.type, tag, member);
-        if (!_reads.Any(x => x.Kind == read.Kind && EventModelSliceDescriptor.SameType(x.Type, read.Type)
-                             && string.Equals(x.Tag, read.Tag, StringComparison.Ordinal)
-                             && string.Equals(x.Member, read.Member, StringComparison.Ordinal)))
+        var existing = _reads.FindIndex(x => x.Kind == read.Kind && EventModelSliceDescriptor.SameType(x.Type, read.Type)
+                                             && string.Equals(x.Tag, read.Tag, StringComparison.Ordinal)
+                                             && string.Equals(x.Member, read.Member, StringComparison.Ordinal));
+        if (existing < 0)
         {
             _reads.Add(read);
+            existing = _reads.Count - 1;
         }
 
+        // jasperfx#1445. Of() narrows this read
+        _lastTagRead = existing;
+        return this;
+    }
+
+    private EventModelSliceBuilder of(params Type[] eventTypes)
+        => of(eventTypes.Select(TypeDescriptor.For).ToArray());
+
+    private EventModelSliceBuilder of(TypeDescriptor[] eventTypes)
+    {
+        if (_lastTagRead is not { } index)
+        {
+            throw new InvalidOperationException(
+                $"Slice '{_sliceName}' narrows a read with Of() before any read by tag. Call Of() right after the By() or ByTag() it narrows");
+        }
+
+        // The event types are detail of the read they follow, as the tag is: Decides<T>().ByTag<…>().Of<…>().Inferred()
+        // still marks the decider. After anything else, Of() ends the hint like any other verb.
+        if (_lastHint?.Role != EventModelRole.DeciderModel) endHint();
+
+        var read = _reads[index];
+        var types = read.EventTypes.ToList();
+        foreach (var type in eventTypes)
+        {
+            if (!types.Any(x => EventModelSliceDescriptor.SameType(x, type))) types.Add(type);
+        }
+
+        _reads[index] = read with { EventTypes = types };
         return this;
     }
 

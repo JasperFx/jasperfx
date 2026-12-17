@@ -30,6 +30,13 @@ export interface ResolvedBoundaryRead {
    * empty these, not `folded`, go on the read's query term.
    */
   declared: TypeDescriptor[]
+  /**
+   * The event types the code reads through the read, as a derived source names them (jasperfx#1445). Null when no
+   * derived source said, or when it marked them unknown (`unknown`).
+   */
+  derived: TypeDescriptor[] | null
+  /** A derived source could not tell which events the code reads here (jasperfx#1445). */
+  unknown: boolean
 }
 
 export interface ResolvedBoundaryTerm {
@@ -92,13 +99,18 @@ function addType(list: TypeDescriptor[], type: TypeDescriptor) {
 /** The events the thing a read reads is folded from, as the model knows them. */
 function foldedEventsOf(
   descriptor: EventModelDescriptor | null | undefined,
-  read: { type: TypeDescriptor }
+  read: { type: TypeDescriptor; derivedEventTypes?: TypeDescriptor[] | null; derivedEventTypesUnknown?: boolean | null }
 ): TypeDescriptor[] {
   const found: TypeDescriptor[] = []
 
   for (const aggregate of descriptor?.aggregates ?? []) {
     if (!sameType(aggregate.type, read.type)) continue
     for (const event of aggregate.appliedEvents ?? []) addType(found, event)
+  }
+
+  // jasperfx#1445: what a derived source says the code folds through the read
+  if (!read.derivedEventTypesUnknown) {
+    for (const event of read.derivedEventTypes ?? []) addType(found, event)
   }
 
   for (const slice of descriptor?.slices ?? []) {
@@ -156,7 +168,9 @@ export function consistencyBoundaryFor(
     tag: read.tag,
     member: read.member ?? null,
     folded: foldedEventsOf(descriptor, read),
-    declared: read.eventTypes ?? []
+    declared: read.eventTypes ?? [],
+    derived: read.derivedEventTypesUnknown ? null : (read.derivedEventTypes ?? null),
+    unknown: !!read.derivedEventTypesUnknown
   }))
 
   const carries = (type: TypeDescriptor, tag: string) => {
@@ -202,6 +216,18 @@ export function queryTermText(term: ResolvedBoundaryTerm): string {
   const types = term.eventTypes.map((t) => t.name).join(', ')
   const value = term.member ? `command.${term.member}` : '…'
   return `{ types: [${types}], tags: [${term.tag}:${value}] }`
+}
+
+/**
+ * One read as `describe-event-model` prints it (jasperfx#1445): `RoomAvailability (model) reads [RoomAdded, CheckedOut]
+ * by roomNumber` for a narrowed read, `… by roomNumber` for one that is not, and `… folds [...] by roomNumber` when only
+ * the code says which events it reads. `BoundaryReadDescriptor.ToString()` upstream.
+ */
+export function boundaryReadText(read: ResolvedBoundaryRead): string {
+  const names = (types: TypeDescriptor[]) => types.map((t) => t.name).join(', ')
+  const narrowing =
+    read.declared.length > 0 ? ` reads [${names(read.declared)}]` : read.derived ? ` folds [${names(read.derived)}]` : ''
+  return `${read.type.name} (${read.kind.toLowerCase()})${narrowing} by ${read.tag}${read.member ? ` from ${read.member}` : ''}`
 }
 
 /** Exposed for tests: the identity rule the boundary joins on. */

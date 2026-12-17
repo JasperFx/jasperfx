@@ -101,15 +101,16 @@ export function patternsOf(descriptor: EventModelDescriptor | null | undefined):
 
 /**
  * Every hotspot a slice carries: the stored ones, then its computed pattern violations, the computed
- * gaps between its rules and the claims on them (jasperfx#1307), and its hints marked as guesses
- * (jasperfx#1308).
+ * gaps between its rules and the claims on them (jasperfx#1307), its hints marked as guesses
+ * (jasperfx#1308), and where its declared boundary and the code's differ (jasperfx#1445).
  */
 export function hotspotsOf(slice: EventModelSliceDescriptor) {
   return [
     ...(slice.hotspots ?? []),
     ...(slice.patternViolations ?? []),
     ...(slice.ruleHotspots ?? []),
-    ...(slice.inferredHintHotspots ?? [])
+    ...(slice.inferredHintHotspots ?? []),
+    ...(slice.boundaryDisagreements ?? [])
   ]
 }
 

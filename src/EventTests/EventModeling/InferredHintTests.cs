@@ -236,8 +236,8 @@ public class InferredHintTests
         var checkedVerbs = 0;
         foreach (var verb in verbs.Where(x => !markable.Contains(x.Name)))
         {
-            // Something to tag, to put on a stream, to call external and to read by, then a markable hint
-            var builder = new EventModelSliceBuilder("Slice").Emits("Emitted").On("Consumed").Reads("ReadModel").Pattern(SlicePattern.Command);
+            // Something to tag, to put on a stream, to call external, to read by and to narrow (Of), then a markable hint
+            var builder = new EventModelSliceBuilder("Slice").Emits("Emitted").On("Consumed").Reads("ReadModel").By("tag").Pattern(SlicePattern.Command);
 
             var method = verb.IsGenericMethodDefinition
                 ? verb.MakeGenericMethod(verb.GetGenericArguments().Select(_ => typeof(Stub)).ToArray())
@@ -270,7 +270,7 @@ public class InferredHintTests
         var type = parameter.ParameterType;
 
         if (type == typeof(string)) return "Something";
-        if (type == typeof(string[])) return Array.Empty<string>();
+        if (type == typeof(string[])) return new[] { "Something" };
         if (type == typeof(TimeSpan)) return TimeSpan.FromMinutes(5);
         if (type == typeof(SpecificationBody)) return new SpecificationBody();
         if (type == typeof(Action<ExternallyOwnedRoles>)) return (Action<ExternallyOwnedRoles>)(_ => { });

@@ -41,6 +41,7 @@ One slice. The positional constructor is the original 2.x shape and is kept sour
 | `EventTags` | Either | The consistency tags each emitted event carries, by tag name — see [Consistency boundaries](#consistency-boundaries) |
 | `Reads` | Either | What a command slice reads *by tag* before deciding: a model or a projection, the tag, and the command member supplying its value |
 | `BoundaryQuery` | Computed | The boundary the reads imply: one term per tag with the emitted events carrying it. Computed on every read like `Elements` |
+| `BoundaryDisagreements` | Computed | A `SourceDisagreement` on `Reads`, marked with `BoundaryReadType`, per model or projection whose declared `.Of<…>()` event types differ from what the code reads through it. Computed on every read like `PatternViolations`, and drawn as a `Hotspot` element the same way. See [A boundary the code does not read](/event-modeling/hotspots#a-boundary-the-code-does-not-read-is-a-hotspot) |
 | `UntaggedProjections` | **Declared** | Projections the boundary deliberately leaves out |
 | `RejectionReasons` | Declared, Specified | The ways a command slice can refuse. Never derived: that would mean reading method bodies |
 | `Rules` | **Declared** | The rules the slice declares, Example Mapping's middle layer. Never derived. See [Rules and the example map](#rules-and-the-example-map) |
@@ -181,9 +182,33 @@ Which aggregate entry survives a merge hasn't changed: the first one, unless a r
 
 ### Consistency boundaries
 
-`Reads` is a command slice's declared reads, each a `BoundaryReadDescriptor`: a `Kind` (`Model` or `Projection`), the `Type` read, the `Tag` it is read by, the command `Member` whose value the tag takes (null when bound by convention), and optionally the `EventTypes` the read selects, for a `Load()` that narrows with `AndEventsOfType<...>()` (empty when the read does not say). `EventTags` says which tags each emitted event carries, as `EmittedEventTags` entries keyed by event; `TagsFor(event)` reads one.
+`Reads` is a command slice's declared reads, each a `BoundaryReadDescriptor`: a `Kind` (`Model` or `Projection`), the `Type` read, the `Tag` it is read by, the command `Member` whose value the tag takes (null when bound by convention), and optionally the `EventTypes` the read selects: the declared narrowing of [`.Of<…>()`](/event-modeling/declaring#narrowing-a-boundary-by-event-type), or a `Load()` that narrows with `AndEventsOfType<...>()` (empty when the read does not say). `EventTags` says which tags each emitted event carries, as `EmittedEventTags` entries keyed by event; `TagsFor(event)` reads one.
 
-`BoundaryQuery` is computed from the two: one `BoundaryQueryTerm` per distinct tag read, carrying the tag, the member, and every emitted event of the slice tagged with it — the slice's own append condition. The events a read model *folds* are a model-level answer, so `EventModelDescriptor.BoundaryQueryFor(slice)` resolves the full dcb.events query: an aggregate's or decider model's `AppliedEvents` for a `Model` read, the producing View slice's `ConsumedEvents` for a `Projection` read. Each term keeps only the folded events that carry its tag, by the tags the model's slices report for them (`EventTagsOf(event)`); an event no slice reports tags for stays on every term. A read that declares its `EventTypes` contributes exactly those instead of what its read model folds. `FoldedEventsOf(read)` is the fold lookup on its own.
+`BoundaryQuery` is computed from the two: one `BoundaryQueryTerm` per distinct tag read, carrying the tag, the member, and every emitted event of the slice tagged with it — the slice's own append condition. The events a read model *folds* are a model-level answer, so `EventModelDescriptor.BoundaryQueryFor(slice)` resolves the full dcb.events query: an aggregate's or decider model's `AppliedEvents` for a `Model` read, the producing View slice's `ConsumedEvents` for a `Projection` read. Each term keeps only the folded events that carry its tag, by the tags the model's slices report for them (`EventTagsOf(event)`); an event no slice reports tags for stays on every term. A read that declares its `EventTypes` contributes exactly those instead of what its read model folds. `FoldedEventsOf(read)` is the fold lookup on its own, and includes what a derived source says the code folds through the read (below).
+
+#### What the code reads through a boundary <Badge type="tip" text="3.30" />
+
+Three members of `BoundaryReadDescriptor` carry the code's side of a boundary, for a derived source to fill (jasperfx#1445):
+
+| Member | Type | Meaning |
+|--------|------|---------|
+| `DerivedEventTypes` | `IReadOnlyList<TypeDescriptor>?` | The event types the code reads through the boundary. Wolverine fills it with what the handler's `[DcbModel]`/`[BoundaryModel]` aggregate folds: the parameter types of its `Apply`, `Create` and `Evolve` methods. Null when no derived source said, and then not written to the wire; an empty list is a known answer |
+| `DerivedEventTypesUnknown` | `bool` | The derived source looked and could not tell: an `Evolve(object)` or a fold over the whole batch. Wins over `DerivedEventTypes`. Not written when false |
+| `HasDerivedEventTypes` | `bool` | Computed: `DerivedEventTypes` is set and not marked unknown. Not written |
+
+A derived source sets them on each read of the model, the same list on every tag:
+
+```cs
+new BoundaryReadDescriptor(BoundaryReadKind.Model, TypeDescriptor.For(typeof(RoomAvailability)), "roomNumber", "RoomNumber")
+{
+    DerivedEventTypes = [TypeDescriptor.For(typeof(RoomAdded)), TypeDescriptor.For(typeof(RoomBooked))],
+};
+
+// or, when the aggregate folds through Evolve(object)
+read with { DerivedEventTypesUnknown = true };
+```
+
+They're not a narrowing of the query: an event a model folds can arrive through any of its tags, so `FoldedEventsOf(read)` adds them, and `BoundaryQueryFor` keeps those that can carry each term's tag, as it does an aggregate's applied events. The merge keeps both sides on the winning read of the same type by the same tag: the declared `EventTypes` when the higher rung's read names none, and the derived members (unknown when any side is, the union otherwise). `EventModelSliceDescriptor.BoundaryDisagreements` compares the two per model or projection, as described in [A boundary the code does not read](/event-modeling/hotspots#a-boundary-the-code-does-not-read-is-a-hotspot). `BoundaryReadDescriptor.ToString()` is the one-line form `describe-event-model` prints: `RoomAvailability (model) reads [RoomAdded, RoomBooked, CheckedOut] by roomNumber from RoomNumber` for a narrowed read, `… folds [RoomAdded, RoomBooked] by roomNumber …` when only the code says, and `RoomAvailability (model) by roomNumber from RoomNumber` otherwise.
 
 The catalogue lives on `EventModelDescriptor.Tags` as `EventTagDescriptor`s: `Name`, the strong `Type` when one exists, the `InnerType` primitive when known, and `Provenance`. `EventTagDescriptor.NameFor(type)` is the one naming rule, camelCase of the simple name. The merge unions the catalogue by name, lets a real type replace a declaration, and ranks two different types for one tag like an aggregate's identity: a model-level `SourceDisagreement` with `Role = TagType`.
 
@@ -575,7 +600,7 @@ var json = JsonSerializer.Serialize(model, options);
 <sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/DocSamples/EventModeling/EventModelUsageSamples.cs#L144-L154' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_serializing_an_event_model' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
-Because `Elements`, `Edges`, `Links`, `PatternViolations`, `BoundaryQuery` and `IncompleteInformation` are computed properties, they go **out** on the wire — a viewer gets the rendering contract without a second transform — and are ignored coming back in. A payload whose `links` disagree with its roles is recomputed rather than believed.
+Because `Elements`, `Edges`, `Links`, `PatternViolations`, `BoundaryQuery`, `BoundaryDisagreements` and `IncompleteInformation` are computed properties, they go **out** on the wire — a viewer gets the rendering contract without a second transform — and are ignored coming back in. A payload whose `links` disagree with its roles is recomputed rather than believed.
 
 ### Roles a reader does not know <Badge type="tip" text="3.28" />
 

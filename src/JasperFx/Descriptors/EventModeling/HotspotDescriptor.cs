@@ -410,6 +410,19 @@ public sealed record HotspotDescriptor(
     public MessageDisagreement? MessageDisagreement { get; init; }
 
     /// <summary>
+    /// The model or projection a <see cref="BoundaryDisagreement"/> is about, by name: the type a command slice reads
+    /// by tag, whose declared event types and the events the code reads through it differ (jasperfx#1445). Null on
+    /// every other hotspot, and then not written, so every other hotspot goes on the wire as before.
+    /// </summary>
+    /// <remarks>
+    /// A marker on a <see cref="HotspotOrigin.SourceDisagreement"/> for the reason <see cref="MessageDisagreement"/>
+    /// is one: it tells a boundary disagreement apart from a disagreement about which reads the slice has, which also
+    /// carries <see cref="EventModelRole.Reads"/>, without an origin an older reader has no name for.
+    /// </remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BoundaryReadType { get; init; }
+
+    /// <summary>
     /// A message type's declared <see cref="DeliveryGuarantee"/> that the configuration, as built, does not deliver, or
     /// two declarations of it that differ (jasperfx#1438): a <see cref="HotspotOrigin.SourceDisagreement"/> marked
     /// <see cref="Events.EventModeling.MessageDisagreement.Delivery"/>.
@@ -456,6 +469,39 @@ public sealed record HotspotDescriptor(
             LosingClaim = loser,
             MessageType = messageType,
             MessageDisagreement = kind,
+        };
+    }
+
+    /// <summary>
+    /// A command slice's declared consistency boundary that the code does not read (jasperfx#1445): the event types
+    /// a read declares with <c>.Of&lt;…&gt;()</c> (<see cref="BoundaryReadDescriptor.EventTypes"/>) against the event
+    /// types a derived source says the code reads through it (<see cref="BoundaryReadDescriptor.DerivedEventTypes"/>).
+    /// A <see cref="HotspotOrigin.SourceDisagreement"/> on <see cref="EventModelRole.Reads"/>, marked with
+    /// <see cref="BoundaryReadType"/>.
+    /// </summary>
+    /// <remarks>
+    /// Raised by <see cref="EventModelSliceDescriptor.BoundaryDisagreements"/>, computed on every read, never by a
+    /// merge: both sides stay on the merged read, so the hotspot goes away as soon as the declaration or the code
+    /// is corrected.
+    /// </remarks>
+    /// <param name="readType">The model or projection read, by name.</param>
+    /// <param name="derived">What the code reads: the claim that stands, since the code is what ships.</param>
+    /// <param name="declared">What the declaration names.</param>
+    /// <param name="text">The text to show; by default the two claims, as every disagreement renders them.</param>
+    public static HotspotDescriptor BoundaryDisagreement(string readType, EventModelClaim derived,
+        EventModelClaim declared, string? text = null)
+    {
+        if (string.IsNullOrWhiteSpace(readType)) throw new ArgumentException("A boundary read needs a type name", nameof(readType));
+        ArgumentNullException.ThrowIfNull(derived);
+        ArgumentNullException.ThrowIfNull(declared);
+
+        return new HotspotDescriptor(HotspotOrigin.SourceDisagreement,
+            string.IsNullOrWhiteSpace(text) ? TextFor($"Boundary of {readType}", derived, declared) : text)
+        {
+            Role = EventModelRole.Reads,
+            WinningClaim = derived,
+            LosingClaim = declared,
+            BoundaryReadType = readType,
         };
     }
 
@@ -696,6 +742,7 @@ public sealed record HotspotDescriptor(
            && IsQuestion == other.IsQuestion
            && MessageType == other.MessageType
            && MessageDisagreement == other.MessageDisagreement
+           && BoundaryReadType == other.BoundaryReadType
            && CollapsedModelNames.SequenceEqual(other.CollapsedModelNames, StringComparer.Ordinal);
 
     /// <inheritdoc />
@@ -715,6 +762,7 @@ public sealed record HotspotDescriptor(
         hash.Add(IsQuestion);
         hash.Add(MessageType);
         hash.Add(MessageDisagreement);
+        hash.Add(BoundaryReadType);
         foreach (var name in CollapsedModelNames) hash.Add(name, StringComparer.Ordinal);
 
         return hash.ToHashCode();
