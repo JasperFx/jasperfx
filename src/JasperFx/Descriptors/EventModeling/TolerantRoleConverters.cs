@@ -97,8 +97,14 @@ internal sealed class TolerantClaimedByConverter : JsonConverter<IReadOnlyDictio
                 provenance = null;
             }
 
-            // Past whatever the value was, should a later writer ever put more than a name or a number there
-            reader.Skip();
+            // Past whatever the value was, should a later writer ever put more than a name or a number there.
+            // TrySkip, not Skip (jasperfx#1449): read from a stream, the reader is not on its final block, and Skip
+            // refuses such a reader outright. STJ buffers the whole ClaimedBy value before it calls a converter, so
+            // the value's end is always in the buffer.
+            if (!reader.TrySkip())
+            {
+                throw new JsonException($"The {nameof(EventModelSliceDescriptor.ClaimedBy)} value is not all in the buffer");
+            }
 
             if (role is not null && provenance is not null)
             {
