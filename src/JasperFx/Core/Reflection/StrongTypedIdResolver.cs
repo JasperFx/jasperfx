@@ -72,6 +72,11 @@ public static class StrongTypedIdResolver
     // Negative results are cached too, which is the point. See the remarks.
     private static readonly ConcurrentDictionary<(Type Type, StrongTypedIdStyle Style), ValueTypeInfo?> Resolved = new();
 
+    // jasperfx#1453: wrappers resolved against a caller's own inner-type set (a tag's, which is wider than an
+    // identity's). Keyed by the set's reference, so each caller keeps one long-lived set.
+    private static readonly ConcurrentDictionary<(Type Type, StrongTypedIdStyle Style, IReadOnlySet<Type> InnerTypes), ValueTypeInfo?>
+        ResolvedWrapping = new();
+
     private static readonly ConcurrentDictionary<Type, Func<object, object>> Wrappers = new();
     private static readonly ConcurrentDictionary<Type, Func<object, object>> Unwrappers = new();
 
@@ -90,7 +95,28 @@ public static class StrongTypedIdResolver
     {
         ArgumentNullException.ThrowIfNull(type);
 
-        info = Resolved.GetOrAdd((type, style), static key => Resolve(key.Type, key.Style));
+        info = Resolved.GetOrAdd((type, style), static key => Resolve(key.Type, key.Style, SupportedInnerTypes));
+        return info is not null;
+    }
+
+    /// <summary>
+    ///     Whether <paramref name="type" /> is a single-value wrapper around one of <paramref name="innerTypes" />, and
+    ///     its shape if so. The same rules as <see cref="TryResolve" />, against a caller's own inner types rather than
+    ///     <see cref="SupportedInnerTypes" />: a DCB tag may wrap a <see cref="DateOnly" /> that no store accepts as an
+    ///     identity (jasperfx#1453), and asking this rather than widening <see cref="SupportedInnerTypes" /> keeps
+    ///     identity discovery where it is.
+    /// </summary>
+    /// <param name="innerTypes">
+    ///     The inner types to accept. The answer is cached by this set's reference, so pass one long-lived set.
+    /// </param>
+    public static bool TryResolveWrapping(Type type, IReadOnlySet<Type> innerTypes, [NotNullWhen(true)] out ValueTypeInfo? info,
+        StrongTypedIdStyle style = StrongTypedIdStyle.ValueType)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        ArgumentNullException.ThrowIfNull(innerTypes);
+
+        info = ResolvedWrapping.GetOrAdd((type, style, innerTypes),
+            static key => Resolve(key.Type, key.Style, key.InnerTypes));
         return info is not null;
     }
 
@@ -176,12 +202,12 @@ public static class StrongTypedIdResolver
         return SupportedInnerTypes.Contains(underlying) || TryResolve(underlying, out _, style);
     }
 
-    private static ValueTypeInfo? Resolve(Type type, StrongTypedIdStyle style)
+    private static ValueTypeInfo? Resolve(Type type, StrongTypedIdStyle style, IReadOnlySet<Type> innerTypes)
     {
         var candidate = Nullable.GetUnderlyingType(type) ?? type;
 
         // Cheap exclusions first, so the common case never reaches the throwing ForType.
-        if (SupportedInnerTypes.Contains(candidate)
+        if (innerTypes.Contains(candidate)
             || candidate.IsPrimitive
             || candidate.IsEnum
             || candidate.IsArray
@@ -199,7 +225,7 @@ public static class StrongTypedIdResolver
         {
             var resolved = ValueTypeInfo.ForType(candidate);
 
-            if (!SupportedInnerTypes.Contains(resolved.SimpleType))
+            if (!innerTypes.Contains(resolved.SimpleType))
             {
                 return null;
             }

@@ -1,3 +1,4 @@
+using JasperFx.Core.Reflection;
 using System.Globalization;
 using JasperFx.Events.Tags;
 
@@ -128,7 +129,28 @@ public class DcbConcurrencyException : ConcurrencyException
         {
             null => tag.TagType.Name,
             string or Guid or IFormattable => $"{tag.TagType.Name}={TagValueStringifier.Stringify(tag.Value)}",
-            var value => value.ToString() ?? tag.TagType.Name
+            var value => describeWrapper(tag.TagType, value)
         };
+    }
+
+    private static string describeWrapper(Type tagType, object value)
+    {
+        // jasperfx#1453: a record's ToString() formats a DateOnly with the current culture, which under a culture with
+        // another calendar (ar-SA, th-TH) can throw for a date outside that calendar's range. Name the day the way the
+        // stores key it instead.
+        if (TagValueCodec.TryResolveWrapper(tagType, out var info) && info.SimpleType == typeof(DateOnly))
+        {
+            return $"{tagType.Name}={TagValueCodec.Format(StrongTypedIdResolver.Unwrap(info, value))}";
+        }
+
+        try
+        {
+            return value.ToString() ?? tagType.Name;
+        }
+        catch (Exception)
+        {
+            // Describing the conflict must never hide it
+            return tagType.Name;
+        }
     }
 }

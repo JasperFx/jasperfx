@@ -1,3 +1,4 @@
+using JasperFx.Events.Tags;
 using System.Diagnostics.CodeAnalysis;
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Daemon;
@@ -81,7 +82,7 @@ public sealed class SingleTagIdentity<TTag, TId> where TTag : notnull where TId 
 
     public SingleTagIdentity()
     {
-        _tagValue = StrongTypedIdResolver.TryResolve(typeof(TTag), out var info, StrongTypedIdStyle.AnyType)
+        _tagValue = TagValueCodec.TryResolveWrapper(typeof(TTag), out var info)
             ? info
             : null;
 

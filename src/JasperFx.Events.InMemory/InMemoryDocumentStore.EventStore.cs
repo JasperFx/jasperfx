@@ -410,11 +410,11 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
 
     private static object parseTagValue(ITagTypeRegistration registration, string text)
     {
+        // jasperfx#1453: the shared invariant codec, so a DateOnly After reads from its canonical yyyy-MM-dd
         var type = registration.SimpleType;
-        if (type == typeof(string)) return text;
-        if (type == typeof(Guid)) return Guid.Parse(text);
-
-        return Convert.ChangeType(text, type, System.Globalization.CultureInfo.InvariantCulture);
+        return TagValueCodec.IsSupportedValueType(type)
+            ? TagValueCodec.Parse(text, type)
+            : Convert.ChangeType(text, type, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>
