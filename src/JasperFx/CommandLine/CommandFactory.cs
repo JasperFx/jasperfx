@@ -31,6 +31,13 @@ public class CommandFactory : ICommandFactory
         get => _hasAppliedExtensions;
         set => _hasAppliedExtensions = value;
     }
+    /// <summary>
+    ///     jasperfx#1437: the command about to run is the host itself (<c>run</c>, which is also what no arguments
+    ///     means), so command discovery has nothing a person at a terminal needs to see and writes none of its
+    ///     diagnostics. Container log tooling reads standard error as errors.
+    /// </summary>
+    internal bool RunningAsHost { get; set; }
+
     private readonly ICommandCreator _commandCreator;
     private readonly LightweightCache<string, Type> _commandTypes = new();
 
@@ -432,19 +439,21 @@ public class CommandFactory : ICommandFactory
 
         // GH-1328: these lines are about command discovery, not the output of the command that runs next, so they go
         // to standard error. A command whose standard output is meant for a redirect or a pipe then owns all of it.
-        var diagnostics = AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(Console.Error) });
+        // jasperfx#1437: and they are written only for a command-line command. Running as a host, or with
+        // JasperFxEnvironment.QuietCommandDiscovery on, they would only ever reach a container's log as "errors".
+        var writeDiagnostics = !_hasAppliedExtensions && !RunningAsHost && !JasperFxEnvironment.QuietCommandDiscovery;
+        var diagnostics = writeDiagnostics
+            ? AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(Console.Error) })
+            : null;
 
         foreach (var assembly in assemblies)
         {
-            if (!_hasAppliedExtensions)
-            {
-                diagnostics.MarkupLine($"[gray]Searching '{assembly.FullName}' for commands[/]");
-            }
+            diagnostics?.MarkupLine($"[gray]Searching '{assembly.FullName}' for commands[/]");
 
             RegisterCommands(assembly);
         }
 
-        diagnostics.WriteLine();
+        if (diagnostics != null && assemblies.Length > 0) diagnostics.WriteLine();
     }
 
     /// <summary>

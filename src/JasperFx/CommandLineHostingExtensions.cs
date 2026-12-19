@@ -36,7 +36,9 @@ public static class CommandLineHostingExtensions
     [RequiresUnreferencedCode(ApplyExtensionsTrimMessage)]
     public static IHostBuilder ApplyJasperFxExtensions(this IHostBuilder builder)
     {
-        var factory = new CommandFactory();
+        // jasperfx#1437: this runs while the host is configured, whatever command follows, so it only reports command
+        // discovery when the process's own arguments name a command other than run
+        var factory = new CommandFactory { RunningAsHost = IsHostRun(System.Environment.GetCommandLineArgs().Skip(1).ToArray()) };
         factory.RegisterCommandsFromExtensionAssemblies();
         factory.ApplyExtensions(builder);
 
@@ -107,6 +109,25 @@ public static class CommandLineHostingExtensions
         return execute(new PreBuiltHostBuilder(host), Assembly.GetEntryAssembly(), args, optionsFile).GetAwaiter().GetResult();
     }
 
+    /// <summary>
+    ///     jasperfx#1437: whether these arguments, once defaulted, run the application as a host: <c>run</c>, which is
+    ///     also what no arguments at all means. Command discovery stays quiet then.
+    /// </summary>
+    internal static bool IsHostRun(string[]? args)
+    {
+        string[] defaulted;
+        try
+        {
+            defaulted = (args ?? []).ApplyArgumentDefaults(null);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        return defaulted.Length > 0 && defaulted[0].Equals("run", StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static string[] ApplyArgumentDefaults(this string[] args, string? optionsFile)
     {
         // Workaround for IISExpress / VS2019 erroneously putting crap arguments
@@ -161,12 +182,13 @@ public static class CommandLineHostingExtensions
     {
         args = args.ApplyArgumentDefaults(optionsFile);
 
-        var commandExecutor = buildExecutor(runtimeSource, applicationAssembly);
+        var runningAsHost = args.Length > 0 && args[0].Equals("run", StringComparison.OrdinalIgnoreCase);
+        var commandExecutor = buildExecutor(runtimeSource, applicationAssembly, runningAsHost);
         return commandExecutor.ExecuteAsync(args);
     }
 
     [RequiresUnreferencedCode("Builds the default ActivatorCommandCreator-backed factory and walks command-instance properties via reflection.")]
-    private static CommandExecutor buildExecutor(IHostBuilder source, Assembly? applicationAssembly)
+    private static CommandExecutor buildExecutor(IHostBuilder source, Assembly? applicationAssembly, bool runningAsHost = false)
     {
         if (JasperFxEnvironment.AutoStartHost && source is PreBuiltHostBuilder b)
         {
@@ -177,6 +199,7 @@ public static class CommandLineHostingExtensions
 
         return CommandExecutor.For(factory =>
         {
+            factory.RunningAsHost = runningAsHost;
             factory.ApplyFactoryDefaults(applicationAssembly);
 
             factory.ConfigureRun = commandRun =>
