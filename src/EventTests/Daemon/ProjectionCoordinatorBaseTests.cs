@@ -565,6 +565,114 @@ public class ProjectionCoordinatorBaseTests
         logger.Debugs.ShouldContain(x => x.Contains("cancelled while pausing"));
     }
 
+    // marten#6348: a tenant database that is evicted (it leaves the distribution) and enabled again (a new database
+    // instance under the same identifier) must get a new daemon and a new lock, never the evicted database's
+
+    [Fact]
+    public async Task an_evicted_database_has_its_daemon_retired_and_its_lock_forgotten()
+    {
+        var tenantA = new FakeDatabase("tenant_a");
+        var tenantB = new FakeDatabase("tenant_b");
+        var distributor = new FakeDistributor([
+            new FakeProjectionSet(tenantA, [TheShard], 100), new FakeProjectionSet(tenantB, [TheShard], 100)
+        ]) { LockHeld = true };
+
+        var coordinator = new PerDatabaseCoordinator(distributor, canRemoveOneDaemon: true);
+        await coordinator.StartAsync(CancellationToken.None);
+        await WaitFor(() => coordinator.DaemonsBuilt.Count == 2 && coordinator.DaemonsBuilt.All(x => x.Daemon.Started.Count == 1));
+
+        var evicted = coordinator.DaemonsBuilt.Single(x => x.Database == tenantA).Daemon;
+        var untouched = coordinator.DaemonsBuilt.Single(x => x.Database == tenantB).Daemon;
+
+        // tenant_a is disabled and evicted
+        distributor.Sets = [new FakeProjectionSet(tenantB, [TheShard], 100)];
+        await WaitFor(() => evicted.DisposeCount > 0);
+
+        await coordinator.StopAsync(CancellationToken.None);
+
+        evicted.StopAllCount.ShouldBeGreaterThan(0);
+        evicted.DisposeCount.ShouldBeGreaterThan(0);
+        distributor.ForgottenDatabases.ShouldContain("tenant_a");
+        distributor.ForgottenDatabases.ShouldNotContain("tenant_b");
+
+        // Retiring one database never touches the others
+        untouched.Stopped.ShouldBeEmpty();
+        distributor.ReleaseAllLocksCount.ShouldBe(1); // only the StopAsync above
+    }
+
+    [Fact]
+    public async Task a_database_enabled_again_gets_a_new_daemon_rather_than_the_evicted_one()
+    {
+        var evictedInstance = new FakeDatabase("tenant_a");
+        var distributor = new FakeDistributor([new FakeProjectionSet(evictedInstance, [TheShard], 100)]) { LockHeld = true };
+
+        var coordinator = new PerDatabaseCoordinator(distributor, canRemoveOneDaemon: true);
+        await coordinator.StartAsync(CancellationToken.None);
+        await WaitFor(() => coordinator.DaemonsBuilt.Count == 1 && coordinator.DaemonsBuilt[0].Daemon.Started.Count == 1);
+
+        // Enabled again within one leadership cycle: the same identifier, a new database instance
+        var reenabledInstance = new FakeDatabase("tenant_a");
+        distributor.Sets = [new FakeProjectionSet(reenabledInstance, [TheShard], 100)];
+        await WaitFor(() => coordinator.DaemonsBuilt.Count == 2 && coordinator.DaemonsBuilt[1].Daemon.Started.Count == 1);
+
+        await coordinator.StopAsync(CancellationToken.None);
+
+        coordinator.DaemonsBuilt.Select(x => x.Database).ShouldBe([evictedInstance, reenabledInstance]);
+        coordinator.DaemonsBuilt[0].Daemon.DisposeCount.ShouldBeGreaterThan(0);
+        coordinator.DaemonsBuilt[1].Daemon.Started.ShouldBe([TheShard.Identity]);
+        distributor.ForgottenDatabases.ShouldContain("tenant_a");
+    }
+
+    [Fact]
+    public async Task a_store_that_cannot_drop_one_daemon_has_every_daemon_started_over()
+    {
+        var tenantA = new FakeDatabase("tenant_a");
+        var tenantB = new FakeDatabase("tenant_b");
+        var distributor = new FakeDistributor([
+            new FakeProjectionSet(tenantA, [TheShard], 100), new FakeProjectionSet(tenantB, [TheShard], 100)
+        ]) { LockHeld = true };
+
+        var coordinator = new PerDatabaseCoordinator(distributor, canRemoveOneDaemon: false);
+        await coordinator.StartAsync(CancellationToken.None);
+        await WaitFor(() => coordinator.DaemonsBuilt.Count == 2 && coordinator.DaemonsBuilt.All(x => x.Daemon.Started.Count == 1));
+
+        // tenant_a is replaced by a new instance
+        var reenabled = new FakeDatabase("tenant_a");
+        distributor.Sets = [new FakeProjectionSet(reenabled, [TheShard], 100), new FakeProjectionSet(tenantB, [TheShard], 100)];
+        await WaitFor(() => coordinator.DaemonsBuilt.Count == 4 && coordinator.DaemonsBuilt.Skip(2).All(x => x.Daemon.Started.Count == 1));
+
+        await coordinator.StopAsync(CancellationToken.None);
+
+        // Both original daemons were stopped and disposed, every lock released, and both databases started over on
+        // new daemons, the re-enabled one over its new instance
+        coordinator.DaemonsBuilt.Take(2).ShouldAllBe(x => x.Daemon.DisposeCount > 0);
+        coordinator.DaemonsBuilt.Skip(2).Select(x => x.Database).ShouldBe([reenabled, tenantB], ignoreOrder: true);
+        distributor.ReleaseAllLocksCount.ShouldBeGreaterThanOrEqualTo(2);
+    }
+
+    [Fact]
+    public async Task a_database_that_stays_keeps_its_daemon_across_leadership_cycles()
+    {
+        var distributor = new FakeDistributor([new FakeProjectionSet("db1", [TheShard], 100)]) { LockHeld = true };
+
+        var coordinator = new PerDatabaseCoordinator(distributor, canRemoveOneDaemon: false);
+        await coordinator.StartAsync(CancellationToken.None);
+        await WaitFor(() => coordinator.DaemonsBuilt.Count == 1 && coordinator.DaemonsBuilt[0].Daemon.Started.Count == 1);
+
+        // Several more passes, each with a freshly built set over the same database instance
+        for (var i = 0; i < 4; i++)
+        {
+            distributor.Sets = [new FakeProjectionSet("db1", [TheShard], 100)];
+            await Task.Delay(40);
+        }
+
+        await coordinator.StopAsync(CancellationToken.None);
+
+        coordinator.DaemonsBuilt.Count.ShouldBe(1);
+        distributor.ForgottenDatabases.ShouldBeEmpty();
+        distributor.ReleaseAllLocksCount.ShouldBe(1);
+    }
+
     private static async Task WaitFor(Func<bool> condition, int timeoutMs = 3000)
     {
         var elapsed = 0;
@@ -620,6 +728,60 @@ public class ProjectionCoordinatorBaseTests
         }
     }
 
+    // marten#6348: a daemon per database, cached by identifier the way Marten's and Polecat's coordinators cache them
+    private sealed class PerDatabaseCoordinator(FakeDistributor distributor, bool canRemoveOneDaemon)
+        : ProjectionCoordinatorBase(distributor, NullLogger.Instance, ResiliencePipeline.Empty, TimeProvider.System,
+            TimeSpan.FromMilliseconds(25), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30))
+    {
+        private readonly Dictionary<string, FakeDaemon> _daemons = new();
+
+        public List<(IProjectionDatabase Database, FakeDaemon Daemon)> DaemonsBuilt { get; } = [];
+
+        protected override IProjectionDaemon ResolveDaemon(IProjectionSet set)
+        {
+            lock (_daemons)
+            {
+                if (_daemons.TryGetValue(set.Database.Identifier, out var daemon)) return daemon;
+
+                daemon = new FakeDaemon();
+                _daemons[set.Database.Identifier] = daemon;
+                DaemonsBuilt.Add((set.Database, daemon));
+                return daemon;
+            }
+        }
+
+        protected override IReadOnlyList<IProjectionDaemon> ResolvedDaemons()
+        {
+            lock (_daemons) return _daemons.Values.ToArray();
+        }
+
+        protected override void ClearResolvedDaemons()
+        {
+            lock (_daemons) _daemons.Clear();
+        }
+
+        protected override bool TryRemoveResolvedDaemon(string databaseIdentifier, out IProjectionDaemon? daemon)
+        {
+            daemon = null;
+            if (!canRemoveOneDaemon) return false;
+
+            lock (_daemons)
+            {
+                if (_daemons.Remove(databaseIdentifier, out var removed)) daemon = removed;
+            }
+
+            return true;
+        }
+
+        public override IProjectionDaemon DaemonForMainDatabase() => throw new NotSupportedException();
+
+        public override ValueTask<IProjectionDaemon> DaemonForDatabase(string databaseIdentifier)
+            => throw new NotSupportedException();
+
+        public override ValueTask<IReadOnlyList<IProjectionDaemon>> AllDaemonsAsync()
+            => new(ResolvedDaemons());
+    }
+
     private sealed class TestCoordinator : ProjectionCoordinatorBase
     {
         private readonly FakeDaemon _daemon;
@@ -660,15 +822,26 @@ public class ProjectionCoordinatorBaseTests
             => new(new IProjectionDaemon[] { _daemon });
     }
 
-    private sealed class FakeProjectionSet(string id, IReadOnlyList<ShardName> names, int lockId) : IProjectionSet
+    private sealed class FakeProjectionSet(IProjectionDatabase database, IReadOnlyList<ShardName> names, int lockId) : IProjectionSet
     {
+        // marten#6348: a real store hands back the same database instance for an identifier on every distribution
+        // pass, and the coordinator reads a new instance as a replaced database, so the fakes do the same
+        public FakeProjectionSet(string id, IReadOnlyList<ShardName> names, int lockId)
+            : this(FakeDatabase.Named(id), names, lockId)
+        {
+        }
+
         public int LockId { get; } = lockId;
-        public IProjectionDatabase Database { get; } = new FakeDatabase(id);
+        public IProjectionDatabase Database { get; } = database;
         public IReadOnlyList<ShardName> Names { get; } = names;
     }
 
     private sealed class FakeDatabase(string id) : IProjectionDatabase
     {
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, FakeDatabase> _named = new();
+
+        public static FakeDatabase Named(string id) => _named.GetOrAdd(id, static x => new FakeDatabase(x));
+
         public string Identifier { get; } = id;
         public Uri DatabaseUri { get; } = new($"fake://{id}");
     }
@@ -743,6 +916,18 @@ public class ProjectionCoordinatorBaseTests
         {
             ReleaseAllLocksCount++;
             return Task.CompletedTask;
+        }
+
+        public List<string> ForgottenDatabases { get; } = [];
+
+        public ValueTask ForgetDatabaseAsync(string databaseIdentifier)
+        {
+            lock (ForgottenDatabases)
+            {
+                ForgottenDatabases.Add(databaseIdentifier);
+            }
+
+            return ValueTask.CompletedTask;
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

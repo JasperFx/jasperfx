@@ -19,7 +19,9 @@ namespace JasperFx.Events.Daemon;
 /// (<see href="https://github.com/JasperFx/jasperfx/issues/214">#214</see>).
 ///
 /// Locks are cached one-per-database the first time the database is touched
-/// and disposed during <see cref="ReleaseAllLocks"/> / <see cref="DisposeAsync"/>.
+/// and disposed during <see cref="ReleaseAllLocks"/> / <see cref="DisposeAsync"/>, or when the database leaves the
+/// distribution (<see cref="ForgetDatabaseAsync"/>) or is replaced by a new instance with the same identifier
+/// (marten#6348).
 /// Dispose exceptions are swallowed during teardown — Marten's source documented
 /// this behaviour as a workaround for advisory locks hanging in test harnesses
 /// and the carried-over xmldoc preserves that intent.
@@ -32,7 +34,9 @@ public class MultiTenantedProjectionDistributor : IProjectionDistributor
     private readonly Func<IProjectionDatabase, IReadOnlyList<ShardName>, int, IProjectionSet> _setFactory;
     private readonly int _baseLockId;
     private readonly bool _distributesAgentsPerTenant;
-    private readonly Dictionary<string, IAdvisoryLock> _locks = new();
+    // marten#6348: the database each lock was built for travels with it, so a database replaced by a new instance with
+    // the same identifier (a tenant evicted and enabled again) never gets the evicted one's lock
+    private readonly Dictionary<string, (IProjectionDatabase Database, IAdvisoryLock Lock)> _locks = new();
 
     /// <summary>
     /// Construct a multi-tenant distributor with store-supplied closures.
@@ -140,35 +144,57 @@ public class MultiTenantedProjectionDistributor : IProjectionDistributor
 
     /// <inheritdoc />
     public bool HasLock(IProjectionSet set)
-        => _locks.TryGetValue(set.Database.Identifier, out var advisoryLock)
-           && advisoryLock.HasLock(set.LockId);
+        => _locks.TryGetValue(set.Database.Identifier, out var entry)
+           && ReferenceEquals(entry.Database, set.Database)
+           && entry.Lock.HasLock(set.LockId);
 
     /// <inheritdoc />
-    public Task<bool> TryAttainLockAsync(IProjectionSet set, CancellationToken token)
-        => LockFor(set.Database).TryAttainLockAsync(set.LockId, token);
+    public async Task<bool> TryAttainLockAsync(IProjectionSet set, CancellationToken token)
+    {
+        var advisoryLock = await lockForAsync(set.Database).ConfigureAwait(false);
+        return await advisoryLock.TryAttainLockAsync(set.LockId, token).ConfigureAwait(false);
+    }
 
     /// <inheritdoc />
-    public Task ReleaseLockAsync(IProjectionSet set)
-        => LockFor(set.Database).ReleaseLockAsync(set.LockId);
+    public async Task ReleaseLockAsync(IProjectionSet set)
+    {
+        var advisoryLock = await lockForAsync(set.Database).ConfigureAwait(false);
+        await advisoryLock.ReleaseLockAsync(set.LockId).ConfigureAwait(false);
+    }
 
     /// <inheritdoc />
     public async Task ReleaseAllLocks()
     {
-        foreach (var advisoryLock in _locks.Values)
+        foreach (var entry in _locks.Values)
         {
-            try
-            {
-                await advisoryLock.DisposeAsync().ConfigureAwait(false);
-            }
-            catch
-            {
-                // Need to swallow shutdown failures — advisory locks can hang in
-                // test harnesses, and a best-effort release is the correct
-                // behaviour during shutdown. Carried over from Marten's source.
-            }
+            await disposeQuietlyAsync(entry.Lock).ConfigureAwait(false);
         }
 
         _locks.Clear();
+    }
+
+    /// <inheritdoc />
+    public async ValueTask ForgetDatabaseAsync(string databaseIdentifier)
+    {
+        if (_locks.Remove(databaseIdentifier, out var entry))
+        {
+            await disposeQuietlyAsync(entry.Lock).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task disposeQuietlyAsync(IAdvisoryLock advisoryLock)
+    {
+        try
+        {
+            await advisoryLock.DisposeAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Need to swallow shutdown failures — advisory locks can hang in
+            // test harnesses, and a best-effort release is the correct
+            // behaviour during shutdown. Carried over from Marten's source.
+            // An evicted database's lock may also sit on a disposed data source.
+        }
     }
 
     /// <inheritdoc />
@@ -177,14 +203,20 @@ public class MultiTenantedProjectionDistributor : IProjectionDistributor
         await ReleaseAllLocks().ConfigureAwait(false);
     }
 
-    private IAdvisoryLock LockFor(IProjectionDatabase database)
+    private async ValueTask<IAdvisoryLock> lockForAsync(IProjectionDatabase database)
     {
-        if (!_locks.TryGetValue(database.Identifier, out var advisoryLock))
+        if (_locks.TryGetValue(database.Identifier, out var entry))
         {
-            advisoryLock = _lockFactory(database);
-            _locks[database.Identifier] = advisoryLock;
+            if (ReferenceEquals(entry.Database, database)) return entry.Lock;
+
+            // marten#6348: a new database instance under an identifier this distributor already has a lock for. The
+            // old lock belongs to the evicted database, and may sit on its disposed data source
+            _locks.Remove(database.Identifier);
+            await disposeQuietlyAsync(entry.Lock).ConfigureAwait(false);
         }
 
+        var advisoryLock = _lockFactory(database);
+        _locks[database.Identifier] = (database, advisoryLock);
         return advisoryLock;
     }
 }

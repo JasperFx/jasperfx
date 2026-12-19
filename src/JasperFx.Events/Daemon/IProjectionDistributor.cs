@@ -56,6 +56,14 @@ public interface IProjectionDistributor : IAsyncDisposable
     /// and pause/resume cycles.
     /// </summary>
     Task ReleaseAllLocks();
+
+    /// <summary>
+    /// marten#6348: forget everything held for a database that has left the distribution -- a tenant database that
+    /// was evicted, or replaced by a new instance with the same identifier -- and release its lock. Without this a
+    /// distributor that caches a lock per database identifier would hand the evicted database's lock to the new one.
+    /// The coordinator calls it; a distributor that keeps nothing per database has nothing to do.
+    /// </summary>
+    ValueTask ForgetDatabaseAsync(string databaseIdentifier) => ValueTask.CompletedTask;
 }
 
 /// <summary>

@@ -253,6 +253,72 @@ public class MultiTenantedProjectionDistributorTests
         disposed.ShouldBeTrue();
     }
 
+    // marten#6348: a tenant database that is evicted and enabled again comes back as a new database instance under the
+    // same identifier. Its lock must be built for the new instance, never handed the evicted one's.
+    [Fact]
+    public async Task a_new_database_instance_under_a_known_identifier_gets_a_new_lock()
+    {
+        var evicted = new FakeProjectionDatabase("tenant_a");
+        var reenabled = new FakeProjectionDatabase("tenant_a");
+        var locksByDatabase = new List<(IProjectionDatabase Database, FakeAdvisoryLock Lock)>();
+        var distributor = new MultiTenantedProjectionDistributor(
+            databaseSource: () => new ValueTask<IReadOnlyList<IProjectionDatabase>>(Array.Empty<IProjectionDatabase>()),
+            allShards: () => Array.Empty<ShardName>(),
+            lockFactory: db =>
+            {
+                var l = new FakeAdvisoryLock();
+                locksByDatabase.Add((db, l));
+                return l;
+            },
+            setFactory: (db, names, lockId) => new FakeProjectionSet(db, names, lockId),
+            baseLockId: 0);
+
+        var before = new FakeProjectionSet(evicted, [], 5);
+        (await distributor.TryAttainLockAsync(before, CancellationToken.None)).ShouldBeTrue();
+        distributor.HasLock(before).ShouldBeTrue();
+
+        var after = new FakeProjectionSet(reenabled, [], 5);
+
+        // The evicted database's lock is not the new database's
+        distributor.HasLock(after).ShouldBeFalse();
+
+        (await distributor.TryAttainLockAsync(after, CancellationToken.None)).ShouldBeTrue();
+
+        locksByDatabase.Select(x => x.Database).ShouldBe([evicted, reenabled]);
+        locksByDatabase[0].Lock.Disposed.ShouldBeTrue();
+        locksByDatabase[1].Lock.Disposed.ShouldBeFalse();
+        distributor.HasLock(after).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task forgetting_a_database_releases_and_drops_its_lock_only()
+    {
+        var dbA = new FakeProjectionDatabase("a");
+        var dbB = new FakeProjectionDatabase("b");
+        var locks = new Dictionary<string, FakeAdvisoryLock>();
+        var distributor = new MultiTenantedProjectionDistributor(
+            databaseSource: () => new ValueTask<IReadOnlyList<IProjectionDatabase>>(new IProjectionDatabase[] { dbA, dbB }),
+            allShards: () => Array.Empty<ShardName>(),
+            lockFactory: db => locks[db.Identifier] = new FakeAdvisoryLock(),
+            setFactory: (db, names, lockId) => new FakeProjectionSet(db, names, lockId),
+            baseLockId: 3);
+
+        foreach (var set in await distributor.BuildDistributionAsync())
+        {
+            await distributor.TryAttainLockAsync(set, CancellationToken.None);
+        }
+
+        await distributor.ForgetDatabaseAsync("a");
+
+        locks["a"].Disposed.ShouldBeTrue();
+        locks["b"].Disposed.ShouldBeFalse();
+        distributor.HasLock(new FakeProjectionSet(dbA, [], 3)).ShouldBeFalse();
+        distributor.HasLock(new FakeProjectionSet(dbB, [], 3)).ShouldBeTrue();
+
+        // Forgetting a database it never saw is a no-op
+        await Should.NotThrowAsync(distributor.ForgetDatabaseAsync("never-seen").AsTask());
+    }
+
     [Fact]
     public void constructor_rejects_null_required_closures()
     {
