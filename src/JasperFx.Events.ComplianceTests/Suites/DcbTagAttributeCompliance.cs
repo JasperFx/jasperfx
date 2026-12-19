@@ -48,6 +48,19 @@ public record RosterSectionMoved([property: DcbTag] RosterSectionId Section, str
 
 public record RosterAnnouncement(string Text);
 
+// jasperfx#1451: a tag type nothing registers; discovery finds it on the [DcbTag] member of a known event type
+public record RosterWingId(Guid Value);
+
+public record RosterWingAssigned([property: DcbTag] RosterWingId Wing, string Room);
+
+[BoundaryAggregate]
+public class RosterWingLoad
+{
+    public int Assignments { get; set; }
+
+    public void Apply(RosterWingAssigned e) => Assignments++;
+}
+
 /// <summary>The boundary aggregate the <c>[DcbTag]</c> suite fetches for writing.</summary>
 [BoundaryAggregate]
 public class RosterLoad
@@ -80,8 +93,10 @@ public abstract class DcbTagAttributeCompliance<TFixture, TOperations, TQuerySes
         config.AddEventType<RosterNoteAdded>();
         config.AddEventType<RosterSeatReserved>();
         config.AddEventType<RosterStudentFlagged>();
-        config.AddEventType<RosterSectionMoved>();
         config.AddEventType<RosterAnnouncement>();
+
+        // RosterSectionMoved is deliberately not registered: its tag type is the unregistered one the refusal facts
+        // need, and a store that discovers [DcbTag] member types (jasperfx#1451) would register it from a known event
 
         #region sample_compliance_dcb_tag_attribute_registration
 
@@ -94,6 +109,18 @@ public abstract class DcbTagAttributeCompliance<TFixture, TOperations, TQuerySes
     }
 
     private static readonly Action<ComplianceStoreConfig> _configuration = baseConfiguration;
+
+    /// <summary>
+    /// jasperfx#1451: an event type with a [DcbTag] member whose tag type nothing registers. Its own schema, because a
+    /// discovered tag type is a tag table on a store with a schema.
+    /// </summary>
+    private static readonly Action<ComplianceStoreConfig> _discoveredMemberConfiguration = config =>
+    {
+        config.SchemaName = "compliance_dcb_tag_discovered";
+
+        config.AutoDiscoverTagTypes();
+        config.AddEventType<RosterWingAssigned>();
+    };
 
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
 
@@ -215,6 +242,36 @@ public abstract class DcbTagAttributeCompliance<TFixture, TOperations, TQuerySes
         await appendAsync(new RosterStudentFlagged { Student = student, Reason = "late" });
 
         (await queryAsync(student)).Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task a_dcb_tag_member_type_is_discovered_without_registering_it()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsDcbTagMemberDiscovery,
+            "This event store does not discover the tag types of [DcbTag] members (jasperfx#1451).");
+        await theFixture.ConfigureAsync(_discoveredMemberConfiguration);
+
+        var wing = new RosterWingId(Guid.NewGuid());
+        await appendAsync(new RosterWingAssigned(wing, "101"), new RosterWingAssigned(new RosterWingId(Guid.NewGuid()), "102"));
+
+        var registration = theFixture.Registry.ShouldBeAssignableTo<EventRegistry>()!.FindTagType(typeof(RosterWingId));
+        registration.ShouldNotBeNull();
+        registration.SimpleType.ShouldBe(typeof(Guid));
+        registration.AggregateType.ShouldBeNull();
+
+        var events = await queryAsync(wing);
+        events.Select(x => x.Data).ShouldBe([new RosterWingAssigned(wing, "101")]);
+
+        await using var session = OpenSession();
+        var boundary = await EventsFor(session).FetchForWritingByTags<RosterWingLoad>(new EventTagQuery().Or(wing), Cancellation);
+        boundary.Aggregate.ShouldNotBeNull();
+        boundary.Aggregate.Assignments.ShouldBe(1);
+
+        boundary.AppendOne(new RosterWingAssigned(wing, "103"));
+        await SaveChangesAsync(session);
+
+        (await queryAsync(wing)).Count.ShouldBe(2);
     }
 
     [Fact]

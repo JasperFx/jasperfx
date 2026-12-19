@@ -48,6 +48,10 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
     private CancellationTokenSource? _cancellation;
     private Task? _runner;
 
+    // marten#6348: the database instance behind each identifier in the last distribution, read and written only by
+    // the leadership loop (and cleared by a stop after the loop has drained)
+    private Dictionary<string, IProjectionDatabase> _distributedDatabases = new();
+
     // #1148: one lifecycle transition at a time. _cancellation and _runner are shared fields that
     // Start/Pause/Stop read, await across, then dispose and replace, and CancellationTokenSource is not
     // safe to dispose concurrently with any other member. Overlapping callers are real: RunCommand stops
@@ -115,6 +119,25 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
     /// <see cref="ResolvedDaemons"/> must return empty.
     /// </summary>
     protected abstract void ClearResolvedDaemons();
+
+    /// <summary>
+    /// marten#6348: drop the one cached daemon for <paramref name="databaseIdentifier" />, because that database has
+    /// left the distribution: a tenant database that was evicted, or replaced by a new instance with the same
+    /// identifier when the tenant was enabled again. Return true, with the daemon that was cached (or null when there
+    /// was none), and the coordinator stops and disposes it; the next <see cref="ResolveDaemon" /> for that identifier
+    /// must then build a new daemon over the new database.
+    /// </summary>
+    /// <remarks>
+    /// The default returns false, meaning this store's cache can't drop a single daemon. The coordinator then starts
+    /// over: it stops and disposes every resolved daemon, calls <see cref="ClearResolvedDaemons" /> and releases every
+    /// lock, and the next pass of the loop builds and starts them again. Correct, but every database's projections
+    /// pause for a pass, so a store with per-database daemons should override this.
+    /// </remarks>
+    protected virtual bool TryRemoveResolvedDaemon(string databaseIdentifier, out IProjectionDaemon? daemon)
+    {
+        daemon = null;
+        return false;
+    }
 
     /// <inheritdoc />
     public abstract IProjectionDaemon DaemonForMainDatabase();
@@ -280,6 +303,7 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
         // marten#5055: the daemons above are dead; purge them from the subclass cache so a second
         // StopAsync has nothing to fan out over and a later ResumeAsync builds fresh daemons.
         ClearResolvedDaemons();
+        _distributedDatabases = new Dictionary<string, IProjectionDatabase>();
 
         var distributor = Distributor;
         if (distributor != null)
@@ -333,6 +357,10 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
             try
             {
                 var sets = await distributor.BuildDistributionAsync().ConfigureAwait(false);
+
+                // marten#6348: before anything resolves a daemon or a lock by database identifier, retire the ones
+                // that belong to a database that has left the distribution or been replaced
+                await retireDepartedDatabasesAsync(distributor, sets).ConfigureAwait(false);
 
                 foreach (var set in sets)
                 {
@@ -430,6 +458,99 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
                 // Nothing, just from shutting down
             }
         }
+    }
+
+    /// <summary>
+    /// marten#6348: a database that was in the last distribution and isn't in this one (a tenant database that was
+    /// evicted), or is in it as a different instance (the tenant was enabled again, and a new database object took the
+    /// old identifier), leaves behind the daemon and the lock built for the old instance. Both are cached by
+    /// identifier, so without this the new database would get the old database's daemon, whose agents never advance
+    /// once that database is disposed, and its lock, which may sit on a disposed data source.
+    /// </summary>
+    private async Task retireDepartedDatabasesAsync(IProjectionDistributor distributor, IReadOnlyList<IProjectionSet> sets)
+    {
+        var current = new Dictionary<string, IProjectionDatabase>(sets.Count);
+        foreach (var set in sets)
+        {
+            current.TryAdd(set.Database.Identifier, set.Database);
+        }
+
+        var previous = _distributedDatabases;
+        _distributedDatabases = current;
+
+        List<string>? departed = null;
+        foreach (var (identifier, database) in previous)
+        {
+            if (current.TryGetValue(identifier, out var now) && ReferenceEquals(now, database)) continue;
+
+            departed ??= new List<string>();
+            departed.Add(identifier);
+        }
+
+        if (departed == null) return;
+
+        foreach (var identifier in departed)
+        {
+            _logger.LogInformation(
+                "Database {Database} left the projection distribution (evicted, or replaced by a new instance); retiring its projection daemon and lock",
+                identifier);
+
+            if (!TryRemoveResolvedDaemon(identifier, out var daemon))
+            {
+                // This store's daemon cache can't drop one daemon, so start every one over. Once is enough for all of
+                // this pass's departures.
+                await restartAllDaemonsAsync(distributor).ConfigureAwait(false);
+                return;
+            }
+
+            if (daemon != null)
+            {
+                await stopAndDisposeAsync(daemon).ConfigureAwait(false);
+            }
+
+            try
+            {
+                await distributor.ForgetDatabaseAsync(identifier).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                _logger.LogWarning(e, "Error releasing the projection lock of departed database {Database}", identifier);
+            }
+        }
+    }
+
+    private async Task restartAllDaemonsAsync(IProjectionDistributor distributor)
+    {
+        foreach (var daemon in ResolvedDaemons())
+        {
+            await stopAndDisposeAsync(daemon).ConfigureAwait(false);
+        }
+
+        ClearResolvedDaemons();
+
+        try
+        {
+            await distributor.ReleaseAllLocks().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "Error releasing projection locks while restarting the projection daemons");
+        }
+    }
+
+    private async Task stopAndDisposeAsync(IProjectionDaemon daemon)
+    {
+        try
+        {
+            await daemon.StopAllAsync().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            // The daemon's database may already be disposed, which is why it is being retired
+            _logger.LogDebug(e, "Error stopping the agents of a retired projection daemon");
+        }
+
+        daemon.SafeDispose();
     }
 
     private async Task startAgentsIfNecessaryAsync(IProjectionDistributor distributor, IProjectionSet set,

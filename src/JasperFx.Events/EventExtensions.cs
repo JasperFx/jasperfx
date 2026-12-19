@@ -118,8 +118,10 @@ public static class EventExtensions
         object simple;
         try
         {
-            simple = simpleType == typeof(string) ? text
-                : simpleType == typeof(Guid) ? Guid.Parse(text)
+            // jasperfx#1453: the shared codec for every supported tag value type, so a DateOnly reads back from its
+            // canonical yyyy-MM-dd and nothing depends on the current culture
+            simple = TagValueCodec.IsSupportedValueType(simpleType)
+                ? TagValueCodec.Parse(text, simpleType)
                 : Convert.ChangeType(text, simpleType, CultureInfo.InvariantCulture);
         }
         catch (Exception e) when (e is FormatException or InvalidCastException or OverflowException)
@@ -131,7 +133,7 @@ public static class EventExtensions
 
         if (registration.TagType == simpleType) return simple;
 
-        return StrongTypedIdResolver.TryResolve(registration.TagType, out var info, StrongTypedIdStyle.AnyType)
+        return TagValueCodec.TryResolveWrapper(registration.TagType, out var info)
             ? StrongTypedIdResolver.Wrap(info, simple)
             : throw new InvalidOperationException(
                 $"Tag type {registration.TagType.FullNameInCode()} wraps a {simpleType.Name}, but JasperFx can't build one from a value. A tag type read back from a record has to wrap a single value it can be constructed from.");

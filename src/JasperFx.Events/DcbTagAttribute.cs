@@ -13,10 +13,12 @@ namespace JasperFx.Events;
 /// <remarks>
 ///     <para>
 ///         The member's declared type (with <see cref="Nullable{T}" /> unwrapped) is the tag type, and it has to be
-///         registered with <c>RegisterTagType</c>. A <c>[DcbTag]</c> member never registers its type by itself: a tag
-///         type is a table in the store, created when the schema is built, and an event type is often first seen
-///         long after that. A member whose type is not a registered tag type throws when the event is built, rather
-///         than writing an event no tag query could ever find.
+///         a registered tag type. With <c>AutoDiscoverTagTypes</c> on (jasperfx#1451), a store registers it for you
+///         when it starts, if the event type is known to it then: registered with <c>AddEventType</c>, or handled by a
+///         registered projection. Otherwise register it with <c>RegisterTagType</c>. A tag type is a table in the
+///         store, created when the schema is built, so an event type first seen after that cannot add one. A member
+///         whose type is not a registered tag type throws when the event is built, rather than writing an event no
+///         tag query could ever find.
 ///     </para>
 ///     <para>
 ///         Composes with explicit <c>WithTag</c> calls and with tag rules (<c>TagWith</c> / <c>TagEventsBy</c>): a

@@ -127,6 +127,10 @@ public class dcb_tag_rule_compliance
 public class dcb_tag_attribute_compliance
     : DcbTagAttributeCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// jasperfx#1453: the reference store for DateOnly tag values
+public class dcb_dateonly_tag_compliance
+    : DcbDateOnlyTagCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 public class dcb_identity_from_tag_compliance
     : DcbIdentityFromTagCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 

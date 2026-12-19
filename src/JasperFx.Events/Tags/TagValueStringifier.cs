@@ -17,8 +17,13 @@ namespace JasperFx.Events.Tags;
 ///     <list type="bullet">
 ///       <item><description><see cref="Guid"/>: "d" (lowercase, hyphenated) format.</description></item>
 ///       <item><description><see cref="string"/>: passed through.</description></item>
-///       <item><description>Anything <see cref="IFormattable"/>: <see cref="CultureInfo.InvariantCulture"/>.</description></item>
+///       <item><description><see cref="DateOnly"/>: <c>yyyy-MM-dd</c>, invariant (jasperfx#1453).</description></item>
+///       <item><description>Anything else <see cref="IFormattable"/>: <see cref="CultureInfo.InvariantCulture"/>.</description></item>
 ///     </list>
+///     <para>
+///     The same method as <see cref="TagValueCodec.Format"/>, which also reads the text back and owns the list of
+///     supported tag value types.
+///     </para>
 ///     <para>
 ///     The encoding is persisted by Marten and Polecat, in <c>mt_dcb_tag_version</c> and
 ///     <c>pc_dcb_tag_version</c>, so changing it orphans every row already written. Lifted unchanged from
@@ -33,14 +38,6 @@ public static class TagValueStringifier
     /// <param name="value">The unwrapped primitive, not the strong-typed tag.</param>
     public static string Stringify(object value)
     {
-        ArgumentNullException.ThrowIfNull(value);
-
-        return value switch
-        {
-            string s => s,
-            Guid g => g.ToString("d"),
-            IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
-            _ => value.ToString() ?? string.Empty
-        };
+        return TagValueCodec.Format(value);
     }
 }

@@ -75,6 +75,31 @@ JasperFx ships with several commands out of the box:
 
 Commands are discovered automatically from referenced assemblies that carry the `[JasperFxTool]` attribute. Your own commands are found through assembly scanning.
 
+### Quieting the discovery diagnostics <Badge type="tip" text="3.31" />
+
+When you run a command such as `describe` or `resources`, discovery writes a `Searching '<assembly>' for commands` line to
+**standard error** for each assembly it searches. Those lines go to standard error rather than standard output so that a
+command whose output you redirect or pipe owns all of standard output.
+
+When the application is just running as a host -- no arguments at all, or `run` -- none of those lines are written. That's
+the case in a container, where log tooling such as Datadog reads anything on standard error as an error.
+
+If you want them gone for every command too, turn them off in code before you call `RunJasperFxCommands(args)`:
+
+```cs
+JasperFxEnvironment.QuietCommandDiscovery = true;
+
+return await app.RunJasperFxCommands(args);
+```
+
+You can do the same without a code change by setting an environment variable:
+
+```bash
+JASPERFX_QUIET_COMMAND_DISCOVERY=true
+```
+
+Setting the property in code wins over the environment variable. Real errors from a command still go to standard error either way.
+
 ## Machine-readable command catalog
 
 `help --json` writes the command catalog to stdout as JSON — each verb's `name` and `description` —

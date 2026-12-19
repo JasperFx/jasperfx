@@ -135,6 +135,11 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // jasperfx#1349 / #1350: the reference store for tag type discovery and for the tag queries through a query session
     public override bool SupportsTagTypeDiscovery => true;
 
+    // jasperfx#1451 / #1453: [DcbTag] member types are discovered, and DateOnly tag values are stored
+    public override bool SupportsDcbTagMemberDiscovery => true;
+
+    public override bool SupportsDateOnlyTags => true;
+
     public override bool SupportsTagQueriesThroughQuerySession => true;
 
     public override bool SupportsBatchedQueries => false;

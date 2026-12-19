@@ -1,3 +1,4 @@
+using JasperFx.Events.Tags;
 using System.Diagnostics.CodeAnalysis;
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Projections;
@@ -71,7 +72,7 @@ internal static class IdentityRules
     {
         if (typeof(TTag) == typeof(TId)) return tag => (TId)(object)tag;
 
-        if (StrongTypedIdResolver.TryResolve(typeof(TTag), out var info, StrongTypedIdStyle.AnyType) &&
+        if (TagValueCodec.TryResolveWrapper(typeof(TTag), out var info) &&
             info.SimpleType == typeof(TId))
         {
             return tag => (TId)StrongTypedIdResolver.Unwrap(info, tag);

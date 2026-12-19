@@ -1033,6 +1033,32 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public virtual bool SupportsTagTypeDiscovery => false;
 
     /// <summary>
+    /// True in a store whose <see cref="EventRegistry.DiscoverTagTypesFrom" /> also sees the event types registered with
+    /// <c>AddEventType</c>, so the type of each <see cref="DcbTagAttribute" /> member is registered as a tag type without
+    /// <c>RegisterTagType</c> (jasperfx#1451). Gates the discovery facts of
+    /// <see cref="DcbTagAttributeCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>. A store whose event type mappings live in the base <see cref="EventRegistry" />
+    /// has this already; one that keeps its own overrides <c>EventRegistry.KnownEventTypes()</c> to return them. Then
+    /// flip this.
+    /// </remarks>
+    public virtual bool SupportsDcbTagMemberDiscovery => false;
+
+    /// <summary>
+    /// True in a store that stores <see cref="DateOnly" /> tag values (jasperfx#1453): a native date column, and
+    /// <see cref="Tags.TagValueCodec" /> wherever the value is text. Gates
+    /// <see cref="DcbDateOnlyTagCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>. Accept <see cref="DateOnly" /> in the store's tag type check
+    /// (<see cref="Tags.TagValueCodec.IsSupportedValueType" />), give it a date column, format every tag value with
+    /// <see cref="Tags.TagValueCodec.Format" /> and parse stored text with <see cref="Tags.TagValueCodec.Parse" />, then
+    /// flip this.
+    /// </remarks>
+    public virtual bool SupportsDateOnlyTags => false;
+
+    /// <summary>
     /// True in a store whose query session answers the read-only DCB tag queries -- <c>EventsExistAsync</c>,
     /// <c>QueryByTagsAsync</c> (both overloads) and <c>AggregateByTagsAsync</c> -- through the shared
     /// <see cref="IQueryEventStore" /> that <see cref="QueryEventsFor" /> returns (jasperfx#1350). Gates the
