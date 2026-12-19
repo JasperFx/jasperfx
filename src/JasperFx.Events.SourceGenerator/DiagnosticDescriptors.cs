@@ -313,4 +313,18 @@ internal static class DiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinkRoot + "jfxevt019");
+
+    // ── [DcbTag] tag type discovery (JFXEVT021, jasperfx#1451) ──
+    //    A [DcbTag] member whose type is a single-value wrapper around something a tag can't hold. Discovery skips it
+    //    at runtime with a logged warning, and a store refuses it when it is registered by hand, so this only moves the
+    //    news to build time. A warning, not an error: nothing was generated wrong, and an upgrade must not break a build.
+    public static readonly DiagnosticDescriptor UnsupportedDcbTagValueType = new(
+        id: "JFXEVT021",
+        title: "A [DcbTag] member's tag type wraps a value a tag can't hold",
+        messageFormat:
+            "[DcbTag] on '{0}.{1}' has the tag type '{2}', which wraps a '{3}'; a DCB tag value must be a string, Guid, int, long, short or DateOnly, so the tag type is not discovered",
+        category: "JasperFx.Events",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        helpLinkUri: HelpLinkRoot + "jfxevt021");
 }

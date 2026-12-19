@@ -70,6 +70,7 @@ public static class DcbTagMembers
 {
     private static readonly ConcurrentDictionary<Type, DcbTagMember[]> _generated = new();
     private static readonly ConcurrentDictionary<Assembly, bool> _generatedAssemblies = new();
+    private static readonly ConcurrentDictionary<Type, Func<string, ITagTypeRegistration>> _tagTypeFactories = new();
     private static readonly object _resolveLock = new();
     private static ImHashMap<Type, DcbTagMember[]> _resolved = ImHashMap<Type, DcbTagMember[]>.Empty;
 
@@ -95,6 +96,33 @@ public static class DcbTagMembers
 
         _generated[declaringType] = members;
     }
+
+    /// <summary>
+    ///     Called by generated code (jasperfx#1451): <typeparamref name="TTag" /> is the tag type of a <c>[DcbTag]</c>
+    ///     member, a single-value wrapper around <typeparamref name="TInner" />, and <paramref name="unwrapper" /> reads
+    ///     the value out. <see cref="EventRegistry.DiscoverTagTypesFrom" /> builds a discovered registration from this
+    ///     rather than by reflection, so tag type discovery stays trim- and Native AOT-safe. Registering the catalog
+    ///     entry registers nothing with any store. Not meant for application code.
+    /// </summary>
+    public static void RegisterTagType<TTag, TInner>(Func<TTag, TInner> unwrapper) where TTag : notnull
+    {
+        ArgumentNullException.ThrowIfNull(unwrapper);
+
+        _tagTypeFactories[typeof(TTag)] = suffix => TagTypeRegistration.FromUnwrapper(unwrapper, suffix);
+    }
+
+    /// <summary>
+    ///     A registration of <paramref name="tagType" /> built from the generated catalog (<see cref="RegisterTagType{TTag,TInner}" />),
+    ///     or null when the generator recorded nothing for it.
+    /// </summary>
+    internal static ITagTypeRegistration? TryBuildGeneratedTagType(Type tagType, string tableSuffix)
+    {
+        runModuleInitializer(tagType);
+        return _tagTypeFactories.TryGetValue(tagType, out var factory) ? factory(tableSuffix) : null;
+    }
+
+    /// <summary>Whether the source generator recorded <paramref name="tagType" /> in the tag type catalog. For tests.</summary>
+    internal static bool HasGeneratedTagType(Type tagType) => _tagTypeFactories.ContainsKey(tagType);
 
     /// <summary>Whether the source generator registered <paramref name="assembly" />. For tests.</summary>
     internal static bool IsGeneratedAssembly(Assembly assembly) => _generatedAssemblies.ContainsKey(assembly);

@@ -224,8 +224,10 @@ public partial class EventRegistry
                 throw new InvalidOperationException(
                     $"[DcbTag] on {member.DeclaringType.FullNameInCode()}.{member.MemberName} names the tag type "
                     + $"{member.TagType.FullNameInCode()}, which is not a registered tag type. A tag the store does not "
-                    + "know cannot be stored or queried, so this would silently write nothing. A [DcbTag] member never "
-                    + "registers its type; register it when configuring the store:"
+                    + "know cannot be stored or queried, so this would silently write nothing. A [DcbTag] member's type is "
+                    + "only registered for you when AutoDiscoverTagTypes is on and the event type was known to the store "
+                    + "when it started (registered with AddEventType, or handled by a registered projection); "
+                    + "otherwise register it when configuring the store:"
                     + $"{System.Environment.NewLine}{System.Environment.NewLine}    {TagTypeRegistration.RegistrationLine(member.TagType, null, null)}");
             }
 

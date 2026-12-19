@@ -17,6 +17,30 @@ opts.Events.RegisterTagType<StudentId>("student");
 opts.Events.RegisterTagType<CourseId, Guid>(x => x.Value, "course");
 ```
 
+## Tag value types <Badge type="tip" text="3.31" />
+
+A tag holds one value of a supported type, either raw or wrapped by a strong-typed tag: `string`, `Guid`, `int`, `long`, `short` or `DateOnly`. `TagValueCodec.SupportedValueTypes` is that list, and the stores check registrations against it.
+
+```cs
+// A day as a tag: one booking per room per day, say
+public record struct BookingDay(DateOnly Value);
+
+opts.Events.RegisterTagType<BookingDay, DateOnly>(x => x.Value, "booking_day");
+```
+
+`DateTime`, `DateTimeOffset` and `TimeOnly` are deliberately not supported. Their text forms don't make stable keys: `DateTime` carries a `Kind` and more precision than a database keeps, and two equal `DateTimeOffset` values can be written with different offsets. Use `DateOnly`, or a `string` you format yourself.
+
+Wherever a tag value has to be text -- the DCB concurrency check's version keys, HStore values, a stream key derived from a tag -- the stores use `TagValueCodec.Format`, and they read stored text back with `TagValueCodec.Parse`. The text never depends on the current culture:
+
+| Type | Text |
+|------|------|
+| `string` | the string itself |
+| `Guid` | `"d"` format, lowercase with hyphens |
+| `int`, `long`, `short` | invariant culture, so `-42` always has an ASCII minus sign |
+| `DateOnly` | `yyyy-MM-dd` on the Gregorian calendar, whatever the current culture's calendar |
+
+That `DateOnly` form is also what PostgreSQL, SQL Server and SQLite write for a date, and it sorts chronologically as plain text. `TagValueStringifier.Stringify` is the same method as `TagValueCodec.Format` under its older name.
+
 ## Tagging an event by hand
 
 ```cs
@@ -48,8 +72,19 @@ A few rules:
 - Two members of the same tag type both add their value.
 - The member has to be a public or internal instance property or field. The source generator reports `JFXEVT019` at build time for anything else -- a static, private or protected member, a write-only property -- and the runtime refuses the same members if it ever reads one by reflection.
 
+### Registering the tag type for you <Badge type="tip" text="3.31" />
+
+With `AutoDiscoverTagTypes` on, which is the default in Marten, Polecat, Fisher and the in-memory store, the store registers the type of a `[DcbTag]` member as a tag type when it starts, so `RosterUpdated` above needs no `RegisterTagType` call for `RosterStudentId` or `RosterCourseId`. That's the same switch that already registers the strong-typed identity of each aggregate projection.
+
+- **Which event types.** Discovery reads the `[DcbTag]` members of the event types the store knows when it starts: event types registered with `AddEventType`, and the event types its projections handle. A tag type is a table in your store, created when the schema is built, so an event type the store first sees later can't add one.
+- **Explicit registrations win.** A tag type you registered yourself, or one that is an aggregate projection's identity, keeps that registration, including its table suffix and any `ForAggregate<T>()` association. A tag type found only through `[DcbTag]` gets the default table suffix and no aggregate association.
+- **Wrappers only.** The tag type has to be a single-value wrapper, such as `record struct RoomNumber(int Value)`, around one of the [supported tag value types](#tag-value-types). A `[DcbTag]` member typed as a raw `string` or `Guid` still needs an explicit registration. A wrapper around anything else is skipped with a logged warning, and the source generator warns about it at build time with `JFXEVT021`.
+- **No reflection.** The source generator records each wrapper tag type and how to read its value, so discovery builds the registration without reflection and stays trim- and Native AOT-safe. A tag type the generator couldn't see is discovered by reflection when the runtime can, and otherwise logged with the explicit registration to add.
+
+Because a discovered tag type is a new tag table, turning this on for an existing application is a schema change. An application that had `[DcbTag]` members on unregistered types threw on every append of those events, so nothing that worked before changes underneath you.
+
 ::: warning
-`[DcbTag]` never registers its tag type for you. A tag type is a table in your store, and that table is created when the schema is built, which is usually long before the first event of a given type comes through. So a `[DcbTag]` member whose type isn't a registered tag type throws when the event is built, whatever its value, rather than quietly writing an event that no tag query could ever find. Register the tag type with `RegisterTagType` and you're set.
+A `[DcbTag]` member whose type isn't a registered tag type, by you or by discovery, throws when the event is built, whatever its value, rather than quietly writing an event that no tag query could ever find. If you see that error, either register the event type with `AddEventType<T>()` so discovery sees it at startup, or register the tag type with `RegisterTagType`.
 :::
 
 ::: tip
@@ -200,6 +235,8 @@ When the tag **is** a stream identity, its events are its stream's, so a plain s
 `RebuildSingleTagAsync<TDoc>(tagValue)` folds one document again from nothing over every event in the tenant carrying the tag value, the tag-keyed sibling of `RebuildSingleStreamAsync<TDoc>(id)`. Pass the tag (`new RoomNumber(101)`) or the value it wraps (`101`). A value whose events fold to nothing, or to a delete, leaves no document. `IEventStore.RebuildSingleTagAsync(Type, object, string?, CancellationToken)` is the store-agnostic entry point, behind `SupportsSingleTagRebuild`.
 
 ## For event store authors
+
+Format every tag value with `TagValueCodec.Format` wherever it becomes text, and parse stored text with `TagValueCodec.Parse(text, registration.SimpleType)` (or `TryParse` for an `After` value a caller handed you), rather than `ToString()` or `Convert.ChangeType`. Check a tag type's inner type against `TagValueCodec.IsSupportedValueType` when it is registered, and use `TagValueCodec.TryResolveWrapper` to rebuild a strong-typed tag from its value: it accepts a `BookingDay(DateOnly)` that `StrongTypedIdResolver`'s identity rules don't. For `[DcbTag]` discovery, call `EventRegistry.DiscoverTagTypesFrom` at startup as before, and if your store keeps its event type mappings outside the base `EventRegistry`, override `KnownEventTypes()` to return them.
 
 Everything above lives in JasperFx.Events. A store gets it by calling `EventRegistry.ApplyEventTags(IEvent)` on the event its `BuildEvent` builds, for new event data and for an already built `IEvent` alike. The base `EventRegistry.BuildEvent` already does. The `DcbTagRuleCompliance`, `DcbTagAttributeCompliance` and `DcbIdentityFromTagCompliance` suites in `JasperFx.Events.ComplianceTests` are the contract; flip `SupportsTagRules` and `SupportsSharedTagSources` on your fixture once you're wired in.
 

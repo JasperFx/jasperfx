@@ -352,4 +352,76 @@ public class DcbTagReaderGeneratorTests
         var testsEmitted = tests.Emit(testsImage);
         testsEmitted.Success.ShouldBeTrue(string.Join(System.Environment.NewLine, testsEmitted.Diagnostics));
     }
+
+    // jasperfx#1451: each wrapper tag type of a [DcbTag] member is recorded once, with its value type and reader, so
+    // AutoDiscoverTagTypes can register it without reflection
+
+    [Fact]
+    public void each_wrapper_tag_type_is_catalogued_once()
+    {
+        var (diagnostics, source, errors) = run(Preamble + """
+
+            public readonly record struct StayDay(DateOnly Value);
+            public sealed class RoomNumber
+            {
+                public RoomNumber(int value) => Value = value;
+                public int Value { get; }
+            }
+
+            public record RosterUpdated([property: DcbTag] StudentId Student, [property: DcbTag] TermId? Term, string Note);
+            public record StudentMoved([property: DcbTag] StudentId Student, [property: DcbTag] RoomNumber Room, [property: DcbTag] StayDay Day);
+            """);
+
+        diagnostics.ShouldBeEmpty();
+        errors.ShouldBeEmpty();
+        source.ShouldNotBeNull();
+
+        source.ShouldContain("DcbTagMembers.RegisterTagType<global::Test.StudentId, global::System.Guid>(static x => x.Value);");
+        source.ShouldContain("DcbTagMembers.RegisterTagType<global::Test.TermId, global::System.Guid>(static x => x.Value);");
+        source.ShouldContain("DcbTagMembers.RegisterTagType<global::Test.RoomNumber, int>(static x => x.Value);");
+        source.ShouldContain("DcbTagMembers.RegisterTagType<global::Test.StayDay, global::System.DateOnly>(static x => x.Value);");
+
+        // StudentId tags two event types, and is recorded once
+        source.Split("RegisterTagType<global::Test.StudentId,").Length.ShouldBe(2);
+    }
+
+    [Fact]
+    public void a_raw_value_or_a_type_that_is_not_a_wrapper_is_not_catalogued()
+    {
+        var (diagnostics, source, errors) = run(Preamble + """
+
+            public record Address(string City, string Street);
+            public record Tagged([property: DcbTag] Guid Raw, [property: DcbTag] string Name, [property: DcbTag] Address Where);
+            """);
+
+        diagnostics.ShouldBeEmpty();
+        errors.ShouldBeEmpty();
+        source.ShouldNotBeNull();
+        source.ShouldContain("DcbTagMembers.Register(typeof(global::Test.Tagged),");
+        source.ShouldNotContain("RegisterTagType<");
+    }
+
+    [Fact]
+    public void a_wrapper_around_a_value_a_tag_cannot_hold_is_JFXEVT021()
+    {
+        var (diagnostics, source, errors) = run(Preamble + """
+
+            public readonly record struct Price(decimal Value);
+            public record Priced([property: DcbTag] StudentId Student, [property: DcbTag] Price Amount);
+            """);
+
+        var diagnostic = diagnostics.ShouldHaveSingleItem();
+        diagnostic.Id.ShouldBe("JFXEVT021");
+        diagnostic.Severity.ShouldBe(DiagnosticSeverity.Warning);
+        diagnostic.GetMessage().ShouldContain("Test.Price");
+        diagnostic.GetMessage().ShouldContain("decimal");
+
+        errors.ShouldBeEmpty();
+        source.ShouldNotBeNull();
+
+        // The reader is still emitted, and the runtime refuses the tag type as before
+        source.ShouldContain("\"Amount\", typeof(global::Test.Price)");
+        source.ShouldNotContain("RegisterTagType<global::Test.Price,");
+        source.ShouldContain("RegisterTagType<global::Test.StudentId, global::System.Guid>");
+    }
 }

@@ -47,6 +47,7 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
     internal const string MembersMetadataName = "JasperFx.Events.Tags.DcbTagMembers";
     internal const string FileName = "JasperFxDcbTagReaders.g.cs";
     internal const string ClassNamePrefix = "JasperFxDcbTagReaders";
+    internal const string RegisterTagTypeMethodName = "RegisterTagType";
 
     /// <inheritdoc />
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -57,12 +58,20 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
             .Where(static x => x != null)
             .Collect();
 
-        // The generated class's name when the compilation can register readers, otherwise null
+        // The generated class's name when the compilation can register readers, otherwise null, and whether the
+        // JasperFx.Events it references has the tag type catalog (jasperfx#1451)
         var className = context.CompilationProvider.Select(static (compilation, _) =>
-            compilation.GetTypeByMetadataName(MembersMetadataName) != null
-            && compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute") != null
-                ? ClassNameFor(compilation.AssemblyName)
-                : null);
+        {
+            var members = compilation.GetTypeByMetadataName(MembersMetadataName);
+            if (members == null
+                || compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute") == null)
+            {
+                return null;
+            }
+
+            var catalog = members.GetMembers(RegisterTagTypeMethodName).OfType<IMethodSymbol>().Any(x => x.TypeParameters.Length == 2);
+            return new EmitTarget(ClassNameFor(compilation.AssemblyName), catalog);
+        });
 
         context.RegisterSourceOutput(types.Combine(className), static (spc, pair) =>
         {
@@ -76,7 +85,7 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
 
             if (pair.Right == null) return;
 
-            spc.AddSource(FileName, Emit(all!, pair.Right));
+            spc.AddSource(FileName, Emit(all!, pair.Right.ClassName, pair.Right.CatalogTagTypes));
         });
     }
 
@@ -176,7 +185,16 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
                 continue;
             }
 
-            members.Add(new DcbTagMemberInfo(member.Name, tagTypeName(memberType)));
+            var wrapper = nameable ? wrapperOf(memberType) : null;
+            if (wrapper is { IsSupported: false })
+            {
+                diagnostics.Add(Diagnostic.Create(DiagnosticDescriptors.UnsupportedDcbTagValueType, location,
+                    type.ToDisplayString(), member.Name, wrapper.Value.TagTypeDisplay, wrapper.Value.InnerTypeDisplay));
+            }
+
+            members.Add(new DcbTagMemberInfo(member.Name, tagTypeName(memberType),
+                wrapper is { IsSupported: true } w ? w.InnerTypeName : null,
+                wrapper is { IsSupported: true } v ? v.ValueMember : null));
         }
 
         if (members.Count == 0 && diagnostics.Count == 0) return null;
@@ -243,6 +261,85 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
         }
     }
 
+    // The value types a DCB tag may hold, raw or wrapped; JasperFx.Events.Tags.TagValueCodec.SupportedValueTypes
+    private static readonly string[] SupportedValueTypeNames =
+    [
+        "string", "global::System.Guid", "int", "long", "short", "global::System.DateOnly"
+    ];
+
+    /// <summary>
+    /// jasperfx#1451: the tag type of a <c>[DcbTag]</c> member as a single-value wrapper, read the way the runtime's
+    /// <c>ValueTypeInfo.ForType</c> reads it: exactly one public, readable instance property (a property named <c>Tag</c>
+    /// aside), and a public constructor or static builder taking that property's type. Null when the tag type is a raw
+    /// value, a framework type, or not a wrapper at all, which leaves it to the runtime as before.
+    /// </summary>
+    private static WrapperShape? wrapperOf(ITypeSymbol memberType)
+    {
+        if (memberType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+        {
+            memberType = nullable.TypeArguments[0];
+        }
+
+        if (memberType is not INamedTypeSymbol tagType) return null;
+        if (tagType.SpecialType != SpecialType.None || tagType.TypeKind == TypeKind.Enum || tagType.IsGenericType) return null;
+        if (!isNameable(tagType)) return null;
+
+        var ns = tagType.ContainingNamespace?.ToDisplayString() ?? "";
+        if (ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal)) return null;
+
+        var properties = new List<IPropertySymbol>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        for (var current = tagType; current != null && current.SpecialType == SpecialType.None; current = current.BaseType)
+        {
+            foreach (var property in current.GetMembers().OfType<IPropertySymbol>())
+            {
+                if (property.IsStatic || property.IsIndexer || property.DeclaredAccessibility != Accessibility.Public) continue;
+                if (property.Name == "Tag") continue;
+                if (names.Add(property.Name)) properties.Add(property);
+            }
+        }
+
+        if (properties.Count != 1) return null;
+
+        var value = properties[0];
+        if (value.GetMethod is not { DeclaredAccessibility: Accessibility.Public }) return null;
+
+        var inner = value.Type;
+        var buildable = tagType.InstanceConstructors.Any(c => c.DeclaredAccessibility == Accessibility.Public
+                                                             && c.Parameters.Length == 1
+                                                             && SymbolEqualityComparer.Default.Equals(c.Parameters[0].Type, inner))
+                        || tagType.GetMembers().OfType<IMethodSymbol>().Any(m => m.IsStatic
+                            && m.DeclaredAccessibility == Accessibility.Public
+                            && m.MethodKind == MethodKind.Ordinary
+                            && m.Parameters.Length == 1
+                            && SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, inner));
+        if (!buildable) return null;
+
+        var innerName = inner.WithNullableAnnotation(NullableAnnotation.NotAnnotated)
+            .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+        return new WrapperShape(tagType.ToDisplayString(), inner.ToDisplayString(), innerName, value.Name,
+            SupportedValueTypeNames.Contains(innerName) && isNameable(inner));
+    }
+
+    private readonly struct WrapperShape
+    {
+        public WrapperShape(string tagTypeDisplay, string innerTypeDisplay, string innerTypeName, string valueMember, bool isSupported)
+        {
+            TagTypeDisplay = tagTypeDisplay;
+            InnerTypeDisplay = innerTypeDisplay;
+            InnerTypeName = innerTypeName;
+            ValueMember = valueMember;
+            IsSupported = isSupported;
+        }
+
+        public string TagTypeDisplay { get; }
+        public string InnerTypeDisplay { get; }
+        public string InnerTypeName { get; }
+        public string ValueMember { get; }
+        public bool IsSupported { get; }
+    }
+
     private static string tagTypeName(ITypeSymbol memberType)
     {
         if (memberType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
@@ -254,7 +351,7 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
             .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
     }
 
-    internal static string Emit(ImmutableArray<DcbTagTypeInfo?> types, string className)
+    internal static string Emit(ImmutableArray<DcbTagTypeInfo?> types, string className, bool catalogTagTypes = true)
     {
         // A partial type is found once per declaration; its members are split between them
         var byType = types
@@ -296,6 +393,24 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
             }
         }
 
+        // jasperfx#1451: each wrapper tag type once, so AutoDiscoverTagTypes can register it without reflection
+        var tagTypes = catalogTagTypes
+            ? byType.SelectMany(x => x.Members)
+                .Where(x => x.InnerTypeName != null && x.ValueMember != null)
+                .GroupBy(x => x.TagTypeName, StringComparer.Ordinal)
+                .Select(g => g.First())
+                .OrderBy(x => x.TagTypeName, StringComparer.Ordinal)
+                .ToList()
+            : new List<DcbTagMemberInfo>();
+
+        if (tagTypes.Count > 0) sb.AppendLine();
+
+        foreach (var tag in tagTypes)
+        {
+            sb.AppendLine(
+                $"            global::JasperFx.Events.Tags.DcbTagMembers.RegisterTagType<{tag.TagTypeName}, {tag.InnerTypeName}>(static x => x.{tag.ValueMember});");
+        }
+
         sb.AppendLine("        }");
         sb.AppendLine("#pragma warning restore CA2255");
         sb.AppendLine("    }");
@@ -308,18 +423,28 @@ public sealed class DcbTagReaderGenerator : IIncrementalGenerator
 /// <summary>One <c>[DcbTag]</c> member: its name, and the fully qualified tag type its value is added as.</summary>
 internal readonly struct DcbTagMemberInfo : IEquatable<DcbTagMemberInfo>
 {
-    public DcbTagMemberInfo(string name, string tagTypeName)
+    public DcbTagMemberInfo(string name, string tagTypeName, string? innerTypeName = null, string? valueMember = null)
     {
         Name = name;
         TagTypeName = tagTypeName;
+        InnerTypeName = innerTypeName;
+        ValueMember = valueMember;
     }
 
     public string Name { get; }
     public string TagTypeName { get; }
 
+    /// <summary>The supported value type the tag type wraps, when it is a wrapper the catalog can register (jasperfx#1451).</summary>
+    public string? InnerTypeName { get; }
+
+    /// <summary>The wrapper's value property, alongside <see cref="InnerTypeName" />.</summary>
+    public string? ValueMember { get; }
+
     public bool Equals(DcbTagMemberInfo other)
         => string.Equals(Name, other.Name, StringComparison.Ordinal)
-           && string.Equals(TagTypeName, other.TagTypeName, StringComparison.Ordinal);
+           && string.Equals(TagTypeName, other.TagTypeName, StringComparison.Ordinal)
+           && string.Equals(InnerTypeName, other.InnerTypeName, StringComparison.Ordinal)
+           && string.Equals(ValueMember, other.ValueMember, StringComparison.Ordinal);
 
     public override bool Equals(object? obj) => obj is DcbTagMemberInfo other && Equals(other);
 
@@ -353,4 +478,24 @@ internal sealed class DcbTagTypeInfo : IEquatable<DcbTagTypeInfo>
     public override bool Equals(object? obj) => Equals(obj as DcbTagTypeInfo);
 
     public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(TypeName);
+}
+
+/// <summary>Where the readers go, and whether the referenced JasperFx.Events has the tag type catalog.</summary>
+internal sealed class EmitTarget : IEquatable<EmitTarget>
+{
+    public EmitTarget(string className, bool catalogTagTypes)
+    {
+        ClassName = className;
+        CatalogTagTypes = catalogTagTypes;
+    }
+
+    public string ClassName { get; }
+    public bool CatalogTagTypes { get; }
+
+    public bool Equals(EmitTarget? other)
+        => other != null && string.Equals(ClassName, other.ClassName, StringComparison.Ordinal) && CatalogTagTypes == other.CatalogTagTypes;
+
+    public override bool Equals(object? obj) => Equals(obj as EmitTarget);
+
+    public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(ClassName) ^ (CatalogTagTypes ? 1 : 0);
 }

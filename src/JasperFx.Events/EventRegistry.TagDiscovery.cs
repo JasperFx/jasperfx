@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using ImTools;
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Aggregation;
 using JasperFx.Events.Projections;
@@ -14,7 +15,7 @@ public partial class EventRegistry
 {
     private static readonly HashSet<Type> PrimitiveIdentityTypes =
     [
-        typeof(Guid), typeof(string), typeof(int), typeof(long), typeof(short)
+        typeof(Guid), typeof(string), typeof(int), typeof(long), typeof(short), typeof(DateOnly)
     ];
 
     // Deliberately nullable, as in Marten (marten#5619): nothing calls TagTypeRegistration.Create except this
@@ -25,10 +26,11 @@ public partial class EventRegistry
         typeof(TagTypeRegistration).GetMethod(nameof(TagTypeRegistration.Create));
 
     /// <summary>
-    ///     Whether <see cref="DiscoverTagTypesFrom" /> registers the strong-typed identity of each aggregate projection
-    ///     as a Dynamic Consistency Boundary tag type, so a projection keyed by, say, <c>TicketId</c> can be queried by
-    ///     that tag without an explicit <see cref="RegisterTagType{TTag}()" /> (jasperfx#1349). Explicit registrations
-    ///     work either way and win over a discovered one.
+    ///     Whether <see cref="DiscoverTagTypesFrom" /> registers Dynamic Consistency Boundary tag types it can find, so
+    ///     they need no explicit <see cref="RegisterTagType{TTag}()" />. It finds two kinds: the strong-typed identity of
+    ///     each aggregate projection, so a projection keyed by, say, <c>TicketId</c> can be queried by that tag
+    ///     (jasperfx#1349), and the type of each <see cref="DcbTagAttribute" /> member of an event type the store knows
+    ///     when it starts (jasperfx#1451). Explicit registrations work either way and win over a discovered one.
     /// </summary>
     /// <remarks>
     ///     <para>
@@ -77,15 +79,153 @@ public partial class EventRegistry
     {
         ArgumentNullException.ThrowIfNull(projections);
 
-        if (!AutoDiscoverTagTypes || CreateTagTypeMethod == null) return [];
+        if (!AutoDiscoverTagTypes) return [];
 
         logger ??= NullLogger.Instance;
         var discovered = new List<ITagTypeRegistration>();
 
-        var aggregates = projections
+        var unwrapped = projections
             .Select(x => x is IProjectionWrapper wrapper ? wrapper.InnerProjection : x)
-            .OfType<IAggregateProjection>();
+            .ToList();
 
+        // Projections first, so a tag type that is also an aggregate projection's identity keeps the aggregate
+        // association only projection discovery knows to give it
+        if (CreateTagTypeMethod != null)
+        {
+            discoverProjectionIdentities(unwrapped.OfType<IAggregateProjection>(), logger, discovered);
+        }
+
+        discoverDcbTagMemberTypes(eventTypesForTagDiscovery(unwrapped), logger, discovered);
+
+        return discovered;
+    }
+
+    /// <summary>
+    ///     The event types this registry knows apart from its projections' own, for <see cref="DiscoverTagTypesFrom" />
+    ///     to read the <see cref="DcbTagAttribute" /> members of (jasperfx#1451). By default, every event type built or
+    ///     added through this registry's own mapping. A store that keeps its event mappings elsewhere overrides this
+    ///     to return them, so an event type it was told about with <c>AddEventType</c> is covered too.
+    /// </summary>
+    protected virtual IEnumerable<Type> KnownEventTypes()
+    {
+        return Volatile.Read(ref _eventTypes).Enumerate().Select(x => x.Key);
+    }
+
+    private List<Type> eventTypesForTagDiscovery(IEnumerable<object> projections)
+    {
+        var eventTypes = new List<Type>();
+        var seen = new HashSet<Type>();
+
+        void add(IEnumerable<Type>? types)
+        {
+            if (types == null) return;
+
+            foreach (var type in types)
+            {
+                if (type != null && seen.Add(type)) eventTypes.Add(type);
+            }
+        }
+
+        foreach (var projection in projections)
+        {
+            if (projection is IAggregateProjection aggregate) add(aggregate.AllEventTypes);
+            if (projection is EventFilterable filterable) add(filterable.IncludedEventTypes);
+        }
+
+        add(KnownEventTypes());
+
+        return eventTypes;
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
+        Justification = "The generated catalog builds the registration without reflection; the reflective fallback only runs for a tag type the source generator did not record, and a failure is logged with the explicit, trim-safe RegisterTagType<TTag, TInner> line.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2060",
+        Justification = "See above.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050:RequiresDynamicCode",
+        Justification = "The reflective fallback is only taken with dynamic code available; under Native AOT a tag type the generator did not record is logged with the explicit registration instead.")]
+    private void discoverDcbTagMemberTypes(IEnumerable<Type> eventTypes, ILogger logger, List<ITagTypeRegistration> discovered)
+    {
+        foreach (var eventType in eventTypes)
+        {
+            IReadOnlyList<DcbTagMember> members;
+            try
+            {
+                members = DcbTagMembers.For(eventType);
+            }
+            catch (Exception e)
+            {
+                // A [DcbTag] member that can't be read is refused when the event is built; it is not this pass's to throw
+                logger.LogWarning(e, "Unable to read the [DcbTag] members of event type {EventType} to discover their tag types",
+                    eventType.FullNameInCode());
+                continue;
+            }
+
+            foreach (var member in members)
+            {
+                var tagType = member.TagType;
+
+                // A raw value is never discovered as a tag of its own, the same rule as projection identities
+                if (PrimitiveIdentityTypes.Contains(tagType) || TagValueCodec.IsSupportedValueType(tagType)) continue;
+                if (FindTagType(tagType) != null) continue;
+
+                var suffix = DefaultTagTableSuffixFor(tagType);
+
+                try
+                {
+                    var registration = DcbTagMembers.TryBuildGeneratedTagType(tagType, suffix);
+
+                    if (registration == null)
+                    {
+                        if (!RuntimeFeature.IsDynamicCodeSupported || CreateTagTypeMethod == null)
+                        {
+                            logger.LogWarning(
+                                "Unable to automatically register {TagType}, the tag type of [DcbTag] member {Member}, as an event tag type: the JasperFx.Events source generator did not record it and this image cannot discover it by reflection. Register it explicitly with {Registration}",
+                                tagType.FullNameInCode(), member.ToString(),
+                                TagTypeRegistration.RegistrationLine(tagType, null, null));
+                            continue;
+                        }
+
+                        registration = (ITagTypeRegistration)CreateTagTypeMethod.MakeGenericMethod(tagType)
+                            .Invoke(null, [suffix])!;
+                    }
+
+                    if (!TagValueCodec.IsSupportedValueType(registration.SimpleType))
+                    {
+                        logger.LogWarning(
+                            "Not registering {TagType}, the tag type of [DcbTag] member {Member}, as an event tag type: it wraps a {InnerType}, and a tag value must be one of {Supported}",
+                            tagType.FullNameInCode(), member.ToString(), registration.SimpleType.FullNameInCode(),
+                            TagValueCodec.SupportedTypeNames());
+                        continue;
+                    }
+
+                    // A concurrent registration of the same tag type can win the add, and then it is not this
+                    // call's to report
+                    if (ReferenceEquals(AddTagType(registration), registration)) discovered.Add(registration);
+                }
+                catch (Exception e)
+                {
+                    var cause = e is TargetInvocationException { InnerException: not null } invocation
+                        ? invocation.InnerException
+                        : e;
+
+                    logger.LogWarning(cause,
+                        "Unable to automatically register {TagType}, the tag type of [DcbTag] member {Member}, as an event tag type. Register it explicitly with {Registration}",
+                        tagType.FullNameInCode(), member.ToString(),
+                        TagTypeRegistration.RegistrationLine(tagType, null, null));
+                }
+            }
+        }
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
+        Justification = "TagTypeRegistration.Create reflects over the identity type. A failure is tolerated and logged with the explicit, trim-safe RegisterTagType<TTag, TInner> line that replaces discovery.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2060",
+        Justification = "MakeGenericMethod over the projection's identity type, which the application registered. A failure is tolerated and logged with the explicit registration that replaces discovery.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050:RequiresDynamicCode",
+        Justification = "Closes TagTypeRegistration.Create<TTag> at runtime. Under Native AOT that can fail, which is caught and logged with the explicit RegisterTagType<TTag, TInner> line that closes the generic at compile time.")]
+    private void discoverProjectionIdentities(IEnumerable<IAggregateProjection> aggregates, ILogger logger,
+        List<ITagTypeRegistration> discovered)
+    {
         foreach (var projection in aggregates)
         {
             var identityType = projection.IdentityType;
@@ -94,7 +234,7 @@ public partial class EventRegistry
 
             try
             {
-                var registration = (ITagTypeRegistration)CreateTagTypeMethod.MakeGenericMethod(identityType)
+                var registration = (ITagTypeRegistration)CreateTagTypeMethod!.MakeGenericMethod(identityType)
                     .Invoke(null, [DefaultTagTableSuffixFor(identityType)])!;
 
                 // jasperfx#1420: a single-tag projection's documents are keyed by a tag, not by a stream, so its tag
@@ -123,8 +263,6 @@ public partial class EventRegistry
                     TagTypeRegistration.RegistrationLine(identityType, null, projection.AggregateType));
             }
         }
-
-        return discovered;
     }
 
     /// <summary>
