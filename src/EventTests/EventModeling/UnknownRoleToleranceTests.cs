@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -114,6 +115,63 @@ public class UnknownRoleToleranceTests
         slice.ClaimedBy.Keys.ShouldBe(new[] { EventModelRole.CommandType, EventModelRole.AggregateTypes }, ignoreOrder: true);
         slice.Hotspots.Count.ShouldBe(2);
         slice.InferredHints.Count.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// jasperfx#1449: read from a stream, as Marten reads a stored document, the reader STJ hands a converter is not
+    /// on its final block, although the whole value is buffered for it. ClaimedBy skipped past each value with
+    /// <c>Skip()</c>, which refuses any such reader, so the first entry threw and the whole model was lost.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task a_model_read_from_a_stream_keeps_its_claimed_by(bool critterWatchWire)
+    {
+        var options = critterWatchWire ? CritterWatchWire : Defaults;
+
+        var read = await readFromAStream(JsonSerializer.Serialize(model(), options), options);
+
+        read.Slices.Single().ClaimedBy.ShouldBe(model().Slices.Single().ClaimedBy);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task a_newer_writer_read_from_a_stream_has_its_unknown_roles_left_out(bool critterWatchWire)
+    {
+        var options = critterWatchWire ? CritterWatchWire : Defaults;
+
+        // ViewLifecycle as fromANewerWriter puts it, and a ReadKeys entry whose value is more than a name or a
+        // number, which the converter skips whole
+        var json = JsonNode.Parse(fromANewerWriter(options))!;
+        json[propertyName(options, "Slices")]![0]![propertyName(options, "ClaimedBy")]![name(options, "ReadKeys")] =
+            new JsonObject { ["provenance"] = "Declared", ["keys"] = new JsonArray("cartId") };
+
+        var read = await readFromAStream(json.ToJsonString(), options);
+        var slice = read.Slices.Single();
+
+        slice.ClaimedBy.ShouldBe(new Dictionary<EventModelRole, EventModelProvenance>
+        {
+            [EventModelRole.CommandType] = EventModelProvenance.Derived,
+            [EventModelRole.AggregateTypes] = EventModelProvenance.Declared,
+        });
+        slice.Hotspots.Count.ShouldBe(2);
+    }
+
+    private static async Task<EventModelDescriptor> readFromAStream(string json, JsonSerializerOptions options)
+    {
+        // A small buffer, so that no reader STJ hands a converter is on its final block, whatever the model's size.
+        // With the default 16 KB buffer, a model of a few hundred slices fails the same way.
+        var smallBuffer = new JsonSerializerOptions(options) { DefaultBufferSize = 16 };
+
+        using var forTheSynchronousRead = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        var read = JsonSerializer.Deserialize<EventModelDescriptor>(forTheSynchronousRead, smallBuffer)!;
+
+        using var forTheAsynchronousRead = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        var readAsynchronously = (await JsonSerializer.DeserializeAsync<EventModelDescriptor>(forTheAsynchronousRead, smallBuffer))!;
+        readAsynchronously.Slices.Single().ClaimedBy.ShouldBe(read.Slices.Single().ClaimedBy);
+
+        return read;
     }
 
     [Theory]
