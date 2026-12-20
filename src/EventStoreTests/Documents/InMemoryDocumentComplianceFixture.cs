@@ -106,6 +106,9 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
     // jasperfx#1453: the reference store for DateOnly document identities
     public override bool SupportsDateOnlyIds => true;
 
+    // marten#6351: the in-memory store keeps the whole document, payload included
+    public override bool SupportsBinaryDocuments => true;
+
     public override IDocumentStoreDiagnostics DocumentDiagnostics => _store;
 
     public override bool SupportsDocumentDiagnosticWrites => true;
@@ -215,6 +218,9 @@ public class in_memory_document_metadata_compliance
 
 public class in_memory_dateonly_id_compliance
     : DateOnlyIdDocumentCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_binary_document_compliance
+    : BinaryDocumentCompliance<InMemoryDocumentComplianceFixture>;
 
 public class in_memory_document_query_compliance
     : DocumentQueryCompliance<InMemoryDocumentComplianceFixture>;

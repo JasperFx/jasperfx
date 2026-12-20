@@ -1,3 +1,4 @@
+using JasperFx;
 using JasperFx.Metadata;
 using Shouldly;
 
@@ -27,6 +28,24 @@ public class MetadataMarkerTests
         doc.Deleted.ShouldBeTrue();
         doc.Version.ShouldNotBe(Guid.Empty);
         doc.LastModifiedBy.ShouldBe("tester");
+    }
+
+    [Fact]
+    public void binary_document_marker_shape()
+    {
+        var doc = new SampleBinaryDoc { BinaryData = [1, 2, 3] };
+
+        doc.ShouldBeAssignableTo<IBinaryDocument>();
+        ((IBinaryDocument)doc).BinaryData.ShouldBe(new byte[] { 1, 2, 3 });
+
+        ((IBinaryDocument)doc).BinaryData = null;
+        doc.BinaryData.ShouldBeNull();
+    }
+
+    private sealed class SampleBinaryDoc : IBinaryDocument
+    {
+        public Guid Id { get; set; }
+        public byte[]? BinaryData { get; set; }
     }
 
     private sealed class SampleDoc : ISoftDeleted, IVersioned, ITracked

@@ -765,6 +765,8 @@ JasperFx.Events.Vectors.IDocumentSearchOperations :: System.Threading.Tasks.Task
 JasperFx.Events.Vectors.IEmbeddingProvider :: Int32 get_Dimensions()
 JasperFx.Events.Vectors.IEmbeddingProvider :: System.Threading.Tasks.Task`1[System.ReadOnlyMemory`1[System.Single][]] GenerateEmbeddingsAsync(System.String[], System.Threading.CancellationToken)
 JasperFx.IAsyncConfigureStore`1 :: System.Threading.Tasks.ValueTask Configure(TOptions, System.Threading.CancellationToken)
+JasperFx.IBinaryDocument :: Byte[] get_BinaryData()
+JasperFx.IBinaryDocument :: Void set_BinaryData(Byte[])
 JasperFx.IConfigureStore`1 :: Void Configure(System.IServiceProvider, TOptions)
 JasperFx.IHasLogger :: Microsoft.Extensions.Logging.ILogger get_Logger()
 JasperFx.IHasLogger :: Void AttachLogger(Microsoft.Extensions.Logging.ILoggerFactory)
