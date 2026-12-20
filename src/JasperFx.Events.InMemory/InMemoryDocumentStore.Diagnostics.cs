@@ -274,7 +274,7 @@ public partial class InMemoryDocumentStore : IDocumentStoreDiagnostics, IDocumen
             if (!requested.IsInstanceOfType(document)) continue;
             if (!_metadata.TryGetValue((root, scope, id), out var meta)) continue;
 
-            yield return new Row(id, meta.IsDeleted, new StoredDocument(id.ToString()!,
+            yield return new Row(id, meta.IsDeleted, new StoredDocument(idText(id),
                 JsonSerializer.Serialize(document, document.GetType()))
             {
                 Version = meta.Version.ToString(),
@@ -304,12 +304,23 @@ public partial class InMemoryDocumentStore : IDocumentStoreDiagnostics, IDocumen
     {
         var idType = documentType.GetProperty("Id", BindingFlags.Public | BindingFlags.Instance)?.PropertyType;
 
+        // jasperfx#1453: a DateOnly id, raw or wrapped, is keyed by its canonical yyyy-MM-dd text
+        if (idType != null && isDateOnlyId(idType) && DocumentIdentity.TryParseId(id, idType, out var day)) return day;
+
         if (idType == typeof(Guid) && Guid.TryParse(id, out var guid)) return guid;
         if (idType == typeof(int) && int.TryParse(id, out var i)) return i;
         if (idType == typeof(long) && long.TryParse(id, out var l)) return l;
 
         return id;
     }
+
+    // jasperfx#1453: a DateOnly id, raw or wrapped, is listed by its canonical text; a record's ToString() would format
+    // the date with the current culture. Every other id keeps the text it always had.
+    private static string idText(object id)
+        => isDateOnlyId(id.GetType()) ? DocumentIdentity.FormatId(id) : id.ToString()!;
+
+    private static bool isDateOnlyId(Type idType)
+        => StrongTypedIdResolver.StoredTypeFor(idType, StrongTypedIdStyle.AnyType) == typeof(DateOnly);
 
     // ------------------------------------------------------------------ writes
 

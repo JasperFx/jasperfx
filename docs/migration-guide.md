@@ -1,5 +1,28 @@
 # Migration Guide
 
+## Key Changes in 3.32.0
+
+`DateOnly` document identities, the second half of [#1453](https://github.com/JasperFx/jasperfx/issues/1453) (3.31.0 made `DateOnly` a DCB tag value). They suit one-per-day read models such as daily totals, a calendar day's availability, or a projection keyed by a day tag through `IdentityFromTag<BookingDay>()`.
+
+* **`DateOnly` is an identity type.** `DocumentIdentity.ValidIdTypes` now holds `int`, `Guid`, `long`, `string` and `DateOnly`. `StrongTypedIdResolver.SupportedInnerTypes` adds `DateOnly` too, so a wrapper such as `record struct BookingDay(DateOnly Value)` resolves as a strong-typed identifier through `TryResolve`, `IsSupportedIdType`, `StoredTypeFor` and `Register`. A `DateOnly` identity is always assigned: no store generates one, and `default(DateOnly)` should be refused as "not assigned".
+
+* **One text form for every identity.**
+  * `DocumentIdentity.FormatId(object)` writes an identity as culture-independent text. A `DateOnly` becomes `yyyy-MM-dd` on the Gregorian calendar, a `Guid` is lowercase and hyphenated, numbers use the invariant culture, and a strong-typed identifier is written as the value it wraps.
+  * `DocumentIdentity.ParseId(string, Type)` and `TryParseId(...)` read that text back as a raw identity, its nullable form or a strong-typed identifier.
+  * Only the canonical text parses, so `12/01/2026` is refused rather than read in whatever order the current culture uses.
+  * `DocumentIdentity.DateOnlyFormat` is the format string.
+  * Use these anywhere an identity has to be text: HTTP route values, diagnostics and CritterWatch document keys, log lines.
+  * `TagValueCodec` and `FormatId` share one implementation, so a day tag and a day identity always have the same text.
+
+* **For a store:** a document whose `Id` is a `DateOnly`, or a `DateOnly` wrapper, is now found by `DocumentIdentity.FindIdMember` and passes the strong-typed identity checks. A store that can't store one yet should refuse it by name when it builds the mapping. To support it:
+  * use a native date column and an assigned identity;
+  * format and parse text ids with `FormatId` and `ParseId`;
+  * enroll `DateOnlyIdDocumentCompliance` and flip `SupportsDateOnlyIds` on the document fixture.
+
+  The suite covers load, update, delete, a date-range query in date order, a strong-typed day, reading under a different culture from the one that wrote, and the diagnostics key. A store that runs `ComplianceSuiteInventory.AssertEnrolled` has to enroll or excuse the new suite, and 3.31.0's `DcbDateOnlyTagCompliance` too.
+
+* **The in-memory store** is the reference implementation. Its diagnostics also list and find a `DateOnly` identity by its canonical text.
+
 ## Key Changes in 3.31.0
 
 Everything is additive. One schema-visible default changes for stores with `AutoDiscoverTagTypes` on: they now discover more tag types.

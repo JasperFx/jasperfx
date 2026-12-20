@@ -134,7 +134,7 @@ public sealed class SliceIndexRows
     /// <summary>The projection's version: blue/green versions keep separate indexes.</summary>
     public uint ProjectionVersion { get; }
 
-    /// <summary>The simple type of <see cref="SliceIndexEntry.Identity" />: Guid, string, int or long.</summary>
+    /// <summary>The simple type of <see cref="SliceIndexEntry.Identity" />: Guid, string, int, long or DateOnly.</summary>
     public Type IdentityType { get; }
 
     public IReadOnlyList<SliceIndexEntry> Entries { get; }

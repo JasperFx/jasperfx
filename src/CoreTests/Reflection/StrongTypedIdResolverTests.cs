@@ -145,7 +145,7 @@ public class StrongTypedIdResolverTests
             .Message;
 
         message.ShouldContain("decimal");
-        message.ShouldContain("Guid, string, int or long");
+        message.ShouldContain("Guid, string, int, long or DateOnly");
     }
 
     [Fact]
