@@ -83,8 +83,10 @@ public class EventSlice<TDoc, TId>: IComparer<IEvent>, IEventSlice<TDoc>
         {
             _identitySetter = (e, id) => e.StreamKey = id!.As<string>();
         }
-        else if (typeof(TId).IsSimple())
+        else if (typeof(TId).IsSimple() || typeof(TId) == typeof(DateOnly))
         {
+            // DateOnly is a raw identity (DocumentIdentity.ValidIdTypes, jasperfx#1453), not a strong-typed
+            // wrapper, so it must not reach ValueTypeInfo below (jasperfx#1458)
             // Can't do anything, can't use this for a single stream projection
             _identitySetter = (_, _) => { };
         }

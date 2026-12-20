@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using JasperFx.Events.Aggregation;
+using JasperFx.Events.Projections;
 using JasperFx.Events.Tags;
 using Shouldly;
 using Xunit;
@@ -27,6 +28,22 @@ public class StayDayLoad
 }
 
 /// <summary>
+/// jasperfx#1458: one document per day, keyed by the raw <see cref="DateOnly" /> that <see cref="StayDay" /> wraps,
+/// folded by the store's own <c>SingleTagProjection&lt;StayDayTally, StayDay, DateOnly&gt;</c>.
+/// </summary>
+public class StayDayTally
+{
+    public DateOnly Id { get; set; }
+    public int Bookings { get; set; }
+
+    public static StayDayTally Create(StayBooked e) => new() { Bookings = 1 };
+
+    public void Apply(StayBooked e) => Bookings++;
+
+    public void Apply(StayCancelled e) => Bookings--;
+}
+
+/// <summary>
 /// jasperfx#1453: a <see cref="DateOnly" /> DCB tag value, wrapped as <see cref="StayDay" />. The value is stored in
 /// the store's native date type, and wherever it has to be text (the DCB concurrency check's version keys, HStore
 /// values, the tag value listing) that text is <see cref="TagValueCodec.Format" />'s <c>yyyy-MM-dd</c>, whatever the
@@ -35,6 +52,11 @@ public class StayDayLoad
 /// <remarks>
 /// The cultures are the hard ones: <c>de-DE</c> writes dates and numbers differently, <c>ar-SA</c> and <c>th-TH</c>
 /// use another calendar, so a plain <c>ToString("yyyy-MM-dd")</c> gives another year.
+/// <para>
+/// The fact that reads the tags back asserts them only where <c>SupportsReadingEventTags</c> is true, through the
+/// <c>includeTags</c> overload of <c>QueryByTagsAsync</c> (jasperfx#1457). The projection fact also needs
+/// <c>SupportsSingleTagProjections</c> and <see cref="DateOnly" /> document identities (jasperfx#1458).
+/// </para>
 /// </remarks>
 [RequiresCapability("SupportsDateOnlyTags")]
 public abstract class DcbDateOnlyTagCompliance<TFixture, TOperations, TQuerySession>
@@ -50,6 +72,19 @@ public abstract class DcbDateOnlyTagCompliance<TFixture, TOperations, TQuerySess
         config.AddEventType<StayCancelled>();
 
         config.RegisterTagType<StayDay>("stay_day");
+    };
+
+    // jasperfx#1458: a document per day keyed by the raw DateOnly, in a schema of its own so the other facts never
+    // need a store that can project it
+    private static readonly Action<ComplianceStoreConfig> _projectionConfiguration = config =>
+    {
+        config.SchemaName = "compliance_dcb_dateonly_projection";
+
+        config.AddEventType<StayBooked>();
+        config.AddEventType<StayCancelled>();
+
+        config.RegisterTagType<StayDay>("stay_day");
+        config.AddSingleTagProjection<StayDayTally, StayDay, DateOnly>(ProjectionLifecycle.Inline);
     };
 
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
@@ -93,15 +128,22 @@ public abstract class DcbDateOnlyTagCompliance<TFixture, TOperations, TQuerySess
 
         await underCulture("de-DE", () => bookAsync(day, "Alice"));
 
+        // jasperfx#1457: only the includeTags overload promises to read the tags back, and only a store that reads
+        // them back is asked to
+        var readsTags = theFixture.SupportsReadingEventTags;
         var events = await underCulture("ar-SA", async () =>
         {
             await using var session = OpenSession();
-            return await EventsFor(session).QueryByTagsAsync(new EventTagQuery().Or(day), Cancellation);
+            return await EventsFor(session).QueryByTagsAsync(new EventTagQuery().Or(day), readsTags, Cancellation);
         });
 
         var booked = events.ShouldHaveSingleItem();
         booked.Data.ShouldBe(new StayBooked("Alice", day));
-        booked.Tags!.ShouldContain(new EventTag(typeof(StayDay), day));
+
+        if (readsTags)
+        {
+            booked.Tags.ShouldNotBeNull().ShouldContain(new EventTag(typeof(StayDay), day));
+        }
     }
 
     [Fact]
@@ -162,6 +204,41 @@ public abstract class DcbDateOnlyTagCompliance<TFixture, TOperations, TQuerySess
 
         boundary.AppendOne(new StayCancelled("Frank", day));
         await SaveChangesAsync(writer);
+    }
+
+    [Fact]
+    public async Task a_projection_keyed_by_the_raw_day_folds_each_days_events()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsSingleTagProjections,
+            "This event store has no single-tag projections (jasperfx#1420).");
+
+        await theFixture.ConfigureAsync(_projectionConfiguration);
+
+        var day = aDay();
+        var nextDay = new StayDay(day.Value.AddDays(1));
+
+        await underCulture("de-DE", () => bookAsync(day, "Ivan"));
+        await bookAsync(day, "Judy");
+        await bookAsync(nextDay, "Mallory");
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).StartStream(Guid.NewGuid(), new StayCancelled("Ivan", day));
+            await SaveChangesAsync(session);
+        }
+
+        var tally = await underCulture("ar-SA", async () =>
+        {
+            await using var query = OpenSession();
+            return await LoadDocumentAsync<StayDayTally>(query, day.Value);
+        });
+
+        tally.ShouldNotBeNull().Id.ShouldBe(day.Value);
+        tally.Bookings.ShouldBe(1);
+
+        await using var reader = OpenSession();
+        (await LoadDocumentAsync<StayDayTally>(reader, nextDay.Value)).ShouldNotBeNull().Bookings.ShouldBe(1);
     }
 
     [Fact]

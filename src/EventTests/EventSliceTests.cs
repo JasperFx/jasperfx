@@ -35,6 +35,20 @@ public class EventSliceTests
     }
 
     [Fact]
+    public void a_slice_can_be_keyed_by_a_raw_date_only()
+    {
+        // jasperfx#1458: a raw DateOnly is not a strong-typed wrapper, so building the slice must not throw
+        var day = new DateOnly(2026, 12, 19);
+        var slice = new EventSlice<SimpleAggregate, DateOnly>(day, "foo");
+        slice.Id.ShouldBe(day);
+
+        // No stream identity to stamp on a raised event, as with any other identity that isn't a Guid or string
+        slice.As<IEventSlice<SimpleAggregate>>().AppendEvent(new AEvent());
+        var last = slice.As<IEventSlice<SimpleAggregate>>().RaisedEvents().Last();
+        last.StreamKey.ShouldBeNull();
+    }
+
+    [Fact]
     public void raise_event_on_supplied_guid_identifier()
     {
         var slice = new EventSlice<SimpleAggregate, string>(Guid.NewGuid().ToString(),
