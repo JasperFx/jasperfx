@@ -298,6 +298,18 @@ public abstract class DocumentStorageComplianceFixture : IAsyncLifetime
     public virtual bool SupportsDocumentDiagnostics => false;
 
     /// <summary>
+    /// True in a store that accepts <see cref="DateOnly" /> document identities, raw and wrapped by a strong-typed
+    /// identifier (jasperfx#1453 phase 2). Gates <see cref="DateOnlyIdDocumentCompliance{TFixture}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>. Accept <see cref="DateOnly" /> wherever the store checks an identity type
+    /// (<see cref="DocumentIdentity.ValidIdTypes" />, <c>StrongTypedIdResolver.SupportedInnerTypes</c>), store it in a
+    /// native date column with an assigned (never generated) identity, and use <see cref="DocumentIdentity.FormatId" />
+    /// and <see cref="DocumentIdentity.ParseId" /> wherever the id is text. Then flip this.
+    /// </remarks>
+    public virtual bool SupportsDateOnlyIds => false;
+
+    /// <summary>
     /// The store's <see cref="IDocumentStoreDiagnostics" />, over the store <see cref="Sessions" /> opens.
     /// </summary>
     public virtual IDocumentStoreDiagnostics DocumentDiagnostics

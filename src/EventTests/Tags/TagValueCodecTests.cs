@@ -151,14 +151,14 @@ public class TagValueCodecTests
     }
 
     [Fact]
-    public void a_date_wrapper_is_a_tag_but_not_an_identity()
+    public void a_date_wrapper_is_a_tag_and_since_3_32_an_identity()
     {
         TagValueCodec.TryResolveWrapper(typeof(BookingDay), out var info).ShouldBeTrue();
         info.SimpleType.ShouldBe(typeof(DateOnly));
 
-        // Identity discovery in Polecat and Fisher reads this, and DateOnly ids are a later phase
-        StrongTypedIdResolver.TryResolve(typeof(BookingDay), out _, StrongTypedIdStyle.AnyType).ShouldBeFalse();
-        StrongTypedIdResolver.IsSupportedIdType(typeof(BookingDay)).ShouldBeFalse();
+        // jasperfx#1453 phase 2: DateOnly is an identity type too, so the wrapper is one as well
+        StrongTypedIdResolver.TryResolve(typeof(BookingDay), out _, StrongTypedIdStyle.AnyType).ShouldBeTrue();
+        StrongTypedIdResolver.IsSupportedIdType(typeof(BookingDay)).ShouldBeTrue();
     }
 
     [Fact]

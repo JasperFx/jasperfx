@@ -81,10 +81,12 @@ public static class StrongTypedIdResolver
     private static readonly ConcurrentDictionary<Type, Func<object, object>> Unwrappers = new();
 
     /// <summary>
-    ///     The identity types a wrapper may wrap, which are also the identity types a store takes raw.
+    ///     The identity types a wrapper may wrap, which are also the identity types a store takes raw:
+    ///     <see cref="Guid" />, <see cref="string" />, <see cref="int" />, <see cref="long" /> and, since 3.32.0,
+    ///     <see cref="DateOnly" /> (jasperfx#1453), so <c>record struct BookingDay(DateOnly Value)</c> is an identity.
     /// </summary>
     public static IReadOnlySet<Type> SupportedInnerTypes { get; } =
-        new HashSet<Type> { typeof(Guid), typeof(string), typeof(int), typeof(long) };
+        new HashSet<Type> { typeof(Guid), typeof(string), typeof(int), typeof(long), typeof(DateOnly) };
 
     /// <summary>
     ///     Whether <paramref name="type" /> is a strong-typed identifier, and its shape if so.
@@ -159,7 +161,7 @@ public static class StrongTypedIdResolver
 
         throw new InvalidValueTypeException(type, SupportedInnerTypes.Contains(resolved.SimpleType)
             ? $"Its shape is not accepted as a {style} wrapper."
-            : $"It wraps a {resolved.SimpleType.FullNameInCode()}, and a store holds an identity as a Guid, string, int or long.");
+            : $"It wraps a {resolved.SimpleType.FullNameInCode()}, and a store holds an identity as a Guid, string, int, long or DateOnly.");
     }
 
     /// <summary>

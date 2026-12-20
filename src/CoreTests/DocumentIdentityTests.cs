@@ -1,4 +1,5 @@
 using JasperFx;
+using JasperFx.Core.Reflection;
 using Shouldly;
 
 namespace CoreTests;
@@ -6,9 +7,103 @@ namespace CoreTests;
 public class DocumentIdentityTests
 {
     [Fact]
-    public void valid_id_types_are_the_canonical_four()
+    public void valid_id_types_are_the_canonical_four_and_dateonly()
     {
-        DocumentIdentity.ValidIdTypes.ShouldBe([typeof(int), typeof(Guid), typeof(long), typeof(string)]);
+        DocumentIdentity.ValidIdTypes.ShouldBe([typeof(int), typeof(Guid), typeof(long), typeof(string), typeof(DateOnly)]);
+    }
+
+    // jasperfx#1453 phase 2: DateOnly document ids, and one invariant text form for every id
+
+    [Fact]
+    public void resolves_a_dateonly_id()
+    {
+        DocumentIdentity.FindIdMember(typeof(DailyTotal))!.Name.ShouldBe("Id");
+    }
+
+    [Fact]
+    public void resolves_a_dateonly_wrapper_id_through_the_strong_typed_rule()
+    {
+        DocumentIdentity.FindIdMember(typeof(DayLedger), t => StrongTypedIdResolver.IsSupportedIdType(t))!.Name
+            .ShouldBe("Id");
+        StrongTypedIdResolver.StoredTypeFor(typeof(LedgerDay)).ShouldBe(typeof(DateOnly));
+    }
+
+    public static TheoryData<object, string> CanonicalIds() => new()
+    {
+        { new DateOnly(2026, 12, 17), "2026-12-17" },
+        { new LedgerDay(new DateOnly(2026, 2, 1)), "2026-02-01" },
+        { Guid.Parse("0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9"), "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9" },
+        { -42, "-42" },
+        { -42L, "-42" },
+        { "order-1", "order-1" },
+        { new OrderNumber(7), "7" }
+    };
+
+    [Theory]
+    [MemberData(nameof(CanonicalIds))]
+    public void every_id_has_one_invariant_text_form_that_round_trips(object id, string text)
+    {
+        foreach (var culture in new[] { "de-DE", "ar-SA", "th-TH", "fa-IR" })
+        {
+            under(culture, () => DocumentIdentity.FormatId(id)).ShouldBe(text);
+            under(culture, () => DocumentIdentity.ParseId(text, id.GetType())).ShouldBe(id);
+        }
+    }
+
+    [Theory]
+    [InlineData("12/01/2026")]
+    [InlineData("2026-12-01T00:00:00")]
+    [InlineData("01.12.2026")]
+    public void only_the_canonical_date_text_is_a_dateonly_id(string text)
+    {
+        DocumentIdentity.TryParseId(text, typeof(DateOnly), out _).ShouldBeFalse();
+        DocumentIdentity.TryParseId(text, typeof(LedgerDay), out _).ShouldBeFalse();
+        Should.Throw<FormatException>(() => DocumentIdentity.ParseId(text, typeof(DateOnly))).Message
+            .ShouldContain("yyyy-MM-dd");
+    }
+
+    [Fact]
+    public void a_nullable_id_type_parses_as_its_underlying_type()
+    {
+        DocumentIdentity.ParseId("2026-12-17", typeof(DateOnly?)).ShouldBe(new DateOnly(2026, 12, 17));
+    }
+
+    [Fact]
+    public void a_type_that_is_not_an_identity_is_refused()
+    {
+        Should.Throw<ArgumentOutOfRangeException>(() => DocumentIdentity.ParseId("2026-12-17", typeof(DateTime)));
+        DocumentIdentity.TryParseId("1.5", typeof(decimal), out _).ShouldBeFalse();
+    }
+
+    private static T under<T>(string cultureName, Func<T> action)
+    {
+        var (culture, uiCulture) = (System.Globalization.CultureInfo.CurrentCulture, System.Globalization.CultureInfo.CurrentUICulture);
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.CurrentUICulture =
+            new System.Globalization.CultureInfo(cultureName);
+        try
+        {
+            return action();
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = culture;
+            System.Globalization.CultureInfo.CurrentUICulture = uiCulture;
+        }
+    }
+
+    public readonly record struct LedgerDay(DateOnly Value);
+
+    public readonly record struct OrderNumber(int Value);
+
+    private sealed class DailyTotal
+    {
+        public DateOnly Id { get; set; }
+        public decimal Amount { get; set; }
+    }
+
+    private sealed class DayLedger
+    {
+        public LedgerDay Id { get; set; }
     }
 
     [Fact]

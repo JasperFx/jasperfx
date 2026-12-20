@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using JasperFx.Core;
 using JasperFx.Core.Reflection;
 
 namespace JasperFx.Events.Tags;
@@ -75,14 +76,7 @@ public static class TagValueCodec
     {
         ArgumentNullException.ThrowIfNull(value);
 
-        return value switch
-        {
-            string s => s,
-            Guid g => g.ToString("d"),
-            DateOnly d => d.ToString(DateOnlyFormat, CultureInfo.InvariantCulture),
-            IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
-            _ => value.ToString() ?? string.Empty
-        };
+        return InvariantValueText.Format(value);
     }
 
     /// <summary>
@@ -145,55 +139,5 @@ public static class TagValueCodec
     internal static string SupportedTypeNames() => string.Join(", ", _supportedValueTypes.Select(x => x.Name));
 
     private static bool TryParseSupported(string text, Type type, [NotNullWhen(true)] out object? value)
-    {
-        value = null;
-
-        if (type == typeof(string))
-        {
-            value = text;
-            return true;
-        }
-
-        if (type == typeof(Guid))
-        {
-            if (!Guid.TryParse(text, out var guid)) return false;
-            value = guid;
-            return true;
-        }
-
-        if (type == typeof(int))
-        {
-            if (!int.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var i)) return false;
-            value = i;
-            return true;
-        }
-
-        if (type == typeof(long))
-        {
-            if (!long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var l)) return false;
-            value = l;
-            return true;
-        }
-
-        if (type == typeof(short))
-        {
-            if (!short.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var s)) return false;
-            value = s;
-            return true;
-        }
-
-        if (type == typeof(DateOnly))
-        {
-            if (!DateOnly.TryParseExact(text, DateOnlyFormat, CultureInfo.InvariantCulture, DateTimeStyles.None,
-                    out var d))
-            {
-                return false;
-            }
-
-            value = d;
-            return true;
-        }
-
-        return false;
-    }
+        => InvariantValueText.TryParse(text, type, out value);
 }

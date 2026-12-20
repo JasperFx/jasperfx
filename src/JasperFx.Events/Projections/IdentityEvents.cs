@@ -71,7 +71,7 @@ public sealed class IdentityEventLoadRequest
     /// </summary>
     public object? Identity { get; }
 
-    /// <summary><see cref="Identity" /> unwrapped to its simple value: Guid, string, int or long.</summary>
+    /// <summary><see cref="Identity" /> unwrapped to its simple value: Guid, string, int, long or DateOnly.</summary>
     public object? IdentityValue { get; }
 
     /// <summary>Exclusive lower bound on the event sequence.</summary>
