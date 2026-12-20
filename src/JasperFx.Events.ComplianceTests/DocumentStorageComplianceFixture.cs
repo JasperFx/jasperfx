@@ -310,6 +310,18 @@ public abstract class DocumentStorageComplianceFixture : IAsyncLifetime
     public virtual bool SupportsDateOnlyIds => false;
 
     /// <summary>
+    /// True in a store that implements <see cref="IBinaryDocument" /> (marten#6351): the payload of a document
+    /// implementing it is stored outside the JSON body and put back on the document on every load. Gates
+    /// <see cref="BinaryDocumentCompliance{TFixture}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>. The suite only observes behavior through the document, so it cannot tell a
+    /// separate binary column from bytes kept in the JSON; each store asserts its own column and its serializers'
+    /// exclusion in its own tests.
+    /// </remarks>
+    public virtual bool SupportsBinaryDocuments => false;
+
+    /// <summary>
     /// The store's <see cref="IDocumentStoreDiagnostics" />, over the store <see cref="Sessions" /> opens.
     /// </summary>
     public virtual IDocumentStoreDiagnostics DocumentDiagnostics
