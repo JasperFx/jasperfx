@@ -1,5 +1,11 @@
 # Migration Guide
 
+## Key Changes in 3.32.1
+
+* **A projection can be keyed by a raw `DateOnly`** ([#1458](https://github.com/JasperFx/jasperfx/issues/1458)). A `MultiStreamProjection<DailyTotal, DateOnly>`, or a single-tag projection whose identity is the `DateOnly` a day tag wraps, threw a `TypeInitializationException` from `EventSlice<TDoc, DateOnly>` in 3.32.0. A wrapper such as `BookingDay(DateOnly)` already worked. `DcbDateOnlyTagCompliance` has a new fact for it, `a_projection_keyed_by_the_raw_day_folds_each_days_events`. It runs where `SupportsSingleTagProjections` is true, and it needs `DateOnly` document identities.
+
+* **`DcbDateOnlyTagCompliance` no longer expects tags from the two-argument `QueryByTagsAsync`** ([#1457](https://github.com/JasperFx/jasperfx/issues/1457)). Its culture fact reads with the `includeTags` overload and asserts the tags only where `SupportsReadingEventTags` is true. A store that excused the suite for this can enroll it.
+
 ## Key Changes in 3.32.0
 
 `DateOnly` document identities, the second half of [#1453](https://github.com/JasperFx/jasperfx/issues/1453) (3.31.0 made `DateOnly` a DCB tag value). They suit one-per-day read models such as daily totals, a calendar day's availability, or a projection keyed by a day tag through `IdentityFromTag<BookingDay>()`.
