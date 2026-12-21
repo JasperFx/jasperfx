@@ -51,8 +51,12 @@ public class inferred_boundary_aggregates
         typeof(SeatAvailability).IsDefined(typeof(BoundaryAggregateAttribute), false).ShouldBeFalse();
         BoundaryAggregates.IsBoundaryAggregate(typeof(SeatAvailability)).ShouldBeTrue();
 
-        // A type with no identity that nothing uses as a boundary model is not one
+        // A type with no identity that nothing uses as a boundary model is not one, and nor is one with an identity
+        BoundaryAggregates.IsBoundaryAggregate(typeof(DepotActivity)).ShouldBeFalse();
         BoundaryAggregates.IsBoundaryAggregate(typeof(Tab)).ShouldBeFalse();
+
+        // [BoundaryAggregate] still answers on its own
+        BoundaryAggregates.IsBoundaryAggregate(typeof(TabSpending)).ShouldBeTrue();
     }
 
     [Fact]
