@@ -275,6 +275,15 @@ public class DaemonSettings: IReadOnlyDaemonSettings
     public IDaemonWakeup? Wakeup { get; set; }
 
     /// <summary>
+    /// jasperfx#1461: optional factory that builds a wakeup for one daemon, which runs against one
+    /// database. Use it when a wakeup is tied to a database, such as a PostgreSQL LISTEN/NOTIFY wakeup
+    /// that holds a connection of its own. The daemon calls the factory once, when it is built, owns
+    /// what the factory returns and disposes it with the daemon. When the factory returns null, or is
+    /// not set, the daemon falls back to the shared <see cref="Wakeup"/>, which no daemon ever disposes.
+    /// </summary>
+    public Func<IEventDatabase, IDaemonWakeup?>? WakeupFactory { get; set; }
+
+    /// <summary>
     /// jasperfx#494 (epic #486 WS2): cap on how many subscription agents may execute
     /// IEventLoader.LoadAsync concurrently against one database. Every load opens its own
     /// store session, so without a bound the connection pool's high-water mark trends toward
