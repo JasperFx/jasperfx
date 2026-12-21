@@ -126,6 +126,14 @@ public class dcb_tag_query_and_consistency_compliance
 public class dcb_append_condition_compliance
     : DcbAppendConditionCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// jasperfx#1472: the store has no tombstones or archiving, so the lifecycle facts it runs are the assignment,
+// compaction and registration ones. It has no conjoined tenancy, so every conjoined fact skips.
+public class dcb_tag_lifecycle_compliance
+    : DcbTagLifecycleCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class dcb_conjoined_tenancy_compliance
+    : DcbConjoinedTenancyCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 public class assign_tag_where_compliance
     : AssignTagWhereCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 

@@ -268,6 +268,26 @@ public sealed class ComplianceStoreConfig
     }
 
     /// <summary>
+    /// jasperfx#1472: register a tag type through the explicit, trim and AOT safe overload. Listed in
+    /// <see cref="TagTypes" /> like any tag type. See <see cref="IComplianceStoreRegistrar.RegisterTagType{TTag,TInner}" />.
+    /// </summary>
+    public ComplianceStoreConfig RegisterTagType<TTag, TInner>(Func<TTag, TInner> unwrapper, string tableSuffix,
+        Type? aggregateType = null) where TTag : notnull where TInner : notnull
+    {
+        TagTypes.Add((typeof(TTag), tableSuffix, aggregateType));
+        _registrations.Add(registrar =>
+        {
+            var registration = registrar.RegisterTagType(unwrapper, tableSuffix);
+            if (aggregateType != null)
+            {
+                registration.ForAggregate(aggregateType);
+            }
+        });
+
+        return this;
+    }
+
+    /// <summary>
     /// jasperfx#1419: register a tag type and declare it a stream identity
     /// (<see cref="ITagTypeRegistration.AsStreamIdentity" />), so a DCB boundary appends its events to the stream its
     /// value keys. Listed in <see cref="TagTypes" /> like any tag type, and in <see cref="StreamIdentityTagTypes" />.
