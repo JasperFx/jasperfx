@@ -36,4 +36,10 @@ public interface IDaemonRuntime
     /// unbounded. See <see cref="DaemonSettings.TenantLoadBudget"/>.
     /// </summary>
     TenantLoadGovernor? TenantLoadGovernorFor(ShardName name) => null;
+
+    /// <summary>
+    /// jasperfx#1478: how often the shards this runtime starts beat. See
+    /// <see cref="DaemonSettings.ShardHeartbeatInterval"/>. Ten seconds unless the daemon says otherwise.
+    /// </summary>
+    TimeSpan ShardHeartbeatInterval => DaemonSettings.DefaultShardHeartbeatInterval;
 }

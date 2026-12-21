@@ -109,6 +109,10 @@ public class event_rewrite_compliance
 public class backfill_compliance
     : BackfillCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// jasperfx#1469: the failure categories, by kind. The non-existent stream and unreadable event facts run here
+public class event_failure_category_compliance
+    : EventFailureCategoryCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 // marten#6003: the reference store for parking the failing slice
 public class parked_identity_compliance
     : ParkedIdentityCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;

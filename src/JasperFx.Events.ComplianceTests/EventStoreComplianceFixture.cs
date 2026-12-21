@@ -166,6 +166,31 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public abstract Task<IProjectionDaemon> StartDaemonAsync();
 
     /// <summary>
+    /// jasperfx#1478: call from <see cref="BuildStoreAsync"/> with the store's <see cref="DaemonSettings"/> (Marten's
+    /// and Polecat's <c>StoreOptions.Projections</c>) to give the store the shared fast daemon timings of
+    /// <see cref="ComplianceDaemonTimings"/>, and to let the suites read the heartbeat the store runs with.
+    /// </summary>
+    protected void UseComplianceDaemonTimings(DaemonSettings settings)
+    {
+        ComplianceDaemonTimings.Apply(settings);
+        DaemonSettings = settings;
+    }
+
+    /// <summary>
+    /// jasperfx#1478: the daemon settings the fixture handed to <see cref="UseComplianceDaemonTimings"/>, or null
+    /// when it never did and its store runs the default timings.
+    /// </summary>
+    public IReadOnlyDaemonSettings? DaemonSettings { get; private set; }
+
+    /// <summary>
+    /// jasperfx#1478: the shard heartbeat interval the store's daemon runs with, which the facts that wait on a
+    /// heartbeat (durable parked requests, slice-index pruning) size their waits from. The default ten seconds
+    /// unless the fixture called <see cref="UseComplianceDaemonTimings"/>.
+    /// </summary>
+    public virtual TimeSpan ShardHeartbeatInterval
+        => DaemonSettings?.ShardHeartbeatInterval ?? Daemon.DaemonSettings.DefaultShardHeartbeatInterval;
+
+    /// <summary>
     /// Block until every registered async projection and subscription has caught up to the event
     /// store's head, so a read taken immediately afterwards sees fully projected data.
     /// </summary>
@@ -1252,11 +1277,46 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public virtual bool SupportsUnreadableEvents => false;
 
     /// <summary>
-    /// Make the stored event with this sequence fail to deserialize from now on, in the daemon's loader and in the
-    /// per-identity rebuild's loader. Only called when <see cref="SupportsUnreadableEvents" /> is true.
+    /// Make the stored event with this sequence fail to deserialize from now on, in the daemon's loader, in the
+    /// per-identity rebuild's loader and, since jasperfx#1469, in <c>FetchStreamAsync</c>. Only called when
+    /// <see cref="SupportsUnreadableEvents" /> is true.
     /// </summary>
     public virtual Task MakeEventUnreadableAsync(long sequence)
         => throw new NotSupportedException($"{GetType().Name} cannot make a stored event unreadable.");
+
+    /// <summary>
+    /// jasperfx#1469: true when <see cref="MakeEventTypeUnknownAsync" /> can rewrite a stored event's type name to one
+    /// the store cannot resolve, so <see cref="EventFailureCategoryCompliance{TFixture,TOperations,TQuerySession}" />
+    /// can assert <see cref="ComplianceExceptionKind.UnknownEventType" />. Default false, like every seam that
+    /// writes underneath the store.
+    /// </summary>
+    public virtual bool SupportsUnknownEventTypes => false;
+
+    /// <summary>
+    /// jasperfx#1469: rewrite the stored event with this sequence so that its event type name (and any CLR type name
+    /// the store keeps beside it) names a type the store cannot resolve, as an event appended by a newer deployment
+    /// would. Only called when <see cref="SupportsUnknownEventTypes" /> is true.
+    /// </summary>
+    public virtual Task MakeEventTypeUnknownAsync(long sequence)
+        => throw new NotSupportedException($"{GetType().Name} cannot make a stored event's type unknown.");
+
+    /// <summary>
+    /// jasperfx#1469: true when the store takes an exclusive lock for <c>FetchForExclusiveWriting</c> and
+    /// <c>AppendExclusive</c> that a second session can run into, and
+    /// <see cref="OpenSessionThatGivesUpOnLocksQuickly" /> can open that second session, so
+    /// <see cref="EventFailureCategoryCompliance{TFixture,TOperations,TQuerySession}" /> can assert
+    /// <see cref="ComplianceExceptionKind.StreamLocked" />. Default false.
+    /// </summary>
+    public virtual bool SupportsStreamLocking => false;
+
+    /// <summary>
+    /// jasperfx#1469: a writable session that gives up within a second or so when a stream it asks to lock is
+    /// already locked by another session, and reports it as <see cref="ComplianceExceptionKind.StreamLocked" />.
+    /// Marten's is a session with a one-second command timeout. Only called when
+    /// <see cref="SupportsStreamLocking" /> is true.
+    /// </summary>
+    public virtual TOperations OpenSessionThatGivesUpOnLocksQuickly()
+        => throw new NotSupportedException($"{GetType().Name} cannot open a session that gives up on locks quickly.");
 
     /// <summary>
     /// True in a store whose registrar implements <see cref="IComplianceStoreRegistrar.SoftDeleted{TDoc}" />, so a

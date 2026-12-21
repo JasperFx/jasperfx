@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
 using Shouldly;
 using Xunit;
@@ -284,5 +285,78 @@ public abstract class AsyncDaemonCompliance<TFixture, TOperations, TQuerySession
 
         EventStore.RegisteredShardNames()
             .ShouldContain(x => x.Name == nameof(DaemonItemTally));
+    }
+
+    /// <summary>
+    /// jasperfx#1478: a running shard beats at <c>DaemonSettings.ShardHeartbeatInterval</c>, not at the ten seconds
+    /// that used to be hard-coded. Runs on a store whose fixture shortened the interval through
+    /// <c>UseComplianceDaemonTimings</c>, and skips on one that keeps the default.
+    /// </summary>
+    [Fact]
+    public async Task a_running_shard_beats_at_the_configured_heartbeat_interval()
+    {
+        SkipUnlessDaemonIsSupported();
+
+        var interval = theFixture.ShardHeartbeatInterval;
+        Assert.SkipUnless(interval < Daemon.DaemonSettings.DefaultShardHeartbeatInterval,
+            "This store's compliance fixture runs the default ten-second shard heartbeat");
+
+        var beats = new HeartbeatRecorder(nameof(DaemonItemTally));
+        var daemon = await StartDaemonAsync();
+        using var subscription = daemon.Tracker.Subscribe(beats);
+
+        var gap = await beats.WaitForGapAsync(ComplianceDaemonTimings.HeartbeatAllowanceFor(interval));
+
+        // Halfway between the configured beat and the default one, so a slow machine can't fail it and the old
+        // hard-coded ten seconds can't pass it
+        var limit = TimeSpan.FromTicks((interval.Ticks + Daemon.DaemonSettings.DefaultShardHeartbeatInterval.Ticks) / 2);
+        gap.ShouldBeLessThan(limit,
+            $"The shard's heartbeats were {gap} apart with ShardHeartbeatInterval set to {interval}");
+    }
+
+    private sealed class HeartbeatRecorder(string projectionName) : IObserver<ShardState>
+    {
+        private readonly object _lock = new();
+        private readonly TaskCompletionSource<TimeSpan> _gap =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private DateTimeOffset? _previous;
+
+        public async Task<TimeSpan> WaitForGapAsync(TimeSpan timeout)
+        {
+            var finished = await Task.WhenAny(_gap.Task, Task.Delay(timeout)).ConfigureAwait(false);
+            if (finished != _gap.Task)
+            {
+                throw new TimeoutException(
+                    $"Saw fewer than two heartbeats from the {projectionName} shard within {timeout}");
+            }
+
+            return await _gap.Task.ConfigureAwait(false);
+        }
+
+        public void OnNext(ShardState value)
+        {
+            // A beat is an Updated state carrying LastHeartbeat. The store is empty, so the shard publishes
+            // nothing else once it has started
+            if (value.Action != ShardAction.Updated || value.LastHeartbeat is not { } beat) return;
+            if (!value.ShardName.StartsWith(projectionName, StringComparison.Ordinal)) return;
+
+            lock (_lock)
+            {
+                if (_previous is { } previous && beat > previous)
+                {
+                    _gap.TrySetResult(beat - previous);
+                }
+
+                _previous = beat;
+            }
+        }
+
+        public void OnCompleted()
+        {
+        }
+
+        public void OnError(Exception error)
+        {
+        }
     }
 }

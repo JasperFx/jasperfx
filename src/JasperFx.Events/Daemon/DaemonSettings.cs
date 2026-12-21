@@ -62,6 +62,21 @@ public interface IReadOnlyDaemonSettings
     TimeSpan? ExtendedProgressionHeartbeatInterval { get; }
 
     /// <summary>
+    ///     jasperfx#1478: how often each running subscription or projection shard beats. The beat publishes
+    ///     the shard's state with its <c>LastHeartbeat</c>, runs durable parked-identity replay and discard
+    ///     requests, and prunes the slice index kept for parking. The default is 10 seconds. This is not
+    ///     <see cref="ExtendedProgressionHeartbeatInterval"/>, which is the separate, opt-in periodic write of
+    ///     extended progression.
+    ///     <para>
+    ///     A shorter interval means a durable request or a prune is picked up sooner, at the cost of more
+    ///     frequent parked-request queries while a shard holds parked identities. It is a testing and latency
+    ///     knob, not a throughput one. See <see cref="DaemonSettings.ShardHeartbeatInterval"/> for the limits.
+    ///     </para>
+    ///     A default interface member so an implementation compiled before it existed keeps loading.
+    /// </summary>
+    TimeSpan ShardHeartbeatInterval => DaemonSettings.DefaultShardHeartbeatInterval;
+
+    /// <summary>
     ///     How long the daemon will wait for a single subscription or projection shard to gracefully
     ///     finish its in-flight page and flush its progression when that agent is stopped. Exceeding
     ///     this bound cancels the drain mid-flight, which abandons the progression flush. The default
@@ -163,6 +178,63 @@ public class DaemonSettings: IReadOnlyDaemonSettings
     ///     for why that is a compatibility hatch rather than a recommendation.
     /// </summary>
     public TimeSpan? ExtendedProgressionHeartbeatInterval { get; set; }
+
+    /// <summary>
+    ///     jasperfx#1478: the default <see cref="ShardHeartbeatInterval"/>, 10 seconds.
+    /// </summary>
+    public static readonly TimeSpan DefaultShardHeartbeatInterval = 10.Seconds();
+
+    /// <summary>
+    ///     jasperfx#1478: the longest <see cref="ShardHeartbeatInterval"/> allowed, a third of
+    ///     <see cref="IdentityRebuildGuard.DefaultLiveWindow"/> (10 seconds). Anything that asks whether a shard is
+    ///     running on some node, from this process or another one, reads the shard's last heartbeat against that
+    ///     window, so a longer beat would make a running shard look stopped.
+    /// </summary>
+    public static readonly TimeSpan MaximumShardHeartbeatInterval =
+        TimeSpan.FromTicks(IdentityRebuildGuard.DefaultLiveWindow.Ticks / 3);
+
+    private TimeSpan _shardHeartbeatInterval = DefaultShardHeartbeatInterval;
+
+    /// <summary>
+    ///     jasperfx#1478: how often each running subscription or projection shard beats. The beat publishes
+    ///     the shard's state with its <c>LastHeartbeat</c>, runs durable parked-identity replay and discard
+    ///     requests (from the CLI or any other process), and prunes the slice index kept for parking. The
+    ///     default is 10 seconds, the interval that was hard-coded before this setting existed. This is not
+    ///     <see cref="ExtendedProgressionHeartbeatInterval"/>, which is the separate, opt-in periodic write of
+    ///     extended progression.
+    ///     <para>
+    ///     A shorter interval means a durable request or a prune is picked up sooner, at the cost of more
+    ///     frequent parked-request queries while a shard holds parked identities. Treat it as a testing and
+    ///     latency knob, not a throughput one. The compliance suites set it to half a second.
+    ///     </para>
+    ///     <para>
+    ///     Zero or a negative value is refused, and so is anything above
+    ///     <see cref="MaximumShardHeartbeatInterval"/> (10 seconds), which would let a running shard look
+    ///     stopped to <see cref="IdentityRebuildGuard.IsLive"/> under the
+    ///     <see cref="IdentityRebuildGuard.DefaultLiveWindow"/> of 30 seconds.
+    ///     </para>
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is zero, negative or above <see cref="MaximumShardHeartbeatInterval"/>.</exception>
+    public TimeSpan ShardHeartbeatInterval
+    {
+        get => _shardHeartbeatInterval;
+        set
+        {
+            if (value <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value,
+                    "The shard heartbeat interval must be positive.");
+            }
+
+            if (value > MaximumShardHeartbeatInterval)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value,
+                    $"The shard heartbeat interval can be at most {MaximumShardHeartbeatInterval}, a third of IdentityRebuildGuard.DefaultLiveWindow ({IdentityRebuildGuard.DefaultLiveWindow}), or a running shard could look stopped.");
+            }
+
+            _shardHeartbeatInterval = value;
+        }
+    }
 
     /// <summary>
     ///     Polling time between looking for a new high water sequence mark
