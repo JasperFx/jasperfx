@@ -632,8 +632,8 @@ is saved the stream is appendable again — plainly, at an expected version, and
 all come back at the version it had, that unarchiving a stream that is not archived or does not exist is
 a no-op that creates nothing, that a re-opened stream can be archived again, and that only the stream
 named is re-opened: not its neighbours, not a string-keyed sibling, and under conjoined tenancy not the
-same id in another tenant. The suite has no append-mode axis, so a store with more than one append path
-covers the others in its own tests. Unarchive and append in the *same* save is deliberately not pinned:
+same id in another tenant. A store with more than one append path runs the suite again over an append-mode
+axis fixture (see "Fixture axes" below). Unarchive and append in the *same* save is deliberately not pinned:
 a store that checks for an archived stream before it writes the batch refuses that append.
 
 ### The DCB append condition, raced (marten#5887)
@@ -685,7 +685,8 @@ commits having missed the in-flight event. Either its read saw it, or its save f
 Left with the products, because they are storage rather than behaviour:
 
 * the version rows a check does or does not move;
-* alternative tag storage layouts, such as Marten's HStore mode;
+* alternative tag storage layouts themselves, such as Marten's HStore mode. The *behaviour* under each layout is
+  shared: the DCB suites run again over a tag-storage axis fixture (see "Fixture axes" below);
 * any setting a store offers for rolling a cluster onto type-scoped checks, such as Marten's
   `TagValueRecordingEventTypes` step and the conflict it misses when the step is skipped.
 
@@ -1179,10 +1180,73 @@ tags or overlapping ones, or saves having appended nothing: Marten's `Bug_5280_r
 (marten#5280, a session that conflicted with itself), `dcb_repeated_boundary_fetch_edge_cases` and
 `dcb_noop_boundary_tag_version_tests`, less the facts that read version rows.
 
+### Fixture axes: append mode, tag storage, tenant partitioning (jasperfx#1467, jasperfx#1468)
+
+About 170 of Marten's tests only re-ran shared facts under another store configuration: 19 under QuickAppend,
+about 60 hand-written HStore copies of the DCB suites reusing the suites' own test names, and about 90 under
+`UseTenantPartitionedEvents`. An **axis** runs the existing suites under that configuration instead, with no new
+facts. A store subclasses its own fixture, overrides one axis member, and enrolls the suites with the subclass as
+`TFixture`:
+
+```csharp
+public class MartenQuickAppendComplianceFixture : MartenComplianceFixture
+{
+    public override EventAppendMode? AppendModeAxis => EventAppendMode.Quick;
+}
+
+public class quick_append_snapshot_lifecycle_compliance
+    : SnapshotLifecycleCompliance<MartenQuickAppendComplianceFixture, IDocumentOperations, IQuerySession>;
+```
+
+| Axis member | Sets on `ComplianceStoreConfig` | The store declares it with |
+|---|---|---|
+| `AppendModeAxis` | `AppendMode` (`EventAppendMode`) | `SupportsRichAppendMode`, `SupportsQuickAppendMode` |
+| `TagStorageAxis` | `TagStorage` (`ComplianceTagStorage.TagTables` / `HStore`) | `SupportsHStoreTagStorage` |
+| `TenantPartitionedAxis` | `TenantPartitionedEvents`, plus `ConjoinedEventTenancy` | `SupportsTenantPartitionedEvents` |
+
+`ConfigureAsync` applies the axis after the suite's own configuration, and only where the suite left the setting
+alone. It moves the store into a schema of its own (the suite's schema plus `_quick`, `_hstore`, `_part` and so on),
+so two cells never migrate each other's tables. An axis asked of a fixture that does not declare the mode refuses
+to build rather than skip: a fixture that ignored the setting would run one configuration twice and report it as
+two. The flags all default to false. Marten declares all four. Polecat and Fisher default to quick appends, so
+their extra cell, where they have one, is the rich mode.
+
+A fixture replays the three config properties onto its own options, the same way as `StreamIdentity`: Marten's
+`Events.AppendMode`, `Events.DcbStorageMode` and `Events.UseTenantPartitionedEvents`. Nothing a fact asserts may
+depend on the axis. Where a fact genuinely differs by mode, the fixture says so through a flag, as
+`SupportsEventTimestampOverrides` does for quick appends that take their timestamps from the database.
+
+**Tenant partitioning needs tenants registered.** A partitioned store refuses a tenant's first append until the
+tenant's partitions exist, so `ConfigureAsync` calls `RegisterTenantsAsync(ComplianceTenants.All)` once a
+partitioned store is built. `ComplianceTenants.All` lists every tenant id the suites open a session for, the
+default tenant included, which a store maps onto whatever its default partition is called (Marten's reserved
+`__default__`). A suite that starts using a new tenant id adds it there. Under the partitioned axis a missing id
+fails rather than skips, because a partitioned store refuses it too.
+
+`TenantPartitionedEventsCompliance` (`[RequiresCapability("SupportsTenantPartitionedEvents")]`, so Fisher is
+excused) holds what only a partitioned store has, ported from Marten's `TenantPartitionedEventsTests`:
+
+- `DistributesAgentsPerTenant`, against conjoined tenancy alone as the control.
+- Each tenant draws its own sequence from 1, and keeps it across saves and streams.
+- An append for an unregistered tenant is refused and leaves nothing behind. The failure type stays each store's
+  own: Marten raises SQLSTATE `MT002`.
+- `FetchHighestEventSequenceNumber(tenantId)` reads the tenant's own head.
+- A rebuild for one tenant projects that tenant only, does nothing for a tenant with no events, and records
+  progress under the tenant's own shard name at a position in the tenant's own sequence.
+- `DeleteProjectionProgressAsync` for one tenant tears down that tenant's documents and progress and leaves the
+  other tenant's.
+- The running daemon catches every tenant up on its own progress.
+
+Every fact registers fresh tenants, so the sequences start at 1 and no fact sees another fact's progress. Left with
+the products: the partition and sequence DDL, high-water internals (deleting a row to make a gap is not portable),
+the managed-tenant registry and sharded placement.
+
 ## What is deliberately out of scope
 
 Storage layout and DDL, table partitioning, node distribution / HotCold, and high-water detection
-internals. If a behavior only makes sense in terms of one engine's storage, it belongs in that
+internals. Tenant-partitioned events are the one partitioning that is in (jasperfx#1468): what a tenant sees,
+its own sequence and its own projection progress are behaviour, and the shared contract already reports the mode
+through `IEventStore.DistributesAgentsPerTenant`. The partitions, sequences and DDL behind it stay out. If a behavior only makes sense in terms of one engine's storage, it belongs in that
 product's own test suite, not here.
 
 **General LINQ and query-provider behavior is out of scope permanently**, not pending a contract. The

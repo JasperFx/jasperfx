@@ -63,7 +63,16 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
         var config = new ComplianceStoreConfig();
         configure(config);
 
+        // jasperfx#1467/#1468: the fixture's axis, on top of the suite's own configuration
+        applyAxes(config);
+
         await BuildStoreAsync(config).ConfigureAwait(false);
+
+        // jasperfx#1468: a partitioned store refuses a tenant's first append until the tenant is registered
+        if (config.TenantPartitionedEvents)
+        {
+            await RegisterTenantsAsync(ComplianceTenants.All).ConfigureAwait(false);
+        }
 
         CurrentConfig = config;
         _lastConfiguration = configure;

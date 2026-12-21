@@ -57,6 +57,56 @@ public sealed class ComplianceStoreConfig
     public StreamIdentity? StreamIdentity { get; set; }
 
     /// <summary>
+    /// The append mode to build the store with (jasperfx#1467). Null leaves the store on its own default: Rich in
+    /// Marten, Quick in Polecat and Fisher.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Normally set by the fixture's <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.AppendModeAxis" />
+    /// rather than by a suite, so that every suite enrolled over an axis fixture runs under the other mode. A plain
+    /// property for the same reason as <see cref="StreamIdentity" />: the value is the shared
+    /// <see cref="EventAppendMode" />, the options object it hangs off is the product's own event graph.
+    /// </para>
+    /// <para>
+    /// A fixture that ignores it does not fail anything. It runs the suite twice under one mode, which is why the
+    /// axis refuses to run unless the fixture declares the mode with
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsRichAppendMode" /> or
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsQuickAppendMode" />.
+    /// </para>
+    /// </remarks>
+    public EventAppendMode? AppendMode { get; set; }
+
+    /// <summary>
+    /// Where the store keeps DCB tags (jasperfx#1467). Null leaves the store on its own default, which is
+    /// <see cref="ComplianceTagStorage.TagTables" /> in every product today.
+    /// </summary>
+    /// <remarks>
+    /// Normally set by <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.TagStorageAxis" />; see
+    /// <see cref="AppendMode" />.
+    /// </remarks>
+    public ComplianceTagStorage? TagStorage { get; set; }
+
+    /// <summary>
+    /// Partition the event storage by tenant, each tenant with its own event sequence (jasperfx#1468): Marten's and
+    /// Polecat's <c>Events.UseTenantPartitionedEvents</c>, which the shared contract reports through
+    /// <see cref="IEventStore.DistributesAgentsPerTenant" />.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Implies <see cref="ConjoinedEventTenancy" />: a partition per tenant needs a tenant on every event. A store
+    /// that also needs a particular append mode for it (Marten refuses Rich) picks it in its own fixture when this is
+    /// set and <see cref="AppendMode" /> is null.
+    /// </para>
+    /// <para>
+    /// A tenant's partition has to exist before its first append, so a fixture building a partitioned store
+    /// registers every tenant in <see cref="ComplianceTenants.All" /> once the store exists, through
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.RegisterTenantsAsync" />. The shared base
+    /// does that itself in <c>ConfigureAsync</c>.
+    /// </para>
+    /// </remarks>
+    public bool TenantPartitionedEvents { get; set; }
+
+    /// <summary>
     /// Persist correlation and causation metadata onto appended events. Off by default in both
     /// products, and spelled differently in each — Marten's <c>Events.MetadataConfig</c>, Polecat's
     /// <c>Events.EnableCorrelationId</c>/<c>EnableCausationId</c>.
