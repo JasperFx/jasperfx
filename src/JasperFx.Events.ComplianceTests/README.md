@@ -803,6 +803,7 @@ alongside the event store — `JasperFx.Events.Documents`:
 | Soft deletes — exclusion, the four operators, undelete, hard delete, refusal on a hard-deleting type | `SoftDeleteCompliance` |
 | `ITracked` stamping and the created / last-modified timestamps | `DocumentMetadataCompliance` |
 | `Query<T>()`, its minimum translatable operator set, and the async terminators | `DocumentQueryCompliance` |
+| LINQ that Marten, Polecat and Fisher kept in step by hand (jasperfx#1473): where-clause operators, strings, dates, ordering and paging, projections, `Distinct`/`SelectMany`, aggregates and single-value terminators, child collections, `GroupBy` and joins. See "The shared LINQ suites" below | `LinqWhereCompliance`, `LinqStringCompliance`, `LinqDateCompliance`, `LinqOrderingAndPagingCompliance`, `LinqSelectCompliance`, `LinqAggregateCompliance`, `LinqChildCollectionCompliance`, `LinqGroupByCompliance`, `LinqJoinCompliance` |
 | The route from a session to its event store | `DocumentSessionEventsCompliance` |
 | The stream actions a session has queued but not committed | `PendingStreamActionsCompliance` |
 | Post-commit session listeners and the change set they receive | `DocumentCommitListenerCompliance` |
@@ -1105,6 +1106,32 @@ Scoping or removing the global using for the compliance compile resolves it.
 Storage layout and DDL, table partitioning, node distribution / HotCold, and high-water detection
 internals. If a behavior only makes sense in terms of one engine's storage, it belongs in that
 product's own test suite, not here.
+
+### The shared LINQ suites (jasperfx#1473)
+
+The paragraphs below were the rule until December 2026. It changed with marten#6366: **any test that is logically
+duplicated in Marten, Polecat and Fisher is a candidate to move up into the compliance suites**, and that overrides
+"LINQ is permanently out of scope" for the LINQ tests the three stores were in fact keeping in step by hand — about
+400 of Marten's, with Polecat and Fisher copies following Marten issue numbers one for one. The `Linq*Compliance`
+suites are those tests. What still decides membership is duplication, not operator coverage:
+
+* a fact moves up only if at least two of the three stores already tested the behaviour, and each fact names its
+  sources in a `// Ported from:` comment;
+* SQL-shape and expression-parsing tests, PostgreSQL-only operators (full text, JSONB containment, jsonpath) and
+  store-only APIs (`Include`, `Stats`, paged lists, compiled queries, raw JSON, the `IsOneOf`/`In`/`IsEmpty` markers)
+  stay in each store;
+* where the stores answer differently, the fact pins the answer two of them share and a capability flag on the fixture
+  lets the third excuse itself, with the reason recorded on the flag (`DocumentStorageComplianceFixture.Linq.cs`):
+  string case (`SupportsCaseSensitiveStringComparison`), `!=` against null (`LinqFollowsCSharpNullSemantics`), child
+  collection operators, `Last`, repeated paging, `DistinctBy`, operators after a projection, and so on.
+
+The terminators the document contract does not carry (`FirstAsync`, `SingleAsync`, `SumAsync`, ...) reach the store
+through `DocumentStorageComplianceFixture.LinqTerminators`, a `ComplianceLinqTerminators` the store implements by
+forwarding to its own extension methods. Many facts use LINQ to Objects as the oracle, as the stores' own ports did; the
+in-memory reference store answers through LINQ to Objects, so it runs every non-refusal fact. For the JVM port these
+suites are the behavioural reference rather than something it runs, since C# query syntax does not translate.
+
+### The previous rule
 
 **General LINQ and query-provider behavior is out of scope permanently**, not pending a contract. The
 stores' query languages diverge structurally enough that a shared suite would pin coincidence rather

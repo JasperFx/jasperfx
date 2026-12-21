@@ -138,9 +138,13 @@ public abstract partial class DocumentStorageComplianceFixture
     public virtual bool ComposesRepeatedPaging => false;
 
     /// <summary>
-    /// Does a <c>Where</c> after a <c>Select</c> filter on the projected value?
+    /// Do operators after a <c>Select</c> apply to the projected value — a <c>Where</c> that filters on it, and a
+    /// <c>Where</c>, <c>OrderBy</c> or <c>Distinct</c> over a computed projection such as <c>x.Number % 3</c>?
     /// </summary>
-    /// <remarks>Marten and Polecat translate it. Fisher refuses a <c>Where</c> or second <c>Select</c> after a projection.</remarks>
+    /// <remarks>
+    /// Marten and Polecat translate them. Fisher refuses a <c>Where</c> or second <c>Select</c> after a projection, and
+    /// computes a computed projection in .NET, so it refuses the operators over it.
+    /// </remarks>
     public virtual bool SupportsWhereAfterSelect => false;
 
     /// <summary>
