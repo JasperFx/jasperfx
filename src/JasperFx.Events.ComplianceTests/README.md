@@ -1100,6 +1100,31 @@ will hit an ambiguity between that product's async LINQ terminators and
 `JasperFx.Events.Documents.DocumentQueryableExtensions`, which share names and receiver types.
 Scoping or removing the global using for the compliance compile resolves it.
 
+### Appends, stream identity, type mapping, conventions and validation (jasperfx#1472)
+
+Six suites from the Marten test inventory (marten#6366, workstream 3d). Each fact names the Marten test it was ported
+from.
+
+- `EventAppendCompliance`: what `StartStream`, `AppendOptimistic` and `AppendExclusive` refuse (an existing stream, no
+  events, a missing stream, a lost optimistic race) and several streams in one unit of work. It is the first suite to
+  assert `ComplianceExceptionKind.ExistingStreamIdCollision` and `NonExistentStream`. No new seam.
+- `StreamIdentityGuardCompliance`: `Guid.Empty`, `""` and `null` name no stream, so a read, a live fold, `FetchLatest`
+  or `CompactStreamAsync` never treats them as a wildcard (marten#6283). No new seam.
+- `EventTypeMappingCompliance`: the event type name, not the CLR type, is what a store resolves. A "new build" of the
+  application is a second configuration over the same schema, as in `UpcastingCompliance`. The alias facts go through
+  the new registrar member `MapEventType`, gated on `SupportsEventTypeAliases`. The unknown-type fact needs the new
+  fixture seam `MakeEventTypeUnknownAsync`, gated on `SupportsUnknownEventTypes`; the deserialization fact reuses
+  `MakeEventUnreadableAsync`. Together they assert the last two declared-but-unasserted exception kinds.
+- `AggregationConventionCompliance`: `Create` versus `Apply` versus a default constructor, an event constructor beside
+  `ShouldDelete`, `Apply` on a base type or interface, the stamped `Version` member and unhandled events, each a theory
+  over Live, Inline and Async. CLR-shape-only cases stay with the products.
+- `ProjectionValidationCompliance`: registrations refused when the store is built (two projections with one name, a
+  version-bumped aggregate projection started from the prior version's mark) and the neighbours that are accepted.
+  `NaturalKeyRegistrationCompliance` is the precedent.
+- `EventSkippingCompliance`: events marked skipped are left out of the live fold, `FetchLatest` and `FetchForWriting`.
+  Declare-then-implement: gated on `SupportsEventSkipping` (default false), with the fixture seam
+  `MarkEventsAsSkippedAsync` and `ComplianceStoreConfig.EnableEventSkipping`.
+
 ## What is deliberately out of scope
 
 Storage layout and DDL, table partitioning, node distribution / HotCold, and high-water detection

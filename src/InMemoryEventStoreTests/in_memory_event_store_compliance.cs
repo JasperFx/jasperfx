@@ -148,3 +148,13 @@ public class dcb_stream_identity_tag_compliance
 
 public class single_tag_projection_compliance
     : SingleTagProjectionCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+// jasperfx#1472: the new event suites a prototyping store can run. Not StreamIdentityGuardCompliance (it compacts,
+// which this store does not do), EventTypeMappingCompliance (a "new build" is a new store, and this one keeps its
+// events in the store instance, so they would be gone) or ProjectionValidationCompliance (this store never runs the
+// projection graph's validation, so it refuses nothing at build time).
+public class event_append_compliance
+    : EventAppendCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class aggregation_convention_compliance
+    : AggregationConventionCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;

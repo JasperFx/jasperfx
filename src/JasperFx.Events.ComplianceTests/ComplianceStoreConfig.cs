@@ -169,6 +169,14 @@ public sealed class ComplianceStoreConfig
     public bool HasJobHost { get; set; }
 
     /// <summary>
+    /// jasperfx#1472: let events be marked as skipped, so reads leave them out — Marten's
+    /// <c>Events.EnableEventSkippingInProjectionsOrSubscriptions</c>. A plain property the fixture resolves, for the
+    /// same reason as <see cref="StreamIdentity" />. Only <c>EventSkippingCompliance</c> sets it, gated by
+    /// <c>SupportsEventSkipping</c>.
+    /// </summary>
+    public bool EnableEventSkipping { get; set; }
+
+    /// <summary>
     /// Tenant id → logical database name, for the suites that need a store backed by more than one
     /// database (jasperfx#810). Empty leaves the store single-database, which is every other suite.
     /// </summary>
@@ -223,6 +231,17 @@ public sealed class ComplianceStoreConfig
     {
         EventTypes.Add(typeof(T));
         _registrations.Add(registrar => registrar.AddEventType(typeof(T)));
+        return this;
+    }
+
+    /// <summary>
+    /// jasperfx#1472: store events of <typeparamref name="T" /> under <paramref name="eventTypeName" />. See
+    /// <see cref="IComplianceStoreRegistrar.MapEventType" />.
+    /// </summary>
+    public ComplianceStoreConfig MapEventType<T>(string eventTypeName)
+    {
+        EventTypes.Add(typeof(T));
+        _registrations.Add(registrar => registrar.MapEventType(typeof(T), eventTypeName));
         return this;
     }
 
