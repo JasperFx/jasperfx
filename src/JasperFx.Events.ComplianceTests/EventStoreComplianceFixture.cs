@@ -4,6 +4,7 @@ using System.Linq.Expressions;
 using System.Threading;
 using System.Threading.Tasks;
 using JasperFx.Events.Daemon;
+using JasperFx.Events.Projections;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Xunit;
 
@@ -1470,6 +1471,90 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind,
                 $"{GetType().FullName} was asked for an unknown compliance exception category.")
         };
+
+    /// <summary>
+    /// True in a store with extended progression tracking (jasperfx#537): <see cref="IEventDatabase" />'s
+    /// <c>WriteExtendedProgressionAsync</c> persists a shard's telemetry and failure onto its progression row,
+    /// <see cref="IEventDatabase.AllProjectionProgress(System.Threading.CancellationToken)" /> reads them back, the
+    /// daemon's tracker feeds the writer, and the fixture implements <see cref="CommitProjectionProgressAsync" />.
+    /// Gates <see cref="ExtendedProgressionCompliance{TFixture,TOperations,TQuerySession}" /> (jasperfx#1470).
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>, so a store that has not implemented the seam keeps a green suite. The
+    /// suite asks for the feature through <see cref="ComplianceStoreConfig.EnableExtendedProgressionTracking" />,
+    /// which a store whose tracking is off by default has to replay.
+    /// </remarks>
+    public virtual bool SupportsExtendedProgression => false;
+
+    /// <summary>
+    /// Commit a projection batch's progression for <paramref name="shard" /> from <paramref name="floor" /> to
+    /// <paramref name="ceiling" />, exactly as the daemon's own projection batch writes it: a floor of 0 is the
+    /// shard's first commit, and any other floor moves a row that must already be at that floor.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The seam exists because no shared surface commits progression outside a projection batch, and the facts
+    /// that use it need a committed position without running a daemon. Use the store's own progression operation,
+    /// never a hand-written upsert: the facts check how that operation treats a row the extended progression write
+    /// created (marten#6127), and that a first commit over a row another daemon committed still fails.
+    /// </para>
+    /// <para>
+    /// Throw the store's own exception when the row is not at <paramref name="floor" />.
+    /// </para>
+    /// </remarks>
+    public virtual Task CommitProjectionProgressAsync(ShardName shard, long floor, long ceiling,
+        CancellationToken token)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement CommitProjectionProgressAsync, so it cannot run the progression compliance facts (jasperfx#1470).");
+
+    /// <summary>
+    /// True in a store that implements <see cref="IEventStore.PreviewHighWaterAdvanceAsync" /> and
+    /// <see cref="IEventStore.AdvanceHighWaterMarkToLatestAsync" /> (jasperfx#1031) over one store-global mark per
+    /// database, and whose fixture implements <see cref="DeleteStreamEventRowsAsync" /> and
+    /// <see cref="WriteHighWaterMarkAsync" />. Gates
+    /// <see cref="HighWaterAdvanceCompliance{TFixture,TOperations,TQuerySession}" /> (jasperfx#1470).
+    /// </summary>
+    /// <remarks>Defaults to <strong>false</strong>; the two <see cref="IEventStore" /> members throw by default.</remarks>
+    public virtual bool SupportsHighWaterAdvance => false;
+
+    /// <summary>
+    /// Delete every committed event row of a stream behind the store's back, leaving the sequence numbers those
+    /// events took unused, as a rolled back append does. Only called when <see cref="SupportsHighWaterAdvance" />
+    /// or <see cref="SupportsReadYourWrites" /> is true.
+    /// </summary>
+    /// <remarks>
+    /// A data seam like <see cref="MakeEventUnreadableAsync" />: no shared surface can make a hole in the event
+    /// sequence. Delete the event rows only; whether the stream row stays does not matter to the facts.
+    /// </remarks>
+    public virtual Task DeleteStreamEventRowsAsync(Guid streamId, CancellationToken token)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement DeleteStreamEventRowsAsync, so it cannot leave a hole in the event sequence.");
+
+    /// <summary>
+    /// Write the database's stored high water mark (the <see cref="Projections.ShardState.HighWaterMark" />
+    /// progression row) as <paramref name="mark" />, inserting the row if it is missing. Only called when
+    /// <see cref="SupportsHighWaterAdvance" /> is true.
+    /// </summary>
+    /// <remarks>
+    /// The facts set the mark below the committed ceiling, and also above it, without running a high water
+    /// detector, so this is a plain data write.
+    /// </remarks>
+    public virtual Task WriteHighWaterMarkAsync(long mark, CancellationToken token)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement WriteHighWaterMarkAsync, so it cannot run the high water advance compliance facts.");
+
+    /// <summary>
+    /// True in a store whose sessions report <see cref="IStorageOperations.LastAppendedPosition" /> after a
+    /// commit (marten#6004), and whose fixture implements <see cref="CommitProjectionProgressAsync" /> and
+    /// <see cref="DeleteStreamEventRowsAsync" />. Gates
+    /// <see cref="ReadYourWritesCompliance{TFixture,TOperations,TQuerySession}" /> (jasperfx#1470).
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>. <see cref="IEventStore.WaitForProjectionsAsync(EventStorePosition, System.Collections.Generic.IReadOnlyList{Type}, TimeSpan, CancellationToken)" />
+    /// is shared code, so what the suite checks is what a store feeds it: the position, the progression rows,
+    /// the pause recorded on them, and the database tracker.
+    /// </remarks>
+    public virtual bool SupportsReadYourWrites => false;
 
     public virtual ValueTask InitializeAsync() => default;
 
