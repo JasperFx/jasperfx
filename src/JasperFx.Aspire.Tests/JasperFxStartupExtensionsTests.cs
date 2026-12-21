@@ -70,6 +70,45 @@ public class JasperFxStartupExtensionsTests
         metadata!.ProjectPath.ShouldBe(ProjectPath);
     }
 
+    // A project with a launch profile, as every web project has. AddProject() turns its
+    // applicationUrl into an endpoint of the resource.
+    private static string CreateTempProjectWithLaunchProfile()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "jasperfx-aspire-tests-launch-profile");
+        Directory.CreateDirectory(Path.Combine(dir, "Properties"));
+        var path = Path.Combine(dir, "Api.csproj");
+        File.WriteAllText(path,
+            "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+        File.WriteAllText(Path.Combine(dir, "Properties", "launchSettings.json"),
+            """
+            {
+              "profiles": {
+                "Api": {
+                  "commandName": "Project",
+                  "applicationUrl": "http://localhost:5109"
+                }
+              }
+            }
+            """);
+
+        return path;
+    }
+
+    // The gate is the same project, so it got the same launch profile endpoint and with it the
+    // parent's port. Aspire then could not give the parent that port: the service started with an
+    // unresolved ASPNETCORE_URLS and its health check never passed.
+    [Fact]
+    public void the_gate_does_not_take_the_endpoints_of_the_parents_launch_profile()
+    {
+        var builder = DistributedApplication.CreateBuilder([]);
+        var api = builder.AddProject("api", CreateTempProjectWithLaunchProfile());
+
+        api.WithJasperFxStartup("resources", "setup");
+
+        api.Resource.Annotations.OfType<EndpointAnnotation>().ShouldNotBeEmpty();
+        Gate(builder, "api-resources-setup").Annotations.OfType<EndpointAnnotation>().ShouldBeEmpty();
+    }
+
     [Fact]
     public void the_gate_clones_the_parents_environment_references()
     {
