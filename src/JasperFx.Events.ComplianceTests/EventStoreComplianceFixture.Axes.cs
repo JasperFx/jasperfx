@@ -73,6 +73,14 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsHStoreTagStorage => false;
 
     /// <summary>
+    /// True when one event can carry several values of one tag type (two <c>CabinNumber</c> tags, say). True by
+    /// default, as every store's tag tables can. Marten's <see cref="ComplianceTagStorage.HStore" /> storage cannot: its
+    /// hstore column keeps one value per tag type and refuses a second, so its HStore fixture turns this off and the
+    /// facts that tag one event twice with one type skip there.
+    /// </summary>
+    public virtual bool SupportsSeveralValuesOfOneTagType => true;
+
+    /// <summary>
     /// True in a store that implements tenant-partitioned events (<c>UseTenantPartitionedEvents</c> in Marten and
     /// Polecat) and <see cref="RegisterTenantsAsync" />. Gates
     /// <see cref="TenantPartitionedEventsCompliance{TFixture,TOperations,TQuerySession}" /> and the
