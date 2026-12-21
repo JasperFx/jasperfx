@@ -227,6 +227,18 @@ public sealed class ComplianceStoreConfig
     public bool EnableEventSkipping { get; set; }
 
     /// <summary>
+    /// Turn on extended progression tracking (jasperfx#537): heartbeat, agent status, pause reason, running node
+    /// and the classified failure written onto each shard's progression row and read back by
+    /// <c>AllProjectionProgress</c>. Set by the progression suites (jasperfx#1470).
+    /// </summary>
+    /// <remarks>
+    /// A fixture whose store already tracks it by default (Marten 10) needs to do nothing. One whose store is off
+    /// by default turns it on when this is true, and should leave its default alone when it is false, so the
+    /// other suites keep running on the store's own default.
+    /// </remarks>
+    public bool EnableExtendedProgressionTracking { get; set; }
+
+    /// <summary>
     /// Tenant id → logical database name, for the suites that need a store backed by more than one
     /// database (jasperfx#810). Empty leaves the store single-database, which is every other suite.
     /// </summary>

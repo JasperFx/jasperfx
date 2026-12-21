@@ -17,21 +17,8 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     /// </summary>
     public virtual bool SupportsEventTypeAliases => false;
 
-    /// <summary>
-    /// True when <see cref="MakeEventTypeUnknownAsync" /> can rewrite a stored event so that no type the store knows
-    /// matches it. Gates the unknown event type fact of
-    /// <see cref="EventTypeMappingCompliance{TFixture,TOperations,TQuerySession}" />, which pins
-    /// <see cref="ComplianceExceptionKind.UnknownEventType" />.
-    /// </summary>
-    public virtual bool SupportsUnknownEventTypes => false;
-
-    /// <summary>
-    /// Rewrite the stored event with this sequence so that its event type name and any stored CLR type name match
-    /// nothing the store can resolve, as a deployment that removed an event class would leave it. Only called when
-    /// <see cref="SupportsUnknownEventTypes" /> is true.
-    /// </summary>
-    public virtual Task MakeEventTypeUnknownAsync(long sequence)
-        => throw new NotSupportedException($"{GetType().Name} cannot make a stored event's type unknown.");
+    // SupportsUnknownEventTypes and MakeEventTypeUnknownAsync are declared in EventStoreComplianceFixture.cs
+    // (jasperfx#1469), and EventFailureCategoryCompliance pins the unknown event type category.
 
     /// <summary>
     /// True in a store that can mark stored events as skipped, so its aggregate reads leave them out, and that

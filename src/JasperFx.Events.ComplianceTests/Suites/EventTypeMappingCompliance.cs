@@ -35,19 +35,16 @@ namespace JasperFx.Events.ComplianceTests
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Ported from Marten's <c>no_prior_registration_of_the_event_types</c>,
-    /// <c>SchemaChange/NamespaceChange.HavingEvents_WithSchemaChange_AggregationShouldWork</c> and
-    /// <c>Bug_1019_event_type_not_found_bad_exception_message</c>. A "new build" of the application is a second store
+    /// Ported from Marten's <c>no_prior_registration_of_the_event_types</c> and
+    /// <c>SchemaChange/NamespaceChange.HavingEvents_WithSchemaChange_AggregationShouldWork</c>. A "new build" of the application is a second store
     /// configuration over the same schema: the fixture builds a fresh store for it, which has never seen what the
     /// first one registered, the precedent <see cref="UpcastingCompliance{TFixture,TOperations,TQuerySession}" /> set.
     /// </para>
     /// <para>
-    /// <see cref="ComplianceExceptionKind.UnknownEventType" /> and
-    /// <see cref="ComplianceExceptionKind.EventDeserializationFailure" /> were declared and never asserted before this
-    /// suite. Both facts need the store to damage a stored row, which no shared surface can do, so each is gated on a
-    /// fixture seam: <c>SupportsUnknownEventTypes</c> / <c>MakeEventTypeUnknownAsync</c> (new here) and the existing
-    /// <c>SupportsUnreadableEvents</c> / <c>MakeEventUnreadableAsync</c>. The alias facts are gated on
-    /// <c>SupportsEventTypeAliases</c>, through the registrar's <see cref="IComplianceStoreRegistrar.MapEventType" />.
+    /// Reading an event of an unknown type or with an undeserializable payload is pinned by
+    /// <see cref="EventFailureCategoryCompliance{TFixture,TOperations,TQuerySession}" /> (jasperfx#1469), and not repeated
+    /// here. The alias facts are gated on <c>SupportsEventTypeAliases</c>, through the registrar's
+    /// <see cref="IComplianceStoreRegistrar.MapEventType" />.
     /// The exception messages are product-owned and not asserted.
     /// </para>
     /// </remarks>
@@ -247,64 +244,8 @@ namespace JasperFx.Events.ComplianceTests
             events.Single().EventTypeName.ShouldBe(TypeMappingV2.CargoRelabelled.StoredName);
         }
 
-        // Marten: Bugs/Bug_1019_event_type_not_found_bad_exception_message.unknown_type_should_report_type_name
-        [Fact]
-        public async Task reading_an_event_whose_type_is_unknown_fails_with_the_unknown_event_type_category()
-        {
-            Assert.SkipUnless(theFixture.SupportsUnknownEventTypes,
-                "This event store's fixture cannot make a stored event's type unknown");
-
-            await theFixture.ConfigureAsync(_registered);
-
-            var streamId = Guid.NewGuid();
-            await using (var session = OpenSession())
-            {
-                EventsFor(session).StartStream(streamId, new MappingCrateCounted(3));
-                await SaveChangesAsync(session);
-            }
-
-            long sequence;
-            await using (var session = OpenSession())
-            {
-                sequence = (await EventsFor(session).FetchStreamAsync(streamId, token: Cancellation)).Single().Sequence;
-            }
-
-            await theFixture.MakeEventTypeUnknownAsync(sequence);
-
-            await using var query = OpenSession();
-            await ShouldFailWithAsync(ComplianceExceptionKind.UnknownEventType,
-                () => EventsFor(query).FetchStreamAsync(streamId, token: Cancellation));
-        }
-
-        // jasperfx#1472 (the inventory's "undeserializable payload (EventDeserializationFailure, never asserted)"), over
-        // the row damage marten#6003's parked-identity fact already uses
-        [Fact]
-        public async Task reading_an_event_whose_payload_cannot_be_deserialized_fails_with_the_deserialization_category()
-        {
-            Assert.SkipUnless(theFixture.SupportsUnreadableEvents,
-                "This event store's fixture cannot make a stored event unreadable");
-
-            await theFixture.ConfigureAsync(_registered);
-
-            var streamId = Guid.NewGuid();
-            await using (var session = OpenSession())
-            {
-                EventsFor(session).StartStream(streamId, new MappingCrateCounted(3), new MappingCrateLost(1));
-                await SaveChangesAsync(session);
-            }
-
-            long sequence;
-            await using (var session = OpenSession())
-            {
-                sequence = (await EventsFor(session).FetchStreamAsync(streamId, token: Cancellation)).Last().Sequence;
-            }
-
-            await theFixture.MakeEventUnreadableAsync(sequence);
-
-            await using var query = OpenSession();
-            await ShouldFailWithAsync(ComplianceExceptionKind.EventDeserializationFailure,
-                () => EventsFor(query).FetchStreamAsync(streamId, token: Cancellation));
-        }
+        // The unknown event type and undeserializable payload categories (Marten's Bug_1019) are pinned by
+        // EventFailureCategoryCompliance (jasperfx#1469), so they are not repeated here.
     }
 }
 

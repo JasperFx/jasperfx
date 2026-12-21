@@ -188,29 +188,8 @@ public abstract class EventAppendCompliance<TFixture, TOperations, TQuerySession
 
     // ---- AppendOptimistic / AppendExclusive against a missing stream ----
 
-    // Marten: append_events_optimistic_or_exclusive_with_guid_identity
-    //   .append_optimistic_sad_path_because_the_stream_does_not_already_exist
-    [Fact]
-    public async Task appending_optimistically_to_a_stream_that_does_not_exist_is_refused()
-    {
-        var streamId = Guid.NewGuid();
-
-        await using var session = OpenSession();
-        await ShouldFailWithAsync(ComplianceExceptionKind.NonExistentStream,
-            () => EventsFor(session).AppendOptimistic(streamId, Cancellation, new AppendLedgerCredited(10)));
-    }
-
-    // Marten: append_events_optimistic_or_exclusive_with_guid_identity
-    //   .append_exclusive_sad_path_because_the_stream_does_not_already_exist
-    [Fact]
-    public async Task appending_exclusively_to_a_stream_that_does_not_exist_is_refused()
-    {
-        var streamId = Guid.NewGuid();
-
-        await using var session = OpenSession();
-        await ShouldFailWithAsync(ComplianceExceptionKind.NonExistentStream,
-            () => EventsFor(session).AppendExclusive(streamId, Cancellation, new AppendLedgerCredited(10)));
-    }
+    // The Guid-keyed pair (append_*_sad_path_because_the_stream_does_not_already_exist with Guid identity) is pinned
+    // by EventFailureCategoryCompliance (jasperfx#1469); only the string-keyed pair is new here.
 
     // Marten: append_events_optimistic_or_exclusive_with_string_identity
     //   .append_optimistic_sad_path_because_the_stream_does_not_already_exist

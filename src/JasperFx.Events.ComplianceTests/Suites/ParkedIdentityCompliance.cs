@@ -879,10 +879,10 @@ public abstract class ParkedIdentityCompliance<TFixture, TOperations, TQuerySess
 
             marked.ShouldBe(1);
 
-            // The heartbeat runs every ten seconds
+            // jasperfx#1478: run on the shard's heartbeat, DaemonSettings.ShardHeartbeatInterval, so wait for ten beats
             await eventuallyAsync(async () =>
                 (await parkedRowsAsync(ParkingWatchtowerProjection.ProjectionName)).Count == 0 ? "gone" : null,
-                TimeSpan.FromSeconds(45));
+                ComplianceDaemonTimings.HeartbeatAllowanceFor(theFixture.ShardHeartbeatInterval));
 
             await theTowerMatchesItsStreamAsync(parked);
         }

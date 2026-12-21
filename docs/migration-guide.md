@@ -12,6 +12,11 @@
 * **Batched fetches.** Each fetch fact is a theory over the new `FetchStyle` (`Direct`, `Batched`).
   * `IComplianceBatch` gains `FetchForWriting<T>(Guid)`, `FetchForWriting<T>(Guid, long)`, `FetchForExclusiveWriting<T>(Guid)` and `FetchLatest<T>(Guid)`. They are default members that throw, so an adapter keeps compiling.
   * Implement them in your adapter and set the new `SupportsBatchedAggregateFetching` on the fixture. Until you do, the `Batched` rows skip.
+* **A string-identity cell** ([#1479](https://github.com/JasperFx/jasperfx/issues/1479)). Stream identity is a fixture of the matrix too, beside the lifecycle.
+  * The bases take the aggregate type as a fourth type parameter: `FetchForWritingComplianceBase<,,,TAccount>` and `FetchLatestComplianceBase<,,,TTab>`. The store's `StreamIdentity` follows the type of its `Id`.
+  * Enroll `StringKeyedFetchForWritingCompliance`, `StringKeyedLiveFetchForWritingCompliance`, `StringKeyedAsyncFetchForWritingCompliance`, `StringKeyedFetchLatestCompliance`, `StringKeyedLiveFetchLatestCompliance` and `StringKeyedAsyncFetchLatestCompliance`.
+  * Like the Guid-keyed async leaves, the string-keyed async leaves need `SupportsAsyncDaemon`.
+  * `IComplianceBatch` gains the same four batched fetches by `string` key, also default members. `SupportsBatchedAggregateFetching` covers both.
 
 ## Key Changes in 3.32.1
 

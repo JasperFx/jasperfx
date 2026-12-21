@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <Description>Shared compliance suites for the .NET integrations of Critter Stack stores: ASP.NET Core streaming results, EF Core projections and vector projections. Ships as C# source, not a compiled assembly.</Description>
+        <PackageId>JasperFx.Events.ComplianceTests.DotNet</PackageId>
+        <Version>$(JasperFxVersion)</Version>
+        <PackageTags>eventsourcing;testing;compliance;critterstack;aspnetcore;efcore;vector</PackageTags>
+
+        <!--
+          jasperfx#1475. Kept apart from JasperFx.Events.ComplianceTests on purpose: that package is the
+          specification of store behaviour, which the JVM port adopts, while everything here is a .NET
+          integration (ASP.NET Core, EF Core, Microsoft's vector types) the stores happen to duplicate.
+
+          Source-only for the same reasons as JasperFx.Events.ComplianceTests: the shared aggregates have to
+          be compiled in the consumer, beside the store's own types. Unlike that package it needs no global
+          aliases: every seam is a generic parameter or an abstract fixture member.
+        -->
+        <IncludeBuildOutput>false</IncludeBuildOutput>
+        <SuppressDependenciesWhenPacking>false</SuppressDependenciesWhenPacking>
+        <NoPackageAnalysis>true</NoPackageAnalysis>
+        <GenerateDocumentationFile>false</GenerateDocumentationFile>
+
+        <!-- Authored to the floor the consumers share, not to this repo's conveniences. -->
+        <ImplicitUsings>false</ImplicitUsings>
+        <LangVersion>13</LangVersion>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\JasperFx.Events\JasperFx.Events.csproj" />
+
+        <!-- Never xunit.v3 itself from a shared library: it forces OutputType=Exe onto consumers. -->
+        <PackageReference Include="xunit.v3.extensibility.core" />
+        <PackageReference Include="xunit.v3.assert" />
+        <PackageReference Include="Shouldly" />
+
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <!-- The streaming results are IResults, executed against a DefaultHttpContext. Packed as a framework
+             reference, so a consuming test project gets the shared framework from this package. -->
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <!-- The payload: every compliance source, compiled inside the consumer. -->
+        <Content Include="**\*.cs"
+                 Exclude="bin\**\*.cs;obj\**\*.cs"
+                 Pack="true"
+                 BuildAction="Compile"
+                 PackagePath="contentFiles\cs\any\JasperFx.Events.ComplianceTests.DotNet\" />
+    </ItemGroup>
+
+</Project>

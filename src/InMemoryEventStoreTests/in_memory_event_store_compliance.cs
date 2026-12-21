@@ -31,6 +31,19 @@ public class live_fetch_for_writing_compliance
 public class live_fetch_latest_compliance
     : LiveFetchLatestCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// The string-keyed cells, live and inline (the store has no daemon).
+public class string_keyed_fetch_for_writing_compliance
+    : StringKeyedFetchForWritingCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class string_keyed_live_fetch_for_writing_compliance
+    : StringKeyedLiveFetchForWritingCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class string_keyed_fetch_latest_compliance
+    : StringKeyedFetchLatestCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class string_keyed_live_fetch_latest_compliance
+    : StringKeyedLiveFetchLatestCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 public class live_aggregation_compliance
     : LiveAggregationCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
@@ -108,6 +121,10 @@ public class event_rewrite_compliance
 
 public class backfill_compliance
     : BackfillCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+// jasperfx#1469: the failure categories, by kind. The non-existent stream and unreadable event facts run here
+public class event_failure_category_compliance
+    : EventFailureCategoryCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
 // marten#6003: the reference store for parking the failing slice
 public class parked_identity_compliance

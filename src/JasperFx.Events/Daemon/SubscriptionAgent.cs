@@ -18,7 +18,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
 
     private TaskCompletionSource? _rebuild;
     private IDaemonRuntime _runtime = new NulloDaemonRuntime();
-    private Timer? _heartbeatTimer;
+    private ITimer? _heartbeatTimer;
 
     // #4721: true while a continuous-startup optimized rebuild runs OFF the command-loop consumer.
     // Only ever read/written on the command-loop thread (Apply), so it needs no synchronization.
@@ -985,7 +985,15 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         // A second start must not orphan the first timer, which nothing could dispose afterward
         Interlocked.Exchange(ref _heartbeatTimer, null)?.Dispose();
 
-        _heartbeatTimer = new Timer(_ =>
+        // jasperfx#1478: the interval comes from DaemonSettings.ShardHeartbeatInterval through the runtime, and
+        // the timer from the agent's TimeProvider, so a test can drive the beat with a fake clock
+        var interval = _runtime.ShardHeartbeatInterval;
+
+        // DaemonSettings refuses a non-positive interval, but a runtime is an interface anyone can implement, and a
+        // zero period would arm a timer that fires once and never beats again
+        if (interval <= TimeSpan.Zero) interval = DaemonSettings.DefaultShardHeartbeatInterval;
+        HeartbeatInterval = interval;
+        _heartbeatTimer = _timeProvider.CreateTimer(_ =>
         {
             if (_cancellation.IsCancellationRequested) return;
 
@@ -1011,8 +1019,14 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
 
             // marten#6003: a slice index kept for parking drops rows that fell out of its window
             maintainSliceIndex();
-        }, null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
+        }, null, interval, interval);
     }
+
+    /// <summary>
+    /// jasperfx#1478: the interval the heartbeat was last armed with, from
+    /// <see cref="IDaemonRuntime.ShardHeartbeatInterval"/>. Null until the agent first starts.
+    /// </summary>
+    internal TimeSpan? HeartbeatInterval { get; private set; }
 
     private async Task loadNextWithinBudgetAsync()
     {

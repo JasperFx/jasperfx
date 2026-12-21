@@ -17,7 +17,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// <see cref="Execute"/> has run.
 /// </para>
 /// <para>
-/// The aggregate fetches (jasperfx#1466) are default members that throw, so a store's adapter keeps
+/// The aggregate fetches, by <c>Guid</c> and by <c>string</c> key (jasperfx#1466), are default members that throw, so a store's adapter keeps
 /// compiling against a newer compliance package. A store that implements them sets
 /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsBatchedAggregateFetching" />,
 /// and until it does the batched rows of the fetch suites skip.
@@ -53,6 +53,19 @@ public interface IComplianceBatch
     /// check to a save.
     /// </summary>
     Task<T?> AggregateByTags<T>(EventTagQuery query) where T : class => throw tagReadsNotImplemented();
+
+    /// <summary>The batched <c>FetchForWriting&lt;T&gt;(string)</c>, on a string-keyed store.</summary>
+    Task<IEventStream<T>> FetchForWriting<T>(string key) where T : class => throw notImplemented();
+
+    /// <summary>The batched <c>FetchForWriting&lt;T&gt;(string, long)</c>.</summary>
+    Task<IEventStream<T>> FetchForWriting<T>(string key, long expectedVersion) where T : class
+        => throw notImplemented();
+
+    /// <summary>The batched <c>FetchForExclusiveWriting&lt;T&gt;(string)</c>.</summary>
+    Task<IEventStream<T>> FetchForExclusiveWriting<T>(string key) where T : class => throw notImplemented();
+
+    /// <summary>The batched <c>FetchLatest&lt;T&gt;(string)</c>.</summary>
+    Task<T?> FetchLatest<T>(string key) where T : class => throw notImplemented();
 
     Task Execute(CancellationToken token = default);
 

@@ -442,13 +442,14 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | The DCB append condition: precise conflicts, event-type conditions, no deadlocks under racing saves | `DcbAppendConditionCompliance` |
 | `AssignTagWhere` | `AssignTagWhereCompliance` |
 | DCB `HasTag` predicates in event LINQ queries | `DcbHasTagLinqCompliance` |
-| Async daemon smoke + rebuild | `AsyncDaemonCompliance` |
+| Async daemon smoke + rebuild, and the shard heartbeat following `DaemonSettings.ShardHeartbeatInterval` (jasperfx#1478) | `AsyncDaemonCompliance` |
 | Aggregate type auto-discovery | `AutoDiscoveredAggregateCompliance` |
 | `EventProjection` registration and enrichment | `EventProjectionRegistrationCompliance`, `EventProjectionEnrichmentCompliance` |
 | Rebuild concurrency cap resolution | `RebuildConcurrencyCapCompliance` |
 | Session correlation / causation from `Activity` | `ActivityCorrelationCompliance` |
 | String stream identity, single stream projections | `StringIdentitySingleStreamCompliance` |
 | Write handles and stream concurrency | `FetchForWritingCompliance` |
+| The failure categories by kind: non-existent stream, unknown event type, unreadable event, locked stream (jasperfx#1469) | `EventFailureCategoryCompliance` |
 | The second-level `FetchForWriting` snapshot cache | `AggregateWriteCacheCompliance` |
 | Stream reads, time travel, stream state | `StreamReadCompliance` |
 | The `IEvent` envelope contract | `EventMetadataCompliance` |
@@ -492,6 +493,9 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | Event upcasting — old stored schemas read as the current types | `UpcastingCompliance` |
 | Projection `RaiseSideEffects` — raised events and published messages | `ProjectionSideEffectCompliance` |
 | A reachable `IProjectionCoordinator` over the documented registration | `ProjectionCoordinatorCompliance` |
+| Extended progression tracking (jasperfx#1470): telemetry written in batches onto existing rows only, the running node from the daemon's tracker, a failure before the first commit recorded at the start position and cleared by that commit, a failed rebuild-mode run resumed from its committed progress; gated by `SupportsExtendedProgression`, with `CommitProjectionProgressAsync` the store's own progression write | `ExtendedProgressionCompliance` |
+| Previewing and advancing the high water mark (`IEventStore.PreviewHighWaterAdvanceAsync` / `AdvanceHighWaterMarkToLatestAsync`, jasperfx#1031) over one store-global mark; gated by `SupportsHighWaterAdvance`, with the `DeleteStreamEventRowsAsync` and `WriteHighWaterMarkAsync` data seams | `HighWaterAdvanceCompliance` |
+| Read-your-writes (marten#6004): `LastAppendedPosition` and `IEventStore.WaitForProjectionsAsync` reached, timed out, paused and rebuilding; gated by `SupportsReadYourWrites` | `ReadYourWritesCompliance` |
 | Natural keys — reaching a stream by its business identifier, and its uniqueness across streams | `NaturalKeyCompliance` |
 | `AlwaysEnforceConsistency` — a version check with no events appended | `AlwaysEnforceConsistencyCompliance` |
 | The stream-fetch query plans, standalone and batched | `StreamQueryPlanCompliance` |
@@ -1065,8 +1069,9 @@ because a contradiction *between* two suites is only visible to something enroll
 
 **Four things jasperfx#898 proposed and this suite deliberately does not cover**: bulk-insert
 duplicate handling, patching, soft deletes, and a delete-all-tenant-data administration call. All
-four are on the settled out-of-scope list below — they are the surfaces jasperfx#647 declined to
-abstract — and **a tenant axis is not a reason to reopen them**. The same line holds inside the query
+four were surfaces jasperfx#647 declined to abstract, and **a tenant axis is not a reason to reopen
+them**: they come in under the duplication rule below, as the stores' duplicated tests, and not as
+tenant facts in this suite. The same line holds inside the query
 fact: its operators are `DocumentQueryCompliance`'s closed minimum translatable set plus the async
 terminators, not the wider set (`GroupBy`, `Sum`, `LoadMany`, compiled queries) the issue named.
 Pinning tenant scoping over an operator is also pinning the operator.
@@ -1107,15 +1112,15 @@ Six suites from the Marten test inventory (marten#6366, workstream 3d). Each fac
 from.
 
 - `EventAppendCompliance`: what `StartStream`, `AppendOptimistic` and `AppendExclusive` refuse (an existing stream, no
-  events, a missing stream, a lost optimistic race) and several streams in one unit of work. It is the first suite to
-  assert `ComplianceExceptionKind.ExistingStreamIdCollision` and `NonExistentStream`. No new seam.
+  events, a missing string-keyed stream, a lost optimistic race) and several streams in one unit of work. It is the first
+  suite to assert `ComplianceExceptionKind.ExistingStreamIdCollision`. The Guid-keyed missing-stream pair is in
+  `EventFailureCategoryCompliance` (jasperfx#1469). No new seam.
 - `StreamIdentityGuardCompliance`: `Guid.Empty`, `""` and `null` name no stream, so a read, a live fold, `FetchLatest`
   or `CompactStreamAsync` never treats them as a wildcard (marten#6283). No new seam.
 - `EventTypeMappingCompliance`: the event type name, not the CLR type, is what a store resolves. A "new build" of the
   application is a second configuration over the same schema, as in `UpcastingCompliance`. The alias facts go through
-  the new registrar member `MapEventType`, gated on `SupportsEventTypeAliases`. The unknown-type fact needs the new
-  fixture seam `MakeEventTypeUnknownAsync`, gated on `SupportsUnknownEventTypes`; the deserialization fact reuses
-  `MakeEventUnreadableAsync`. Together they assert the last two declared-but-unasserted exception kinds.
+  the new registrar member `MapEventType`, gated on `SupportsEventTypeAliases`. An unknown type and an undeserializable
+  payload on read are `EventFailureCategoryCompliance`'s (jasperfx#1469).
 - `AggregationConventionCompliance`: `Create` versus `Apply` versus a default constructor, an event constructor beside
   `ShouldDelete`, `Apply` on a base type or interface, the stamped `Version` member and unhandled events, each a theory
   over Live, Inline and Async. CLR-shape-only cases stay with the products.
@@ -1241,6 +1246,37 @@ Every fact registers fresh tenants, so the sequences start at 1 and no fact sees
 the products: the partition and sequence DDL, high-water internals (deleting a row to make a gap is not portable),
 the managed-tenant registry and sharded placement.
 
+## The duplication rule (jasperfx#1465)
+
+Decided by the Critter Stack owner on 2026-12-21: **any test that is logically duplicated in Marten,
+Polecat and Fisher is a candidate to move up to the compliance tests.** Where a test is in fact
+maintained in more than one store, kept in step by hand, the shared suite is its home, and the store
+copies are deleted once the store enrolls the suite. That replaces the older position that general
+LINQ and patching were out of shared scope permanently: in practice both were kept in step across the
+three stores by hand (about 400 Marten LINQ tests have parity copies in Polecat or Fisher, following
+Marten issue numbers one for one, and `patching_api` has counterparts in both sibling stores), which is
+exactly the duplication a shared suite removes.
+
+What still does **not** belong here:
+
+* Behaviour that exists in only one store. A test with no counterpart elsewhere stays with its product.
+* Storage internals: table layout, DDL and schema migration, table partitioning, node distribution /
+  HotCold, high-water detection internals. If a behaviour only makes sense in terms of one engine's
+  storage, it belongs in that product's own test suite.
+* Anything a store cannot reach through the shared interfaces or a small, documented fixture seam.
+  Where a shared suite needs a seam, the seam is part of the change, and it defaults off.
+
+**The suites are also the specification for the Kotlin/JVM port** (JasperFx/CritterStackOnTheJVM,
+`CritterStack.*`). The one exception is automatic dirty checking for documents, which the JVM port will
+not support, so keep dirty-tracking facts separable from identity-map and pending-change facts. A suite
+tied to .NET query syntax (a LINQ suite, a patching suite written as expressions) needs a JVM-side
+translation rather than a port, and says so in its remarks.
+
+Tests that are duplicated but are .NET integration features rather than store behaviour (ASP.NET Core
+streaming, ETags and health checks, EF Core projections, pgvector projections) live in a separate .NET
+integration compliance package (jasperfx#1475) rather than here, so these suites stay close to pure
+store behaviour and to what the JVM port adopts.
+
 ## What is deliberately out of scope
 
 Storage layout and DDL, table partitioning, node distribution / HotCold, and high-water detection
@@ -1249,20 +1285,15 @@ its own sequence and its own projection progress are behaviour, and the shared c
 through `IEventStore.DistributesAgentsPerTenant`. The partitions, sequences and DDL behind it stay out. If a behavior only makes sense in terms of one engine's storage, it belongs in that
 product's own test suite, not here.
 
-**General LINQ and query-provider behavior is out of scope permanently**, not pending a contract. The
-stores' query languages diverge structurally enough that a shared suite would pin coincidence rather
-than contract. This has been the position since the library was designed; it is restated here
-because it had drifted into "blocked until a shared document store contract exists", which wrongly
-reads as deferred work. It is not deferred. A file like `Polecat.Tests/Linq/additional_linq_operator_tests.cs`
-is a product-owned test file, not a port awaiting absorption (marten#5155).
+internals, and behaviour only one store has. See the duplication rule above for what moves here.
 
-`DocumentQueryCompliance` is not a counter-example to that, and must not be allowed to grow into
-one. It pins a closed **minimum translatable set** — `Where`, `Select`, `OrderBy` /
+`DocumentQueryCompliance` pins a closed **minimum translatable set** — `Where`, `Select`, `OrderBy` /
 `OrderByDescending`, `ThenBy` / `ThenByDescending`, `Take`, `Skip`, `Distinct` — because a consumer
 holding only an `IQueryable<T>` has no way to discover whether a store translates those or silently
 does not. That set is closed by measurement (the operators `CritterWatch.Services` actually applies
-to a `Query<T>()` chain), not open by principle. Operators outside it stay product-owned however many
-stores happen to support them.
+to a `Query<T>()` chain), not open by principle. LINQ tests that the stores duplicate move up under
+the duplication rule into suites of their own, marked as needing a JVM-side translation, rather than
+growing this one.
 
 `DocumentSearchCompliance` (jasperfx#842/#843) is the other apparent counter-example, and the line
 it holds is different again. **It is not a relevance suite and must not become one.** How good a
@@ -1304,10 +1335,10 @@ radius (marten#5440's other half, polecat#723 point 3). Pinning it here would fa
 question none of them has answered.
 
 Session semantics *are* now in scope, via the document contract above, and so are session listeners
-(`IDocumentCommitListener`, jasperfx#679). The rest of the document-db side — patching, bulk insert,
-LINQ joins / grouping / `Include`, the stores' `Advanced` surfaces and schema management — stays out,
-and that exclusion is now a settled boundary rather than an open question: those are the surfaces
-jasperfx#647 deliberately declined to abstract.
+(`IDocumentCommitListener`, jasperfx#679). Patching, bulk insert and LINQ joins / grouping / `Include`
+were left out when jasperfx#647 declined to abstract them; under the duplication rule they come in as
+the stores' duplicated tests move up. Schema management and the parts of the stores' `Advanced`
+surfaces that only one store has stay out.
 
 Soft deletes and document metadata stay off the session *contract* as well, but they are no longer
 unpinned (jasperfx#785). The survey behind that issue found that their declarative half was already
@@ -1342,6 +1373,62 @@ that `GroupBy` is tenant-scoped is a suite asserting that `GroupBy` translates.
 
 New cross-store event sourcing behavior should land as a compliance suite first, and only then be
 enrolled by each product.
+
+## Contract members, failure categories and facts that only the reference store runs (jasperfx#1469)
+
+An inventory of Marten's tests against 3.34.0 found parts of the shared contract that no running fact
+checked. 3.35.0 covers them:
+
+* `DocumentWriteContractCompliance` asserts `Insert` (a duplicate fails with the lifted
+  `DocumentAlreadyExistsException`), `Update` (a missing document fails with the fixture's
+  `NonExistentDocumentExceptionType`, Marten's `NonExistentDocumentException`), `CheckExistsAsync`,
+  `StoreObjects`, and the shared session hooks `AddSaveListener` and `AddTransactionParticipant`. The
+  hook facts are gated by `SupportsSharedSaveListeners` and `SupportsSharedTransactionParticipants`,
+  both default false because the contract's defaults refuse; Fisher implements both (fisher#581), the
+  in-memory reference store implements the listener.
+* `EventFailureCategoryCompliance` asserts four `ComplianceExceptionKind`s that were declared and never
+  asserted: `NonExistentStream` (`AppendOptimistic` and `AppendExclusive` on a missing stream, every
+  store), `UnknownEventType` (behind `SupportsUnknownEventTypes` and the `MakeEventTypeUnknownAsync`
+  seam), `EventDeserializationFailure` (behind the existing `SupportsUnreadableEvents` /
+  `MakeEventUnreadableAsync` seam) and `StreamLocked` (behind `SupportsStreamLocking` and the
+  `OpenSessionThatGivesUpOnLocksQuickly` seam).
+
+Some facts run on no product store, and that is recorded rather than left to look like dead code. They
+all run on the in-memory reference store, which is the point of having one:
+
+* The 8 `BackfillCompliance` facts. Marten (marten#5632), Polecat (polecat#1055) and Fisher (the backfill
+  half of fisher#643) excuse the suite until each runs projection backfills. Note that
+  `InMemoryEventStoreTests` is not part of CI (`./build.sh TestInMemoryEventStore` runs it locally), so a
+  change to this suite needs that run.
+* The 3 tenant-scoped-write facts of `DocumentConjoinedTenancyCompliance`, gated by
+  `SupportsTenantScopedWrites` until each store's session forwards `IDocumentWriteOperations.ForTenant` to
+  its own `ForTenant`, which none of Marten, Polecat and Fisher does yet. They run in CI through
+  `EventStoreTests`.
+* The identity-less tag-document fact of `SingleTagProjectionCompliance`, gated by
+  `SupportsIdentityLessTagDocuments`: every Marten, Polecat and Fisher document needs an identity member,
+  so this is a divergence the stores keep rather than a gap.
+
+Not shared yet, because the shared document interfaces lack the members: **document session tracking**
+(the identity map, `Eject`, pending changes) and **batch queries**. Those suites wait on the interface
+members. When they come, keep the automatic dirty-checking facts in their own suite, apart from the
+identity-map and pending-change facts, because the JVM port will not support dirty checking.
+
+## Daemon timings for the suites (jasperfx#1478)
+
+Every store fixture gives its store the shared fast daemon timings from one call in `BuildStoreAsync`:
+
+```csharp
+UseComplianceDaemonTimings(options.Projections);   // Marten's and Polecat's StoreOptions.Projections
+```
+
+`ComplianceDaemonTimings` sets `DaemonSettings.ShardHeartbeatInterval` to 500 ms, `SlowPollingTime` to
+100 ms and `FastPollingTime` to 50 ms, and nothing else: the stale-sequence threshold, the gap-skip and
+high-water timings and `IdentityRebuildGuard.DefaultLiveWindow` keep their defaults, because shortening
+them changes what is tested rather than how long a fact waits. The facts that wait on a shard heartbeat
+(a durable parked request, a slice-index prune) size their wait from the fixture's
+`ShardHeartbeatInterval`, ten beats and at least five seconds, so they stay correct on a fixture that
+keeps the default ten seconds. `AsyncDaemonCompliance.a_running_shard_beats_at_the_configured_heartbeat_interval`
+holds a store that shortened the interval to it, and skips on one that did not.
 
 ## Guarding against a suite left out silently (jasperfx#1091)
 
