@@ -85,7 +85,7 @@ public partial class InMemoryEventOperations : EventOperationsBase, IEventStoreO
         DateTimeOffset? timestamp = null, long fromVersion = 0, CancellationToken token = default)
     {
         assertGuidIdentity();
-        return Task.FromResult(Store.EventsFor(streamId, version, timestamp, fromVersion));
+        return Task.FromResult(readable(Store.EventsFor(streamId, version, timestamp, fromVersion)));
     }
 
     /// <inheritdoc />
@@ -93,7 +93,15 @@ public partial class InMemoryEventOperations : EventOperationsBase, IEventStoreO
         DateTimeOffset? timestamp = null, long fromVersion = 0, CancellationToken token = default)
     {
         assertStringIdentity();
-        return Task.FromResult(Store.EventsFor(streamKey, version, timestamp, fromVersion));
+        return Task.FromResult(readable(Store.EventsFor(streamKey, version, timestamp, fromVersion)));
+    }
+
+    // jasperfx#1469: an event marked unreadable fails a stream read the way a body the store can't deserialize
+    // fails one on a real store, not only the daemon's loaders
+    private IReadOnlyList<IEvent> readable(IReadOnlyList<IEvent> events)
+    {
+        var unreadable = events.FirstOrDefault(x => Store.IsUnreadable(x.Sequence));
+        return unreadable == null ? events : throw InMemoryDocumentStore.UnreadableFailure(unreadable);
     }
 
     /// <inheritdoc />

@@ -26,6 +26,10 @@ namespace JasperFx.Events.ComplianceTests;
 /// PostgreSQL-only operators (full text, JSONB containment, jsonpath) and store-only APIs (<c>Include</c>,
 /// <c>Stats</c>, paged lists, compiled queries, raw JSON) stay in each store.
 /// </para>
+/// <para>
+/// Written in .NET query syntax, so for the Kotlin/JVM port these suites need a translation into its property-path DSL
+/// rather than a port: they are the behavioural reference, not something it runs.
+/// </para>
 /// </remarks>
 public abstract class LinqComplianceSuite<TFixture> : DocumentStorageComplianceSuite<TFixture>
     where TFixture : DocumentStorageComplianceFixture, new()

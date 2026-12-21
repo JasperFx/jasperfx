@@ -217,7 +217,10 @@ public static class IdentityRebuildGuard
 {
     /// <summary>
     /// How recently a progression row has to have been written by a running agent to count as live. Matches
-    /// the subscription agent's heartbeat cadence with room for a missed beat.
+    /// the subscription agent's heartbeat cadence with room for a missed beat. jasperfx#1478:
+    /// <see cref="DaemonSettings.ShardHeartbeatInterval"/> is capped at a third of this window
+    /// (<see cref="DaemonSettings.MaximumShardHeartbeatInterval"/>), so a running shard always beats at least
+    /// three times within it, whatever interval its node runs with.
     /// </summary>
     public static readonly TimeSpan DefaultLiveWindow = TimeSpan.FromSeconds(30);
 
