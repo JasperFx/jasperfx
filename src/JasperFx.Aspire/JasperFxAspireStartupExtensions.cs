@@ -78,6 +78,8 @@ public static class JasperFxAspireStartupExtensions
                 .AddProject(gateName, projectMetadata.ProjectPath)
                 .WithArgs(BuildArgs(spec.Verb, arguments));
 
+            RemoveEndpoints(gateBuilder.Resource);
+
             CloneReferences(gateBuilder.Resource, envAnnotations, waitAnnotations, relationshipAnnotations);
 
             gate.ConfigureGate?.Invoke(gateBuilder);
@@ -102,6 +104,18 @@ public static class JasperFxAspireStartupExtensions
         }
 
         return parent;
+    }
+
+    // AddProject() gives the gate the endpoints of the project's launch profile, which are the parent's
+    // endpoints too. A gate runs a verb and exits, so it serves nothing, but while it held the same
+    // port Aspire could not allocate that port to the parent: the service started with an unresolved
+    // ASPNETCORE_URLS and never answered on the address the dashboard shows.
+    private static void RemoveEndpoints(IResource gate)
+    {
+        foreach (var endpoint in gate.Annotations.OfType<EndpointAnnotation>().ToArray())
+        {
+            gate.Annotations.Remove(endpoint);
+        }
     }
 
     private static void CloneReferences(

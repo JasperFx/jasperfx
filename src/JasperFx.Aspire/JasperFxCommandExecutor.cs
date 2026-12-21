@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
@@ -140,10 +141,20 @@ internal sealed class JasperFxCommandExecutor
             try
             {
                 var value = await ResolveValueAsync(rawValue, cancellationToken);
-                if (value != null)
+                if (value == null)
                 {
-                    resolved[key] = value;
+                    continue;
                 }
+
+                if (IsUnresolvedTemplate(value))
+                {
+                    logger.LogDebug(
+                        "Environment variable '{Key}' for '{Resource}' is a template only Aspire's orchestrator can fill in; it is left out of the JasperFx command child process.",
+                        key, resource.Name);
+                    continue;
+                }
+
+                resolved[key] = value;
             }
             catch (OperationCanceledException)
             {
@@ -171,6 +182,18 @@ internal sealed class JasperFxCommandExecutor
         }
 
         return resolved;
+    }
+
+    /// <summary>
+    /// Some values Aspire gives a project are templates its orchestrator fills in as it starts the
+    /// process, e.g. OTEL_SERVICE_NAME as <c>{{- index .Annotations "otel-service-name" -}}</c> and
+    /// ASPNETCORE_URLS with <c>{{- portForServing "api" -}}</c>. A command's child process is started
+    /// here, not by the orchestrator, so such a value would reach it as the literal template.
+    /// </summary>
+    internal static bool IsUnresolvedTemplate(string value)
+    {
+        var start = value.IndexOf("{{", StringComparison.Ordinal);
+        return start >= 0 && value.IndexOf("}}", start, StringComparison.Ordinal) > start;
     }
 
     private static async Task<string?> ResolveValueAsync(object rawValue, CancellationToken cancellationToken)
@@ -236,8 +259,11 @@ internal sealed class JasperFxCommandExecutor
             return CommandResults.Success();
         }
 
+        // The dashboard renders this message as markup and refuses anything that looks like a tag,
+        // which a .NET stack trace does (Task<bool>, Span<object>): the refusal took the whole
+        // dashboard page down. The full output is in the resource's console logs either way.
         var message = outputTail.Length > 0
-            ? $"'{verb}' exited with code {exitCode}. {outputTail}"
+            ? $"'{verb}' exited with code {exitCode}. {WebUtility.HtmlEncode(outputTail)}"
             : $"'{verb}' exited with code {exitCode}.";
 
         return CommandResults.Failure(message);

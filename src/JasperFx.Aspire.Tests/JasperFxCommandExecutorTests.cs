@@ -85,6 +85,55 @@ public class JasperFxCommandExecutorTests
         environment["ASPNETCORE_ENVIRONMENT"].ShouldBe("Development");
     }
 
+    // Aspire's orchestrator fills these templates in as it starts a project. A command's child process
+    // is started by the executor instead, so the literal template reached it: Wolverine took
+    // OTEL_SERVICE_NAME as its service name and `describe` failed building a Uri from it.
+    [Fact]
+    public async Task resolve_environment_leaves_out_values_only_the_orchestrator_can_fill_in()
+    {
+        var resource = new TestResource("api");
+        resource.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
+        {
+            context.EnvironmentVariables["OTEL_SERVICE_NAME"] = "{{- index .Annotations \"otel-service-name\" -}}";
+            context.EnvironmentVariables["ASPNETCORE_URLS"] = "http://localhost:{{- portForServing \"api\" -}}";
+            context.EnvironmentVariables["ConnectionStrings__postgres"] = "Host=localhost;Port=5432";
+            return Task.CompletedTask;
+        }));
+
+        var executionContext = new DistributedApplicationExecutionContext(DistributedApplicationOperation.Run);
+
+        var environment = await JasperFxCommandExecutor.ResolveEnvironmentAsync(
+            resource, executionContext, NullLogger.Instance, CancellationToken.None);
+
+        environment.ShouldNotContainKey("OTEL_SERVICE_NAME");
+        environment.ShouldNotContainKey("ASPNETCORE_URLS");
+        environment["ConnectionStrings__postgres"].ShouldBe("Host=localhost;Port=5432");
+    }
+
+    [Theory]
+    [InlineData("{{- index .Annotations \"otel-service-name\" -}}", true)]
+    [InlineData("http://localhost:{{- portForServing \"api\" -}}", true)]
+    [InlineData("Host=localhost;Password={{not closed", false)]
+    [InlineData("}} backwards {{", false)]
+    [InlineData("Host=localhost;Port=5432", false)]
+    public void recognizes_an_unresolved_orchestrator_template(string value, bool expected)
+    {
+        JasperFxCommandExecutor.IsUnresolvedTemplate(value).ShouldBe(expected);
+    }
+
+    // The dashboard renders the failure message as markup and throws on anything shaped like a tag,
+    // which took the dashboard page down when the output was a .NET stack trace.
+    [Fact]
+    public void map_result_failure_carries_no_markup_from_the_output()
+    {
+        var result = JasperFxCommandExecutor.MapResult("describe", 1,
+            "at async Task<bool> DescribeCommand.Execute(DescribeInput input)");
+
+        result.Message.ShouldNotContain("<");
+        result.Message.ShouldNotContain(">");
+        result.Message.ShouldContain("Task&lt;bool&gt;");
+    }
+
     // Cancellation is not a resolution failure to swallow — it must propagate so the command reports
     // Canceled rather than silently launching the child with a partial environment.
     [Fact]
