@@ -492,6 +492,9 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | Event upcasting — old stored schemas read as the current types | `UpcastingCompliance` |
 | Projection `RaiseSideEffects` — raised events and published messages | `ProjectionSideEffectCompliance` |
 | A reachable `IProjectionCoordinator` over the documented registration | `ProjectionCoordinatorCompliance` |
+| Extended progression tracking (jasperfx#1470): telemetry written in batches onto existing rows only, the running node from the daemon's tracker, a failure before the first commit recorded at the start position and cleared by that commit, a failed rebuild-mode run resumed from its committed progress; gated by `SupportsExtendedProgression`, with `CommitProjectionProgressAsync` the store's own progression write | `ExtendedProgressionCompliance` |
+| Previewing and advancing the high water mark (`IEventStore.PreviewHighWaterAdvanceAsync` / `AdvanceHighWaterMarkToLatestAsync`, jasperfx#1031) over one store-global mark; gated by `SupportsHighWaterAdvance`, with the `DeleteStreamEventRowsAsync` and `WriteHighWaterMarkAsync` data seams | `HighWaterAdvanceCompliance` |
+| Read-your-writes (marten#6004): `LastAppendedPosition` and `IEventStore.WaitForProjectionsAsync` reached, timed out, paused and rebuilding; gated by `SupportsReadYourWrites` | `ReadYourWritesCompliance` |
 | Natural keys — reaching a stream by its business identifier, and its uniqueness across streams | `NaturalKeyCompliance` |
 | `AlwaysEnforceConsistency` — a version check with no events appended | `AlwaysEnforceConsistencyCompliance` |
 | The stream-fetch query plans, standalone and batched | `StreamQueryPlanCompliance` |
