@@ -767,6 +767,15 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
         await catchUpAsync();
         (await snapshotAsync(streamId))!.Balance.ShouldBe(150);
 
+        // With no expected version first, then with the stream's own: the same answer either way.
+        await using (var unversionedSession = OpenSession())
+        {
+            var unversioned = await FetchForWritingAsync<ComplianceAccount>(unversionedSession, streamId, style);
+            unversioned.Aggregate.ShouldNotBeNull();
+            unversioned.Aggregate.Balance.ShouldBe(150);
+            unversioned.StartingVersion.ShouldBe(3);
+        }
+
         await using (var session = OpenSession())
         {
             var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style, 3);
