@@ -31,6 +31,19 @@ public class live_fetch_for_writing_compliance
 public class live_fetch_latest_compliance
     : LiveFetchLatestCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// The string-keyed cells, live and inline (the store has no daemon).
+public class string_keyed_fetch_for_writing_compliance
+    : StringKeyedFetchForWritingCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class string_keyed_live_fetch_for_writing_compliance
+    : StringKeyedLiveFetchForWritingCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class string_keyed_fetch_latest_compliance
+    : StringKeyedFetchLatestCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class string_keyed_live_fetch_latest_compliance
+    : StringKeyedLiveFetchLatestCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 public class live_aggregation_compliance
     : LiveAggregationCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 

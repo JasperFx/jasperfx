@@ -17,11 +17,20 @@ public record MoneyDeposited(decimal Amount);
 public record MoneyWithdrawn(decimal Amount);
 
 /// <summary>
+/// What the fetch-for-writing facts read off an account, whichever identity keys it.
+/// </summary>
+public interface IComplianceAccount
+{
+    string Owner { get; }
+    decimal Balance { get; }
+}
+
+/// <summary>
 /// A deliberately plain self-aggregating type. The point of this suite is the write handle and its
 /// concurrency semantics, not the aggregation conventions, which
 /// <see cref="SelfAggregatingEvolveCompliance{TFixture,TOperations,TQuerySession}"/> already covers.
 /// </summary>
-public partial class ComplianceAccount
+public partial class ComplianceAccount : IComplianceAccount
 {
     public Guid Id { get; set; }
     public string Owner { get; set; } = string.Empty;
@@ -34,31 +43,63 @@ public partial class ComplianceAccount
     public void Apply(MoneyWithdrawn e) => Balance -= e.Amount;
 }
 
+/// <summary>
+/// <see cref="ComplianceAccount"/> on a string-keyed store: the same folding, keyed by the stream's key.
+/// </summary>
+public partial class StringComplianceAccount : IComplianceAccount
+{
+    public string Id { get; set; } = string.Empty;
+    public string Owner { get; set; } = string.Empty;
+    public decimal Balance { get; set; }
+
+    public static StringComplianceAccount Create(AccountOpened e) => new() { Owner = e.Owner };
+
+    public void Apply(MoneyDeposited e) => Balance += e.Amount;
+
+    public void Apply(MoneyWithdrawn e) => Balance -= e.Amount;
+}
+
 #endregion
 
 /// <summary>
 /// The write handle contract — <c>FetchForWriting</c>, <c>FetchForExclusiveWriting</c>,
 /// <c>WriteToAggregate</c>, <c>AppendOptimistic</c>/<c>AppendExclusive</c> and version-checked
-/// <c>Append</c> — plus the concurrency failures all of them share, for one aggregate lifecycle.
+/// <c>Append</c> — plus the concurrency failures all of them share, for one aggregate lifecycle and one
+/// stream identity.
 /// </summary>
+/// <typeparam name="TAccount">
+/// <see cref="ComplianceAccount"/> on a Guid-keyed store, <see cref="StringComplianceAccount"/> on a
+/// string-keyed one. The store's <see cref="StreamIdentity"/> follows the type of the account's <c>Id</c>.
+/// </typeparam>
 /// <remarks>
 /// <para>
-/// <b>The lifecycle matrix (jasperfx#1466).</b> Every fact here runs once per lifecycle the aggregate can
-/// have, through three leaf suites a store enrolls separately:
-/// <see cref="FetchForWritingCompliance{TFixture,TOperations,TQuerySession}"/> (an inline snapshot, the
-/// suite's original shape), <see cref="LiveFetchForWritingCompliance{TFixture,TOperations,TQuerySession}"/>
-/// (registered nowhere, folded on every fetch) and
-/// <see cref="AsyncFetchForWritingCompliance{TFixture,TOperations,TQuerySession}"/> (a snapshot the daemon
-/// writes). The write handle has to behave the same whichever it is: each lifecycle is a different fetch
-/// plan in every store, and the async one reads a snapshot that may be behind the stream. The facts that
-/// only an async aggregate has live on its leaf. The fetch facts are theories over
-/// <see cref="FetchStyle"/>, so each also runs as a batched query.
+/// <b>The matrix (jasperfx#1466).</b> Every fact here runs once per cell, through six leaf suites a store
+/// enrolls separately:
+/// <list type="table">
+/// <listheader><term>Lifecycle</term><description>Guid-keyed / string-keyed</description></listheader>
+/// <item><term>Inline</term><description>
+/// <see cref="FetchForWritingCompliance{TFixture,TOperations,TQuerySession}"/> (the suite's original shape) /
+/// <see cref="StringKeyedFetchForWritingCompliance{TFixture,TOperations,TQuerySession}"/></description></item>
+/// <item><term>Live</term><description>
+/// <see cref="LiveFetchForWritingCompliance{TFixture,TOperations,TQuerySession}"/> /
+/// <see cref="StringKeyedLiveFetchForWritingCompliance{TFixture,TOperations,TQuerySession}"/></description></item>
+/// <item><term>Async</term><description>
+/// <see cref="AsyncFetchForWritingCompliance{TFixture,TOperations,TQuerySession}"/> /
+/// <see cref="StringKeyedAsyncFetchForWritingCompliance{TFixture,TOperations,TQuerySession}"/></description></item>
+/// </list>
+/// The write handle has to behave the same in every cell: each lifecycle is a different fetch plan in every
+/// store, the async one reads a snapshot that may be behind the stream, and a string key is a different
+/// column and a different set of overloads all the way down. Stream identity is a store-level setting, so it
+/// is a fixture like the lifecycle, not theory data. The facts that only an async aggregate has live on
+/// <see cref="AsyncFetchForWritingComplianceBase{TFixture,TOperations,TQuerySession,TAccount}"/>. The fetch
+/// facts are theories over <see cref="FetchStyle"/>, so each also runs as a batched query.
 /// </para>
 /// <para>
-/// Every entry point here is declared on <see cref="IEventStoreOperations"/>, and the failure type is
-/// shared too: <see cref="EventStreamUnexpectedMaxEventIdException"/> derives from JasperFx's
-/// <see cref="ConcurrencyException"/> and both products throw it. So the suite needs no fixture
-/// member of its own, and no exception abstraction.
+/// Every entry point here is declared on <see cref="IEventStoreOperations"/>, with a <c>Guid</c> and a
+/// <c>string</c> overload side by side, and <see cref="ComplianceStreams"/> calls the one the key needs. The
+/// failure type is shared too: <see cref="EventStreamUnexpectedMaxEventIdException"/> derives from JasperFx's
+/// <see cref="ConcurrencyException"/> and both products throw it. So the suite needs no fixture member of its
+/// own, and no exception abstraction.
 /// </para>
 /// <para>
 /// The concurrency assertions deliberately wrap the whole fetch-append-save sequence and assert the
@@ -68,44 +109,64 @@ public partial class ComplianceAccount
 /// one product's timing as the standard.
 /// </para>
 /// <para>
-/// Guid stream identity only: stream identity is a store-level setting, so the string-keyed
-/// equivalents live in
-/// <see cref="StringStreamIdentityCompliance{TFixture,TOperations,TQuerySession}"/>.
-/// </para>
-/// <para>
 /// Not here: a second <c>FetchForExclusiveWriting</c> of a locked stream. The stores disagree on what it
 /// should do, and that is a design difference rather than a gap: Marten and Polecat refuse it at once with a
 /// <c>StreamLockedException</c>, while Fisher's second writer waits its turn on SQLite's single write lock
 /// and fails only past the busy timeout.
 /// </para>
 /// </remarks>
-public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuerySession>
+public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuerySession, TAccount>
     : EventStoreComplianceSuite<TFixture, TOperations, TQuerySession>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations
+    where TAccount : class, IComplianceAccount
 {
-    private static readonly Action<ComplianceStoreConfig> _inlineConfiguration = config =>
+    private static readonly StreamIdentity _identity =
+        typeof(TAccount).GetProperty("Id")?.PropertyType == typeof(string)
+            ? StreamIdentity.AsString
+            : StreamIdentity.AsGuid;
+
+    private static readonly Action<ComplianceStoreConfig> _inlineConfiguration = configure(ProjectionLifecycle.Inline);
+    private static readonly Action<ComplianceStoreConfig> _liveConfiguration = configure(ProjectionLifecycle.Live);
+    private static readonly Action<ComplianceStoreConfig> _asyncConfiguration = configure(ProjectionLifecycle.Async);
+
+    private static Action<ComplianceStoreConfig> configure(ProjectionLifecycle lifecycle) => config =>
     {
-        config.SchemaName = "compliance_fetch_writing";
-        config.Snapshot<ComplianceAccount>(SnapshotLifecycle.Inline);
+        var suffix = (lifecycle switch
+        {
+            ProjectionLifecycle.Live => "_live",
+            ProjectionLifecycle.Async => "_async",
+            _ => ""
+        }) + (_identity == StreamIdentity.AsString ? "_string" : "");
+
+        config.SchemaName = "compliance_fetch_writing" + suffix;
+
+        if (_identity == StreamIdentity.AsString)
+        {
+            config.StreamIdentity = StreamIdentity.AsString;
+        }
+
+        switch (lifecycle)
+        {
+            case ProjectionLifecycle.Inline:
+                config.Snapshot<TAccount>(SnapshotLifecycle.Inline);
+                break;
+            case ProjectionLifecycle.Async:
+                config.Snapshot<TAccount>(SnapshotLifecycle.Async);
+                break;
+            default:
+                config.AddEventType<AccountOpened>();
+                config.AddEventType<MoneyDeposited>();
+                config.AddEventType<MoneyWithdrawn>();
+                break;
+        }
     };
 
-    private static readonly Action<ComplianceStoreConfig> _liveConfiguration = config =>
-    {
-        config.SchemaName = "compliance_fetch_writing_live";
-        config.AddEventType<AccountOpened>();
-        config.AddEventType<MoneyDeposited>();
-        config.AddEventType<MoneyWithdrawn>();
-    };
-
-    private static readonly Action<ComplianceStoreConfig> _asyncConfiguration = config =>
-    {
-        config.SchemaName = "compliance_fetch_writing_async";
-        config.Snapshot<ComplianceAccount>(SnapshotLifecycle.Async);
-    };
-
-    /// <summary>How this leaf registers <see cref="ComplianceAccount"/>.</summary>
+    /// <summary>How this leaf registers <typeparamref name="TAccount"/>.</summary>
     protected abstract ProjectionLifecycle Lifecycle { get; }
+
+    /// <summary>The store's stream identity, from the type of <typeparamref name="TAccount"/>'s <c>Id</c>.</summary>
+    protected StreamIdentity Identity => _identity;
 
     protected override Action<ComplianceStoreConfig> Configuration => Lifecycle switch
     {
@@ -143,28 +204,34 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         base.SkipUnlessSupported(style);
     }
 
-    protected async Task<Guid> anOpenAccountAsync(params object[] events)
+    /// <summary>A new stream identity of the store's kind.</summary>
+    protected object newStreamId() => ComplianceStreams.NewKey(Identity, "account");
+
+    protected async Task<object> anOpenAccountAsync(params object[] events)
     {
-        var streamId = Guid.NewGuid();
+        var streamId = newStreamId();
 
         await using var session = OpenSession();
         var all = new List<object> { new AccountOpened("Hilda") };
         all.AddRange(events);
-        EventsFor(session).StartStream<ComplianceAccount>(streamId, all);
+        ComplianceStreams.StartStream<TAccount>(EventsFor(session), streamId, all);
         await SaveChangesAsync(session);
 
         return streamId;
     }
+
+    protected Task<StreamState?> streamStateAsync(TOperations session, object streamId)
+        => ComplianceStreams.FetchStreamState(EventsFor(session), streamId, Cancellation);
 
     /// <summary>
     /// The account as committed. An inline snapshot is read back as the persisted document, which is the
     /// point of one; a live or async aggregate as a fold of the stream, since no fact here waits for a daemon
     /// unless it says so.
     /// </summary>
-    protected async Task<ComplianceAccount?> committedAccountAsync(TOperations session, Guid streamId)
+    protected async Task<TAccount?> committedAccountAsync(TOperations session, object streamId)
         => Lifecycle == ProjectionLifecycle.Inline
-            ? await LoadDocumentAsync<ComplianceAccount>(session, streamId)
-            : await EventsFor(session).AggregateStreamAsync<ComplianceAccount>(streamId, token: Cancellation);
+            ? await LoadDocumentAsync<TAccount>(session, streamId)
+            : await ComplianceStreams.AggregateStream<TAccount>(EventsFor(session), streamId, Cancellation);
 
     [Theory]
     [InlineData(FetchStyle.Direct)]
@@ -173,13 +240,13 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
     {
         SkipUnlessSupported(style);
 
-        var streamId = Guid.NewGuid();
+        var streamId = newStreamId();
 
         await using var session = OpenSession();
-        var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style);
+        var stream = await FetchForWritingAsync<TAccount>(session, streamId, style);
 
         stream.Aggregate.ShouldBeNull();
-        stream.Id.ShouldBe(streamId);
+        ComplianceStreams.IdentityOf(stream, Identity).ShouldBe(streamId);
 
         // Zero, not null. Both products report a not-yet-existing stream as version 0, and the
         // XML docs on IEventStream<T> used to claim null -- this suite is what caught that.
@@ -204,7 +271,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync(new MoneyDeposited(100), new MoneyDeposited(50));
 
         await using var session = OpenSession();
-        var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style);
+        var stream = await FetchForWritingAsync<TAccount>(session, streamId, style);
 
         stream.Aggregate.ShouldNotBeNull();
         stream.Aggregate.Balance.ShouldBe(150);
@@ -222,7 +289,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync(new MoneyDeposited(100));
 
         await using var session = OpenSession();
-        var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style);
+        var stream = await FetchForWritingAsync<TAccount>(session, streamId, style);
 
         stream.AppendOne(new MoneyDeposited(25));
         stream.AppendMany(new MoneyWithdrawn(5), new MoneyWithdrawn(10));
@@ -233,7 +300,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
 
         await SaveChangesAsync(session);
 
-        var state = await EventsFor(session).FetchStreamStateAsync(streamId, Cancellation);
+        var state = await streamStateAsync(session, streamId);
         state.ShouldNotBeNull();
         state.Version.ShouldBe(5);
     }
@@ -248,7 +315,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync(new MoneyDeposited(100));
 
         await using var session = OpenSession();
-        var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style, 2);
+        var stream = await FetchForWritingAsync<TAccount>(session, streamId, style, 2);
 
         stream.Aggregate.ShouldNotBeNull();
         stream.Aggregate.Balance.ShouldBe(100);
@@ -276,7 +343,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
 
             // The stream is at version 3, so 2 is a stale read. Whether the store rejects this at
             // fetch time or at commit time is deliberately not pinned.
-            var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style, 2);
+            var stream = await FetchForWritingAsync<TAccount>(session, streamId, style, 2);
             stream.AppendOne(new MoneyDeposited(1));
             await SaveChangesAsync(session);
         });
@@ -292,7 +359,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         await ShouldFailWithAsync<ConcurrencyException>(async () =>
         {
             await using var session = OpenSession();
-            EventsFor(session).Append(streamId, 99, new MoneyDeposited(1));
+            ComplianceStreams.Append(EventsFor(session), streamId, 99L, new MoneyDeposited(1));
             await SaveChangesAsync(session);
         });
     }
@@ -308,10 +375,10 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
     {
         SkipUnlessSupported(style);
 
-        var streamId = Guid.NewGuid();
+        var streamId = newStreamId();
 
         await using var session = OpenSession();
-        var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style);
+        var stream = await FetchForWritingAsync<TAccount>(session, streamId, style);
         stream.AppendOne(new AccountOpened("Hilda"));
         stream.AppendMany(new MoneyDeposited(100), new MoneyWithdrawn(30));
         await SaveChangesAsync(session);
@@ -319,7 +386,8 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         await ShouldFailWithAsync(ComplianceExceptionKind.ExistingStreamIdCollision, async () =>
         {
             await using var second = OpenSession();
-            EventsFor(second).StartStream<ComplianceAccount>(streamId, new AccountOpened("Gunnar"));
+            ComplianceStreams.StartStream<TAccount>(EventsFor(second), streamId,
+                new object[] { new AccountOpened("Gunnar") });
             await SaveChangesAsync(second);
         });
 
@@ -339,23 +407,23 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
     {
         SkipUnlessSupported();
 
-        var streamId = Guid.NewGuid();
+        var streamId = newStreamId();
 
         await using (var session = OpenSession())
         {
-            var first = await EventsFor(session).FetchForWriting<ComplianceAccount>(streamId, Cancellation);
-            var second = await EventsFor(session).FetchForWriting<ComplianceAccount>(streamId, Cancellation);
+            var first = await ComplianceStreams.FetchForWriting<TAccount>(EventsFor(session), streamId, Cancellation);
+            var second = await ComplianceStreams.FetchForWriting<TAccount>(EventsFor(session), streamId, Cancellation);
             second.CurrentVersion.ShouldBe(0);
 
             first.AppendOne(new AccountOpened("Hilda"));
-            EventsFor(session).Append(streamId, new MoneyDeposited(10));
+            ComplianceStreams.Append(EventsFor(session), streamId, new MoneyDeposited(10));
             second.AppendOne(new MoneyDeposited(5));
 
             await SaveChangesAsync(session);
         }
 
         await using var reader = OpenSession();
-        var state = await EventsFor(reader).FetchStreamStateAsync(streamId, Cancellation);
+        var state = await streamStateAsync(reader, streamId);
         state.ShouldNotBeNull();
         state.Version.ShouldBe(3);
 
@@ -371,15 +439,15 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         SkipUnlessSupported();
 
         var rich = await anOpenAccountAsync(new MoneyDeposited(100), new MoneyDeposited(50));
-        var missing = Guid.NewGuid();
+        var missing = newStreamId();
         var poor = await anOpenAccountAsync(new MoneyWithdrawn(5));
 
         await using var session = OpenSession();
-        var streams = await EventsFor(session)
-            .FetchManyForWriting<ComplianceAccount>(new[] { rich, missing, poor }, Cancellation);
+        var streams = await ComplianceStreams.FetchManyForWriting<TAccount>(EventsFor(session),
+            new[] { rich, missing, poor }, Identity, Cancellation);
 
         // In the order asked for, so a caller can zip the result against its ids (jasperfx#930).
-        streams.Select(x => x.Id).ShouldBe(new[] { rich, missing, poor });
+        streams.Select(x => ComplianceStreams.IdentityOf(x, Identity)).ShouldBe(new[] { rich, missing, poor });
 
         streams[0].Aggregate.ShouldNotBeNull();
         streams[0].Aggregate!.Balance.ShouldBe(150);
@@ -400,12 +468,12 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         SkipUnlessSupported();
 
         var first = await anOpenAccountAsync(new MoneyDeposited(10));
-        var brandNew = Guid.NewGuid();
+        var brandNew = newStreamId();
 
         await using (var session = OpenSession())
         {
-            var streams = await EventsFor(session)
-                .FetchManyForWriting<ComplianceAccount>(new[] { first, brandNew }, Cancellation);
+            var streams = await ComplianceStreams.FetchManyForWriting<TAccount>(EventsFor(session),
+                new[] { first, brandNew }, Identity, Cancellation);
 
             streams[0].AppendOne(new MoneyDeposited(1));
             streams[1].AppendOne(new AccountOpened("Gunnar"));
@@ -430,12 +498,12 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var contended = await anOpenAccountAsync(new MoneyDeposited(100));
 
         await using var session = OpenSession();
-        var streams = await EventsFor(session)
-            .FetchManyForWriting<ComplianceAccount>(new[] { untouched, contended }, Cancellation);
+        var streams = await ComplianceStreams.FetchManyForWriting<TAccount>(EventsFor(session),
+            new[] { untouched, contended }, Identity, Cancellation);
 
         await using (var rival = OpenSession())
         {
-            var stream = await EventsFor(rival).FetchForWriting<ComplianceAccount>(contended, Cancellation);
+            var stream = await ComplianceStreams.FetchForWriting<TAccount>(EventsFor(rival), contended, Cancellation);
             stream.AppendOne(new MoneyDeposited(10));
             await SaveChangesAsync(rival);
         }
@@ -456,8 +524,8 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync();
 
         await using var session = OpenSession();
-        await Should.ThrowAsync<ArgumentException>(() => EventsFor(session)
-            .FetchManyForWriting<ComplianceAccount>(new[] { streamId, streamId }, Cancellation));
+        await Should.ThrowAsync<ArgumentException>(() => ComplianceStreams.FetchManyForWriting<TAccount>(
+            EventsFor(session), new[] { streamId, streamId }, Identity, Cancellation));
     }
 
     [Fact]
@@ -466,8 +534,8 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         SkipUnlessSupported();
 
         await using var session = OpenSession();
-        var streams = await EventsFor(session)
-            .FetchManyForWriting<ComplianceAccount>(Array.Empty<Guid>(), Cancellation);
+        var streams = await ComplianceStreams.FetchManyForWriting<TAccount>(EventsFor(session),
+            Array.Empty<object>(), Identity, Cancellation);
 
         streams.ShouldBeEmpty();
     }
@@ -488,8 +556,8 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         await using var first = OpenSession();
         await using var second = OpenSession();
 
-        var firstStream = await FetchForWritingAsync<ComplianceAccount>(first, streamId, style, 2);
-        var secondStream = await FetchForWritingAsync<ComplianceAccount>(second, streamId, style, 2);
+        var firstStream = await FetchForWritingAsync<TAccount>(first, streamId, style, 2);
+        var secondStream = await FetchForWritingAsync<TAccount>(second, streamId, style, 2);
 
         firstStream.AppendOne(new MoneyDeposited(10));
         await SaveChangesAsync(first);
@@ -518,12 +586,12 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync(new MoneyDeposited(100));
 
         await using var session = OpenSession();
-        var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style);
+        var stream = await FetchForWritingAsync<TAccount>(session, streamId, style);
         stream.AppendOne(new MoneyWithdrawn(40));
 
         await using (var other = OpenSession())
         {
-            EventsFor(other).Append(streamId, new MoneyDeposited(1));
+            ComplianceStreams.Append(EventsFor(other), streamId, new MoneyDeposited(1));
             await SaveChangesAsync(other);
         }
 
@@ -543,7 +611,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync(new MoneyDeposited(100));
 
         await using var session = OpenSession();
-        var stream = await FetchForExclusiveWritingAsync<ComplianceAccount>(session, streamId, style);
+        var stream = await FetchForExclusiveWritingAsync<TAccount>(session, streamId, style);
 
         stream.Aggregate.ShouldNotBeNull();
         stream.Aggregate.Balance.ShouldBe(100);
@@ -565,7 +633,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync(new MoneyDeposited(100));
 
         await using var session = OpenSession();
-        await EventsFor(session).WriteToAggregate<ComplianceAccount>(streamId,
+        await ComplianceStreams.WriteToAggregate<TAccount>(EventsFor(session), streamId,
             stream =>
             {
                 stream.Aggregate.ShouldNotBeNull();
@@ -587,7 +655,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync(new MoneyDeposited(100));
 
         await using var session = OpenSession();
-        await EventsFor(session).WriteToAggregate<ComplianceAccount>(streamId,
+        await ComplianceStreams.WriteToAggregate<TAccount>(EventsFor(session), streamId,
             async stream =>
             {
                 await Task.Yield();
@@ -610,7 +678,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         await ShouldFailWithAsync<ConcurrencyException>(async () =>
         {
             await using var session = OpenSession();
-            await EventsFor(session).WriteToAggregate<ComplianceAccount>(streamId, 99,
+            await ComplianceStreams.WriteToAggregate<TAccount>(EventsFor(session), streamId, 99,
                 stream => stream.AppendOne(new MoneyDeposited(1)), Cancellation);
         });
     }
@@ -625,10 +693,10 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync();
 
         await using var session = OpenSession();
-        EventsFor(session).Append(streamId, 3L, new MoneyDeposited(1), new MoneyDeposited(2));
+        ComplianceStreams.Append(EventsFor(session), streamId, 3L, new MoneyDeposited(1), new MoneyDeposited(2));
         await SaveChangesAsync(session);
 
-        var state = await EventsFor(session).FetchStreamStateAsync(streamId, Cancellation);
+        var state = await streamStateAsync(session, streamId);
         state.ShouldNotBeNull();
         state.Version.ShouldBe(3);
     }
@@ -641,7 +709,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync(new MoneyDeposited(100));
 
         await using var session = OpenSession();
-        EventsFor(session).Append(streamId, 2L, new MoneyDeposited(1));
+        ComplianceStreams.Append(EventsFor(session), streamId, 2L, new MoneyDeposited(1));
 
         await ShouldFailWithAsync<ConcurrencyException>(() => SaveChangesAsync(session));
     }
@@ -656,7 +724,7 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         await using var session = OpenSession();
 
         Should.Throw<ArgumentOutOfRangeException>(() =>
-            EventsFor(session).Append(streamId, 1L, new MoneyDeposited(1), new MoneyDeposited(2)));
+            ComplianceStreams.Append(EventsFor(session), streamId, 1L, new MoneyDeposited(1), new MoneyDeposited(2)));
     }
 
     [Fact]
@@ -667,10 +735,10 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync(new MoneyDeposited(100));
 
         await using var session = OpenSession();
-        await EventsFor(session).AppendOptimistic(streamId, Cancellation, new MoneyDeposited(7));
+        await ComplianceStreams.AppendOptimistic(EventsFor(session), streamId, Cancellation, new MoneyDeposited(7));
         await SaveChangesAsync(session);
 
-        var state = await EventsFor(session).FetchStreamStateAsync(streamId, Cancellation);
+        var state = await streamStateAsync(session, streamId);
         state.ShouldNotBeNull();
         state.Version.ShouldBe(3);
     }
@@ -683,56 +751,32 @@ public abstract class FetchForWritingComplianceBase<TFixture, TOperations, TQuer
         var streamId = await anOpenAccountAsync(new MoneyDeposited(100));
 
         await using var session = OpenSession();
-        await EventsFor(session).AppendExclusive(streamId, Cancellation, new MoneyDeposited(3));
+        await ComplianceStreams.AppendExclusive(EventsFor(session), streamId, Cancellation, new MoneyDeposited(3));
         await SaveChangesAsync(session);
 
-        var state = await EventsFor(session).FetchStreamStateAsync(streamId, Cancellation);
+        var state = await streamStateAsync(session, streamId);
         state.ShouldNotBeNull();
         state.Version.ShouldBe(3);
     }
 }
 
 /// <summary>
-/// The write handle over an <b>inline</b> snapshot: the suite's original shape, under its original name, so a
-/// store's existing enrollment keeps meaning what it meant. See
-/// <see cref="FetchForWritingComplianceBase{TFixture,TOperations,TQuerySession}"/>.
-/// </summary>
-public abstract class FetchForWritingCompliance<TFixture, TOperations, TQuerySession>
-    : FetchForWritingComplianceBase<TFixture, TOperations, TQuerySession>
-    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
-    where TOperations : TQuerySession, IStorageOperations
-{
-    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Inline;
-}
-
-/// <summary>
-/// The write handle over a <b>live</b> aggregate, registered nowhere and folded from the stream on every
-/// fetch. See <see cref="FetchForWritingComplianceBase{TFixture,TOperations,TQuerySession}"/>.
-/// </summary>
-public abstract class LiveFetchForWritingCompliance<TFixture, TOperations, TQuerySession>
-    : FetchForWritingComplianceBase<TFixture, TOperations, TQuerySession>
-    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
-    where TOperations : TQuerySession, IStorageOperations
-{
-    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Live;
-}
-
-/// <summary>
-/// The write handle over an <b>async</b> snapshot, which the daemon writes and which may be behind the
-/// stream when the handle is fetched. Runs every fact of
-/// <see cref="FetchForWritingComplianceBase{TFixture,TOperations,TQuerySession}"/> with no daemon running,
-/// so the snapshot does not exist, plus the facts below with the daemon caught up and then left behind.
+/// The facts only an <b>async</b> snapshot has: the daemon caught up, and the daemon left behind. Runs every
+/// fact of <see cref="FetchForWritingComplianceBase{TFixture,TOperations,TQuerySession,TAccount}"/> with no
+/// daemon running too, so the snapshot does not exist. Enrolled through
+/// <see cref="AsyncFetchForWritingCompliance{TFixture,TOperations,TQuerySession}"/> and
+/// <see cref="StringKeyedAsyncFetchForWritingCompliance{TFixture,TOperations,TQuerySession}"/>.
 /// </summary>
 /// <remarks>
 /// The handle's answer must not depend on how far the daemon got. Only the persisted snapshot is allowed
 /// to lag: the aggregate on the handle is the snapshot plus every event the daemon has not applied yet,
 /// and its starting version is the stream's, not the snapshot's.
 /// </remarks>
-[RequiresCapability("SupportsAsyncDaemon")]
-public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQuerySession>
-    : FetchForWritingComplianceBase<TFixture, TOperations, TQuerySession>
+public abstract class AsyncFetchForWritingComplianceBase<TFixture, TOperations, TQuerySession, TAccount>
+    : FetchForWritingComplianceBase<TFixture, TOperations, TQuerySession, TAccount>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations
+    where TAccount : class, IComplianceAccount
 {
     private static readonly TimeSpan _timeout = TimeSpan.FromSeconds(60);
 
@@ -750,10 +794,10 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
         await StopDaemonAsync();
     }
 
-    private async Task<ComplianceAccount?> snapshotAsync(Guid streamId)
+    private async Task<TAccount?> snapshotAsync(object streamId)
     {
         await using var session = OpenSession();
-        return await LoadDocumentAsync<ComplianceAccount>(session, streamId);
+        return await LoadDocumentAsync<TAccount>(session, streamId);
     }
 
     [Theory]
@@ -770,7 +814,7 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
         // With no expected version first, then with the stream's own: the same answer either way.
         await using (var unversionedSession = OpenSession())
         {
-            var unversioned = await FetchForWritingAsync<ComplianceAccount>(unversionedSession, streamId, style);
+            var unversioned = await FetchForWritingAsync<TAccount>(unversionedSession, streamId, style);
             unversioned.Aggregate.ShouldNotBeNull();
             unversioned.Aggregate.Balance.ShouldBe(150);
             unversioned.StartingVersion.ShouldBe(3);
@@ -778,7 +822,7 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
 
         await using (var session = OpenSession())
         {
-            var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style, 3);
+            var stream = await FetchForWritingAsync<TAccount>(session, streamId, style, 3);
 
             stream.Aggregate.ShouldNotBeNull();
             stream.Aggregate.Balance.ShouldBe(150);
@@ -790,7 +834,7 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
         }
 
         await using var reader = OpenSession();
-        (await EventsFor(reader).FetchStreamStateAsync(streamId, Cancellation))!.Version.ShouldBe(4);
+        (await streamStateAsync(reader, streamId))!.Version.ShouldBe(4);
         (await committedAccountAsync(reader, streamId))!.Balance.ShouldBe(130);
     }
 
@@ -807,7 +851,7 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
         // Behind the daemon's back: the snapshot stays at version 2 while the stream moves to 4.
         await using (var writer = OpenSession())
         {
-            EventsFor(writer).Append(streamId, new MoneyDeposited(50), new MoneyWithdrawn(30));
+            ComplianceStreams.Append(EventsFor(writer), streamId, new MoneyDeposited(50), new MoneyWithdrawn(30));
             await SaveChangesAsync(writer);
         }
 
@@ -815,7 +859,7 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
 
         await using (var session = OpenSession())
         {
-            var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style);
+            var stream = await FetchForWritingAsync<TAccount>(session, streamId, style);
 
             stream.Aggregate.ShouldNotBeNull();
             stream.Aggregate.Balance.ShouldBe(120);
@@ -827,7 +871,7 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
         }
 
         await using var reader = OpenSession();
-        (await EventsFor(reader).FetchStreamStateAsync(streamId, Cancellation))!.Version.ShouldBe(5);
+        (await streamStateAsync(reader, streamId))!.Version.ShouldBe(5);
         (await committedAccountAsync(reader, streamId))!.Balance.ShouldBe(121);
     }
 
@@ -847,13 +891,13 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
 
         await using (var writer = OpenSession())
         {
-            EventsFor(writer).Append(streamId, new MoneyDeposited(50));
+            ComplianceStreams.Append(EventsFor(writer), streamId, new MoneyDeposited(50));
             await SaveChangesAsync(writer);
         }
 
         await using (var session = OpenSession())
         {
-            var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style, 3);
+            var stream = await FetchForWritingAsync<TAccount>(session, streamId, style, 3);
             stream.Aggregate!.Balance.ShouldBe(150);
             stream.AppendOne(new MoneyDeposited(1));
             await SaveChangesAsync(session);
@@ -864,7 +908,7 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
             await using var session = OpenSession();
 
             // 2 is where the snapshot stopped; the stream is at 4 now.
-            var stream = await FetchForWritingAsync<ComplianceAccount>(session, streamId, style, 2);
+            var stream = await FetchForWritingAsync<TAccount>(session, streamId, style, 2);
             stream.AppendOne(new MoneyDeposited(1));
             await SaveChangesAsync(session);
         });
@@ -882,13 +926,13 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
 
         await using (var writer = OpenSession())
         {
-            EventsFor(writer).Append(streamId, new MoneyWithdrawn(10));
+            ComplianceStreams.Append(EventsFor(writer), streamId, new MoneyWithdrawn(10));
             await SaveChangesAsync(writer);
         }
 
         await using (var session = OpenSession())
         {
-            var stream = await FetchForExclusiveWritingAsync<ComplianceAccount>(session, streamId, style);
+            var stream = await FetchForExclusiveWritingAsync<TAccount>(session, streamId, style);
 
             stream.Aggregate.ShouldNotBeNull();
             stream.Aggregate.Balance.ShouldBe(90);
@@ -902,3 +946,73 @@ public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQue
         (await committedAccountAsync(reader, streamId))!.Balance.ShouldBe(95);
     }
 }
+
+/// <summary>
+/// The write handle over an <b>inline</b> snapshot on a Guid-keyed store: the suite's original shape, under
+/// its original name, so a store's existing enrollment keeps meaning what it meant. See
+/// <see cref="FetchForWritingComplianceBase{TFixture,TOperations,TQuerySession,TAccount}"/>.
+/// </summary>
+public abstract class FetchForWritingCompliance<TFixture, TOperations, TQuerySession>
+    : FetchForWritingComplianceBase<TFixture, TOperations, TQuerySession, ComplianceAccount>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations
+{
+    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Inline;
+}
+
+/// <summary>
+/// The write handle over a <b>live</b> aggregate on a Guid-keyed store, registered nowhere and folded from
+/// the stream on every fetch. See <see cref="FetchForWritingComplianceBase{TFixture,TOperations,TQuerySession,TAccount}"/>.
+/// </summary>
+public abstract class LiveFetchForWritingCompliance<TFixture, TOperations, TQuerySession>
+    : FetchForWritingComplianceBase<TFixture, TOperations, TQuerySession, ComplianceAccount>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations
+{
+    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Live;
+}
+
+/// <summary>
+/// The write handle over an <b>async</b> snapshot on a Guid-keyed store. See
+/// <see cref="AsyncFetchForWritingComplianceBase{TFixture,TOperations,TQuerySession,TAccount}"/>.
+/// </summary>
+[RequiresCapability("SupportsAsyncDaemon")]
+public abstract class AsyncFetchForWritingCompliance<TFixture, TOperations, TQuerySession>
+    : AsyncFetchForWritingComplianceBase<TFixture, TOperations, TQuerySession, ComplianceAccount>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations;
+
+/// <summary>
+/// The write handle over an <b>inline</b> snapshot on a <b>string-keyed</b> store
+/// (<see cref="StreamIdentity.AsString"/>). See
+/// <see cref="FetchForWritingComplianceBase{TFixture,TOperations,TQuerySession,TAccount}"/>.
+/// </summary>
+public abstract class StringKeyedFetchForWritingCompliance<TFixture, TOperations, TQuerySession>
+    : FetchForWritingComplianceBase<TFixture, TOperations, TQuerySession, StringComplianceAccount>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations
+{
+    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Inline;
+}
+
+/// <summary>
+/// The write handle over a <b>live</b> aggregate on a <b>string-keyed</b> store. See
+/// <see cref="FetchForWritingComplianceBase{TFixture,TOperations,TQuerySession,TAccount}"/>.
+/// </summary>
+public abstract class StringKeyedLiveFetchForWritingCompliance<TFixture, TOperations, TQuerySession>
+    : FetchForWritingComplianceBase<TFixture, TOperations, TQuerySession, StringComplianceAccount>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations
+{
+    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Live;
+}
+
+/// <summary>
+/// The write handle over an <b>async</b> snapshot on a <b>string-keyed</b> store. See
+/// <see cref="AsyncFetchForWritingComplianceBase{TFixture,TOperations,TQuerySession,TAccount}"/>.
+/// </summary>
+[RequiresCapability("SupportsAsyncDaemon")]
+public abstract class StringKeyedAsyncFetchForWritingCompliance<TFixture, TOperations, TQuerySession>
+    : AsyncFetchForWritingComplianceBase<TFixture, TOperations, TQuerySession, StringComplianceAccount>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations;

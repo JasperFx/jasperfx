@@ -91,37 +91,44 @@ public abstract class EventStoreComplianceSuite<TFixture, TOperations, TQuerySes
     /// <c>FetchForWriting</c>, directly or as the only item of a batch on the same session, so a fact pins
     /// both paths (jasperfx#1466).
     /// </summary>
-    protected async Task<IEventStream<T>> FetchForWritingAsync<T>(TOperations session, Guid id, FetchStyle style,
+    /// <param name="id">The stream's <see cref="Guid"/> id, or its <see cref="string"/> key on a string-keyed store.</param>
+    protected async Task<IEventStream<T>> FetchForWritingAsync<T>(TOperations session, object id, FetchStyle style,
         long? expectedVersion = null) where T : class
     {
         if (style == FetchStyle.Direct)
         {
             return expectedVersion.HasValue
-                ? await EventsFor(session).FetchForWriting<T>(id, expectedVersion.Value, Cancellation)
+                ? await ComplianceStreams.FetchForWriting<T>(EventsFor(session), id, expectedVersion.Value, Cancellation)
                     .ConfigureAwait(false)
-                : await EventsFor(session).FetchForWriting<T>(id, Cancellation).ConfigureAwait(false);
+                : await ComplianceStreams.FetchForWriting<T>(EventsFor(session), id, Cancellation).ConfigureAwait(false);
         }
 
         var batch = CreateBatch(session);
-        var pending = expectedVersion.HasValue
-            ? batch.FetchForWriting<T>(id, expectedVersion.Value)
-            : batch.FetchForWriting<T>(id);
+        var pending = (id, expectedVersion) switch
+        {
+            (Guid g, long v) => batch.FetchForWriting<T>(g, v),
+            (Guid g, null) => batch.FetchForWriting<T>(g),
+            (string k, long v) => batch.FetchForWriting<T>(k, v),
+            (string k, null) => batch.FetchForWriting<T>(k),
+            _ => throw new ArgumentException($"A stream identity is a Guid or a string, not {id.GetType().FullName}.", nameof(id))
+        };
         await batch.Execute(Cancellation).ConfigureAwait(false);
 
         return await pending.ConfigureAwait(false);
     }
 
     /// <inheritdoc cref="FetchForWritingAsync{T}" />
-    protected async Task<IEventStream<T>> FetchForExclusiveWritingAsync<T>(TOperations session, Guid id,
+    protected async Task<IEventStream<T>> FetchForExclusiveWritingAsync<T>(TOperations session, object id,
         FetchStyle style) where T : class
     {
         if (style == FetchStyle.Direct)
         {
-            return await EventsFor(session).FetchForExclusiveWriting<T>(id, Cancellation).ConfigureAwait(false);
+            return await ComplianceStreams.FetchForExclusiveWriting<T>(EventsFor(session), id, Cancellation)
+                .ConfigureAwait(false);
         }
 
         var batch = CreateBatch(session);
-        var pending = batch.FetchForExclusiveWriting<T>(id);
+        var pending = id is string key ? batch.FetchForExclusiveWriting<T>(key) : batch.FetchForExclusiveWriting<T>((Guid)id);
         await batch.Execute(Cancellation).ConfigureAwait(false);
 
         return await pending.ConfigureAwait(false);
@@ -130,15 +137,15 @@ public abstract class EventStoreComplianceSuite<TFixture, TOperations, TQuerySes
     /// <summary>
     /// <c>FetchLatest</c>, directly or as the only item of a batch on the same session.
     /// </summary>
-    protected async Task<T?> FetchLatestAsync<T>(TOperations session, Guid id, FetchStyle style) where T : class
+    protected async Task<T?> FetchLatestAsync<T>(TOperations session, object id, FetchStyle style) where T : class
     {
         if (style == FetchStyle.Direct)
         {
-            return await EventsFor(session).FetchLatest<T>(id, Cancellation).ConfigureAwait(false);
+            return await ComplianceStreams.FetchLatest<T>(EventsFor(session), id, Cancellation).ConfigureAwait(false);
         }
 
         var batch = CreateBatch(session);
-        var pending = batch.FetchLatest<T>(id);
+        var pending = id is string key ? batch.FetchLatest<T>(key) : batch.FetchLatest<T>((Guid)id);
         await batch.Execute(Cancellation).ConfigureAwait(false);
 
         return await pending.ConfigureAwait(false);
