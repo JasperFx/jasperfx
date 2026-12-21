@@ -205,7 +205,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         // A multi-database store runs one of these per database, all publishing the same shard names.
         // Stamping the tracker is what lets a consumer tell them apart. See CritterWatch#678.
         Tracker.DatabaseIdentifier ??= Database.Identifier;
-        _highWater = new HighWaterAgent(store.Meter, detector, Tracker, loggerFactory.CreateLogger<HighWaterAgent>(), projections, _cancellation.Token);
+        _highWater = new HighWaterAgent(store.Meter, detector, Tracker, loggerFactory.CreateLogger<HighWaterAgent>(), projections, _cancellation.Token,
+            projections.WakeupFactory?.Invoke(database));
 
         if (detector.SupportsTenantPartitioning)
         {
@@ -238,7 +239,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         Logger = logger;
         Tracker = Database.Tracker;
         Tracker.DatabaseIdentifier ??= Database.Identifier;
-        _highWater = new HighWaterAgent(store.Meter, detector, Tracker, logger, _projections, _cancellation.Token);
+        _highWater = new HighWaterAgent(store.Meter, detector, Tracker, logger, _projections, _cancellation.Token,
+            _projections.WakeupFactory?.Invoke(database));
 
         if (detector.SupportsTenantPartitioning)
         {

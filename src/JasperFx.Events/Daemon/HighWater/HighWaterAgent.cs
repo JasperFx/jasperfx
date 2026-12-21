@@ -54,17 +54,35 @@ public class HighWaterAgent: IDisposable
     private DateTimeOffset _watchedMarkSince;
     private DateTimeOffset _lastStallProbe;
 
+    // jasperfx#1461: true when this agent was handed a wakeup of its own (DaemonSettings.WakeupFactory), so
+    // Dispose() disposes it. Never true for the shared DaemonSettings.Wakeup, which other daemons may be using.
+    private readonly bool _ownsWakeup;
+
     // ReSharper disable once ContextualLoggerProblem
     public HighWaterAgent(Meter meter, IHighWaterDetector detector, ShardStateTracker tracker,
         ILogger logger,
-        DaemonSettings settings, CancellationToken token)
+        DaemonSettings settings, CancellationToken token) : this(meter, detector, tracker, logger, settings, token, null)
+    {
+    }
+
+    /// <summary>
+    ///     jasperfx#1461: build an agent with a wakeup of its own. When <paramref name="ownedWakeup" /> is not null the
+    ///     agent uses it instead of <see cref="DaemonSettings.Wakeup" /> and disposes it in <see cref="Dispose" />.
+    ///     When it is null the agent behaves exactly like the other constructor: it uses the shared
+    ///     <see cref="DaemonSettings.Wakeup" /> (or plain polling) and never disposes it.
+    /// </summary>
+    // ReSharper disable once ContextualLoggerProblem
+    public HighWaterAgent(Meter meter, IHighWaterDetector detector, ShardStateTracker tracker,
+        ILogger logger,
+        DaemonSettings settings, CancellationToken token, IDaemonWakeup? ownedWakeup)
     {
         _detector = detector;
         _tracker = tracker;
         _logger = logger;
         _settings = settings;
         _token = token;
-        _daemonWakeup = settings.Wakeup ?? new TaskDelayDaemonWakeup();
+        _ownsWakeup = ownedWakeup != null;
+        _daemonWakeup = ownedWakeup ?? settings.Wakeup ?? new TaskDelayDaemonWakeup();
 
         _timer = new Timer(_settings.HealthCheckPollingTime.TotalMilliseconds) { AutoReset = true };
         _timer.Elapsed += TimerOnElapsed;
@@ -82,6 +100,13 @@ public class HighWaterAgent: IDisposable
         _timer?.Dispose();
         _loop?.SafeDispose();
         retireLoopCancellation(Interlocked.Exchange(ref _loopCancellation, null));
+
+        // jasperfx#1461: only a wakeup built for this agent is ours to dispose. The shared DaemonSettings.Wakeup
+        // may be the user's own and in use by every database's daemon.
+        if (_ownsWakeup)
+        {
+            _daemonWakeup.SafeDispose();
+        }
     }
 
     public async Task StartAsync()
