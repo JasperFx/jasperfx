@@ -26,7 +26,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// The products deliberately close it differently and convergence is a non-goal, so the compliance
 /// library is generic over the same pair rather than trying to unify them.
 /// </remarks>
-public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : IAsyncLifetime
+public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySession> : IAsyncLifetime
     where TOperations : TQuerySession, IStorageOperations
 {
     private Action<ComplianceStoreConfig>? _lastConfiguration;
