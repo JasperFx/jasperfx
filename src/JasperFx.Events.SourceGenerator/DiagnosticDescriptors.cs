@@ -84,12 +84,19 @@ internal static class DiagnosticDescriptors
     /// (#324) — this attribute is an explicit opt-in. A type carrying it and generating nothing is
     /// unambiguously wrong, and the runtime failure it produces arrives at fetch time naming neither
     /// the type nor the reason. See #730.
+    /// <para>
+    /// Since jasperfx#1454 a type is also a boundary aggregate when this compilation uses it as a DCB boundary
+    /// model (a <c>[DcbModel]</c>, <c>[BoundaryModel]</c> or <c>[ReadDcbModel]</c> parameter, an
+    /// <c>IEventBoundary&lt;T&gt;</c> parameter, or a <c>FetchForWritingByTags&lt;T&gt;</c> /
+    /// <c>AggregateByTagsAsync&lt;T&gt;</c> call). That use is just as explicit, so the same error is reported
+    /// there, naming it. {1} is "is marked [BoundaryAggregate]" or "is used as a DCB boundary model by ...".
+    /// </para>
     /// </remarks>
     public static readonly DiagnosticDescriptor BoundaryAggregateWithoutEvolver = new(
         id: "JFXEVT007",
         title: "Boundary aggregate has nothing to fold events with",
         messageFormat:
-            "'{0}' is marked [BoundaryAggregate] but declares no Evolve method and no conventional Apply/Create methods, so no evolver can be generated and fetching it by tags will fail at runtime",
+            "'{0}' {1} but declares no Evolve method and no conventional Apply/Create methods, so no evolver can be generated and fetching it by tags will fail at runtime",
         helpLinkUri: HelpLinkRoot + "jfxevt007",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
@@ -296,6 +303,29 @@ internal static class DiagnosticDescriptors
         helpLinkUri: HelpLinkRoot + "jfxevt020",
         category: "JasperFx.Events",
         defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    // ── Boundary models from another assembly (JFXEVT022, jasperfx#1454) ──
+
+    /// <summary>
+    ///     A type this compilation uses as a DCB boundary model, declared in another assembly, with neither
+    ///     <c>[BoundaryAggregate]</c> nor an identity of its own. The generator infers a boundary aggregate from its
+    ///     use, but only for a type declared in the same compilation: the runtime finds a generated evolver in the
+    ///     aggregate's own assembly (and the fetching projection's, which for a DCB fetch is the store's), and that
+    ///     assembly's generator cannot see this use. So the explicit attribute is still needed there.
+    /// </summary>
+    /// <remarks>
+    ///     A warning rather than an error: the other assembly may have the evolver by some other means this
+    ///     compilation cannot see, and an upgrade must not break a build that runs.
+    /// </remarks>
+    public static readonly DiagnosticDescriptor ForeignBoundaryModel = new(
+        id: "JFXEVT022",
+        title: "A DCB boundary model from another assembly needs [BoundaryAggregate]",
+        messageFormat:
+            "'{0}' is used as a DCB boundary model by {1}, but it is declared in '{2}', and the source generator can only infer a boundary aggregate from a use in the type's own assembly; mark '{0}' [BoundaryAggregate] in '{2}', or fetching it by tags will fail at runtime with 'No source-generated dispatcher found'",
+        helpLinkUri: HelpLinkRoot + "jfxevt022",
+        category: "JasperFx.Events",
+        defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
     // ── [DcbTag] (JFXEVT019, jasperfx#1342) ──

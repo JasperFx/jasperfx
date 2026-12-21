@@ -178,6 +178,9 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // jasperfx#1419 / #1420: the reference store for stream-identity tags and single-tag projections
     public override bool SupportsStreamIdentityTags => true;
 
+    // jasperfx#1454: the identity of a boundary fetch comes from BoundaryAggregates.IsBoundaryAggregate
+    public override bool SupportsInferredBoundaryAggregates => true;
+
     public override bool SupportsSingleTagProjections => true;
 
     // Documents are keyed by whatever identity the projection hands the store, so none needs an identity member

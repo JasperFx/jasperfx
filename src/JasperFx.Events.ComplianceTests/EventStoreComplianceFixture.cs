@@ -1139,6 +1139,18 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public virtual bool SupportsStreamIdentityTags => false;
 
     /// <summary>
+    /// jasperfx#1454: true in a store that decides the identity of a DCB fetch's projection through
+    /// <c>BoundaryAggregates.IsBoundaryAggregate(type)</c> rather than by <c>[BoundaryAggregate]</c> alone, so a boundary
+    /// aggregate the source generator inferred from its use (no attribute, a <c>string</c>-keyed evolver) is fetched by
+    /// <c>string</c>. Gates the inferred-boundary fact of the DCB tag query suite.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>. Swap the store's <c>[BoundaryAggregate]</c> check for
+    /// <c>BoundaryAggregates.IsBoundaryAggregate</c>, then flip this.
+    /// </remarks>
+    public virtual bool SupportsInferredBoundaryAggregates => false;
+
+    /// <summary>
     /// jasperfx#1420: true in a store with its own <c>SingleTagProjection&lt;TDoc, TTag&gt;</c> /
     /// <c>&lt;TDoc, TTag, TId&gt;</c> (registered through
     /// <see cref="IComplianceStoreRegistrar.AddSingleTagProjection{TDoc,TTag,TId}" />) and a <c>Snapshot&lt;T&gt;()</c> that

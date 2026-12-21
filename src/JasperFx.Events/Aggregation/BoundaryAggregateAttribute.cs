@@ -34,6 +34,16 @@ namespace JasperFx.Events.Aggregation;
 /// <see cref="GeneratedEvolverAttribute"/> into, and it is the assembly the runtime
 /// scans (<c>typeof(TDoc).Assembly</c>) when resolving the evolver. See
 /// <see href="https://github.com/JasperFx/jasperfx/issues/324">#324</see>.
+///
+/// <para>
+/// Usually optional (<see href="https://github.com/JasperFx/jasperfx/issues/1454">#1454</see>): the generator
+/// also treats a type as a boundary aggregate when the same compilation uses it as a DCB boundary model, as the
+/// type of a Wolverine <c>[DcbModel]</c>, <c>[BoundaryModel]</c> or <c>[ReadDcbModel]</c> parameter, of an
+/// <c>IEventBoundary&lt;T&gt;</c> parameter, or as the type argument of a
+/// <c>FetchForWritingByTags&lt;T&gt;</c> / <c>AggregateByTagsAsync&lt;T&gt;</c> call. The attribute is still
+/// needed when no such use is visible to the type's own compilation: when the boundary is fetched only by code
+/// in another assembly (the generator warns there with JFXEVT022), or only through runtime code.
+/// </para>
 /// </remarks>
 [AttributeUsage(AttributeTargets.Class)]
 public class BoundaryAggregateAttribute : Attribute
