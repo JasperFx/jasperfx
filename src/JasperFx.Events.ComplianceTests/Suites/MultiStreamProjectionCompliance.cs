@@ -83,12 +83,18 @@ public partial class ComplianceDepartmentProjection: ComplianceMultiStreamProjec
 /// </summary>
 public partial class ComplianceDepartmentLedgerProjection: ComplianceMultiStreamProjectionBase
 {
-    public const string LedgerId = "ledger";
+    /// <summary>
+    /// Every department named <c>{run}/{name}</c> folds into the ledger of its run, so each fact gets a ledger of
+    /// its own while still folding many departments and streams into one document.
+    /// </summary>
+    public static string RunOf(string department) => department.Split('/')[0];
+
+    public static string LedgerFor(string run) => "ledger-" + run;
 
     public ComplianceDepartmentLedgerProjection()
     {
-        Identity<EmployeeHired>(_ => LedgerId);
-        Identity<EmployeeDeparted>(_ => LedgerId);
+        Identity<EmployeeHired>(e => LedgerFor(RunOf(e.Department)));
+        Identity<EmployeeDeparted>(e => LedgerFor(RunOf(e.Department)));
     }
 
     public void Apply(EmployeeHired e, ComplianceDepartment doc)
@@ -111,18 +117,25 @@ public partial class ComplianceDepartmentLedgerProjection: ComplianceMultiStream
 /// </summary>
 public partial class ComplianceSyntheticAuditProjection: ComplianceMultiStreamProjectionBase
 {
-    public const string BeforeId = "audit-before";
-    public const string AfterId = "audit-after";
+    public static string BeforeId(string run) => "audit-before-" + run;
+    public static string AfterId(string run) => "audit-after-" + run;
 
     public ComplianceSyntheticAuditProjection()
     {
         CustomGrouping((_, events, grouping) =>
         {
-            grouping.AddEvent(BeforeId, synthetic());
-            foreach (var e in events) grouping.AddEvent(BeforeId, e);
+            foreach (var run in events.Select(x => x.Data).OfType<EmployeeHired>()
+                         .Select(x => ComplianceDepartmentLedgerProjection.RunOf(x.Department)).Distinct().ToList())
+            {
+                var mine = events.Where(x =>
+                    x.Data is EmployeeHired h && ComplianceDepartmentLedgerProjection.RunOf(h.Department) == run).ToList();
 
-            foreach (var e in events) grouping.AddEvent(AfterId, e);
-            grouping.AddEvent(AfterId, synthetic());
+                grouping.AddEvent(BeforeId(run), synthetic());
+                foreach (var e in mine) grouping.AddEvent(BeforeId(run), e);
+
+                foreach (var e in mine) grouping.AddEvent(AfterId(run), e);
+                grouping.AddEvent(AfterId(run), synthetic());
+            }
 
             return System.Threading.Tasks.Task.CompletedTask;
         });
@@ -145,13 +158,13 @@ public partial class ComplianceSyntheticAuditProjection: ComplianceMultiStreamPr
 /// </summary>
 public partial class ComplianceHiresByDayProjection: ComplianceMultiStreamProjectionBase
 {
-    public static string DayOf(IEvent e) => "day-" + e.Timestamp.UtcDateTime.ToString("yyyy-MM-dd",
-        System.Globalization.CultureInfo.InvariantCulture);
+    public static string DayOf(IEvent e, string department) => "day-" + e.Timestamp.UtcDateTime.ToString("yyyy-MM-dd",
+        System.Globalization.CultureInfo.InvariantCulture) + "-" + ComplianceDepartmentLedgerProjection.RunOf(department);
 
     public ComplianceHiresByDayProjection()
     {
-        Identity<IEvent<EmployeeHired>>(DayOf);
-        Identity<IEvent<EmployeeDeparted>>(DayOf);
+        Identity<IEvent<EmployeeHired>>(e => DayOf(e, e.Data.Department));
+        Identity<IEvent<EmployeeDeparted>>(e => DayOf(e, e.Data.Department));
     }
 
     public void Apply(EmployeeHired e, ComplianceDepartment doc) => doc.HeadCount++;
@@ -448,11 +461,12 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
     {
         await theFixture.ConfigureAsync(_ledgerConfiguration);
 
-        await appendAsync(new EmployeeHired("eng", "Ada"));
-        await appendAsync(new EmployeeHired("ops", "Grace"), new EmployeeHired("eng", "Edsger"));
-        await appendAsync(new EmployeeDeparted("eng", "Ada"));
+        var run = Guid.NewGuid().ToString("N");
+        await appendAsync(new EmployeeHired(run + "/eng", "Ada"));
+        await appendAsync(new EmployeeHired(run + "/ops", "Grace"), new EmployeeHired(run + "/eng", "Edsger"));
+        await appendAsync(new EmployeeDeparted(run + "/eng", "Ada"));
 
-        var ledger = await departmentAsync(ComplianceDepartmentLedgerProjection.LedgerId);
+        var ledger = await departmentAsync(ComplianceDepartmentLedgerProjection.LedgerFor(run));
         ledger.ShouldNotBeNull();
         ledger.HeadCount.ShouldBe(2);
         ledger.Names.ToArray().ShouldBe(new[] { "+Ada", "+Grace", "+Edsger", "-Ada" });
@@ -467,11 +481,13 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
     {
         await theFixture.ConfigureAsync(_ledgerConfiguration);
 
-        await appendAsync(new EmployeeHired("eng", "a1"), new EmployeeDeparted("eng", "b1"),
-            new EmployeeHired("eng", "a2"), new EmployeeDeparted("eng", "b2"), new EmployeeHired("eng", "a3"));
+        var run = Guid.NewGuid().ToString("N");
+        var dept = run + "/eng";
+        await appendAsync(new EmployeeHired(dept, "a1"), new EmployeeDeparted(dept, "b1"),
+            new EmployeeHired(dept, "a2"), new EmployeeDeparted(dept, "b2"), new EmployeeHired(dept, "a3"));
 
         var expected = new[] { "+a1", "-b1", "+a2", "-b2", "+a3" };
-        (await departmentAsync(ComplianceDepartmentLedgerProjection.LedgerId))!.Names.ToArray().ShouldBe(expected);
+        (await departmentAsync(ComplianceDepartmentLedgerProjection.LedgerFor(run)))!.Names.ToArray().ShouldBe(expected);
 
         Assert.SkipUnless(theFixture.SupportsAsyncDaemon,
             "This event store does not support the async projection daemon under test");
@@ -479,7 +495,7 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
         var daemon = await StartDaemonAsync();
         await daemon.RebuildProjectionAsync<ComplianceDepartment>(Cancellation);
 
-        (await departmentAsync(ComplianceDepartmentLedgerProjection.LedgerId))!.Names.ToArray().ShouldBe(expected);
+        (await departmentAsync(ComplianceDepartmentLedgerProjection.LedgerFor(run)))!.Names.ToArray().ShouldBe(expected);
     }
 
     /// <summary>
@@ -492,11 +508,12 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
     {
         await theFixture.ConfigureAsync(_syntheticConfiguration);
 
-        await appendAsync(new EmployeeHired("eng", "a"), new EmployeeHired("eng", "b"));
+        var run = Guid.NewGuid().ToString("N");
+        await appendAsync(new EmployeeHired(run + "/eng", "a"), new EmployeeHired(run + "/eng", "b"));
 
-        (await departmentAsync(ComplianceSyntheticAuditProjection.BeforeId))!.Names.ToArray()
+        (await departmentAsync(ComplianceSyntheticAuditProjection.BeforeId(run)))!.Names.ToArray()
             .ShouldBe(new[] { "audit", "a", "b" });
-        (await departmentAsync(ComplianceSyntheticAuditProjection.AfterId))!.Names.ToArray()
+        (await departmentAsync(ComplianceSyntheticAuditProjection.AfterId(run)))!.Names.ToArray()
             .ShouldBe(new[] { "audit", "a", "b" });
 
         Assert.SkipUnless(theFixture.SupportsAsyncDaemon,
@@ -506,9 +523,9 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
         await daemon.RebuildProjectionAsync<ComplianceDepartment>(Cancellation);
 
         // Marten's own expectation for both cases: the made-up event has no sequence, so a replay folds it first.
-        (await departmentAsync(ComplianceSyntheticAuditProjection.BeforeId))!.Names.ToArray()
+        (await departmentAsync(ComplianceSyntheticAuditProjection.BeforeId(run)))!.Names.ToArray()
             .ShouldBe(new[] { "audit", "a", "b" });
-        (await departmentAsync(ComplianceSyntheticAuditProjection.AfterId))!.Names.ToArray()
+        (await departmentAsync(ComplianceSyntheticAuditProjection.AfterId(run)))!.Names.ToArray()
             .ShouldBe(new[] { "audit", "a", "b" });
     }
 
@@ -521,6 +538,7 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
     {
         await theFixture.ConfigureAsync(_byDayConfiguration);
 
+        var run = Guid.NewGuid().ToString("N");
         var streams = new List<Guid>();
         for (var i = 0; i < 15; i++)
         {
@@ -529,7 +547,7 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
 
             await using var session = OpenSession();
             EventsFor(session).StartStream(streamId,
-                i < 10 ? new EmployeeHired("eng", "hire-" + i) : new EmployeeDeparted("eng", "hire-" + i));
+                i < 10 ? new EmployeeHired(run + "/eng", "hire-" + i) : new EmployeeDeparted(run + "/eng", "hire-" + i));
             await SaveChangesAsync(session);
         }
 
@@ -542,7 +560,7 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
             all.AddRange(await EventsFor(query).FetchStreamAsync(streamId, token: Cancellation));
         }
 
-        var days = all.GroupBy(ComplianceHiresByDayProjection.DayOf).ToList();
+        var days = all.GroupBy(e => ComplianceHiresByDayProjection.DayOf(e, run + "/eng")).ToList();
         days.ShouldNotBeEmpty();
 
         foreach (var day in days)
