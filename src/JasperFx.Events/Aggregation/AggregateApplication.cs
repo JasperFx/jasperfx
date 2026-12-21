@@ -69,6 +69,39 @@ internal class AggregateApplication<TAggregate, TQuerySession> : IAggregator<TAg
         return !_applyMethods.IsEmpty() || !_createMethods.IsEmpty();
     }
 
+    /// <summary>
+    /// wolverine#6842. Any conventional Apply/Create methods other than those the aggregate type inherits from a base
+    /// class. Those are the ones a projection's own <c>Evolve</c>, <c>EvolveAsync</c> or <c>DetermineAction</c> override
+    /// conflicts with: the projection's author wrote them beside the override, on the projection or on the aggregate
+    /// itself. A method the aggregate only inherits, like the <c>Apply</c> methods of a framework base type, was not
+    /// written for this projection, and the override owns those events too.
+    /// </summary>
+    public bool HasAnyMethodsBesidesInheritedByAggregate()
+    {
+        return _applyMethods.Methods.Concat(_createMethods.Methods).Any(x => !isInheritedByAggregate(x));
+    }
+
+    /// <summary>
+    /// wolverine#6842. The event types of every conventional method except the Apply/Create methods the aggregate type
+    /// inherits from a base class. When a projection override owns event application, those inherited methods are not
+    /// dispatched, so their event types must not narrow the projection's event filter either.
+    /// </summary>
+    public IEnumerable<Type> AllEventTypesBesidesInheritedByAggregate()
+    {
+        return _applyMethods.Methods.Concat(_createMethods.Methods)
+            .Where(x => !isInheritedByAggregate(x))
+            .Concat(_shouldDeleteMethods.Methods)
+            .Where(x => x.EventType != null)
+            .SelectMany(x => x.EventType!.ExpandToCaseTypes())
+            .Distinct()
+            .ToArray();
+    }
+
+    private static bool isInheritedByAggregate(MethodSlot slot)
+    {
+        return slot.DeclaredByAggregate && slot.Method.DeclaringType != typeof(TAggregate);
+    }
+
     public bool HasShouldDeleteMethods()
     {
         return _shouldDeleteMethods.Methods.Any();

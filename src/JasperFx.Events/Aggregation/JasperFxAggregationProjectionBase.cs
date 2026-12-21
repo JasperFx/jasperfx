@@ -719,7 +719,10 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
                     // clear message rather than blowing up at first event dispatch.
                     throw new InvalidProjectionException(MissingDispatcherMessage());
                 case 1:
-                    if (_application.HasAnyMethods())
+                    // wolverine#6842: Apply/Create methods the aggregate only inherits from a base class are the
+                    // override's to handle, so they don't conflict with it. That is how a language without the
+                    // source generator (F#) folds a type whose framework base class has Apply methods of its own
+                    if (_application.HasAnyMethodsBesidesInheritedByAggregate())
                     {
                         throw new InvalidProjectionException(
                             $"This projection can only use the override of '{userOverrides[0]}' or conventional Apply/Create/ShouldDelete methods, but not both");
@@ -856,9 +859,15 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
         // methods are not a second opinion there: they include methods the type declares itself, which its
         // Evolve owns, and for a catch-all Evolve (empty EventTypes, meaning "every event") they would
         // quietly narrow the filter to exactly the inherited types. See #1241.
+        //
+        // wolverine#6842: when an override of Evolve, EvolveAsync or DetermineAction owns event application, the Apply
+        // and Create methods the aggregate inherits from a base class are never dispatched. Their event types would
+        // narrow an otherwise catch-all filter to exactly those inherited types, so they are left out too.
         var aggregateEventTypes = _generatedEvolverEventTypes != null && _generatedEvolverIsSelfAggregatingEvolve
             ? Enumerable.Empty<Type>()
-            : _application.AllEventTypes();
+            : _generatedEvolverEventTypes == null && !_usesConventionalApplication
+                ? _application.AllEventTypesBesidesInheritedByAggregate()
+                : _application.AllEventTypes();
 
         var types = aggregateEventTypes
             .Concat(DeleteEvents).Concat(TransformedEvents).Concat(IncludedEventTypes);
