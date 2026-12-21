@@ -234,6 +234,58 @@ When the tag **is** a stream identity, its events are its stream's, so a plain s
 
 `RebuildSingleTagAsync<TDoc>(tagValue)` folds one document again from nothing over every event in the tenant carrying the tag value, the tag-keyed sibling of `RebuildSingleStreamAsync<TDoc>(id)`. Pass the tag (`new RoomNumber(101)`) or the value it wraps (`101`). A value whose events fold to nothing, or to a delete, leaves no document. `IEventStore.RebuildSingleTagAsync(Type, object, string?, CancellationToken)` is the store-agnostic entry point, behind `SupportsSingleTagRebuild`.
 
+## Boundary models <Badge type="tip" text="3.34" />
+
+The model a DCB decision folds its events into usually has no identity of its own. It isn't keyed to one stream, so there's no `Id` member, and the source generator needs to know it's a boundary model before it writes the evolver, which it keys on `string` to match the projection the store builds for a fetch by tags.
+
+You don't have to tell it. The generator treats a type as a boundary model when the same project uses it as one:
+
+- the type of a Wolverine handler or endpoint parameter marked `[DcbModel]`, `[BoundaryModel]` or `[ReadDcbModel]`
+- the `T` of an `IEventBoundary<T>` parameter
+- the `T` of a `FetchForWritingByTags<T>()` or `AggregateByTagsAsync<T>()` call
+
+```cs
+// No attribute: the [DcbModel] parameter below is what makes this a boundary model
+public class CourseCapacity
+{
+    public int Capacity { get; set; }
+    public int Enrolled { get; set; }
+
+    public void Apply(CourseCreated e) => Capacity = e.Capacity;
+    public void Apply(StudentEnrolled e) => Enrolled++;
+}
+
+public static class EnrollStudentHandler
+{
+    public static EventTagQuery Load(EnrollStudent command)
+        => EventTagQuery.For(new CourseId(command.CourseId));
+
+    public static StudentEnrolled Handle(EnrollStudent command, [DcbModel] CourseCapacity capacity)
+        => new(command.StudentId, command.CourseId);
+}
+```
+
+A model that does have an `Id`, say one first written for a single stream, keeps its evolver keyed on that `Id` and gets the `string`-keyed one beside it.
+
+::: info
+The store has to know about the inference as well, because it picks the identity of the projection it fetches a boundary model through. The in-memory store does. Until your version of Marten, Polecat or Fisher does too, keep `[BoundaryAggregate]` on an identity-less model.
+:::
+
+`[BoundaryAggregate]` is still there for when that use isn't visible to the model's own project:
+
+- **The model lives in another assembly from the code that fetches it**, a domain library and an application, say. The runtime looks for a model's evolver in the model's own assembly, and that assembly's build can't see a handler somewhere else. Put `[BoundaryAggregate]` on the model. The generator warns about this case with [`JFXEVT022`](/codegen/diagnostics#jfxevt022).
+- **The boundary is only fetched by code the compiler can't see**, such as code built at runtime.
+
+```cs
+[BoundaryAggregate]
+public class CourseCapacity
+{
+    // ...
+}
+```
+
+A boundary model with nothing to fold events with, no `Evolve` method and no `Apply` or `Create` methods, is an error, `JFXEVT007`, reported on `[BoundaryAggregate]` or on the use that made it a boundary model. A type with no `Id` that nothing uses as a boundary model still gets no evolver and no diagnostic, because a missing `Id` is far more likely a mistake.
+
 ## For event store authors
 
 Format every tag value with `TagValueCodec.Format` wherever it becomes text, and parse stored text with `TagValueCodec.Parse(text, registration.SimpleType)` (or `TryParse` for an `After` value a caller handed you), rather than `ToString()` or `Convert.ChangeType`. Check a tag type's inner type against `TagValueCodec.IsSupportedValueType` when it is registered, and use `TagValueCodec.TryResolveWrapper` to rebuild a strong-typed tag from its value: it accepts a `BookingDay(DateOnly)` that `StrongTypedIdResolver`'s identity rules don't. For `[DcbTag]` discovery, call `EventRegistry.DiscoverTagTypesFrom` at startup as before, and if your store keeps its event type mappings outside the base `EventRegistry`, override `KnownEventTypes()` to return them.
@@ -241,3 +293,5 @@ Format every tag value with `TagValueCodec.Format` wherever it becomes text, and
 Everything above lives in JasperFx.Events. A store gets it by calling `EventRegistry.ApplyEventTags(IEvent)` on the event its `BuildEvent` builds, for new event data and for an already built `IEvent` alike. The base `EventRegistry.BuildEvent` already does. The `DcbTagRuleCompliance`, `DcbTagAttributeCompliance` and `DcbIdentityFromTagCompliance` suites in `JasperFx.Events.ComplianceTests` are the contract; flip `SupportsTagRules` and `SupportsSharedTagSources` on your fixture once you're wired in.
 
 For stream-identity tags, a store's DCB boundary has to be the shared `EventBoundary<T>`, or follow `TagStreamRouting.FindStream` in its own, and its startup validation has to run `ProjectionGraph.AssertValidity`, which reports the misfits from `EventRegistry.ValidateStreamIdentityTags()`. For single-tag projections, a store adds its own `SingleTagProjection<TDoc, TTag>` and `SingleTagProjection<TDoc, TTag, TId>` over its own `MultiStreamProjection<TDoc, TId>`, implementing `ISingleTagProjection<TOperations>` by forwarding to `SingleTagIdentity<TTag, TId>` and `RefoldIdentityAsync`, makes `Snapshot<T>()` build one for an `[AggregateByTag]` document, and implements `RebuildSingleTagAsync` by reading the tag value's events and calling `ISingleTagProjection<TOperations>.RebuildIdentityAsync`. The in-memory store is the reference implementation, and `DcbStreamIdentityTagCompliance` and `SingleTagProjectionCompliance` in `JasperFx.Events.ComplianceTests` are the contract: flip `SupportsStreamIdentityTags`, `SupportsSingleTagProjections`, `SupportsSingleTagRebuild` and, where documents can do without an identity member, `SupportsIdentityLessTagDocuments` on your fixture once you're wired in.
+
+For boundary models, wherever your store decides the identity of a DCB fetch's projection from `[BoundaryAggregate]`, ask `BoundaryAggregates.IsBoundaryAggregate(type)` instead. It's true for the attribute and for a type the source generator inferred as a boundary model, which it registers with `[assembly: GeneratedBoundaryAggregate(typeof(T))]` beside the `string`-keyed evolver. Then flip `SupportsInferredBoundaryAggregates` on your compliance fixture.

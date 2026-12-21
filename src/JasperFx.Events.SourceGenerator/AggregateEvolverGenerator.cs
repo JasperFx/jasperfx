@@ -243,9 +243,38 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
         foreach (var param in method.ParameterList.Parameters)
         {
             if (param.AttributeLists.Count > 0) return true;
+
+            // An IEventBoundary<T> parameter makes T a boundary model with no attribute at all (jasperfx#1454).
+            if (IsEventBoundarySyntax(param.Type)) return true;
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Syntactic, name-only check for an <c>IEventBoundary&lt;T&gt;</c> parameter type, nullable or qualified.
+    /// The semantic check happens in the transform.
+    /// </summary>
+    private static bool IsEventBoundarySyntax(TypeSyntax? type)
+    {
+        var name = type switch
+        {
+            NullableTypeSyntax nullable => nullable.ElementType,
+            _ => type
+        };
+
+        if (name is QualifiedNameSyntax qualified) name = qualified.Right;
+
+        return name is GenericNameSyntax { TypeArgumentList.Arguments.Count: 1 } generic
+               && generic.Identifier.ValueText == "IEventBoundary";
+    }
+
+    /// <summary>
+    /// <c>IEventBoundary&lt;T&gt;</c>, by name as the generator matches <c>[DcbTag]</c> and <c>[BoundaryAggregate]</c>.
+    /// </summary>
+    private static bool IsEventBoundary(INamedTypeSymbol type)
+    {
+        return type is { IsGenericType: true, Name: "IEventBoundary", TypeArguments.Length: 1 };
     }
 
     /// <summary>
@@ -298,7 +327,29 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
         if (name is not GenericNameSyntax generic) return false;
         if (generic.TypeArgumentList.Arguments.Count != 1) return false;
 
-        return SnapshotRegistrationNames.Contains(generic.Identifier.ValueText);
+        return SnapshotRegistrationNames.Contains(generic.Identifier.ValueText)
+               || BoundaryCallNames.Contains(generic.Identifier.ValueText);
+    }
+
+    /// <summary>
+    /// The DCB read entry points whose type argument is a boundary model (jasperfx#1454). <c>QueryByTagsAsync</c>
+    /// is not one: it returns the matching events, not a model, and takes no type argument.
+    /// </summary>
+    private static readonly HashSet<string> BoundaryCallNames = new()
+    {
+        "FetchForWritingByTags",
+        "AggregateByTagsAsync",
+    };
+
+    private static bool IsKnownBoundaryApi(IMethodSymbol method)
+    {
+        // The DCB surface is declared on JasperFx.Events' IEventStoreOperations / IQueryEventStore, and each store
+        // may redeclare it on its own session interfaces.
+        var ns = method.ContainingType?.ContainingNamespace?.ToDisplayString() ?? string.Empty;
+        return ns.StartsWith("JasperFx.Events", StringComparison.Ordinal)
+               || ns.StartsWith("Marten", StringComparison.Ordinal)
+               || ns.StartsWith("Polecat", StringComparison.Ordinal)
+               || ns.StartsWith("Fisher", StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -337,6 +388,17 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
         // have a single generic type argument named Snapshot/LiveStreamAggregation/etc.
         if (ctx.SemanticModel.GetSymbolInfo(invocation, ct).Symbol is not IMethodSymbol method)
             return null;
+
+        // FetchForWritingByTags<T>() / AggregateByTagsAsync<T>(): T is a boundary model, a boundary aggregate
+        // with or without [BoundaryAggregate] (jasperfx#1454). Their arguments are tag queries, so there is no
+        // stream identity hint to read.
+        if (BoundaryCallNames.Contains(generic.Identifier.ValueText))
+        {
+            if (!IsKnownBoundaryApi(method)) return null;
+
+            return AnalyzeBoundaryModel(ctx, aggregateType,
+                $"the {generic.Identifier.ValueText}<{aggregateType.Name}>() call", typeArgSyntax.GetLocation(), ct);
+        }
 
         if (!IsKnownSnapshotApi(method)) return null;
 
@@ -411,7 +473,7 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
 
         foreach (var param in method.ParameterList.Parameters)
         {
-            var candidate = AnalyzeRefersToAggregateParameter(ctx, param, ct);
+            var candidate = AnalyzeRefersToAggregateParameter(ctx, method, param, ct);
             if (candidate != null) candidates.Add(candidate);
         }
 
@@ -419,8 +481,14 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
     }
 
     private static CandidateInfo? AnalyzeRefersToAggregateParameter(GeneratorSyntaxContext ctx,
-        ParameterSyntax param, CancellationToken ct)
+        MethodDeclarationSyntax method, ParameterSyntax param, CancellationToken ct)
     {
+        string describe(string marker)
+        {
+            var owner = method.Parent is TypeDeclarationSyntax type ? type.Identifier.ValueText + "." : "";
+            return $"parameter '{param.Identifier.ValueText}' of {owner}{method.Identifier.ValueText} ({marker})";
+        }
+
         foreach (var attrList in param.AttributeLists)
         {
             foreach (var attr in attrList.Attributes)
@@ -429,6 +497,19 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
                 if (attrSymbolInfo.Symbol is not IMethodSymbol attrCtor) continue;
 
                 var attrType = attrCtor.ContainingType;
+
+                // [DcbModel] / [BoundaryModel] / [ReadDcbModel]: the parameter's type is a boundary model, a
+                // boundary aggregate with or without [BoundaryAggregate] (jasperfx#1454). Ahead of the
+                // IRefersToAggregate check, which these attributes also pass, so the parameter is analyzed once,
+                // as a boundary model.
+                if (AggregateAnalyzer.BoundaryModelAttributeName(attrType) is { } boundaryAttribute)
+                {
+                    if (ctx.SemanticModel.GetDeclaredSymbol(param, ct) is not IParameterSymbol { Type: INamedTypeSymbol modelType })
+                        return null;
+
+                    return AnalyzeBoundaryModel(ctx, modelType, describe($"[{boundaryAttribute}]"), param.GetLocation(), ct);
+                }
+
                 if (!AggregateAnalyzer.ImplementsIRefersToAggregate(attrType)) continue;
 
                 // Get the parameter type (the aggregate type)
@@ -442,7 +523,48 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
             }
         }
 
+        // An IEventBoundary<T> parameter, with no attribute: T is a boundary model (jasperfx#1454).
+        if (IsEventBoundarySyntax(param.Type)
+            && ctx.SemanticModel.GetDeclaredSymbol(param, ct) is IParameterSymbol { Type: INamedTypeSymbol boundaryType }
+            && IsEventBoundary(UnwrapNullable(boundaryType)))
+        {
+            return AnalyzeBoundaryModel(ctx, boundaryType,
+                describe($"IEventBoundary<{UnwrapNullable(boundaryType).TypeArguments[0].Name}>"), param.GetLocation(), ct);
+        }
+
         return null;
+    }
+
+    private static INamedTypeSymbol UnwrapNullable(INamedTypeSymbol type)
+    {
+        return type is { IsGenericType: true, OriginalDefinition.SpecialType: SpecialType.System_Nullable_T }
+               && type.TypeArguments[0] is INamedTypeSymbol inner
+            ? inner
+            : type;
+    }
+
+    /// <summary>
+    /// A type used as a DCB boundary model (jasperfx#1454), unwrapped from <c>T?</c> and <c>IEventBoundary&lt;T&gt;</c>,
+    /// analyzed as a boundary aggregate whether or not it carries <c>[BoundaryAggregate]</c>.
+    /// </summary>
+    private static CandidateInfo? AnalyzeBoundaryModel(GeneratorSyntaxContext ctx, INamedTypeSymbol modelType,
+        string usage, Location location, CancellationToken ct)
+    {
+        modelType = UnwrapNullable(modelType);
+        if (IsEventBoundary(modelType))
+        {
+            if (modelType.TypeArguments[0] is not INamedTypeSymbol inner) return null;
+            modelType = UnwrapNullable(inner);
+        }
+
+        if (modelType.TypeKind == TypeKind.Error) return null;
+        modelType = (INamedTypeSymbol)modelType.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
+
+        if (modelType.IsValueType) return ValueTypeAggregateAt(modelType, location);
+
+        var boundary = new BoundaryModelUsage(usage, location, ctx.SemanticModel.Compilation);
+
+        return AggregateAnalyzer.AnalyzeRefersToAggregate(modelType, ct, boundary: boundary);
     }
 
     private static INamedTypeSymbol NormalizeAggregateType(INamedTypeSymbol aggregateType)
@@ -539,14 +661,16 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
             }
         }
 
-        // Pipeline 2: only for types not already handled by pipeline 1
+        // Pipeline 2: only for types not already handled by pipeline 1. A boundary model use is kept for the
+        // boundary pass at the end (jasperfx#1454).
         foreach (var info in refs)
         {
-            if (info == null || ValueTypeAggregateOf(info) != null) continue;
+            if (info == null || info.BoundaryUsage != null || ValueTypeAggregateOf(info) != null) continue;
             var key = SymbolKey(info.ClassSymbol);
             if (seen.Add(key) && !IsUnnameableSelfAggregate(info))
             {
                 Execute(spc, info);
+                directEmitted.Add(EmitKey(info));
             }
         }
 
@@ -564,7 +688,7 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
         var pipeline3Pairs = new System.Collections.Generic.HashSet<string>();
         foreach (var info in snapshots)
         {
-            if (info == null || ValueTypeAggregateOf(info) != null) continue;
+            if (info == null || info.BoundaryUsage != null || ValueTypeAggregateOf(info) != null) continue;
             var classKey = info.ClassSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             // Skip aggregates whose closed-shape evolver was already covered
             // by Pipelines 1/2 — those don't depend on call-site TId hints.
@@ -581,8 +705,95 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
             if (pipeline3Pairs.Add(pairKey))
             {
                 Execute(spc, info);
+                directEmitted.Add(pairKey);
             }
         }
+
+        ExecuteBoundaryModels(spc, refs.Concat(snapshots), covered, directEmitted);
+    }
+
+    /// <summary>
+    /// The boundary pass (jasperfx#1454): every type this compilation uses as a DCB boundary model — a
+    /// <c>[DcbModel]</c>, <c>[BoundaryModel]</c> or <c>[ReadDcbModel]</c> parameter, an <c>IEventBoundary&lt;T&gt;</c>
+    /// parameter, or a <c>FetchForWritingByTags&lt;T&gt;</c> / <c>AggregateByTagsAsync&lt;T&gt;</c> call — is a
+    /// boundary aggregate, with or without <c>[BoundaryAggregate]</c>.
+    ///
+    /// <para>Last, and keyed by (type, identity) on the set every other pipeline records its emissions in, so a
+    /// boundary use adds exactly what is missing: the <c>string</c>-keyed evolver of an identity-less type, or the
+    /// <c>string</c>-keyed twin of one with another identity, and never a second copy of what a declaration,
+    /// an aggregate parameter or a <c>Snapshot&lt;T&gt;</c>-style call already emitted. It runs after pipeline 3
+    /// and marks nothing in <c>seen</c>, so it cannot stop pipeline 3 emitting an identity-less type's evolver
+    /// for the stream identity a live aggregation call uses.</para>
+    /// </summary>
+    private static void ExecuteBoundaryModels(
+        SourceProductionContext spc,
+        IEnumerable<CandidateInfo?> candidates,
+        HashSet<string> covered,
+        HashSet<string> emitted)
+    {
+        var reported = new HashSet<string>();
+        var registered = new HashSet<string>();
+
+        foreach (var info in candidates)
+        {
+            if (info?.BoundaryUsage == null) continue;
+
+            switch (info.Mode)
+            {
+                case CandidateMode.InvalidBoundaryAggregate:
+                case CandidateMode.ForeignBoundaryModel:
+                    // One report per type, at the first use. A partial projection in this compilation that
+                    // aggregates the type may be what folds it, so say nothing then.
+                    var key = SymbolKey(info.ClassSymbol);
+                    if (covered.Contains(key) || !reported.Add(key)) continue;
+                    Execute(spc, info);
+                    break;
+
+                case CandidateMode.SelfAggregating:
+                case CandidateMode.SelfAggregatingEvolve:
+                    if (info.ClassSymbol.IsValueType || IsUnnameableSelfAggregate(info)) continue;
+
+                    if (emitted.Add(EmitKey(info))) Execute(spc, info);
+
+                    if (info.BoundaryStringIdentity != null)
+                    {
+                        var twin = info.CloneAsBoundaryStringTwin();
+                        if (emitted.Add(EmitKey(twin))) Execute(spc, twin);
+                    }
+
+                    RegisterBoundaryAggregate(spc, info, registered);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>[assembly: GeneratedBoundaryAggregate(typeof(T))]</c>, once per inferred boundary aggregate, in a file of its
+    /// own so it does not depend on which pipeline emitted the <c>string</c>-keyed evolver. An event store decides
+    /// the identity of a boundary fetch's projection from it, through <c>BoundaryAggregates.IsBoundaryAggregate</c>,
+    /// as it does from <c>[BoundaryAggregate]</c>; a type that carries the attribute needs nothing more.
+    /// </summary>
+    private static void RegisterBoundaryAggregate(SourceProductionContext spc, CandidateInfo info,
+        HashSet<string> registered)
+    {
+        if (!info.BoundaryUsage!.MarkerAvailable) return;
+        if (info.ClassSymbol.GetAttributes()
+            .Any(a => a.AttributeClass?.Name is "BoundaryAggregateAttribute" or "BoundaryAggregate")) return;
+
+        var key = SymbolKey(info.ClassSymbol);
+        if (!registered.Add(key)) return;
+
+        spc.AddSource(SafeHintName(info.ClassSymbol, ".BoundaryAggregate"), $$"""
+            // <auto-generated/>
+            // {{info.ClassSymbol.Name}} is a DCB boundary model: {{info.BoundaryUsage.Description}} (jasperfx#1454).
+            [assembly: global::JasperFx.Events.Aggregation.GeneratedBoundaryAggregate(typeof({{key}}))]
+            """);
+    }
+
+    private static string EmitKey(CandidateInfo info)
+    {
+        return SymbolKey(info.ClassSymbol) + "::" +
+               (info.IdentityType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? "");
     }
 
     /// <summary>
@@ -800,10 +1011,26 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
                 // correct because a missing Id is more likely a mistake than an intentional boundary
                 // aggregate. Without this the failure first appears as an InvalidProjectionException
                 // from FetchForWritingByTags<T>, naming neither the type nor the reason. See #730.
+                // A use as a DCB boundary model is just as explicit, and is reported where it is, naming
+                // it (jasperfx#1454).
                 context.ReportDiagnostic(Diagnostic.Create(
                     DiagnosticDescriptors.BoundaryAggregateWithoutEvolver,
-                    info.ClassSyntax.Identifier.GetLocation(),
-                    info.ClassSymbol.Name));
+                    info.BoundaryUsage?.Location ?? info.ClassSyntax.Identifier.GetLocation(),
+                    info.ClassSymbol.Name,
+                    info.BoundaryUsage == null
+                        ? "is marked [BoundaryAggregate]"
+                        : $"is used as a DCB boundary model by {info.BoundaryUsage.Description}"));
+                break;
+
+            case CandidateMode.ForeignBoundaryModel:
+                // jasperfx#1454: the evolver would have to be emitted into the type's own assembly, which
+                // cannot see this use.
+                context.ReportDiagnostic(Diagnostic.Create(
+                    DiagnosticDescriptors.ForeignBoundaryModel,
+                    info.BoundaryUsage!.Location,
+                    info.ClassSymbol.Name,
+                    info.BoundaryUsage.Description,
+                    info.ClassSymbol.ContainingAssembly?.Name ?? "another assembly"));
                 break;
 
             case CandidateMode.NonPublicHandlersOnly:

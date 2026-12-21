@@ -55,6 +55,8 @@ An aggregate's parameterless constructor is the exception. If it's private, prot
 
 When a self-aggregating type with an `Evolve` method inherits public `Apply`, `Create` or `ShouldDelete` methods from a base class, those event types go to the inherited methods first (and to `Evolve` as well when its body names the type, a base type or interface of it, or no type at all), and everything else goes to `Evolve` (since 3.8.0, [#1241](https://github.com/JasperFx/jasperfx/issues/1241)).
 
+A projection that overrides `Evolve`, `EvolveAsync`, `DetermineAction` or `DetermineActionAsync` owns every event instead, including the ones its aggregate inherits `Apply` or `Create` methods for. Those inherited methods don't conflict with the override, and they don't narrow the events the projection reads; call them from the override if you want them. That's how a language without the source generator, like F#, folds a type whose framework base class has `Apply` methods of its own, such as Wolverine's `EventSourcedSaga` ([wolverine#6842](https://github.com/JasperFx/wolverine/issues/6842)). An `Apply` or `Create` method declared on the projection or on the aggregate type itself still can't be combined with an override.
+
 ## Which events an aggregate fetches
 
 Every evolver carries an `EventTypes` filter, and the store only fetches those events for the aggregate. With conventional methods it's simply the event types your methods take.

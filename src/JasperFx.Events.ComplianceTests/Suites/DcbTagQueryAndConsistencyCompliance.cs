@@ -107,6 +107,29 @@ public class CourseLoad
 
 #endregion
 
+/// <summary>
+/// jasperfx#1454: <see cref="CourseLoad" /> without <see cref="BoundaryAggregateAttribute" />. The
+/// <c>AggregateByTagsAsync</c> / <c>FetchForWritingByTags</c> calls in this suite are what make it a boundary aggregate:
+/// the source generator emits its <c>string</c>-keyed evolver and registers it with
+/// <see cref="GeneratedBoundaryAggregateAttribute" />, which a store reads through
+/// <see cref="BoundaryAggregates.IsBoundaryAggregate" />.
+/// </summary>
+public class InferredCourseLoad
+{
+    public int Enrollments { get; set; }
+    public int Assignments { get; set; }
+
+    public void Apply(StudentEnrolled e)
+    {
+        Enrollments++;
+    }
+
+    public void Apply(AssignmentSubmitted e)
+    {
+        Assignments++;
+    }
+}
+
 #region Tag type discovery from a projection identity (jasperfx#1349)
 
 /// <summary>
@@ -448,6 +471,40 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
 
         await using var session3 = OpenSession();
         var after = await EventsFor(session3).AggregateByTagsAsync<CourseLoad>(query, Cancellation);
+        after.ShouldNotBeNull();
+        after.Enrollments.ShouldBe(1);
+        after.Assignments.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task can_fetch_for_writing_by_tags_with_a_boundary_aggregate_inferred_from_its_use()
+    {
+        Assert.SkipUnless(theFixture.SupportsInferredBoundaryAggregates,
+            "This event store decides a boundary aggregate's identity from [BoundaryAggregate] alone (jasperfx#1454).");
+
+        // InferredCourseLoad carries no [BoundaryAggregate]: these calls are what make it a boundary aggregate
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+
+        await using var session1 = OpenSession();
+        await AppendTaggedEventAsync(session1, Guid.NewGuid(), new StudentEnrolled("Alice", "Math"), studentId,
+            courseId);
+
+        await using var session2 = OpenSession();
+        var query = new EventTagQuery().Or<StudentId>(studentId);
+        var boundary = await EventsFor(session2).FetchForWritingByTags<InferredCourseLoad>(query, Cancellation);
+
+        boundary.Aggregate.ShouldNotBeNull();
+        boundary.Aggregate!.Enrollments.ShouldBe(1);
+
+        var submitted = EventsFor(session2).BuildEvent(new AssignmentSubmitted("HW1", 95));
+        submitted.WithTag(studentId, courseId);
+        boundary.AppendOne(submitted);
+
+        await SaveChangesAsync(session2);
+
+        await using var session3 = OpenSession();
+        var after = await EventsFor(session3).AggregateByTagsAsync<InferredCourseLoad>(query, Cancellation);
         after.ShouldNotBeNull();
         after.Enrollments.ShouldBe(1);
         after.Assignments.ShouldBe(1);

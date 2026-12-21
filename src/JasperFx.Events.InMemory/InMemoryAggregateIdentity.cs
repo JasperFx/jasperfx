@@ -42,8 +42,9 @@ internal static class InMemoryAggregateIdentity
         if (member is null)
         {
             // jasperfx#1343: an identity-less [BoundaryAggregate] is folded by the IGeneratedSyncEvolver<TDoc, string>
-            // the source generator emits for it, as on Fisher, so string is the only identity that finds it
-            if (aggregateType.GetCustomAttribute<Aggregation.BoundaryAggregateAttribute>(false) != null) return typeof(string);
+            // the source generator emits for it, as on Fisher, so string is the only identity that finds it. So is a
+            // type the generator inferred as a boundary aggregate from a use as a DCB boundary model (jasperfx#1454).
+            if (BoundaryAggregates.IsBoundaryAggregate(aggregateType)) return typeof(string);
 
             // jasperfx#1420: an identity-less [AggregateByTag] document is keyed by its tag, and the source generator
             // keys its evolver the same way
