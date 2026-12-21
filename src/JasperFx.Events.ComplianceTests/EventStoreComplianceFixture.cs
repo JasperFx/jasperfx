@@ -1134,8 +1134,8 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     /// True in a store whose <see cref="CreateBatch" /> adapter implements the batched aggregate fetches on
     /// <see cref="IComplianceBatch" />: <c>FetchForWriting</c>, <c>FetchForExclusiveWriting</c> and
     /// <c>FetchLatest</c> (jasperfx#1466). Gates the <see cref="FetchStyle.Batched" /> rows of the fetch suites
-    /// across the lifecycle matrix (<see cref="FetchForWritingComplianceBase{TFixture,TOperations,TQuerySession}" />
-    /// and <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession}" />).
+    /// across the lifecycle matrix (<see cref="FetchForWritingComplianceBase{TFixture,TOperations,TQuerySession,TAccount}" />
+    /// and <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession,TTab}" />).
     /// </summary>
     /// <remarks>
     /// Defaults to false, unlike <see cref="SupportsBatchedQueries" />, because the members it guards are

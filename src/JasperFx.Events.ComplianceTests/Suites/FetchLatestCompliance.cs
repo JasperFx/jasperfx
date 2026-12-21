@@ -15,10 +15,20 @@ public record DrinkOrdered(decimal Price);
 public record TabClosed;
 
 /// <summary>
+/// What the FetchLatest facts read off a tab, whichever identity keys it.
+/// </summary>
+public interface IComplianceTab
+{
+    string Customer { get; }
+    decimal Total { get; }
+    bool Closed { get; }
+}
+
+/// <summary>
 /// Registered as an inline snapshot, an async snapshot or as nothing at all, one per leaf of the
 /// suite, so the same aggregate is read back every way it can be stored.
 /// </summary>
-public partial class ComplianceTab
+public partial class ComplianceTab : IComplianceTab
 {
     public Guid Id { get; set; }
     public string Customer { get; set; } = string.Empty;
@@ -32,23 +42,46 @@ public partial class ComplianceTab
     public void Apply(TabClosed _) => Closed = true;
 }
 
+/// <summary>
+/// <see cref="ComplianceTab"/> on a string-keyed store: the same folding, keyed by the stream's key.
+/// </summary>
+public partial class StringComplianceTab : IComplianceTab
+{
+    public string Id { get; set; } = string.Empty;
+    public string Customer { get; set; } = string.Empty;
+    public decimal Total { get; set; }
+    public bool Closed { get; set; }
+
+    public static StringComplianceTab Create(TabOpened e) => new() { Customer = e.Customer };
+
+    public void Apply(DrinkOrdered e) => Total += e.Price;
+
+    public void Apply(TabClosed _) => Closed = true;
+}
+
 #endregion
 
 /// <summary>
 /// <c>FetchLatest</c> and <c>ProjectLatest</c> — the "give me the current aggregate, and do not
-/// make me care how it is stored" entry points — for one aggregate lifecycle.
+/// make me care how it is stored" entry points — for one aggregate lifecycle and one stream identity.
 /// </summary>
+/// <typeparam name="TTab">
+/// <see cref="ComplianceTab"/> on a Guid-keyed store, <see cref="StringComplianceTab"/> on a string-keyed one.
+/// The store's <see cref="StreamIdentity"/> follows the type of the tab's <c>Id</c>.
+/// </typeparam>
 /// <remarks>
 /// <para>
 /// The behaviour worth pinning is that the answer does not depend on the projection lifecycle. A
 /// caller that switches an aggregate from Live to Inline to Async should see identical state; only the
-/// persistence timing changes. So every fact here runs once per lifecycle (jasperfx#1466), through three
-/// leaf suites a store enrolls separately:
+/// persistence timing changes. So every fact here runs once per lifecycle and stream identity
+/// (jasperfx#1466), through six leaf suites a store enrolls separately:
 /// <see cref="FetchLatestCompliance{TFixture,TOperations,TQuerySession}"/> (an inline snapshot, the suite's
 /// original shape), <see cref="LiveFetchLatestCompliance{TFixture,TOperations,TQuerySession}"/> (registered
 /// nowhere) and <see cref="AsyncFetchLatestCompliance{TFixture,TOperations,TQuerySession}"/> (a snapshot the
-/// daemon writes, which may be behind). The facts that only an async aggregate has live on its leaf, and
-/// the <c>FetchLatest</c> facts are theories over <see cref="FetchStyle"/>, so each also runs batched.
+/// daemon writes, which may be behind), each with a <c>StringKeyed</c> twin on a
+/// <see cref="StreamIdentity.AsString"/> store. The facts that only an async aggregate has live on
+/// <see cref="AsyncFetchLatestComplianceBase{TFixture,TOperations,TQuerySession,TTab}"/>, and the
+/// <c>FetchLatest</c> facts are theories over <see cref="FetchStyle"/>, so each also runs batched.
 /// </para>
 /// <para>
 /// The other half is that <c>ProjectLatest</c> must fold events appended in the current, still
@@ -56,33 +89,58 @@ public partial class ComplianceTab
 /// inside a command handler, and it is easy to lose when a store optimises the snapshot read.
 /// </para>
 /// </remarks>
-public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySession>
+public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
     : EventStoreComplianceSuite<TFixture, TOperations, TQuerySession>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations
+    where TTab : class, IComplianceTab
 {
-    private static readonly Action<ComplianceStoreConfig> _inlineConfiguration = config =>
+    private static readonly StreamIdentity _identity =
+        typeof(TTab).GetProperty("Id")?.PropertyType == typeof(string)
+            ? StreamIdentity.AsString
+            : StreamIdentity.AsGuid;
+
+    private static readonly Action<ComplianceStoreConfig> _inlineConfiguration = configure(ProjectionLifecycle.Inline);
+    private static readonly Action<ComplianceStoreConfig> _liveConfiguration = configure(ProjectionLifecycle.Live);
+    private static readonly Action<ComplianceStoreConfig> _asyncConfiguration = configure(ProjectionLifecycle.Async);
+
+    private static Action<ComplianceStoreConfig> configure(ProjectionLifecycle lifecycle) => config =>
     {
-        config.SchemaName = "compliance_fetch_latest";
-        config.Snapshot<ComplianceTab>(SnapshotLifecycle.Inline);
+        var suffix = (lifecycle switch
+        {
+            ProjectionLifecycle.Live => "_live",
+            ProjectionLifecycle.Async => "_async",
+            _ => ""
+        }) + (_identity == StreamIdentity.AsString ? "_string" : "");
+
+        config.SchemaName = "compliance_fetch_latest" + suffix;
+
+        if (_identity == StreamIdentity.AsString)
+        {
+            config.StreamIdentity = StreamIdentity.AsString;
+        }
+
+        switch (lifecycle)
+        {
+            case ProjectionLifecycle.Inline:
+                config.Snapshot<TTab>(SnapshotLifecycle.Inline);
+                break;
+            case ProjectionLifecycle.Async:
+                config.Snapshot<TTab>(SnapshotLifecycle.Async);
+                break;
+            default:
+                config.AddEventType<TabOpened>();
+                config.AddEventType<DrinkOrdered>();
+                config.AddEventType<TabClosed>();
+                break;
+        }
     };
 
-    private static readonly Action<ComplianceStoreConfig> _liveConfiguration = config =>
-    {
-        config.SchemaName = "compliance_fetch_latest_live";
-        config.AddEventType<TabOpened>();
-        config.AddEventType<DrinkOrdered>();
-        config.AddEventType<TabClosed>();
-    };
-
-    private static readonly Action<ComplianceStoreConfig> _asyncConfiguration = config =>
-    {
-        config.SchemaName = "compliance_fetch_latest_async";
-        config.Snapshot<ComplianceTab>(SnapshotLifecycle.Async);
-    };
-
-    /// <summary>How this leaf registers <see cref="ComplianceTab"/>.</summary>
+    /// <summary>How this leaf registers <typeparamref name="TTab"/>.</summary>
     protected abstract ProjectionLifecycle Lifecycle { get; }
+
+    /// <summary>The store's stream identity, from the type of <typeparamref name="TTab"/>'s <c>Id</c>.</summary>
+    protected StreamIdentity Identity => _identity;
 
     protected override Action<ComplianceStoreConfig> Configuration => Lifecycle switch
     {
@@ -119,9 +177,12 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
         base.SkipUnlessSupported(style);
     }
 
-    protected async Task<Guid> aTabAsync(params object[] extra)
+    /// <summary>A new stream identity of the store's kind.</summary>
+    protected object newStreamId() => ComplianceStreams.NewKey(Identity, "tab");
+
+    protected async Task<object> aTabAsync(params object[] extra)
     {
-        var streamId = Guid.NewGuid();
+        var streamId = newStreamId();
 
         await using var session = OpenSession();
         var events = new object[] { new TabOpened("Ada") };
@@ -130,7 +191,7 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
             events = [.. events, .. extra];
         }
 
-        EventsFor(session).StartStream<ComplianceTab>(streamId, events);
+        ComplianceStreams.StartStream<TTab>(EventsFor(session), streamId, events);
         await SaveChangesAsync(session);
 
         return streamId;
@@ -146,7 +207,7 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
         var streamId = await aTabAsync(new DrinkOrdered(4), new DrinkOrdered(6));
 
         await using var session = OpenSession();
-        var tab = await FetchLatestAsync<ComplianceTab>(session, streamId, style);
+        var tab = await FetchLatestAsync<TTab>(session, streamId, style);
 
         tab.ShouldNotBeNull();
         tab.Customer.ShouldBe("Ada");
@@ -161,7 +222,7 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
         SkipUnlessSupported(style);
 
         await using var session = OpenSession();
-        var tab = await FetchLatestAsync<ComplianceTab>(session, Guid.NewGuid(), style);
+        var tab = await FetchLatestAsync<TTab>(session, newStreamId(), style);
 
         tab.ShouldBeNull();
     }
@@ -190,14 +251,14 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
 
         await using var session = OpenSession();
 
-        var stream = await EventsFor(session).FetchForWriting<ComplianceTab>(streamId, Cancellation);
+        var stream = await ComplianceStreams.FetchForWriting<TTab>(EventsFor(session), streamId, Cancellation);
         stream.Aggregate.ShouldNotBeNull();
         stream.Aggregate.Total.ShouldBe(4);
 
         stream.AppendOne(new DrinkOrdered(6));
         await SaveChangesAsync(session);
 
-        var tab = await FetchLatestAsync<ComplianceTab>(session, streamId, style);
+        var tab = await FetchLatestAsync<TTab>(session, streamId, style);
 
         tab.ShouldNotBeNull();
         tab.Total.ShouldBe(10);
@@ -214,17 +275,17 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
     {
         SkipUnlessSupported(style);
 
-        var streamId = Guid.NewGuid();
+        var streamId = newStreamId();
 
         await using var session = OpenSession();
 
-        var stream = await EventsFor(session).FetchForWriting<ComplianceTab>(streamId, Cancellation);
+        var stream = await ComplianceStreams.FetchForWriting<TTab>(EventsFor(session), streamId, Cancellation);
         stream.Aggregate.ShouldBeNull();
 
         stream.AppendMany(new TabOpened("Ada"), new DrinkOrdered(4), new DrinkOrdered(6));
         await SaveChangesAsync(session);
 
-        var tab = await FetchLatestAsync<ComplianceTab>(session, streamId, style);
+        var tab = await FetchLatestAsync<TTab>(session, streamId, style);
 
         tab.ShouldNotBeNull();
         tab.Customer.ShouldBe("Ada");
@@ -239,8 +300,8 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
         var streamId = await aTabAsync(new DrinkOrdered(4), new DrinkOrdered(6));
 
         await using var session = OpenSession();
-        var fetched = await EventsFor(session).FetchLatest<ComplianceTab>(streamId, Cancellation);
-        var folded = await EventsFor(session).AggregateStreamAsync<ComplianceTab>(streamId, token: Cancellation);
+        var fetched = await ComplianceStreams.FetchLatest<TTab>(EventsFor(session), streamId, Cancellation);
+        var folded = await ComplianceStreams.AggregateStream<TTab>(EventsFor(session), streamId, Cancellation);
 
         fetched.ShouldNotBeNull();
         folded.ShouldNotBeNull();
@@ -259,12 +320,12 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
 
         await using (var writer = OpenSession())
         {
-            EventsFor(writer).Append(streamId, new DrinkOrdered(6), new TabClosed());
+            ComplianceStreams.Append(EventsFor(writer), streamId, new DrinkOrdered(6), new TabClosed());
             await SaveChangesAsync(writer);
         }
 
         await using var session = OpenSession();
-        var tab = await FetchLatestAsync<ComplianceTab>(session, streamId, style);
+        var tab = await FetchLatestAsync<TTab>(session, streamId, style);
 
         tab.ShouldNotBeNull();
         tab.Total.ShouldBe(10);
@@ -281,14 +342,14 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
         SkipUnlessSupported(FetchStyle.Batched);
 
         var first = await aTabAsync(new DrinkOrdered(4));
-        var missing = Guid.NewGuid();
+        var missing = newStreamId();
         var second = await aTabAsync(new DrinkOrdered(6), new TabClosed());
 
         await using var session = OpenSession();
         var batch = CreateBatch(session);
-        var firstTab = batch.FetchLatest<ComplianceTab>(first);
-        var missingTab = batch.FetchLatest<ComplianceTab>(missing);
-        var secondTab = batch.FetchLatest<ComplianceTab>(second);
+        var firstTab = ComplianceStreams.FetchLatest<TTab>(batch, first);
+        var missingTab = ComplianceStreams.FetchLatest<TTab>(batch, missing);
+        var secondTab = ComplianceStreams.FetchLatest<TTab>(batch, second);
         await batch.Execute(Cancellation);
 
         (await firstTab)!.Total.ShouldBe(4);
@@ -305,8 +366,8 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
         var streamId = await aTabAsync(new DrinkOrdered(4), new DrinkOrdered(6));
 
         await using var session = OpenSession();
-        var fetched = await EventsFor(session).FetchLatest<ComplianceTab>(streamId, Cancellation);
-        var projected = await EventsFor(session).ProjectLatest<ComplianceTab>(streamId, Cancellation);
+        var fetched = await ComplianceStreams.FetchLatest<TTab>(EventsFor(session), streamId, Cancellation);
+        var projected = await ComplianceStreams.ProjectLatest<TTab>(EventsFor(session), streamId, Cancellation);
 
         fetched.ShouldNotBeNull();
         projected.ShouldNotBeNull();
@@ -339,13 +400,13 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
     {
         SkipUnlessSupported();
 
-        var streamId = Guid.NewGuid();
+        var streamId = newStreamId();
 
         await using var session = OpenSession();
-        EventsFor(session).StartStream<ComplianceTab>(streamId,
-            new TabOpened("Ada"), new DrinkOrdered(4), new DrinkOrdered(6));
+        ComplianceStreams.StartStream<TTab>(EventsFor(session), streamId,
+            new object[] { new TabOpened("Ada"), new DrinkOrdered(4), new DrinkOrdered(6) });
 
-        var tab = await EventsFor(session).ProjectLatest<ComplianceTab>(streamId, Cancellation);
+        var tab = await ComplianceStreams.ProjectLatest<TTab>(EventsFor(session), streamId, Cancellation);
 
         tab.ShouldNotBeNull();
         tab.Customer.ShouldBe("Ada");
@@ -365,9 +426,9 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
         var streamId = await aTabAsync(new DrinkOrdered(4));
 
         await using var session = OpenSession();
-        EventsFor(session).Append(streamId, new DrinkOrdered(6), new TabClosed());
+        ComplianceStreams.Append(EventsFor(session), streamId, new DrinkOrdered(6), new TabClosed());
 
-        var tab = await EventsFor(session).ProjectLatest<ComplianceTab>(streamId, Cancellation);
+        var tab = await ComplianceStreams.ProjectLatest<TTab>(EventsFor(session), streamId, Cancellation);
 
         tab.ShouldNotBeNull();
         tab.Customer.ShouldBe("Ada");
@@ -376,7 +437,7 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
 
         // Still pending: the merge is a read-side fold, not an early commit.
         await using var other = OpenSession();
-        var persisted = await EventsFor(other).FetchStreamStateAsync(streamId, Cancellation);
+        var persisted = await ComplianceStreams.FetchStreamState(EventsFor(other), streamId, Cancellation);
         persisted.ShouldNotBeNull();
         persisted.Version.ShouldBe(2);
     }
@@ -394,8 +455,8 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
 
         await using var session = OpenSession();
 
-        var fromProjectLatest = await EventsFor(session).ProjectLatest<ComplianceTab>(streamId, Cancellation);
-        var fromFetchLatest = await EventsFor(session).FetchLatest<ComplianceTab>(streamId, Cancellation);
+        var fromProjectLatest = await ComplianceStreams.ProjectLatest<TTab>(EventsFor(session), streamId, Cancellation);
+        var fromFetchLatest = await ComplianceStreams.FetchLatest<TTab>(EventsFor(session), streamId, Cancellation);
 
         fromProjectLatest.ShouldNotBeNull();
         fromFetchLatest.ShouldNotBeNull();
@@ -410,42 +471,18 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
         SkipUnlessSupported();
 
         await using var session = OpenSession();
-        var tab = await EventsFor(session).ProjectLatest<ComplianceTab>(Guid.NewGuid(), Cancellation);
+        var tab = await ComplianceStreams.ProjectLatest<TTab>(EventsFor(session), newStreamId(), Cancellation);
 
         tab.ShouldBeNull();
     }
 }
 
 /// <summary>
-/// <c>FetchLatest</c> over an <b>inline</b> snapshot: the suite's original shape, under its original name,
-/// so a store's existing enrollment keeps meaning what it meant. See
-/// <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession}"/>.
-/// </summary>
-public abstract class FetchLatestCompliance<TFixture, TOperations, TQuerySession>
-    : FetchLatestComplianceBase<TFixture, TOperations, TQuerySession>
-    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
-    where TOperations : TQuerySession, IStorageOperations
-{
-    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Inline;
-}
-
-/// <summary>
-/// <c>FetchLatest</c> over a <b>live</b> aggregate, registered nowhere, so every answer is a fold of the
-/// stream. Replaces the two "with no snapshot registered" facts the inline suite used to rebuild its store
-/// for. See <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession}"/>.
-/// </summary>
-public abstract class LiveFetchLatestCompliance<TFixture, TOperations, TQuerySession>
-    : FetchLatestComplianceBase<TFixture, TOperations, TQuerySession>
-    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
-    where TOperations : TQuerySession, IStorageOperations
-{
-    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Live;
-}
-
-/// <summary>
-/// <c>FetchLatest</c> over an <b>async</b> snapshot. Runs every fact of
-/// <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession}"/> with no daemon running, so the
-/// snapshot does not exist, plus the facts below with the daemon caught up and then left behind.
+/// The facts only an <b>async</b> snapshot has. Runs every fact of
+/// <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession,TTab}"/> with no daemon running,
+/// so the snapshot does not exist, plus the facts below with the daemon caught up and then left behind.
+/// Enrolled through <see cref="AsyncFetchLatestCompliance{TFixture,TOperations,TQuerySession}"/> and
+/// <see cref="StringKeyedAsyncFetchLatestCompliance{TFixture,TOperations,TQuerySession}"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -455,11 +492,11 @@ public abstract class LiveFetchLatestCompliance<TFixture, TOperations, TQuerySes
 /// every item after it depends on it stopping in the right place.
 /// </para>
 /// </remarks>
-[RequiresCapability("SupportsAsyncDaemon")]
-public abstract class AsyncFetchLatestCompliance<TFixture, TOperations, TQuerySession>
-    : FetchLatestComplianceBase<TFixture, TOperations, TQuerySession>
+public abstract class AsyncFetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
+    : FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations
+    where TTab : class, IComplianceTab
 {
     private static readonly TimeSpan _timeout = TimeSpan.FromSeconds(60);
 
@@ -477,21 +514,21 @@ public abstract class AsyncFetchLatestCompliance<TFixture, TOperations, TQuerySe
         await StopDaemonAsync();
     }
 
-    private async Task<ComplianceTab?> snapshotAsync(Guid streamId)
+    private async Task<TTab?> snapshotAsync(object streamId)
     {
         await using var session = OpenSession();
-        return await LoadDocumentAsync<ComplianceTab>(session, streamId);
+        return await LoadDocumentAsync<TTab>(session, streamId);
     }
 
     /// <summary>A tab whose snapshot the daemon wrote at version 2 and whose stream has since moved to 4.</summary>
-    private async Task<Guid> aTabTheDaemonIsBehindOnAsync()
+    private async Task<object> aTabTheDaemonIsBehindOnAsync()
     {
         var streamId = await aTabAsync(new DrinkOrdered(4));
         await catchUpAsync();
 
         await using (var writer = OpenSession())
         {
-            EventsFor(writer).Append(streamId, new DrinkOrdered(6), new TabClosed());
+            ComplianceStreams.Append(EventsFor(writer), streamId, new DrinkOrdered(6), new TabClosed());
             await SaveChangesAsync(writer);
         }
 
@@ -515,7 +552,7 @@ public abstract class AsyncFetchLatestCompliance<TFixture, TOperations, TQuerySe
         (await snapshotAsync(streamId))!.Total.ShouldBe(10);
 
         await using var session = OpenSession();
-        var tab = await FetchLatestAsync<ComplianceTab>(session, streamId, style);
+        var tab = await FetchLatestAsync<TTab>(session, streamId, style);
 
         tab.ShouldNotBeNull();
         tab.Customer.ShouldBe("Ada");
@@ -532,7 +569,7 @@ public abstract class AsyncFetchLatestCompliance<TFixture, TOperations, TQuerySe
         var streamId = await aTabTheDaemonIsBehindOnAsync();
 
         await using var session = OpenSession();
-        var tab = await FetchLatestAsync<ComplianceTab>(session, streamId, style);
+        var tab = await FetchLatestAsync<TTab>(session, streamId, style);
 
         tab.ShouldNotBeNull();
         tab.Customer.ShouldBe("Ada");
@@ -554,9 +591,9 @@ public abstract class AsyncFetchLatestCompliance<TFixture, TOperations, TQuerySe
 
         await using var session = OpenSession();
         var batch = CreateBatch(session);
-        var behindTab = batch.FetchLatest<ComplianceTab>(behind);
-        var otherTab = batch.FetchLatest<ComplianceTab>(other);
-        var missingTab = batch.FetchLatest<ComplianceTab>(Guid.NewGuid());
+        var behindTab = ComplianceStreams.FetchLatest<TTab>(batch, behind);
+        var otherTab = ComplianceStreams.FetchLatest<TTab>(batch, other);
+        var missingTab = ComplianceStreams.FetchLatest<TTab>(batch, newStreamId());
         await batch.Execute(Cancellation);
 
         (await behindTab)!.Total.ShouldBe(10);
@@ -579,9 +616,9 @@ public abstract class AsyncFetchLatestCompliance<TFixture, TOperations, TQuerySe
 
         await using var session = OpenSession();
         var batch = CreateBatch(session);
-        var missingTab = batch.FetchLatest<ComplianceTab>(Guid.NewGuid());
-        var otherTab = batch.FetchLatest<ComplianceTab>(other);
-        var behindTab = batch.FetchLatest<ComplianceTab>(behind);
+        var missingTab = ComplianceStreams.FetchLatest<TTab>(batch, newStreamId());
+        var otherTab = ComplianceStreams.FetchLatest<TTab>(batch, other);
+        var behindTab = ComplianceStreams.FetchLatest<TTab>(batch, behind);
         await batch.Execute(Cancellation);
 
         (await missingTab).ShouldBeNull();
@@ -604,17 +641,88 @@ public abstract class AsyncFetchLatestCompliance<TFixture, TOperations, TQuerySe
 
         await using (var writer = OpenSession())
         {
-            EventsFor(writer).Append(streamId, new DrinkOrdered(6));
+            ComplianceStreams.Append(EventsFor(writer), streamId, new DrinkOrdered(6));
             await SaveChangesAsync(writer);
         }
 
         await using var session = OpenSession();
-        EventsFor(session).Append(streamId, new DrinkOrdered(5), new TabClosed());
+        ComplianceStreams.Append(EventsFor(session), streamId, new DrinkOrdered(5), new TabClosed());
 
-        var tab = await EventsFor(session).ProjectLatest<ComplianceTab>(streamId, Cancellation);
+        var tab = await ComplianceStreams.ProjectLatest<TTab>(EventsFor(session), streamId, Cancellation);
 
         tab.ShouldNotBeNull();
         tab.Total.ShouldBe(15);
         tab.Closed.ShouldBeTrue();
     }
 }
+
+/// <summary>
+/// <c>FetchLatest</c> over an <b>inline</b> snapshot on a Guid-keyed store: the suite's original shape, under
+/// its original name, so a store's existing enrollment keeps meaning what it meant. See
+/// <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession,TTab}"/>.
+/// </summary>
+public abstract class FetchLatestCompliance<TFixture, TOperations, TQuerySession>
+    : FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, ComplianceTab>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations
+{
+    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Inline;
+}
+
+/// <summary>
+/// <c>FetchLatest</c> over a <b>live</b> aggregate on a Guid-keyed store, registered nowhere, so every answer
+/// is a fold of the stream. Replaces the two "with no snapshot registered" facts the inline suite used to
+/// rebuild its store for. See <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession,TTab}"/>.
+/// </summary>
+public abstract class LiveFetchLatestCompliance<TFixture, TOperations, TQuerySession>
+    : FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, ComplianceTab>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations
+{
+    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Live;
+}
+
+/// <summary>
+/// <c>FetchLatest</c> over an <b>async</b> snapshot on a Guid-keyed store. See
+/// <see cref="AsyncFetchLatestComplianceBase{TFixture,TOperations,TQuerySession,TTab}"/>.
+/// </summary>
+[RequiresCapability("SupportsAsyncDaemon")]
+public abstract class AsyncFetchLatestCompliance<TFixture, TOperations, TQuerySession>
+    : AsyncFetchLatestComplianceBase<TFixture, TOperations, TQuerySession, ComplianceTab>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations;
+
+/// <summary>
+/// <c>FetchLatest</c> over an <b>inline</b> snapshot on a <b>string-keyed</b> store
+/// (<see cref="StreamIdentity.AsString"/>). See
+/// <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession,TTab}"/>.
+/// </summary>
+public abstract class StringKeyedFetchLatestCompliance<TFixture, TOperations, TQuerySession>
+    : FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, StringComplianceTab>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations
+{
+    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Inline;
+}
+
+/// <summary>
+/// <c>FetchLatest</c> over a <b>live</b> aggregate on a <b>string-keyed</b> store. See
+/// <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession,TTab}"/>.
+/// </summary>
+public abstract class StringKeyedLiveFetchLatestCompliance<TFixture, TOperations, TQuerySession>
+    : FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, StringComplianceTab>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations
+{
+    protected override ProjectionLifecycle Lifecycle => ProjectionLifecycle.Live;
+}
+
+/// <summary>
+/// <c>FetchLatest</c> over an <b>async</b> snapshot on a <b>string-keyed</b> store. See
+/// <see cref="AsyncFetchLatestComplianceBase{TFixture,TOperations,TQuerySession,TTab}"/>.
+/// </summary>
+[RequiresCapability("SupportsAsyncDaemon")]
+public abstract class StringKeyedAsyncFetchLatestCompliance<TFixture, TOperations, TQuerySession>
+    : AsyncFetchLatestComplianceBase<TFixture, TOperations, TQuerySession, StringComplianceTab>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations;

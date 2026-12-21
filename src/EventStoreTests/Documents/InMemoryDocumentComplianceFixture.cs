@@ -431,3 +431,19 @@ public class in_memory_linq_group_by_compliance
 
 public class in_memory_linq_join_compliance
     : LinqJoinCompliance<InMemoryDocumentComplianceFixture>;
+
+/// <summary>
+/// jasperfx#1474 / jasperfx#1471: enrolled so the suites are COMPILED against a real fixture. Every fact skips: the
+/// in-memory store has no patching and no int, long or string strong-typed identities, and inventing them here would
+/// assert the fake — the same call <see cref="in_memory_document_search_compliance" /> makes.
+/// </summary>
+/// <remarks>
+/// <c>DocumentHierarchyCompliance</c> and <c>DocumentIdentityAssignmentCompliance</c> are not enrolled: this store
+/// keys a document's bucket on the type it was stored as and assigns no identities, so both would fail on the test
+/// double rather than on anything a product does.
+/// </remarks>
+public class in_memory_patching_compliance
+    : PatchingCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_strong_typed_document_id_compliance
+    : StrongTypedDocumentIdCompliance<InMemoryDocumentComplianceFixture>;
