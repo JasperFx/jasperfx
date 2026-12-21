@@ -282,7 +282,8 @@ public static class EnrollStudentHandler
         diagnostic.Severity.ShouldBe(DiagnosticSeverity.Error);
         diagnostic.GetMessage().ShouldContain(
             "'EmptyCapacity' is used as a DCB boundary model by parameter 'capacity' of EnrollStudentHandler.Handle ([DcbModel])");
-        diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan)
+        diagnostic.Location.SourceTree!.GetText(TestContext.Current.CancellationToken)
+            .ToString(diagnostic.Location.SourceSpan)
             .ShouldBe("[DcbModel] EmptyCapacity capacity");
     }
 

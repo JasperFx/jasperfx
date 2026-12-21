@@ -1975,6 +1975,11 @@ internal static class AggregateAnalyzer
     /// Analyze an aggregate type discovered via IRefersToAggregate attribute on a method parameter.
     /// Returns a CandidateInfo if the type is a valid self-aggregating type.
     /// </summary>
+    /// <param name="aggregateType">The type a parameter or call site names as an aggregate.</param>
+    /// <param name="ct">The generator's cancellation.</param>
+    /// <param name="identityTypeHint">
+    /// The identity to key an identity-less type on, read from a call site's stream id argument (#297).
+    /// </param>
     /// <param name="boundary">
     /// Set when the type is used as a DCB boundary model (jasperfx#1454). It is then a boundary aggregate
     /// whether or not it carries <c>[BoundaryAggregate]</c>: an identity-less type is keyed on <c>string</c>, one
