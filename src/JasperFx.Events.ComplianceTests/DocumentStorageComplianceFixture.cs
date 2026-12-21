@@ -28,7 +28,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// proves that at compile time in its own fixture; nothing here needs to know.
 /// </para>
 /// </remarks>
-public abstract class DocumentStorageComplianceFixture : IAsyncLifetime
+public abstract partial class DocumentStorageComplianceFixture : IAsyncLifetime
 {
     private Action<DocumentComplianceConfig>? _lastConfiguration;
 
