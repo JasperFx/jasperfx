@@ -28,8 +28,17 @@ internal enum CandidateMode
     /// declares neither an Evolve method nor any conventional Apply/Create methods. Carried through
     /// the pipeline solely so the generator can report JFXEVT007 — nothing is emitted for it.
     /// See https://github.com/JasperFx/jasperfx/issues/730
+    /// Also used for a type inferred as a boundary model from its use (jasperfx#1454), when it has nothing to
+    /// fold events with; <see cref="CandidateInfo.BoundaryUsage"/> then names that use.
     /// </summary>
     InvalidBoundaryAggregate,
+
+    /// <summary>
+    /// A type used as a DCB boundary model in this compilation (jasperfx#1454) but declared in another assembly,
+    /// with neither <c>[BoundaryAggregate]</c> nor an identity. The runtime finds a generated evolver only in the
+    /// aggregate's own assembly, which cannot see this use, so nothing can be emitted for it here. Carried through the pipeline solely so the generator can report JFXEVT022 at the use.
+    /// </summary>
+    ForeignBoundaryModel,
 
     /// <summary>
     /// A projection, or an aggregate some call site or attribute in this compilation names, whose only
@@ -209,6 +218,15 @@ internal sealed class CandidateInfo
     /// </summary>
     public bool IsBoundaryStringTwin { get; set; }
 
+    /// <summary>
+    /// Set when this candidate comes from a use of the type as a DCB boundary model — a <c>[DcbModel]</c>,
+    /// <c>[BoundaryModel]</c> or <c>[ReadDcbModel]</c> parameter, an <c>IEventBoundary&lt;T&gt;</c> parameter, or a
+    /// <c>FetchForWritingByTags&lt;T&gt;</c> / <c>AggregateByTagsAsync&lt;T&gt;</c> call — rather than from its own
+    /// declaration. Such a type is a boundary aggregate whether or not it carries <c>[BoundaryAggregate]</c>.
+    /// See jasperfx#1454.
+    /// </summary>
+    public BoundaryModelUsage? BoundaryUsage { get; set; }
+
     public CandidateInfo CloneAsBoundaryStringTwin()
     {
         var clone = (CandidateInfo)MemberwiseClone();
@@ -221,6 +239,45 @@ internal sealed class CandidateInfo
         clone.HasNaturalKey = false;
         return clone;
     }
+}
+
+/// <summary>
+/// One use of a type as a DCB boundary model, which is what makes an identity-less type a boundary aggregate
+/// without <c>[BoundaryAggregate]</c> (jasperfx#1454).
+/// </summary>
+internal sealed class BoundaryModelUsage
+{
+    public BoundaryModelUsage(string description, Location location, Compilation compilation)
+    {
+        Description = description;
+        Location = location;
+        StringType = compilation.GetSpecialType(SpecialType.System_String);
+        CompilationAssembly = compilation.Assembly;
+        MarkerAvailable = compilation.GetTypeByMetadataName(MarkerAttributeMetadataName) != null;
+    }
+
+    /// <summary>
+    /// The assembly being compiled. A boundary model declared anywhere else is reported rather than generated for
+    /// (JFXEVT022), whether the IDE hands it over as source through a project reference or the build as metadata.
+    /// </summary>
+    public IAssemblySymbol CompilationAssembly { get; }
+
+    /// <summary>The use, as diagnostics name it: "parameter 'state' of BookSpotHandler.Handle ([DcbModel])".</summary>
+    public string Description { get; }
+
+    public Location Location { get; }
+
+    /// <summary>The compilation's <c>string</c>, the identity the DCB surface fetches every boundary aggregate by.</summary>
+    public INamedTypeSymbol StringType { get; }
+
+    /// <summary>
+    /// Whether the referenced JasperFx.Events has <c>GeneratedBoundaryAggregateAttribute</c>, the registration that
+    /// tells an event store at runtime the type is a boundary aggregate. An older one has not, and emitting it there
+    /// would turn a build that compiles into CS0246.
+    /// </summary>
+    public bool MarkerAvailable { get; }
+
+    public const string MarkerAttributeMetadataName = "JasperFx.Events.Aggregation.GeneratedBoundaryAggregateAttribute";
 }
 
 /// <summary>
@@ -378,6 +435,11 @@ internal static class AggregateAnalyzer
             // and we don't want to silently swallow that. When opted in, default TId to
             // string to match the SingleStreamProjection<T, string> the DCB aggregator
             // builds; the id is vestigial for boundary dispatch. See #324.
+            //
+            // The declaration alone is not the only way in: a type used as a DCB boundary model somewhere in
+            // this compilation ([DcbModel], IEventBoundary<T>, FetchForWritingByTags<T>, ...) reaches
+            // AnalyzeRefersToAggregate with that use, and is a boundary aggregate without the attribute
+            // (jasperfx#1454). What stays silent is a bare no-Id type nothing uses as a boundary model.
             if (!HasBoundaryAggregateAttribute(classSymbol)) return null;
             idType = semanticModel.Compilation.GetSpecialType(SpecialType.System_String);
         }
@@ -1913,22 +1975,43 @@ internal static class AggregateAnalyzer
     /// Analyze an aggregate type discovered via IRefersToAggregate attribute on a method parameter.
     /// Returns a CandidateInfo if the type is a valid self-aggregating type.
     /// </summary>
+    /// <param name="boundary">
+    /// Set when the type is used as a DCB boundary model (jasperfx#1454). It is then a boundary aggregate
+    /// whether or not it carries <c>[BoundaryAggregate]</c>: an identity-less type is keyed on <c>string</c>, one
+    /// with another identity also gets the <c>string</c>-keyed twin, and one with nothing to fold events with
+    /// is reported (JFXEVT007) rather than passed over.
+    /// </param>
     public static CandidateInfo? AnalyzeRefersToAggregate(
         INamedTypeSymbol aggregateType,
         CancellationToken ct,
-        INamedTypeSymbol? identityTypeHint = null)
+        INamedTypeSymbol? identityTypeHint = null,
+        BoundaryModelUsage? boundary = null)
     {
         if (IsProjectionBase(aggregateType)) return null;
+
+        // A boundary model from another assembly. Decided by assembly, not by whether a declaration can be found:
+        // through a project reference the IDE hands this compilation the other project's source, and the build
+        // does not, so "has syntax" would generate an evolver in the editor that the build never emits.
+        if (boundary != null
+            && !SymbolEqualityComparer.Default.Equals(aggregateType.ContainingAssembly, boundary.CompilationAssembly))
+        {
+            return ForeignBoundaryModel(aggregateType, boundary);
+        }
 
         // Need a syntax reference to build CandidateInfo
         var syntaxRef = aggregateType.DeclaringSyntaxReferences.FirstOrDefault();
         if (syntaxRef?.GetSyntax(ct) is not TypeDeclarationSyntax classDecl) return null;
 
+        // The string-keyed evolver the DCB surface fetches a boundary aggregate by, when its own identity is
+        // something else (jasperfx#1184).
+        INamedTypeSymbol? boundaryTwinFor(INamedTypeSymbol id) =>
+            boundary != null && id.SpecialType != SpecialType.System_String ? boundary.StringType : null;
+
         // Check for Evolve/EvolveAsync methods first
         var evolveMethod = FindEvolveMethod(aggregateType);
         if (evolveMethod != null)
         {
-            var idType = InferIdentityType(aggregateType);
+            var idType = InferIdentityType(aggregateType) ?? boundary?.StringType;
             if (idType == null) return null;
 
             var methodSyntax = evolveMethod.Symbol.DeclaringSyntaxReferences
@@ -1947,7 +2030,10 @@ internal static class AggregateAnalyzer
                 IdentityType = idType,
                 Methods = DiscoverInheritedConventionalMethods(aggregateType),
                 HasDefaultConstructor = HasParameterlessConstructor(aggregateType),
-                EvolveMethod = evolveMethod
+                EvolveMethod = evolveMethod,
+                BoundaryStringIdentity = boundaryTwinFor(idType),
+                BoundaryUsage = boundary,
+                UsageLocation = boundary?.Location
             };
         }
 
@@ -1960,9 +2046,28 @@ internal static class AggregateAnalyzer
         // call site or an IRefersToAggregate parameter, so handlers that are all non-public are reported
         // rather than passed over in silence (#1196).
         if (methods.Count == 0 && eventCtors.Count == 0)
-            return NonPublicHandlersOnly(classDecl, aggregateType, nonPublic);
+        {
+            // A boundary model with nothing to fold events with fails its first fetch by tags, so it is reported
+            // at the use that made it one (JFXEVT007, jasperfx#1454). Not for a [BoundaryAggregate]: its own
+            // declaration reports that already.
+            if (boundary != null && !HasBoundaryAggregateAttribute(aggregateType))
+            {
+                return new CandidateInfo
+                {
+                    Mode = CandidateMode.InvalidBoundaryAggregate,
+                    ClassSymbol = aggregateType,
+                    ClassSyntax = classDecl,
+                    AggregateType = aggregateType,
+                    NonPublicHandlers = nonPublic,
+                    BoundaryUsage = boundary,
+                    UsageLocation = boundary.Location
+                };
+            }
 
-        var inferredId = InferIdentityType(aggregateType) ?? identityTypeHint;
+            return NonPublicHandlersOnly(classDecl, aggregateType, nonPublic);
+        }
+
+        var inferredId = InferIdentityType(aggregateType) ?? identityTypeHint ?? boundary?.StringType;
         if (inferredId == null) return null;
 
         return new CandidateInfo
@@ -1975,8 +2080,60 @@ internal static class AggregateAnalyzer
             Methods = methods,
             NonPublicHandlers = nonPublic,
             EventConstructors = eventCtors,
-            HasDefaultConstructor = HasParameterlessConstructor(aggregateType)
+            HasDefaultConstructor = HasParameterlessConstructor(aggregateType),
+            BoundaryStringIdentity = boundaryTwinFor(inferredId),
+            BoundaryUsage = boundary,
+            UsageLocation = boundary?.Location
         };
+    }
+
+    /// <summary>
+    /// A boundary model declared in another assembly (jasperfx#1454). The runtime looks for a generated evolver
+    /// in the aggregate's own assembly and in the assembly of the projection it fetches through, which for a
+    /// DCB fetch is the store's own <c>SingleStreamProjection&lt;T, string&gt;</c>, so an evolver emitted here
+    /// would never be found. That assembly cannot see this use. A <c>[BoundaryAggregate]</c> is covered there, and
+    /// so is a type with an identity of its own: its evolver is keyed on that identity, and a store with no
+    /// boundary-aggregate registration for the type fetches it by that identity. What is left, an identity-less
+    /// type with no attribute, gets no evolver anywhere, and is reported here, where the use is. Interfaces and
+    /// framework types (<c>[ReadDcbModel] IReadOnlyList&lt;IEvent&gt;</c> reads events, not a model) are not models.
+    /// </summary>
+    private static CandidateInfo? ForeignBoundaryModel(INamedTypeSymbol type, BoundaryModelUsage boundary)
+    {
+        if (type.TypeKind != TypeKind.Class || IsFrameworkType(type)) return null;
+        if (HasBoundaryAggregateAttribute(type)) return null;
+        if (InferIdentityType(type) != null) return null;
+
+        return new CandidateInfo
+        {
+            Mode = CandidateMode.ForeignBoundaryModel,
+            ClassSymbol = type,
+            AggregateType = type,
+            BoundaryUsage = boundary,
+            UsageLocation = boundary.Location
+        };
+    }
+
+    /// <summary>
+    /// The short name (<c>DcbModel</c>) of an attribute that marks a parameter as a DCB boundary model, or null.
+    /// Matched by name, on the attribute or any base class, as the generator matches <c>[DcbTag]</c> and
+    /// <c>[BoundaryAggregate]</c>: Wolverine's <c>[DcbModel]</c> and <c>[ReadDcbModel]</c>, and the
+    /// <c>[BoundaryModel]</c> subclasses in Wolverine.Marten, Wolverine.Polecat and Wolverine.Fisher.
+    /// See jasperfx#1454.
+    /// </summary>
+    public static string? BoundaryModelAttributeName(INamedTypeSymbol attributeType)
+    {
+        for (var current = attributeType; current != null; current = current.BaseType)
+        {
+            if (current.Name is "DcbModelAttribute" or "BoundaryModelAttribute" or "ReadDcbModelAttribute")
+            {
+                var name = attributeType.Name;
+                return name.EndsWith("Attribute", StringComparison.Ordinal)
+                    ? name.Substring(0, name.Length - "Attribute".Length)
+                    : name;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
