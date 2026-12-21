@@ -23,6 +23,14 @@ public class fetch_for_writing_compliance
 public class fetch_latest_compliance
     : FetchLatestCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// jasperfx#1466: the live cells of the fetch matrix. The async cells need a daemon, which this store has
+// not got (SupportsAsyncDaemon is false), and it has no batched queries, so its batched rows skip.
+public class live_fetch_for_writing_compliance
+    : LiveFetchForWritingCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class live_fetch_latest_compliance
+    : LiveFetchLatestCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 public class live_aggregation_compliance
     : LiveAggregationCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 

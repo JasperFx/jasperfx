@@ -1105,6 +1105,19 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
     public virtual bool SupportsBatchedQueries => true;
 
     /// <summary>
+    /// True in a store whose <see cref="CreateBatch" /> adapter implements the batched aggregate fetches on
+    /// <see cref="IComplianceBatch" />: <c>FetchForWriting</c>, <c>FetchForExclusiveWriting</c> and
+    /// <c>FetchLatest</c> (jasperfx#1466). Gates the <see cref="FetchStyle.Batched" /> rows of the fetch suites
+    /// across the lifecycle matrix (<see cref="FetchForWritingComplianceBase{TFixture,TOperations,TQuerySession}" />
+    /// and <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession}" />).
+    /// </summary>
+    /// <remarks>
+    /// Defaults to false, unlike <see cref="SupportsBatchedQueries" />, because the members it guards are
+    /// default interface members that throw: implement them in the adapter, then flip this.
+    /// </remarks>
+    public virtual bool SupportsBatchedAggregateFetching => false;
+
+    /// <summary>
     /// True in a store whose <see cref="IEventDatabase" /> implements
     /// <see cref="IEventDatabase.FetchTagValuesAsync" /> (jasperfx#1317), a tag type's values paged by value with
     /// their event counts. Gates <see cref="TagValueListingCompliance{TFixture,TOperations,TQuerySession}" />.

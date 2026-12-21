@@ -81,6 +81,70 @@ public abstract class EventStoreComplianceSuite<TFixture, TOperations, TQuerySes
     protected IComplianceBatch CreateBatch(TQuerySession session) => theFixture.CreateBatch(session);
 
     /// <summary>
+    /// Skip a <see cref="FetchStyle.Batched" /> row on a store whose batch adapter has no aggregate fetches.
+    /// </summary>
+    protected void SkipUnlessSupported(FetchStyle style)
+        => Assert.SkipUnless(style == FetchStyle.Direct || theFixture.SupportsBatchedAggregateFetching,
+            "This event store's compliance batch does not implement the batched aggregate fetches.");
+
+    /// <summary>
+    /// <c>FetchForWriting</c>, directly or as the only item of a batch on the same session, so a fact pins
+    /// both paths (jasperfx#1466).
+    /// </summary>
+    protected async Task<IEventStream<T>> FetchForWritingAsync<T>(TOperations session, Guid id, FetchStyle style,
+        long? expectedVersion = null) where T : class
+    {
+        if (style == FetchStyle.Direct)
+        {
+            return expectedVersion.HasValue
+                ? await EventsFor(session).FetchForWriting<T>(id, expectedVersion.Value, Cancellation)
+                    .ConfigureAwait(false)
+                : await EventsFor(session).FetchForWriting<T>(id, Cancellation).ConfigureAwait(false);
+        }
+
+        var batch = CreateBatch(session);
+        var pending = expectedVersion.HasValue
+            ? batch.FetchForWriting<T>(id, expectedVersion.Value)
+            : batch.FetchForWriting<T>(id);
+        await batch.Execute(Cancellation).ConfigureAwait(false);
+
+        return await pending.ConfigureAwait(false);
+    }
+
+    /// <inheritdoc cref="FetchForWritingAsync{T}" />
+    protected async Task<IEventStream<T>> FetchForExclusiveWritingAsync<T>(TOperations session, Guid id,
+        FetchStyle style) where T : class
+    {
+        if (style == FetchStyle.Direct)
+        {
+            return await EventsFor(session).FetchForExclusiveWriting<T>(id, Cancellation).ConfigureAwait(false);
+        }
+
+        var batch = CreateBatch(session);
+        var pending = batch.FetchForExclusiveWriting<T>(id);
+        await batch.Execute(Cancellation).ConfigureAwait(false);
+
+        return await pending.ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <c>FetchLatest</c>, directly or as the only item of a batch on the same session.
+    /// </summary>
+    protected async Task<T?> FetchLatestAsync<T>(TOperations session, Guid id, FetchStyle style) where T : class
+    {
+        if (style == FetchStyle.Direct)
+        {
+            return await EventsFor(session).FetchLatest<T>(id, Cancellation).ConfigureAwait(false);
+        }
+
+        var batch = CreateBatch(session);
+        var pending = batch.FetchLatest<T>(id);
+        await batch.Execute(Cancellation).ConfigureAwait(false);
+
+        return await pending.ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// The event type name the store persists for <typeparamref name="T"/>, resolved through the
     /// shared registry surface (never a store-internal generic).
     /// </summary>

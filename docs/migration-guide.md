@@ -1,5 +1,18 @@
 # Migration Guide
 
+## Key Changes in 3.35.0
+
+* **The fetch suites run across the lifecycle matrix** ([#1466](https://github.com/JasperFx/jasperfx/issues/1466)). `FetchForWritingCompliance` and `FetchLatestCompliance` used to cover an inline snapshot only.
+  * Each is now one leaf of a matrix whose facts live in `FetchForWritingComplianceBase` and `FetchLatestComplianceBase`.
+  * The existing names keep the inline cell, so an existing enrollment means what it meant.
+  * Enroll the new leaves `LiveFetchForWritingCompliance`, `AsyncFetchForWritingCompliance`, `LiveFetchLatestCompliance` and `AsyncFetchLatestCompliance` too.
+  * A store that runs `ComplianceSuiteInventory.AssertEnrolled` has to enroll or excuse all four. The async leaves carry `[RequiresCapability("SupportsAsyncDaemon")]`.
+  * The async leaves add facts only an async aggregate has: the daemon caught up, the daemon behind the stream, an expected version checked against the stream rather than the snapshot, and a batched `FetchLatest` placed first in its batch and placed after other items.
+  * `FetchLatestCompliance` drops its two `*_with_no_snapshot_registered` facts, because `LiveFetchLatestCompliance` runs every fact against that store shape.
+* **Batched fetches.** Each fetch fact is a theory over the new `FetchStyle` (`Direct`, `Batched`).
+  * `IComplianceBatch` gains `FetchForWriting<T>(Guid)`, `FetchForWriting<T>(Guid, long)`, `FetchForExclusiveWriting<T>(Guid)` and `FetchLatest<T>(Guid)`. They are default members that throw, so an adapter keeps compiling.
+  * Implement them in your adapter and set the new `SupportsBatchedAggregateFetching` on the fixture. Until you do, the `Batched` rows skip.
+
 ## Key Changes in 3.32.1
 
 * **A projection can be keyed by a raw `DateOnly`** ([#1458](https://github.com/JasperFx/jasperfx/issues/1458)). A `MultiStreamProjection<DailyTotal, DateOnly>`, or a single-tag projection whose identity is the `DateOnly` a day tag wraps, threw a `TypeInitializationException` from `EventSlice<TDoc, DateOnly>` in 3.32.0. A wrapper such as `BookingDay(DateOnly)` already worked. `DcbDateOnlyTagCompliance` has a new fact for it, `a_projection_keyed_by_the_raw_day_folds_each_days_events`. It runs where `SupportsSingleTagProjections` is true, and it needs `DateOnly` document identities.
