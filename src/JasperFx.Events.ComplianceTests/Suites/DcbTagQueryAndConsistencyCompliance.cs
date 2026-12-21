@@ -848,6 +848,119 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
         (await existsTask).ShouldBeFalse();
     }
 
+    #region Batched tag reads (jasperfx#1472)
+
+    // Ported from Marten's dcb_tag_queries_in_a_batch (Polecat has a same-named class with the same facts). The
+    // tenant fact is in DcbConjoinedTenancyCompliance. Marten's first fact also loads a document in the same batch,
+    // which IComplianceBatch has no member for; the tag half is here.
+
+    private void SkipUnlessBatchedTagQueries()
+    {
+        SkipUnlessBatchedQueries();
+        Assert.SkipUnless(theFixture.SupportsBatchedTagQueries,
+            "This store's compliance batch does not implement the batched tag reads (jasperfx#1472).");
+    }
+
+    private async Task AppendOnTwoStreamsAsync(StudentId studentId, CourseId courseId, string studentName,
+        string assignment)
+    {
+        await using var session = OpenSession();
+        var enrolled = EventsFor(session).BuildEvent(new StudentEnrolled(studentName, "Math"));
+        enrolled.WithTag(studentId, courseId);
+        EventsFor(session).Append(Guid.NewGuid(), enrolled);
+
+        var submitted = EventsFor(session).BuildEvent(new AssignmentSubmitted(assignment, 90));
+        submitted.WithTag(studentId, courseId);
+        EventsFor(session).Append(Guid.NewGuid(), submitted);
+
+        await SaveChangesAsync(session);
+    }
+
+    // Marten dcb_tag_queries_in_a_batch.query_and_aggregate_by_tags_in_a_query_session_batch
+    [Fact]
+    public async Task query_and_aggregate_by_tags_in_a_query_session_batch()
+    {
+        SkipUnlessBatchedTagQueries();
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+        await AppendOnTwoStreamsAsync(studentId, courseId, "Alice", "HW1");
+
+        await using var query = OpenSession();
+        var batch = CreateBatch(query);
+        var queried = batch.QueryByTags(new EventTagQuery().Or<StudentId>(studentId));
+        var aggregated = batch.AggregateByTags<StudentCourseEnrollment>(
+            new EventTagQuery().Or<StudentId>(studentId).Or<CourseId>(courseId));
+        var missing = batch.AggregateByTags<StudentCourseEnrollment>(
+            new EventTagQuery().Or<StudentId>(new StudentId(Guid.NewGuid())));
+        await batch.Execute(Cancellation);
+
+        var events = await queried;
+        events.Count.ShouldBe(2);
+        events[0].Data.ShouldBeOfType<StudentEnrolled>().StudentName.ShouldBe("Alice");
+        events[1].Data.ShouldBeOfType<AssignmentSubmitted>().AssignmentName.ShouldBe("HW1");
+        events[0].StreamId.ShouldNotBe(events[1].StreamId);
+
+        // The same events, in the same order, as the session's own read
+        var direct = await EventsFor(query).QueryByTagsAsync(new EventTagQuery().Or<StudentId>(studentId),
+            Cancellation);
+        events.Select(x => x.Sequence).ShouldBe(direct.Select(x => x.Sequence));
+
+        var enrollment = await aggregated;
+        enrollment.ShouldNotBeNull();
+        enrollment.StudentName.ShouldBe("Alice");
+        enrollment.Assignments.ShouldBe(["HW1"]);
+
+        (await missing).ShouldBeNull();
+    }
+
+    // Marten dcb_tag_queries_in_a_batch.a_batched_aggregate_by_tags_adds_no_boundary_check_to_the_save: a batched
+    // AggregateByTags is a read, not a boundary.
+    [Fact]
+    public async Task a_batched_aggregate_by_tags_adds_no_boundary_check_to_the_save()
+    {
+        SkipUnlessBatchedTagQueries();
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+        await AppendOnTwoStreamsAsync(studentId, courseId, "Alice", "HW1");
+
+        var tagQuery = new EventTagQuery().Or<StudentId>(studentId);
+
+        await using var session = OpenSession();
+        var batch = CreateBatch(session);
+        var enrollment = batch.AggregateByTags<StudentCourseEnrollment>(tagQuery);
+        await batch.Execute(Cancellation);
+        (await enrollment)!.Assignments.ShouldBe(["HW1"]);
+
+        // Another session appends under the same tag after the read
+        await AppendOnTwoStreamsAsync(studentId, courseId, "Alice", "HW2");
+
+        // A FetchForWritingByTags read would fail this save with DcbConcurrencyException
+        var submitted = EventsFor(session).BuildEvent(new AssignmentSubmitted("HW3", 80));
+        submitted.WithTag(studentId, courseId);
+        EventsFor(session).Append(Guid.NewGuid(), submitted);
+        await SaveChangesAsync(session);
+
+        await using var query = OpenSession();
+        (await EventsFor(query).AggregateByTagsAsync<StudentCourseEnrollment>(tagQuery, Cancellation))!.Assignments
+            .ShouldBe(["HW1", "HW2", "HW3"]);
+    }
+
+    // Marten dcb_tag_queries_in_a_batch.a_batched_tag_query_needs_a_condition
+    [Fact]
+    public async Task a_batched_tag_query_needs_a_condition()
+    {
+        SkipUnlessBatchedTagQueries();
+
+        await using var query = OpenSession();
+        var batch = CreateBatch(query);
+        Should.Throw<ArgumentException>(() => batch.QueryByTags(new EventTagQuery()));
+        Should.Throw<ArgumentException>(() => batch.AggregateByTags<StudentCourseEnrollment>(new EventTagQuery()));
+    }
+
+    #endregion
+
     [Fact]
     public async Task fetch_for_writing_by_tags_throws_on_empty_query()
     {

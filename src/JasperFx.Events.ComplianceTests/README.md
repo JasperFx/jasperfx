@@ -1125,6 +1125,60 @@ from.
   Declare-then-implement: gated on `SupportsEventSkipping` (default false), with the fixture seam
   `MarkEventsAsSkippedAsync` and `ComplianceStoreConfig.EnableEventSkipping`.
 
+### The DCB tag lifecycle (jasperfx#1472)
+
+`DcbTagLifecycleCompliance` pins what happens to DCB tags when the events carrying them stop being, or start
+being, what a boundary reads without anything being appended: `TombstoneStream`, `ArchiveStream` and
+`UnArchiveStream`, `AssignTagWhere` and `CompactStreamAsync`. Two rules cover it. A boundary that read events an
+operation then took away or added loses its save with a `DcbConcurrencyException`. And a tag value whose last
+carrier is tombstoned is gone, from `QueryByTagsAsync`, `EventsExistAsync` and `FetchTagValuesAsync`, because a tag
+can be personal data (marten#6035, polecat#890).
+
+The facts come from Marten's `Bug_6035_tombstone_erases_dcb_tag_values` (which says it carries the same facts as
+Polecat's `tombstone_tag_erasure_tests`), `Bug_6078_operations_move_dcb_tag_versions`, `deleting_tagged_events` and
+`explicit_tag_type_registration`. Those classes assert on the store's version rows; the facts here assert what the
+rows exist for, the conflict a later save gets and what a read returns. **Left with the stores:** the version rows
+themselves and whether an operation moves or deletes them, the facts that delete those rows to imitate a store older
+than the version table, `DcbConflictScope` (Marten's own setting), and the cleaner and tenant-data deletes
+(`DeleteSingleEventStreamAsync`, `DeleteAllTenantDataAsync`), which are not on the shared contract.
+
+The facts gate on the operation they use: `SupportsTombstoneStream`, `SupportsStreamArchiving`,
+`SupportsUnarchiveStream`, `SupportsTagValueListing`, `SupportsBatchedQueries`. One gate is new,
+`SupportsExplicitTagTypeRegistration` (default false), for the one fact that registers its tags through
+`IComplianceStoreRegistrar.RegisterTagType<TTag, TInner>(unwrapper, tableSuffix)`, the trim and AOT safe overload.
+The registrar member has a throwing default; it is one forward to the store's own
+`Events.RegisterTagType<TTag, TInner>`. The registration rules (the first registration wins, a conflicting inner type
+and an empty suffix are refused) are `EventRegistry`'s own and JasperFx's `EventRegistryTagTypeTests` pin them, so
+Marten's copies of them run the same code twice.
+
+`compacting_a_tagged_stream_leaves_its_survivor_and_its_neighbour_in_the_tag_reads` also pins that the compacted
+event keeps the tags of the event it replaced: four tagged events, three on the compacted stream, leave two in a tag
+read.
+
+### DCB under conjoined tenancy (jasperfx#1472)
+
+`DcbConjoinedTenancyCompliance` scopes every DCB surface to the session's tenant: tag reads, `EventsExistAsync`,
+`AggregateByTagsAsync`, the batched tag reads, `FetchForWritingByTags` and its conflict check, `AssignTagWhere`, and
+the tombstone and archive conflicts. Two tenants sharing a tag value is the ordinary case, since a tag is usually a
+business key, and a conflict check scoped by tag value alone would make one tenant's append a conflict for the
+other's decision. Ported from Marten's `conjoined_tenancy_dcb_tag_tests` (Polecat's
+`conjoined_tenancy_dcb_and_natural_key_tests` has the same DCB facts), `Bug_6080_assign_tag_where_stays_in_its_tenant`,
+and the tenant facts of `Bug_6035` and `Bug_6078`. Every fact skips without `SupportsConjoinedEventTenancy`, and
+such a store is never asked to build the suite's store.
+
+### Batched tag reads and several boundaries in one session (jasperfx#1472)
+
+`IComplianceBatch` gains `QueryByTags` and `AggregateByTags<T>`, default members that throw, gated by
+`SupportsBatchedTagQueries` (default false). Every store's batch already has both under those names, so an adapter
+forwards two calls. The facts are Marten's `dcb_tag_queries_in_a_batch` (Polecat has the same class), in
+`DcbTagQueryAndConsistencyCompliance`, and one of them pins that a batched `AggregateByTags` is a read, not a
+boundary: it adds no conflict check to the save.
+
+`DcbAppendConditionCompliance` gains the facts for a session that fetches boundaries more than once, over the same
+tags or overlapping ones, or saves having appended nothing: Marten's `Bug_5280_repeated_boundary_fetch_tests`
+(marten#5280, a session that conflicted with itself), `dcb_repeated_boundary_fetch_edge_cases` and
+`dcb_noop_boundary_tag_version_tests`, less the facts that read version rows.
+
 ## What is deliberately out of scope
 
 Storage layout and DDL, table partitioning, node distribution / HotCold, and high-water detection

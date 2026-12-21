@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using JasperFx.Events.Tags;
@@ -41,7 +42,22 @@ public interface IComplianceBatch
     /// <summary>The batched <c>FetchLatest&lt;T&gt;(Guid)</c>.</summary>
     Task<T?> FetchLatest<T>(Guid id) where T : class => throw notImplemented();
 
+    /// <summary>
+    /// The batched <c>QueryByTags</c> (jasperfx#1472). A batch from a query session is enough. Gated by
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsBatchedTagQueries" />.
+    /// </summary>
+    Task<IReadOnlyList<IEvent>> QueryByTags(EventTagQuery query) => throw tagReadsNotImplemented();
+
+    /// <summary>
+    /// The batched <c>AggregateByTags&lt;T&gt;</c> (jasperfx#1472). A read, never a boundary: it adds no consistency
+    /// check to a save.
+    /// </summary>
+    Task<T?> AggregateByTags<T>(EventTagQuery query) where T : class => throw tagReadsNotImplemented();
+
     Task Execute(CancellationToken token = default);
+
+    private static NotSupportedException tagReadsNotImplemented()
+        => new("This compliance batch adapter does not implement the batched tag reads. Implement QueryByTags and AggregateByTags and set SupportsBatchedTagQueries on the fixture.");
 
     private static NotSupportedException notImplemented()
         => new("This compliance batch adapter does not implement the batched aggregate fetches. Implement them and set SupportsBatchedAggregateFetching on the fixture.");

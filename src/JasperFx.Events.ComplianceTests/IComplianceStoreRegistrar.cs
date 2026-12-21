@@ -30,6 +30,21 @@ public interface IComplianceStoreRegistrar
     ITagTypeRegistration RegisterTagType<TTag>(string tableSuffix) where TTag : notnull;
 
     /// <summary>
+    /// jasperfx#1472: register a DCB tag type with an explicit unwrapper, the overload that works under trimming and
+    /// Native AOT. Maps to the store's own <c>Events.RegisterTagType&lt;TTag, TInner&gt;(unwrapper, tableSuffix)</c>,
+    /// which is <see cref="EventRegistry.RegisterTagType{TTag,TInner}" /> in every store.
+    /// </summary>
+    /// <remarks>
+    /// Carries a throwing default: only the explicit registration fact of
+    /// <see cref="DcbTagLifecycleCompliance{TFixture,TOperations,TQuerySession}" /> calls it, gated by
+    /// <c>SupportsExplicitTagTypeRegistration</c>.
+    /// </remarks>
+    ITagTypeRegistration RegisterTagType<TTag, TInner>(Func<TTag, TInner> unwrapper, string tableSuffix)
+        where TTag : notnull where TInner : notnull
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement RegisterTagType<TTag, TInner>, so it cannot run the explicit tag type registration fact (jasperfx#1472).");
+
+    /// <summary>
     /// Register a binary serializer for one event type. Maps to each store's
     /// <c>Events.UseBinarySerializer&lt;TEvent&gt;(serializer)</c>.
     /// </summary>

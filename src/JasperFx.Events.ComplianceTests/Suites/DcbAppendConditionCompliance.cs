@@ -562,6 +562,228 @@ public abstract class DcbAppendConditionCompliance<TFixture, TOperations, TQuery
 
     #endregion
 
+    #region Several boundaries in one session (jasperfx#1472)
+
+    // A session may fetch boundaries more than once, over the same tags or overlapping ones, and may save having
+    // appended nothing. Ported from Marten's Bug_5280_repeated_boundary_fetch_tests (marten#5280: the same boundary
+    // fetched twice queued two checks of one captured version, and the session conflicted with itself),
+    // dcb_repeated_boundary_fetch_edge_cases and dcb_noop_boundary_tag_version_tests. Marten's student and course
+    // tags are this suite's subscription tags. The facts that read the store's version rows stay with Marten.
+
+    private static EventTagQuery StudentOf(SubscriptionStudentTag student) => new EventTagQuery().Or(student);
+
+    private IEvent Subscribed(TOperations session, SubscriptionStudentTag student, SubscriptionCourseTag course)
+        => Tagged(session, new CourseSubscribed(course.Value, student.Value), student, course);
+
+    private async Task SubscribeThroughABoundaryAsync(SubscriptionStudentTag student)
+    {
+        await using var session = OpenSession();
+        var boundary = await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(student),
+            Cancellation);
+        boundary.AppendOne(Subscribed(session, student, new SubscriptionCourseTag(Guid.NewGuid())));
+        await SaveChangesAsync(session);
+    }
+
+    // Marten Bug_5280_repeated_boundary_fetch_tests.the_same_boundary_fetched_twice_can_still_append
+    [Fact]
+    public async Task the_same_boundary_fetched_twice_can_still_append()
+    {
+        var student = new SubscriptionStudentTag(Guid.NewGuid());
+        await using var session = OpenSession();
+
+        await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(student), Cancellation);
+        var boundary =
+            await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(student), Cancellation);
+        boundary.AppendOne(Subscribed(session, student, new SubscriptionCourseTag(Guid.NewGuid())));
+
+        await Should.NotThrowAsync(() => SaveChangesAsync(session));
+    }
+
+    // Marten Bug_5280_repeated_boundary_fetch_tests.two_boundaries_overlapping_on_one_tag_can_still_append
+    [Fact]
+    public async Task two_boundaries_overlapping_on_one_tag_can_still_append()
+    {
+        var student = new SubscriptionStudentTag(Guid.NewGuid());
+        var course = new SubscriptionCourseTag(Guid.NewGuid());
+        await using var session = OpenSession();
+
+        // Both queries name the student; only the second names the course
+        await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(student), Cancellation);
+        var boundary = await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(
+            new EventTagQuery().Or(student).Or(course), Cancellation);
+        boundary.AppendOne(Subscribed(session, student, course));
+
+        await Should.NotThrowAsync(() => SaveChangesAsync(session));
+    }
+
+    // Marten Bug_5280_repeated_boundary_fetch_tests.a_twice_fetched_boundary_is_still_checked_against_a_concurrent_append:
+    // collapsing the duplicate must not collapse the check itself.
+    [Fact]
+    public async Task a_twice_fetched_boundary_is_still_checked_against_a_concurrent_append()
+    {
+        var student = new SubscriptionStudentTag(Guid.NewGuid());
+        var query = StudentOf(student);
+
+        await using var session1 = OpenSession();
+        await EventsFor(session1).FetchForWritingByTags<CourseSubscriptions>(query, Cancellation);
+        var boundary1 = await EventsFor(session1).FetchForWritingByTags<CourseSubscriptions>(query, Cancellation);
+
+        await SubscribeThroughABoundaryAsync(student);
+
+        boundary1.AppendOne(Subscribed(session1, student, new SubscriptionCourseTag(Guid.NewGuid())));
+
+        var exception = await Should.ThrowAsync<Exception>(() => SaveChangesAsync(session1));
+        var violation = exception as DcbConcurrencyException
+                        ?? (exception as AggregateException)?.Flatten().InnerExceptions
+                        .OfType<DcbConcurrencyException>().FirstOrDefault()
+                        ?? throw new ShouldAssertException(
+                            $"Expected DcbConcurrencyException, directly or aggregated, but got {exception.GetType().FullName}: {exception.Message}");
+        violation.Query.ShouldBe(query);
+    }
+
+    // Marten Bug_5280_repeated_boundary_fetch_tests.the_oldest_capture_of_a_row_is_the_one_enforced: the first read is
+    // the one the caller may have reasoned from, so a boundary that moved between two fetches is still a conflict.
+    [Fact]
+    public async Task the_oldest_read_of_a_boundary_is_the_one_enforced()
+    {
+        var student = new SubscriptionStudentTag(Guid.NewGuid());
+        var query = StudentOf(student);
+
+        await using var session1 = OpenSession();
+        await EventsFor(session1).FetchForWritingByTags<CourseSubscriptions>(query, Cancellation);
+
+        // Another session moves the boundary between session1's two reads
+        await SubscribeThroughABoundaryAsync(student);
+
+        var boundary1 = await EventsFor(session1).FetchForWritingByTags<CourseSubscriptions>(query, Cancellation);
+        boundary1.AppendOne(Subscribed(session1, student, new SubscriptionCourseTag(Guid.NewGuid())));
+
+        await ShouldFailWithAsync<DcbConcurrencyException>(() => SaveChangesAsync(session1));
+    }
+
+    // Marten dcb_repeated_boundary_fetch_edge_cases.appending_through_both_of_two_boundaries_over_one_row
+    [Fact]
+    public async Task appending_through_both_of_two_boundaries_over_one_tag()
+    {
+        var student = new SubscriptionStudentTag(Guid.NewGuid());
+        await using var session = OpenSession();
+
+        var first = await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(student),
+            Cancellation);
+        var second = await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(student),
+            Cancellation);
+        first.AppendOne(Subscribed(session, student, new SubscriptionCourseTag(Guid.NewGuid())));
+        second.AppendOne(Subscribed(session, student, new SubscriptionCourseTag(Guid.NewGuid())));
+
+        await Should.NotThrowAsync(() => SaveChangesAsync(session));
+        (await CountAsync(StudentOf(student))).ShouldBe(2);
+    }
+
+    // Marten dcb_repeated_boundary_fetch_edge_cases.two_disjoint_boundaries_in_one_session_both_survive_the_collapse
+    [Fact]
+    public async Task two_disjoint_boundaries_in_one_session_can_append()
+    {
+        var studentA = new SubscriptionStudentTag(Guid.NewGuid());
+        var studentB = new SubscriptionStudentTag(Guid.NewGuid());
+        await using var session = OpenSession();
+
+        await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(studentA), Cancellation);
+        var boundary =
+            await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(studentB), Cancellation);
+        boundary.AppendOne(Subscribed(session, studentB, new SubscriptionCourseTag(Guid.NewGuid())));
+
+        await Should.NotThrowAsync(() => SaveChangesAsync(session));
+    }
+
+    // Marten dcb_repeated_boundary_fetch_edge_cases.a_boundary_re_fetched_after_a_committed_save_is_still_enforced
+    [Fact]
+    public async Task a_boundary_re_fetched_after_a_committed_save_is_still_enforced()
+    {
+        var student = new SubscriptionStudentTag(Guid.NewGuid());
+        var course = new SubscriptionCourseTag(Guid.NewGuid());
+
+        await using var session = OpenSession();
+        var first = await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(student),
+            Cancellation);
+        first.AppendOne(Subscribed(session, student, course));
+        await SaveChangesAsync(session);
+
+        var second = await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(student),
+            Cancellation);
+
+        await AppendElsewhereAsync(new CourseSubscribed(course.Value, student.Value), student);
+
+        second.AppendOne(Subscribed(session, student, course));
+
+        await ShouldFailWithAsync<DcbConcurrencyException>(() => SaveChangesAsync(session));
+    }
+
+    // Marten dcb_noop_boundary_tag_version_tests.two_sessions_that_append_nothing_do_not_conflict
+    [Fact]
+    public async Task two_sessions_that_append_nothing_do_not_conflict()
+    {
+        var query = StudentOf(new SubscriptionStudentTag(Guid.NewGuid()));
+        await using var session1 = OpenSession();
+        await using var session2 = OpenSession();
+        await EventsFor(session1).FetchForWritingByTags<CourseSubscriptions>(query, Cancellation);
+        await EventsFor(session2).FetchForWritingByTags<CourseSubscriptions>(query, Cancellation);
+
+        await SaveChangesAsync(session2);
+
+        await Should.NotThrowAsync(() => SaveChangesAsync(session1));
+    }
+
+    // Marten dcb_noop_boundary_tag_version_tests.a_session_that_appends_nothing_does_not_invalidate_a_concurrent_append
+    [Fact]
+    public async Task a_session_that_appends_nothing_does_not_invalidate_a_concurrent_append()
+    {
+        var student = new SubscriptionStudentTag(Guid.NewGuid());
+        var query = StudentOf(student);
+        await using var session1 = OpenSession();
+        await using var session2 = OpenSession();
+        var boundary = await EventsFor(session1).FetchForWritingByTags<CourseSubscriptions>(query, Cancellation);
+        await EventsFor(session2).FetchForWritingByTags<CourseSubscriptions>(query, Cancellation);
+        boundary.AppendOne(Subscribed(session1, student, new SubscriptionCourseTag(Guid.NewGuid())));
+
+        await SaveChangesAsync(session2);
+
+        await Should.NotThrowAsync(() => SaveChangesAsync(session1));
+    }
+
+    // Marten dcb_noop_boundary_tag_version_tests.a_session_that_appends_nothing_does_not_throw_when_the_boundary_moved:
+    // a no-op decision writes nothing, so there is nothing for its boundary to guard.
+    [Fact]
+    public async Task a_session_that_appends_nothing_does_not_throw_when_the_boundary_moved()
+    {
+        var student = new SubscriptionStudentTag(Guid.NewGuid());
+        await using var session1 = OpenSession();
+        await EventsFor(session1).FetchForWritingByTags<CourseSubscriptions>(StudentOf(student), Cancellation);
+
+        await SubscribeThroughABoundaryAsync(student);
+
+        await Should.NotThrowAsync(() => SaveChangesAsync(session1));
+    }
+
+    // Marten dcb_noop_boundary_tag_version_tests.a_boundary_re_fetched_after_a_no_op_save_can_append: the retry
+    // idiom. The first read must not still be pending after the save.
+    [Fact]
+    public async Task a_boundary_re_fetched_after_a_no_op_save_can_append()
+    {
+        var student = new SubscriptionStudentTag(Guid.NewGuid());
+        await using var session = OpenSession();
+
+        await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(student), Cancellation);
+        await SaveChangesAsync(session);
+
+        var boundary =
+            await EventsFor(session).FetchForWritingByTags<CourseSubscriptions>(StudentOf(student), Cancellation);
+        boundary.AppendOne(Subscribed(session, student, new SubscriptionCourseTag(Guid.NewGuid())));
+
+        await Should.NotThrowAsync(() => SaveChangesAsync(session));
+    }
+
+    #endregion
+
     #region Racing decisions
 
     // Happenstance k_disjoint_boundaries_never_conflict / Axon concurrentTransactionsForNonOverlappingTags
