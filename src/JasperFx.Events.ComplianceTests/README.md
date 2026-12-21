@@ -1100,6 +1100,27 @@ will hit an ambiguity between that product's async LINQ terminators and
 `JasperFx.Events.Documents.DocumentQueryableExtensions`, which share names and receiver types.
 Scoping or removing the global using for the compliance compile resolves it.
 
+### Patching, identities and hierarchies (jasperfx#1474, jasperfx#1471)
+
+Under the rule that a test duplicated across Marten, Polecat and Fisher belongs here, four document suites came in
+from the stores' own test projects. Each fact names the store test it was ported from.
+
+| Suite | Gate | What a fixture supplies |
+|---|---|---|
+| `PatchingCompliance` | `SupportsPatching`; the element-predicate overloads also need `SupportsPatchingByElementPredicate` | `Patch<T>(session, id)` and `PatchWhere<T>(session, filter)`, the store's own `session.Patch<T>(...)`; `StoredMemberName` when the store's JSON is not cased as the C# member |
+| `StrongTypedDocumentIdCompliance` | `SupportsStrongTypedNumericAndStringIds` | replay `ValueTypes`; `DocumentIdTypeMismatchExceptionType` for the refusal facts |
+| `DocumentIdentityAssignmentCompliance` | none for `Guid`; `SupportsNumericIdentityAssignment` for `int` / `long` | nothing |
+| `DocumentHierarchyCompliance` | `SupportsDocumentHierarchies` | replay `SubClasses` |
+
+Patching is pinned through the shared `IPatchExpression<T>`, which all three stores already return. The patching
+suite is a .NET-syntax suite in the way a LINQ one would be: a port on another platform reads it as the behavioural
+reference for its own patch API, not as something it runs. `DocumentIdTypeMismatchExceptionType` follows
+`ComplianceExceptionKind`'s reasoning: a store names the type it throws, and a store that names none skips the facts
+asserting it rather than passing them loosely. Insert and update semantics are `DocumentWriteContractCompliance`'s
+(jasperfx#1469).
+`SoftDeleteCompliance`, `DocumentConjoinedTenancyCompliance` and `DocumentHierarchyCompliance` also gained facts for
+an implicit filter wrapping an OR predicate (Marten's `Bug_854` and `Bug_997`).
+
 ## What is deliberately out of scope
 
 Storage layout and DDL, table partitioning, node distribution / HotCold, and high-water detection
@@ -1161,10 +1182,12 @@ radius (marten#5440's other half, polecat#723 point 3). Pinning it here would fa
 question none of them has answered.
 
 Session semantics *are* now in scope, via the document contract above, and so are session listeners
-(`IDocumentCommitListener`, jasperfx#679). The rest of the document-db side — patching, bulk insert,
+(`IDocumentCommitListener`, jasperfx#679). The rest of the document-db side — bulk insert,
 LINQ joins / grouping / `Include`, the stores' `Advanced` surfaces and schema management — stays out,
 and that exclusion is now a settled boundary rather than an open question: those are the surfaces
-jasperfx#647 deliberately declined to abstract.
+jasperfx#647 deliberately declined to abstract. Patching left that list with jasperfx#1474: it is still not on the
+session contract, but every store returns the shared `IPatchExpression<T>`, so `PatchingCompliance` reaches it
+through two fixture members.
 
 Soft deletes and document metadata stay off the session *contract* as well, but they are no longer
 unpinned (jasperfx#785). The survey behind that issue found that their declarative half was already

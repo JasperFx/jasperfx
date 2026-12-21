@@ -34,7 +34,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// stamped by the database's clock, which need not agree with the test's.
 /// </para>
 /// </remarks>
-public abstract class SoftDeleteCompliance<TFixture> : DocumentStorageComplianceSuite<TFixture>
+public abstract partial class SoftDeleteCompliance<TFixture> : DocumentStorageComplianceSuite<TFixture>
     where TFixture : DocumentStorageComplianceFixture, new()
 {
     private static readonly TimeSpan _margin = TimeSpan.FromMinutes(5);
