@@ -36,6 +36,9 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
         var store = new InMemoryDocumentStore();
 
+        // jasperfx#1478: the shared fast daemon timings, the half-second shard heartbeat above all
+        UseComplianceDaemonTimings(store.Projections);
+
         if (config.StreamIdentity.HasValue)
         {
             store.Events.StreamIdentity = config.StreamIdentity.Value;

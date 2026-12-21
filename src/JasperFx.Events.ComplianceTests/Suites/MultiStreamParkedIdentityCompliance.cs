@@ -902,10 +902,11 @@ public abstract class MultiStreamParkedIdentityCompliance<TFixture, TOperations,
         var database = await theDatabaseAsync();
         var key = SliceIndexMarks.KeyFor(name, 1);
 
-        // The prune runs on the shard's heartbeat, every ten seconds, and moves the index's start up
+        // The prune runs on the shard's heartbeat (jasperfx#1478: DaemonSettings.ShardHeartbeatInterval) and moves
+        // the index's start up
         await eventuallyAsync(async () =>
             await database.FetchEventRangeMarkAsync(key, null, Cancellation) is > 0 ? "pruned" : null,
-            TimeSpan.FromSeconds(45));
+            ComplianceDaemonTimings.HeartbeatAllowanceFor(theFixture.ShardHeartbeatInterval));
 
         // Nothing at or after the park's resume point went
         var row = (await parkedRowsAsync(name)).Single();

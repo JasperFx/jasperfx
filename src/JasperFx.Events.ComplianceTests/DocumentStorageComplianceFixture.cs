@@ -620,6 +620,30 @@ public abstract class DocumentStorageComplianceFixture : IAsyncLifetime
     /// </remarks>
     public virtual Type? DocumentIdTypeMismatchExceptionType => null;
 
+    /// <summary>
+    /// jasperfx#1469: the exception a commit raises for an <see cref="IDocumentWriteOperations.Update{T}" /> of a
+    /// document that does not exist. There is no lifted JasperFx type for this one, so each store names its own:
+    /// Marten's <c>NonExistentDocumentException</c>. The default, <see cref="InvalidOperationException" />, is what
+    /// Weasel's closed-shape update and the in-memory store raise when the store supplies nothing of its own.
+    /// </summary>
+    public virtual Type NonExistentDocumentExceptionType => typeof(InvalidOperationException);
+
+    /// <summary>
+    /// jasperfx#1469: does this store's session implement the shared
+    /// <see cref="IDocumentSessionOperations.AddSaveListener" /> rather than leaving the contract's refusing default?
+    /// Gates the save-listener facts of <see cref="DocumentWriteContractCompliance{TFixture}" />. Default
+    /// <b>false</b>, because the default throws.
+    /// </summary>
+    public virtual bool SupportsSharedSaveListeners => false;
+
+    /// <summary>
+    /// jasperfx#1469: does this store's session implement the shared
+    /// <see cref="IDocumentWriteOperations.AddTransactionParticipant(IDbTransactionParticipant)" /> rather than
+    /// leaving the contract's refusing default? Gates the transaction-participant facts of
+    /// <see cref="DocumentWriteContractCompliance{TFixture}" />. Default <b>false</b>, because the default throws.
+    /// </summary>
+    public virtual bool SupportsSharedTransactionParticipants => false;
+
     public virtual ValueTask InitializeAsync() => default;
 
     public virtual ValueTask DisposeAsync() => default;

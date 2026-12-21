@@ -165,6 +165,10 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override bool SupportsTenantScopedWrites => true;
 
+    // jasperfx#1469: the store runs the shared save listeners, and refuses shared transaction participants because it
+    // has no transaction for one to write in
+    public override bool SupportsSharedSaveListeners => true;
+
     public override bool SupportsDocumentDiagnosticAllTenants => true;
 
     public override bool SupportsDocumentDiagnosticCriteria => true;
@@ -227,6 +231,9 @@ public class in_memory_document_query_compliance
 
 public class in_memory_document_commit_listener_compliance
     : DocumentCommitListenerCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_document_write_contract_compliance
+    : DocumentWriteContractCompliance<InMemoryDocumentComplianceFixture>;
 
 /// <summary>
 /// Enrolled so the search suite is COMPILED against a real fixture, not so it runs here.
