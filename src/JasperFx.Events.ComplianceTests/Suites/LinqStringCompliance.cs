@@ -75,7 +75,7 @@ public abstract class LinqStringCompliance<TFixture> : LinqComplianceSuite<TFixt
     }
 
     // Ported from: Fisher nullable_negation_semantics.cs::every_shape_agrees_with_linq_to_objects (string_not_equal).
-    // Marten keeps the null rows as C# does; Polecat drops them (basic_where_queries.cs::where_string_not_equals), so this
+    // Polecat drops the null rows (basic_where_queries.cs::where_string_not_equals), and so does Marten, so this
     // is the C# answer, behind LinqFollowsCSharpNullSemantics.
     [Fact]
     public async Task not_equal_keeps_the_rows_whose_member_is_null()

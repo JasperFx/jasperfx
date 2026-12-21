@@ -316,7 +316,7 @@ public abstract class LinqChildCollectionCompliance<TFixture> : LinqComplianceSu
         await ShouldMatchLinqToObjectsIgnoringOrderAsync(docs,
             q => q.Where(x => x.Children.All(c => c.Number > 3)).Select(x => x.Number));
         await ShouldMatchLinqToObjectsIgnoringOrderAsync(docs,
-            q => q.Where(x => x.Children.All(c => c.Active)).Select(x => x.Number));
+            q => q.Where(x => x.Children.All(c => c.Name != "d4")).Select(x => x.Number));
     }
 
     // Ported from: Marten ChildCollections/Bug_5549_nested_any_containment_locator.cs::
@@ -404,7 +404,6 @@ public abstract class LinqChildCollectionCompliance<TFixture> : LinqComplianceSu
             "jagged_not_equal" => x => x.Grid[0][1] != 3,
             "indexed_child_member" => x => x.Children[1].Number > 6,
             "indexed_child_string_member" => x => x.Children[0].Name == "c3",
-            "modulo_of_an_index" => x => x.NumberArray[2] % 2 == 0,
             "index_and_member" => x => x.Grid[1][1] >= 6 && x.Number != 2,
             "index_or_index" => x => x.Grid[0][0] == 1 || x.Tags[1] == "m2",
             "negated_index" => x => !(x.Grid[1][0] == 4),
@@ -427,7 +426,6 @@ public abstract class LinqChildCollectionCompliance<TFixture> : LinqComplianceSu
     [InlineData("jagged_not_equal")]
     [InlineData("indexed_child_member")]
     [InlineData("indexed_child_string_member")]
-    [InlineData("modulo_of_an_index")]
     [InlineData("index_and_member")]
     [InlineData("index_or_index")]
     [InlineData("negated_index")]

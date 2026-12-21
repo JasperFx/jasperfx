@@ -578,6 +578,7 @@ public abstract class LinqOrderingAndPagingCompliance<TFixture> : LinqCompliance
     [InlineData("through_a_scalar_select")]
     public async Task an_ordering_after_a_page_reorders_that_page(string shape)
     {
+        Require(theFixture.SupportsOperatorsAfterPaging, nameof(DocumentStorageComplianceFixture.SupportsOperatorsAfterPaging));
         var docs = await pagedTargetsAsync();
 
         Func<IQueryable<ComplianceLinqTarget>, IQueryable<int>> query = shape switch
@@ -603,6 +604,7 @@ public abstract class LinqOrderingAndPagingCompliance<TFixture> : LinqCompliance
     [Fact]
     public async Task a_re_sort_of_a_page_keeps_the_page_order_among_its_ties()
     {
+        Require(theFixture.SupportsOperatorsAfterPaging, nameof(DocumentStorageComplianceFixture.SupportsOperatorsAfterPaging));
         var docs = await pagedTargetsAsync();
 
         // LINQ's sort is stable, so rows tied on String keep the order the page put them in
@@ -648,6 +650,7 @@ public abstract class LinqOrderingAndPagingCompliance<TFixture> : LinqCompliance
     [Fact]
     public async Task a_where_after_a_page_filters_that_page()
     {
+        Require(theFixture.SupportsOperatorsAfterPaging, nameof(DocumentStorageComplianceFixture.SupportsOperatorsAfterPaging));
         var docs = await pagedTargetsAsync();
 
         await ShouldMatchLinqToObjectsAsync(docs,
@@ -663,6 +666,7 @@ public abstract class LinqOrderingAndPagingCompliance<TFixture> : LinqCompliance
     [Fact]
     public async Task the_terminals_after_a_page_read_that_page()
     {
+        Require(theFixture.SupportsOperatorsAfterPaging, nameof(DocumentStorageComplianceFixture.SupportsOperatorsAfterPaging));
         var docs = await pagedTargetsAsync();
         var page = docs.OrderBy(x => x.Number).Take(5).ToList();
 
@@ -708,6 +712,7 @@ public abstract class LinqOrderingAndPagingCompliance<TFixture> : LinqCompliance
     [Fact]
     public async Task a_distinct_after_a_page_is_over_that_page()
     {
+        Require(theFixture.SupportsOperatorsAfterPaging, nameof(DocumentStorageComplianceFixture.SupportsOperatorsAfterPaging));
         var docs = await pagedTargetsAsync();
         var expected = docs.OrderBy(x => x.Number).Skip(1).Take(3).Select(x => x.Category).Distinct().ToList();
 

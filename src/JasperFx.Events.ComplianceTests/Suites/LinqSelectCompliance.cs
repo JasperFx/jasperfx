@@ -542,8 +542,9 @@ public abstract class LinqSelectCompliance<TFixture> : LinqComplianceSuite<TFixt
     // ---------------------------------------------------------------------------------------------------------------
 
     // Ported from: Marten Bugs/Bug_3009_select_before_where.cs::select_before_where_with_different_type; Polecat
-    // projected_member_tests.cs::a_where_reads_a_member_of_a_projected_object,
-    // a_where_reads_an_anonymous_projection_and_a_dto. Fisher refuses a Where after a Select.
+    // projected_member_tests.cs::a_where_reads_a_member_of_a_projected_object. Fisher refuses a Where after a Select.
+    // Polecat's a_where_reads_an_anonymous_projection_and_a_dto is left out: Polecat is the only store that answers it
+    // (Marten ignores a Where after an anonymous projection and returns every row; Fisher refuses it).
     [Fact]
     public async Task a_where_after_a_select_reads_the_projection()
     {
@@ -555,11 +556,6 @@ public abstract class LinqSelectCompliance<TFixture> : LinqComplianceSuite<TFixt
             q.Select(x => x.Inner!).Where(i => i.Number > 280));
         inners.Select(x => x.Number).OrderBy(x => x).ShouldBe(new[] { 300, 350 });
 
-        await ShouldMatchLinqToObjectsAsync(docs, q => q.OrderBy(x => x.Number)
-            .Select(x => new { x.Number, x.String }).Where(a => a.Number > 26));
-        await ShouldMatchLinqToObjectsAsync(docs, q => q.OrderBy(x => x.Number)
-            .Select(x => new LinqSelectSummary { Name = x.String, Number = x.Number }).Where(a => a.Name != "bob")
-            .Select(a => a.Number));
         await ShouldMatchLinqToObjectsAsync(docs, q => q.OrderBy(x => x.Number).Select(x => x.Number)
             .Where(n => n > 25));
     }
@@ -743,9 +739,10 @@ public abstract class LinqSelectCompliance<TFixture> : LinqComplianceSuite<TFixt
     }
 
     // Ported from: Polecat select_many_over_document_collections_tests.cs::counts_and_any; Fisher
-    // select_many_over_document_collections.cs::counts_any_and_aggregates
+    // select_many_over_document_collections.cs::counts_any_and_aggregates. Fisher's Sum/Max over the flattened rows is
+    // left out: only Fisher tests it, and Marten cannot answer it ("SUM cannot be used with non-simple types").
     [Fact]
-    public async Task long_count_and_aggregates_over_flattened_rows()
+    public async Task long_count_over_flattened_rows()
     {
         RequireTerminators();
 
@@ -757,12 +754,6 @@ public abstract class LinqSelectCompliance<TFixture> : LinqComplianceSuite<TFixt
 
         (await Terminators.LongCountAsync(ordered(parents).Skip(1).Take(3).SelectMany(x => x.NumberArray), Cancellation))
             .ShouldBe(ordered(local).Skip(1).Take(3).SelectMany(x => x.NumberArray).LongCount());
-        (await Terminators.SumAsync(parents.SelectMany(x => x.NumberArray), v => v, Cancellation))
-            .ShouldBe(local.SelectMany(x => x.NumberArray).Sum());
-        (await Terminators.MaxAsync(parents.SelectMany(x => x.Children), c => c.Number, Cancellation))
-            .ShouldBe(local.SelectMany(x => x.Children).Max(c => c.Number));
-        (await Terminators.SumAsync(ordered(parents).Take(2).SelectMany(x => x.NumberArray), v => v, Cancellation))
-            .ShouldBe(ordered(local).Take(2).SelectMany(x => x.NumberArray).Sum());
     }
 
     // Ported from: Marten Acceptance/first_and_single_after_select_many.cs,
@@ -853,10 +844,16 @@ public abstract class LinqSelectCompliance<TFixture> : LinqComplianceSuite<TFixt
                     q => ordered(q).SelectMany(x => x.Children).Select(c => new { c.Number, c.Name }), shape);
                 break;
             case "result_selector":
+                // Polecat and Fisher translate the result-selector overload; Marten refuses it ("does not (yet) support
+                // member string.String"), hence the flag.
+                Require(theFixture.SupportsSelectManyResultSelectors,
+                    nameof(DocumentStorageComplianceFixture.SupportsSelectManyResultSelectors));
                 await ShouldMatchLinqToObjectsAsync(docs,
                     q => ordered(q).SelectMany(x => x.Children, (x, c) => new { x.Number, x.String, c.Name }), shape);
                 break;
             case "result_selector_then_take":
+                Require(theFixture.SupportsSelectManyResultSelectors,
+                    nameof(DocumentStorageComplianceFixture.SupportsSelectManyResultSelectors));
                 await ShouldMatchLinqToObjectsAsync(docs, q => ordered(q)
                     .SelectMany(x => x.Children, (x, c) => new { x.Number, Index = c.Number, c.Name }).Skip(1).Take(3),
                     shape);

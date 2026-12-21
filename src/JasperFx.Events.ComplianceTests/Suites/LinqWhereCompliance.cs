@@ -390,7 +390,7 @@ public abstract class LinqWhereCompliance<TFixture> : LinqComplianceSuite<TFixtu
         await SeedAsync(theTargets());
 
         int? empty = null;
-        (await numbersWhereAsync(x => !empty.HasValue || x.Number != empty.Value)).Length.ShouldBe(8);
+        (await numbersWhereAsync(x => !empty.HasValue || x.Number != empty)).Length.ShouldBe(8);
 
         int? three = 3;
         (await numbersWhereAsync(x => !three.HasValue || x.Number != three.Value))

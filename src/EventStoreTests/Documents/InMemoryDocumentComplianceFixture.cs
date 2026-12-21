@@ -222,6 +222,16 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override bool SupportsComputedAggregateSelectors => true;
 
+    public override bool SupportsOperatorsAfterPaging => true;
+
+    public override bool SupportsAggregatesOverOrderedOrPagedQueries => true;
+
+    public override bool SupportsSelectManyResultSelectors => true;
+
+    public override bool SupportsOrderingGroupsBeforeTheSelect => true;
+
+    public override bool SupportsCountPredicatesInHaving => true;
+
     public override bool SupportsAggregatesOverJoins => true;
 
     /// <summary>

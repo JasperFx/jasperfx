@@ -70,15 +70,28 @@ public abstract class LinqAggregateCompliance<TFixture> : LinqComplianceSuite<TF
     // Ported from: Marten count_operator.cs::count_ignores_order_by; Polecat group_by_ordering_tests.cs::
     // an_ungrouped_count_still_ignores_an_ordering, an_ungrouped_sum_still_ignores_an_ordering
     [Fact]
-    public async Task count_and_sum_ignore_an_ordering()
+    public async Task count_ignores_an_ordering()
     {
-        RequireTerminators();
         await oneThroughAsync(6);
 
         await using var query = QuerySession();
 
         (await query.Query<ComplianceLinqTarget>().OrderBy(x => x.Number).CountAsync(Cancellation)).ShouldBe(6);
         (await query.Query<ComplianceLinqTarget>().OrderByDescending(x => x.String).CountAsync(Cancellation)).ShouldBe(6);
+    }
+
+    // Ported from: Polecat group_by_ordering_tests.cs::an_ungrouped_sum_still_ignores_an_ordering. Marten fails it
+    // (42803, "column d.data must appear in the GROUP BY clause"), hence the flag.
+    [Fact]
+    public async Task sum_ignores_an_ordering()
+    {
+        RequireTerminators();
+        Require(theFixture.SupportsAggregatesOverOrderedOrPagedQueries,
+            nameof(DocumentStorageComplianceFixture.SupportsAggregatesOverOrderedOrPagedQueries));
+        await oneThroughAsync(6);
+
+        await using var query = QuerySession();
+
         (await Terminators.SumAsync(query.Query<ComplianceLinqTarget>().OrderBy(x => x.Number), x => x.Number,
             Cancellation)).ShouldBe(21);
     }
@@ -240,6 +253,8 @@ public abstract class LinqAggregateCompliance<TFixture> : LinqComplianceSuite<TF
     public async Task an_aggregate_after_paging_aggregates_the_page()
     {
         RequireTerminators();
+        Require(theFixture.SupportsAggregatesOverOrderedOrPagedQueries,
+            nameof(DocumentStorageComplianceFixture.SupportsAggregatesOverOrderedOrPagedQueries));
         await oneThroughAsync(10);
 
         await using var query = QuerySession();
@@ -369,6 +384,7 @@ public abstract class LinqAggregateCompliance<TFixture> : LinqComplianceSuite<TF
     [Fact]
     public async Task a_counting_predicate_after_a_page_filters_the_page()
     {
+        Require(theFixture.SupportsOperatorsAfterPaging, nameof(DocumentStorageComplianceFixture.SupportsOperatorsAfterPaging));
         await oneThroughAsync(10);
 
         await using var query = QuerySession();

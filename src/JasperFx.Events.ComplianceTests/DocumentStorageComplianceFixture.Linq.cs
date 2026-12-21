@@ -20,7 +20,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// The facts that run with no flag at all are the ones every store answers the same way. They avoid the two places the
 /// stores are known to part company by default: string case (Polecat follows the database collation, which is
 /// case-insensitive on SQL Server's default) and <c>!=</c> against a member holding null (Polecat drops the null rows,
-/// as SQL does; Marten and Fisher keep them, as C# does). Those are pinned behind
+/// as SQL does, and Marten does for nullable numbers and strings; Fisher keeps them, as C# does). Those are pinned behind
 /// <see cref="SupportsCaseSensitiveStringComparison" /> and <see cref="LinqFollowsCSharpNullSemantics" />.
 /// </para>
 /// </remarks>
@@ -91,9 +91,11 @@ public abstract partial class DocumentStorageComplianceFixture
     /// Does <c>x.Member != value</c> keep the rows where the member is null, as C# does?
     /// </summary>
     /// <remarks>
-    /// Marten and Fisher keep them (and Fisher tests every negated shape against LINQ to Objects). Polecat follows SQL's
-    /// three-valued logic and drops them: its own tests assert that <c>NullableBoolean != true</c> returns only the
-    /// false row. The facts behind this flag are the C# answer.
+    /// Fisher keeps them, and tests every negated shape against LINQ to Objects. Polecat follows SQL's three-valued
+    /// logic and drops them: its own tests assert that <c>NullableBoolean != true</c> returns only the false row. Marten
+    /// is in between: it keeps them for a nullable <see cref="bool" /> (its <c>nullable_types</c> tests) but drops them
+    /// for <c>!=</c> and negated comparisons on nullable numbers and strings, and for a null in a membership list, so it
+    /// leaves this false too (found by the shared suites, jasperfx#1473). The facts behind this flag are the C# answer.
     /// </remarks>
     public virtual bool LinqFollowsCSharpNullSemantics => false;
 
@@ -124,7 +126,10 @@ public abstract partial class DocumentStorageComplianceFixture
     /// <c>Minute</c>, <c>Second</c>) of <see cref="DateTime" />, <see cref="DateTimeOffset" />, <see cref="DateOnly" />
     /// and <see cref="TimeOnly" /> members, reading a <see cref="DateTimeOffset" /> at its own offset?
     /// </summary>
-    /// <remarks>Polecat and Fisher test this. Marten has no test for it.</remarks>
+    /// <remarks>
+    /// Polecat and Fisher test and translate these. Marten has no test for them and refuses them
+    /// (<c>DateTime.Year</c> "is not (yet) supported"), so it leaves this false.
+    /// </remarks>
     public virtual bool SupportsDatePartMembers => false;
 
     /// <summary>
@@ -143,7 +148,9 @@ public abstract partial class DocumentStorageComplianceFixture
     /// </summary>
     /// <remarks>
     /// Marten and Polecat translate them. Fisher refuses a <c>Where</c> or second <c>Select</c> after a projection, and
-    /// computes a computed projection in .NET, so it refuses the operators over it.
+    /// computes a computed projection in .NET, so it refuses the operators over it. A <c>Where</c> after an anonymous or
+    /// DTO projection is not pinned at all: only Polecat answers it (Marten ignores the <c>Where</c> and returns every
+    /// row).
     /// </remarks>
     public virtual bool SupportsWhereAfterSelect => false;
 
@@ -165,4 +172,51 @@ public abstract partial class DocumentStorageComplianceFixture
     /// </summary>
     /// <remarks>Marten and Polecat translate it (marten#5942). Fisher refuses an aggregate over anything but a member.</remarks>
     public virtual bool SupportsComputedAggregateSelectors => false;
+
+    /// <summary>
+    /// Do a <c>Where</c>, an <c>OrderBy</c>, a <c>Distinct</c> and a predicate terminator placed after
+    /// <c>Take</c>/<c>Skip</c> apply to that page, as LINQ says they do?
+    /// </summary>
+    /// <remarks>
+    /// Polecat and Fisher apply them to the page (their <c>operators_after_paging</c> tests). Marten applies them to the
+    /// whole query before paging — <c>OrderBy(Number).Take(5).Where(Number &gt; 3)</c> returns rows 4 to 8, and a
+    /// <c>Distinct</c> after a page fails in PostgreSQL — so it leaves this false.
+    /// </remarks>
+    public virtual bool SupportsOperatorsAfterPaging => false;
+
+    /// <summary>
+    /// Do <c>Sum</c>, <c>Min</c>, <c>Max</c> and <c>Average</c> run over an ordered query, and over a page of one?
+    /// </summary>
+    /// <remarks>
+    /// Polecat and Fisher aggregate the (page of the) query. Marten fails with PostgreSQL error 42803 ("column d.data
+    /// must appear in the GROUP BY clause"), so it leaves this false. A plain <c>Count</c> over an ordered or paged query
+    /// is not behind this flag; every store answers it.
+    /// </remarks>
+    public virtual bool SupportsAggregatesOverOrderedOrPagedQueries => false;
+
+    /// <summary>
+    /// Does <c>SelectMany(collection, resultSelector)</c>, the overload that pairs each parent with each element,
+    /// translate?
+    /// </summary>
+    /// <remarks>Polecat and Fisher translate it. Marten refuses it.</remarks>
+    public virtual bool SupportsSelectManyResultSelectors => false;
+
+    /// <summary>
+    /// Does an <c>OrderBy</c> placed between <c>GroupBy</c> and <c>Select</c> order the groups?
+    /// </summary>
+    /// <remarks>
+    /// Polecat and Fisher order them. Marten ignores the ordering and returns the groups in whatever order PostgreSQL
+    /// produces, so it leaves this false; an ordering after the <c>Select</c> works everywhere and runs with no flag.
+    /// </remarks>
+    public virtual bool SupportsOrderingGroupsBeforeTheSelect => false;
+
+    /// <summary>
+    /// Does a filtered count in a HAVING — <c>.Where(g =&gt; g.Count(x =&gt; x.Number &gt; 30) &gt;= 1)</c> — filter
+    /// the groups?
+    /// </summary>
+    /// <remarks>
+    /// Polecat and Fisher filter them. Marten returns every group, so it leaves this false; a filtered count inside the
+    /// <c>Select</c> works everywhere and runs with no flag.
+    /// </remarks>
+    public virtual bool SupportsCountPredicatesInHaving => false;
 }

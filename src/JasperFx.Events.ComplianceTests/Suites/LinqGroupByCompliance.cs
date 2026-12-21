@@ -405,6 +405,7 @@ public abstract class LinqGroupByCompliance<TFixture> : LinqComplianceSuite<TFix
     public async Task a_count_predicate_in_a_having_filters_the_groups()
     {
         requireGroupBy();
+        Require(theFixture.SupportsCountPredicatesInHaving, nameof(DocumentStorageComplianceFixture.SupportsCountPredicatesInHaving));
         await seedForCountPredicatesAsync();
 
         var keys = await QueryAsync<ComplianceLinqTarget, string>(q =>
@@ -590,6 +591,7 @@ public abstract class LinqGroupByCompliance<TFixture> : LinqComplianceSuite<TFix
     public async Task ordering_the_groups_before_the_select()
     {
         requireGroupBy();
+        Require(theFixture.SupportsOrderingGroupsBeforeTheSelect, nameof(DocumentStorageComplianceFixture.SupportsOrderingGroupsBeforeTheSelect));
         await seedAsync();
 
         (await QueryAsync<ComplianceLinqTarget, string>(q =>

@@ -590,25 +590,9 @@ public abstract class LinqJoinCompliance<TFixture> : LinqComplianceSuite<TFixtur
         rows.Select(r => r.Item.Code).ShouldBe(["17", "1700"]);
     }
 
-    // Ported from: Marten Bugs/Bug_6318_left_join_order_by_id.cs::order_by_inner_id_when_the_inner_key_is_not_id;
-    // Polecat Bug_6318_left_join_order_by_id.cs::order_by_inner_id_when_the_inner_key_is_not_id;
-    // Fisher join_ordering_by_a_sides_id.cs::order_by_inner_id_when_the_inner_key_is_not_id
-    [Fact]
-    public async Task ordering_by_the_inner_sides_id_when_the_inner_key_is_not_the_id()
-    {
-        requireJoins();
-        var items = await seedItemsAsync();
-
-        var rows = await joinAsync(s => s.Query<ComplianceLinqItem>()
-            .LeftJoin(s.Query<ComplianceLinqItem>(), p => (Guid?)p.Id, c => c.ParentId,
-                (p, c) => new LinqJoinChildRow(p.Code, c == null ? (Guid?)null : c.Id))
-            .OrderBy(r => r.ChildId));
-
-        // The parent has two children; the other three items have none
-        rows.Count.ShouldBe(5);
-        rows.Where(r => r.ChildId != null).Select(r => r.ChildId)
-            .ShouldBe(items.Where(x => x.ParentId != null).Select(x => (Guid?)x.Id), ignoreOrder: true);
-    }
+    // Bug_6318's third shape, order_by_inner_id_when_the_inner_key_is_not_id, is left out. It orders by the nullable
+    // side's Id after a left join: unguarded (c!.Id) it throws under LINQ to Objects, and guarded
+    // (c == null ? null : c.Id) Marten refuses the conditional as an OrderBy() key.
 
     // ---------------------------------------------------------------- aggregates over a join
 
@@ -711,8 +695,6 @@ public record LinqJoinPair(string First, string Second);
 /// <summary>A <see cref="ComplianceLinqItem" /> left-joined to its parent's code (marten#6318).</summary>
 public record LinqJoinItemRow(ComplianceLinqItem Item, string? ParentCode);
 
-/// <summary>A parent's code left-joined to one of its children's identity (marten#6318).</summary>
-public record LinqJoinChildRow(string Code, Guid? ChildId);
 
 public class LinqJoinAmount
 {
