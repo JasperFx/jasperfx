@@ -1131,4 +1131,196 @@ public abstract class NaturalKeyCompliance<TFixture, TOperations, TQuerySession>
             .FetchLatest<ComplianceNaturalKeyOrder, ComplianceOrderNumber>(archivedNumber, Cancellation))
             .ShouldBeNull();
     }
+
+    // ---------- several claims in one save, expected versions and fetching many (jasperfx#1472) ----------
+
+    private Task<ComplianceNaturalKeyOrder?> latestAsync(TOperations query, ComplianceOrderNumber number)
+        => EventsFor(query).FetchLatest<ComplianceNaturalKeyOrder, ComplianceOrderNumber>(number, Cancellation)
+            .AsTask();
+
+    /// <summary>
+    /// Marten's <c>natural_key_uniqueness.several_streams_claiming_distinct_keys_in_one_batch_all_commit</c>: every
+    /// claim in one save commits, and a stream that claims and then renames its key in that same save keeps only the
+    /// last one.
+    /// </summary>
+    [Fact]
+    public async Task several_streams_claiming_distinct_keys_in_one_save_all_commit()
+    {
+        SkipUnlessNaturalKeysAreSupported();
+
+        var one = aNumber("INV-1");
+        var two = aNumber("INV-2");
+        var three = aNumber("INV-3");
+        var revised = aNumber("INV-3-REVISED");
+        Guid first = Guid.NewGuid(), second = Guid.NewGuid(), third = Guid.NewGuid();
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).StartStream<ComplianceNaturalKeyOrder>(first, new NaturalKeyOrderPlaced(one, "Alice"));
+            EventsFor(session).StartStream<ComplianceNaturalKeyOrder>(second, new NaturalKeyOrderPlaced(two, "Bob"));
+            EventsFor(session).StartStream<ComplianceNaturalKeyOrder>(third, new NaturalKeyOrderPlaced(three, "Carol"),
+                new NaturalKeyOrderRenumbered(revised));
+            await SaveChangesAsync(session);
+        }
+
+        await using var query = OpenSession();
+        (await latestAsync(query, one)).ShouldNotBeNull().Id.ShouldBe(first);
+        (await latestAsync(query, two)).ShouldNotBeNull().Id.ShouldBe(second);
+        (await latestAsync(query, revised)).ShouldNotBeNull().Id.ShouldBe(third);
+
+        // The superseded key is retired, not left pointing at the stream that gave it up.
+        (await latestAsync(query, three)).ShouldBeNull();
+    }
+
+    /// <summary>
+    /// Marten's <c>natural_key_uniqueness.a_duplicate_inside_a_multi_claim_batch_is_refused_and_names_both_streams</c>:
+    /// the duplicate claim in a save with other claims is the one refused, the exception names both streams, and the
+    /// whole save rolls back.
+    /// </summary>
+    [Fact]
+    public async Task a_duplicate_among_several_claims_in_one_save_is_refused_and_names_both_streams()
+    {
+        SkipUnlessNaturalKeysAreSupported();
+
+        var duplicate = aNumber("INV-DUP");
+        var fine = aNumber("INV-OK");
+        var original = await anOrderAsync(duplicate);
+        var claimant = Guid.NewGuid();
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).StartStream<ComplianceNaturalKeyOrder>(Guid.NewGuid(),
+                new NaturalKeyOrderPlaced(fine, "Bob"));
+            EventsFor(session).StartStream<ComplianceNaturalKeyOrder>(claimant,
+                new NaturalKeyOrderPlaced(duplicate, "Mallory"));
+
+            var ex = await Should.ThrowAsync<DuplicateNaturalKeyException>(() => SaveChangesAsync(session));
+
+            ex.Key.ShouldBe(duplicate.Value);
+            ex.AggregateType.ShouldBe(typeof(ComplianceNaturalKeyOrder));
+            ex.ExistingStreamId.ShouldBe(original);
+            ex.ClaimingStreamId.ShouldBe(claimant);
+        }
+
+        await using var query = OpenSession();
+        var order = await latestAsync(query, duplicate);
+        order.ShouldNotBeNull();
+        order.Id.ShouldBe(original);
+        order.Customer.ShouldBe("Alice");
+
+        // The legitimate claim was in the same unit of work, so it rolled back too.
+        (await latestAsync(query, fine)).ShouldBeNull();
+    }
+
+    /// <summary>
+    /// Marten's <c>natural_key_expected_version.fetch_for_writing_by_natural_key_at_the_expected_version</c>.
+    /// </summary>
+    [Fact]
+    public async Task fetch_for_writing_by_natural_key_at_the_expected_version()
+    {
+        SkipUnlessNaturalKeysAreSupported();
+
+        var number = aNumber("EV");
+        var streamId = await anOrderAsync(number, new NaturalKeyOrderItemAdded("Widget", 10m),
+            new NaturalKeyOrderItemAdded("Gadget", 5m));
+
+        await using (var session = OpenSession())
+        {
+            var stream = await EventsFor(session)
+                .FetchForWriting<ComplianceNaturalKeyOrder, ComplianceOrderNumber>(number, 3, Cancellation);
+
+            stream.Id.ShouldBe(streamId);
+            stream.CurrentVersion.ShouldBe(3);
+
+            stream.AppendOne(new NaturalKeyOrderItemAdded("Gizmo", 10m));
+            await SaveChangesAsync(session);
+        }
+
+        await using var query = OpenSession();
+        (await latestAsync(query, number))!.Total.ShouldBe(25m);
+    }
+
+    /// <summary>
+    /// Marten's <c>natural_key_expected_version.a_stale_version_leaves_the_session_as_it_was</c>, by its observable
+    /// half: a stale expected version is a concurrency failure, whether the store detects it at the fetch or the
+    /// save, and nothing is appended.
+    /// </summary>
+    [Fact]
+    public async Task fetch_for_writing_by_natural_key_at_a_stale_version_is_a_concurrency_failure()
+    {
+        SkipUnlessNaturalKeysAreSupported();
+
+        var number = aNumber("EV-STALE");
+        var streamId = await anOrderAsync(number, new NaturalKeyOrderItemAdded("Widget", 10m),
+            new NaturalKeyOrderItemAdded("Gadget", 5m));
+
+        await Should.ThrowAsync<ConcurrencyException>(async () =>
+        {
+            await using var session = OpenSession();
+            var stream = await EventsFor(session)
+                .FetchForWriting<ComplianceNaturalKeyOrder, ComplianceOrderNumber>(number, 2, Cancellation);
+            stream.AppendOne(new NaturalKeyOrderItemAdded("Gizmo", 10m));
+            await SaveChangesAsync(session);
+        });
+
+        await using var query = OpenSession();
+        (await EventsFor(query).FetchStreamStateAsync(streamId, Cancellation))!.Version.ShouldBe(3);
+    }
+
+    /// <summary>
+    /// Marten's <c>natural_key_fetch_many_for_writing.fetches_many_by_natural_key_in_one_round_trip</c>, without the
+    /// round-trip count: one handle per key, in the order asked for, and each one appends.
+    /// </summary>
+    [Fact]
+    public async Task fetch_many_for_writing_by_natural_key()
+    {
+        SkipUnlessNaturalKeysAreSupported();
+
+        var first = aNumber("MANY-1");
+        var second = aNumber("MANY-2");
+        var firstId = await anOrderAsync(first, new NaturalKeyOrderItemAdded("Widget", 10m));
+        var secondId = await anOrderAsync(second, new NaturalKeyOrderItemAdded("Gadget", 20m));
+
+        await using (var session = OpenSession())
+        {
+            var streams = await EventsFor(session)
+                .FetchManyForWriting<ComplianceNaturalKeyOrder, ComplianceOrderNumber>([second, first], Cancellation);
+
+            streams.Count.ShouldBe(2);
+            streams[0].Id.ShouldBe(secondId);
+            streams[0].Aggregate!.Total.ShouldBe(20m);
+            streams[1].Id.ShouldBe(firstId);
+            streams[1].Aggregate!.Total.ShouldBe(10m);
+
+            streams[0].AppendOne(new NaturalKeyOrderItemAdded("More", 5m));
+            streams[1].AppendOne(new NaturalKeyOrderItemAdded("More", 5m));
+            await SaveChangesAsync(session);
+        }
+
+        await using var query = OpenSession();
+        (await latestAsync(query, first))!.Total.ShouldBe(15m);
+        (await latestAsync(query, second))!.Total.ShouldBe(25m);
+    }
+
+    /// <summary>
+    /// Marten's <c>natural_key_fetch_many_for_writing.a_repeated_key_is_refused</c> and
+    /// <c>an_empty_list_fetches_nothing</c>: the argument checks every store shares through
+    /// <c>IEventStoreOperations</c>.
+    /// </summary>
+    [Fact]
+    public async Task fetch_many_for_writing_by_natural_key_checks_its_arguments()
+    {
+        SkipUnlessNaturalKeysAreSupported();
+
+        var key = aNumber("MANY-TWICE");
+
+        await using var session = OpenSession();
+        (await EventsFor(session)
+            .FetchManyForWriting<ComplianceNaturalKeyOrder, ComplianceOrderNumber>([], Cancellation))
+            .ShouldBeEmpty();
+
+        var ex = await Should.ThrowAsync<ArgumentException>(() => EventsFor(session)
+            .FetchManyForWriting<ComplianceNaturalKeyOrder, ComplianceOrderNumber>([key, key], Cancellation));
+        ex.Message.ShouldContain("more than once");
+    }
 }

@@ -57,4 +57,15 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     /// the database.
     /// </remarks>
     public virtual bool SupportsEventTimestampOverrides => false;
+
+    /// <summary>
+    /// True in a store that implements <see cref="QueryRawEventsAsync" /> for predicates over the envelope's own
+    /// members (version, sequence, stream, event type name, timestamp). Gates the raw-event facts of
+    /// <see cref="EventDataQueryCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Separate from <see cref="SupportsHasTagLinqPredicates" />, which needs the same seam member and a second
+    /// one, because a store can translate the envelope members without the DCB tag marker.
+    /// </remarks>
+    public virtual bool SupportsRawEventPredicates => false;
 }

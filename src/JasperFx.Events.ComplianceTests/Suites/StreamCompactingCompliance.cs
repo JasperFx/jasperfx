@@ -66,6 +66,25 @@ public partial class ComplianceStringMeter
     public void Apply(MeterServiced _) => ServiceCount++;
 }
 
+/// <summary>jasperfx#1472: retires a <see cref="ComplianceClosableMeter"/>, which deletes it.</summary>
+public record MeterRetired;
+
+/// <summary>
+/// jasperfx#1472: a meter that deletes itself when retired, so a stream ending in <see cref="MeterRetired"/>
+/// folds to nothing. Marten's and Polecat's <c>stream_compacting_safety</c> aggregate.
+/// </summary>
+public partial class ComplianceClosableMeter
+{
+    public Guid Id { get; set; }
+    public int Total { get; set; }
+
+    public static ComplianceClosableMeter Create(MeterInstalled e) => new();
+
+    public void Apply(MeterRead e) => Total += e.Reading;
+
+    public bool ShouldDelete(MeterRetired _) => true;
+}
+
 /// <summary>
 /// The same fold again, under a type this suite deliberately never registers as a snapshot — the
 /// aggregate for the jasperfx#800 inference fact. Identical members to <see cref="ComplianceMeter"/>
@@ -607,6 +626,214 @@ public abstract class StreamCompactingCompliance<TFixture, TOperations, TQuerySe
     /// <typeparamref name="TOperations"/> — the request carries the non-generic marker and each
     /// product downcasts to the closed generic at execution time.
     /// </summary>
+    #region Compaction safety and rebuilds over a compacted stream (jasperfx#1472)
+
+    private static readonly Action<ComplianceStoreConfig> _closableConfiguration = config =>
+    {
+        config.SchemaName = "compliance_compacting_closable";
+        config.AddEventType<MeterInstalled>();
+        config.AddEventType<MeterRead>();
+        config.AddEventType<MeterRetired>();
+    };
+
+    private static readonly Action<ComplianceStoreConfig> _asyncRebuildConfiguration = config =>
+    {
+        config.SchemaName = "compliance_compacting_async_rebuild";
+        config.Snapshot<ComplianceMeter>(SnapshotLifecycle.Async);
+    };
+
+    // Opened, two reads, closed: folds to nothing, because the aggregate deletes itself on MeterRetired.
+    private static object[] theRetiredStream() =>
+        [new MeterInstalled("Substation B"), new MeterRead(1), new MeterRead(2), new MeterRetired()];
+
+    private async Task<Guid> aRetiredMeterAsync()
+    {
+        var streamId = Guid.NewGuid();
+
+        await using var session = OpenSession();
+        EventsFor(session).StartStream<ComplianceClosableMeter>(streamId, theRetiredStream());
+        await SaveChangesAsync(session);
+
+        return streamId;
+    }
+
+    /// <summary>
+    /// Marten's <c>stream_compacting_safety.a_guid_stream_folding_to_null_keeps_every_event</c>; Polecat's
+    /// <c>stream_compacting_safety_tests</c> of the same name: compacting a stream whose aggregate folds to
+    /// nothing would leave no snapshot to stand in for the history, so nothing is compacted.
+    /// </summary>
+    [Fact]
+    public async Task a_stream_folding_to_nothing_keeps_every_event()
+    {
+        await theFixture.ConfigureAsync(_closableConfiguration);
+        var streamId = await aRetiredMeterAsync();
+
+        await using var session = OpenSession();
+        await EventsFor(session).CompactStreamAsync<ComplianceClosableMeter>(streamId);
+        await SaveChangesAsync(session);
+
+        var events = await EventsFor(session).FetchStreamAsync(streamId, token: Cancellation);
+        events.Select(x => x.Data.GetType()).ShouldBe(new[]
+        {
+            typeof(MeterInstalled), typeof(MeterRead), typeof(MeterRead), typeof(MeterRetired)
+        });
+
+        var state = await EventsFor(session).FetchStreamStateAsync(streamId, Cancellation);
+        state.ShouldNotBeNull().CompactedVersion.ShouldBe(0);
+    }
+
+    /// <summary>
+    /// Marten's and Polecat's <c>a_cutoff_folding_to_null_keeps_the_stream_that_carried_on_past_it</c>: a cutoff at
+    /// which the aggregate was deleted compacts nothing, even though the stream carried on afterwards.
+    /// </summary>
+    [Fact]
+    public async Task a_cutoff_folding_to_nothing_keeps_the_stream_that_carried_on_past_it()
+    {
+        await theFixture.ConfigureAsync(_closableConfiguration);
+        var streamId = await aRetiredMeterAsync();
+
+        await using var session = OpenSession();
+        EventsFor(session).Append(streamId, new MeterInstalled("Substation C"), new MeterRead(5));
+        await SaveChangesAsync(session);
+
+        // Retired at version 4, so this cutoff folds to nothing even though the stream is live today
+        await EventsFor(session).CompactStreamAsync<ComplianceClosableMeter>(streamId, x => x.Version = 4);
+        await SaveChangesAsync(session);
+
+        var events = await EventsFor(session).FetchStreamAsync(streamId, token: Cancellation);
+        events.Count.ShouldBe(6);
+        events.ShouldAllBe(x => !x.Data.GetType().IsGenericType);
+
+        var aggregate = await EventsFor(session).AggregateStreamAsync<ComplianceClosableMeter>(streamId,
+            token: Cancellation);
+        aggregate.ShouldNotBeNull().Total.ShouldBe(5);
+    }
+
+    /// <summary>
+    /// Marten's and Polecat's <c>the_archiver_is_not_told_about_a_compaction_that_will_not_happen</c>.
+    /// </summary>
+    [Fact]
+    public async Task the_archiver_is_not_told_about_a_compaction_that_will_not_happen()
+    {
+        await theFixture.ConfigureAsync(_closableConfiguration);
+        var streamId = await aRetiredMeterAsync();
+        var archiver = new RecordingArchiver();
+
+        await using var session = OpenSession();
+        await EventsFor(session).CompactStreamAsync<ComplianceClosableMeter>(streamId, x => x.Archiver = archiver);
+        await SaveChangesAsync(session);
+
+        archiver.Calls.ShouldBe(0);
+    }
+
+    /// <summary>
+    /// Marten's and Polecat's <c>an_archiver_this_store_cannot_call_refuses_the_compaction</c>: an archiver closed
+    /// over a type the store cannot hand it is an error, never a skipped step, because the events are about to go.
+    /// </summary>
+    [Fact]
+    public async Task an_archiver_this_store_cannot_call_refuses_the_compaction()
+    {
+        var streamId = await aMeterAsync();
+
+        await using var session = OpenSession();
+        var ex = await Should.ThrowAsync<InvalidOperationException>(async () =>
+        {
+            await EventsFor(session).CompactStreamAsync<ComplianceMeter>(streamId,
+                x => x.Archiver = new UnusableArchiver());
+            await SaveChangesAsync(session);
+        });
+        ex.Message.ShouldContain(nameof(UnusableArchiver));
+
+        await using var query = OpenSession();
+        (await EventsFor(query).FetchStreamAsync(streamId, token: Cancellation)).Count.ShouldBe(9);
+    }
+
+    private async Task<Guid> aCompactedMeterAsync()
+    {
+        var streamId = Guid.NewGuid();
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).StartStream<ComplianceMeter>(streamId, theNineEvents());
+            await SaveChangesAsync(session);
+        }
+
+        await using (var session = OpenSession())
+        {
+            await EventsFor(session).CompactStreamAsync<ComplianceMeter>(streamId);
+            await SaveChangesAsync(session);
+        }
+
+        return streamId;
+    }
+
+    private static void shouldBeTheNineEventMeter(ComplianceMeter? meter)
+    {
+        meter.ShouldNotBeNull();
+        meter.Location.ShouldBe("Substation A");
+        meter.Total.ShouldBe(210);
+        meter.ReadCount.ShouldBe(6);
+        meter.ServiceCount.ShouldBe(2);
+    }
+
+    /// <summary>
+    /// Marten's <c>Bug_6036_rebuild_over_a_compacted_stream.rebuild_an_inline_snapshot_over_a_stream_that_ends_compacted</c>:
+    /// a rebuild over a stream whose last event is the compaction marker reproduces the snapshot.
+    /// </summary>
+    [Fact]
+    public async Task rebuilding_an_inline_snapshot_over_a_stream_that_ends_compacted_reproduces_it()
+    {
+        Assert.SkipUnless(theFixture.SupportsAsyncDaemon,
+            "This event store does not support the async projection daemon under test");
+
+        var streamId = await aCompactedMeterAsync();
+
+        var daemon = await StartDaemonAsync();
+        await daemon.RebuildProjectionAsync<ComplianceMeter>(Cancellation);
+
+        await using var query = OpenSession();
+        shouldBeTheNineEventMeter(await LoadDocumentAsync<ComplianceMeter>(query, streamId));
+    }
+
+    /// <summary>
+    /// Marten's <c>Bug_6036_rebuild_over_a_compacted_stream.an_async_snapshot_catches_up_over_a_stream_that_ends_compacted</c>
+    /// and <c>rebuild_an_async_snapshot_over_a_stream_that_ends_compacted</c>.
+    /// </summary>
+    [Fact]
+    public async Task an_async_snapshot_catches_up_and_rebuilds_over_a_stream_that_ends_compacted()
+    {
+        Assert.SkipUnless(theFixture.SupportsAsyncDaemon,
+            "This event store does not support the async projection daemon under test");
+
+        await theFixture.ConfigureAsync(_asyncRebuildConfiguration);
+        var streamId = await aCompactedMeterAsync();
+
+        var daemon = await StartDaemonAsync();
+        await WaitForNonStaleProjectionDataAsync(TimeSpan.FromSeconds(60));
+
+        await using (var query = OpenSession())
+        {
+            shouldBeTheNineEventMeter(await LoadDocumentAsync<ComplianceMeter>(query, streamId));
+        }
+
+        await daemon.RebuildProjectionAsync<ComplianceMeter>(Cancellation);
+
+        await using (var query = OpenSession())
+        {
+            shouldBeTheNineEventMeter(await LoadDocumentAsync<ComplianceMeter>(query, streamId));
+        }
+    }
+
+    // Closed over something no store can hand it.
+    private sealed class UnusableArchiver: IEventsArchiver<string>
+    {
+        public Task MaybeArchiveAsync<T>(string operations, StreamCompactingRequest<T> request,
+            IReadOnlyList<IEvent> events, CancellationToken cancellation) where T : class
+            => Task.CompletedTask;
+    }
+
+    #endregion
+
     private sealed class RecordingArchiver: IEventsArchiver<TOperations>
     {
         public int Calls { get; private set; }

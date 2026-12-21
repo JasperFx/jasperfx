@@ -76,6 +76,89 @@ public partial class ComplianceDepartmentProjection: ComplianceMultiStreamProjec
     }
 }
 
+/// <summary>
+/// jasperfx#1472: every hire and departure, from every stream, onto one document, recording the order it folded
+/// them in. Marten's <c>global_document_projection</c> and the <c>OneIdentityRulePerEventType</c> projection of
+/// <c>inline_and_async_multi_stream_projections_fold_one_save_in_the_same_order</c>.
+/// </summary>
+public partial class ComplianceDepartmentLedgerProjection: ComplianceMultiStreamProjectionBase
+{
+    public const string LedgerId = "ledger";
+
+    public ComplianceDepartmentLedgerProjection()
+    {
+        Identity<EmployeeHired>(_ => LedgerId);
+        Identity<EmployeeDeparted>(_ => LedgerId);
+    }
+
+    public void Apply(EmployeeHired e, ComplianceDepartment doc)
+    {
+        doc.HeadCount++;
+        doc.Names.Add("+" + e.Name);
+    }
+
+    public void Apply(EmployeeDeparted e, ComplianceDepartment doc)
+    {
+        doc.HeadCount--;
+        doc.Names.Add("-" + e.Name);
+    }
+}
+
+/// <summary>
+/// jasperfx#1472: a custom grouping that puts an event it made up itself into a slice, before or after the stored
+/// events. Marten's <c>NewEventBeforeTheSave</c> and <c>NewEventAfterTheSave</c> projections
+/// (<c>inline_and_async_multi_stream_projections_fold_one_save_in_the_same_order</c>, jasperfx#1399).
+/// </summary>
+public partial class ComplianceSyntheticAuditProjection: ComplianceMultiStreamProjectionBase
+{
+    public const string BeforeId = "audit-before";
+    public const string AfterId = "audit-after";
+
+    public ComplianceSyntheticAuditProjection()
+    {
+        CustomGrouping((_, events, grouping) =>
+        {
+            grouping.AddEvent(BeforeId, synthetic());
+            foreach (var e in events) grouping.AddEvent(BeforeId, e);
+
+            foreach (var e in events) grouping.AddEvent(AfterId, e);
+            grouping.AddEvent(AfterId, synthetic());
+
+            return System.Threading.Tasks.Task.CompletedTask;
+        });
+    }
+
+    private static IEvent synthetic() => new Event<DepartmentsAudited>(new DepartmentsAudited([])) { Id = Guid.NewGuid() };
+
+    public void Apply(EmployeeHired e, ComplianceDepartment doc) => doc.Names.Add(e.Name);
+
+    public void Apply(DepartmentsAudited e, ComplianceDepartment doc)
+    {
+        doc.AuditCount++;
+        doc.Names.Add("audit");
+    }
+}
+
+/// <summary>
+/// jasperfx#1472: an identity taken from the event envelope (<c>IEvent&lt;T&gt;</c>) rather than the body. Marten's
+/// <c>Bug_2883_ievent_not_working_as_identity_source</c>, which groups by the day of the event's timestamp.
+/// </summary>
+public partial class ComplianceHiresByDayProjection: ComplianceMultiStreamProjectionBase
+{
+    public static string DayOf(IEvent e) => "day-" + e.Timestamp.UtcDateTime.ToString("yyyy-MM-dd",
+        System.Globalization.CultureInfo.InvariantCulture);
+
+    public ComplianceHiresByDayProjection()
+    {
+        Identity<IEvent<EmployeeHired>>(DayOf);
+        Identity<IEvent<EmployeeDeparted>>(DayOf);
+    }
+
+    public void Apply(EmployeeHired e, ComplianceDepartment doc) => doc.HeadCount++;
+
+    public void Apply(EmployeeDeparted e, ComplianceDepartment doc) => doc.HeadCount--;
+}
+
 #endregion
 
 /// <summary>
@@ -333,4 +416,144 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
 
         (await departmentAsync(right))!.HeadCount.ShouldBe(1);
     }
+
+    #region One document from many streams, and fold order (jasperfx#1472)
+
+    private static Action<ComplianceStoreConfig> singleProjection(string schema, Func<ProjectionBase> projection) =>
+        config =>
+        {
+            config.SchemaName = schema;
+
+            config.AddEventType<EmployeeHired>();
+            config.AddEventType<EmployeeDeparted>();
+            config.AddEventType<DepartmentsAudited>();
+
+            config.AddProjection(projection(), ProjectionLifecycle.Inline);
+        };
+
+    private static readonly Action<ComplianceStoreConfig> _ledgerConfiguration =
+        singleProjection("compliance_multi_stream_ledger", () => new ComplianceDepartmentLedgerProjection());
+
+    private static readonly Action<ComplianceStoreConfig> _syntheticConfiguration =
+        singleProjection("compliance_multi_stream_synthetic", () => new ComplianceSyntheticAuditProjection());
+
+    private static readonly Action<ComplianceStoreConfig> _byDayConfiguration =
+        singleProjection("compliance_multi_stream_by_day", () => new ComplianceHiresByDayProjection());
+
+    /// <summary>
+    /// Marten's <c>global_document_projection</c>: events from many streams and many saves fold into one document.
+    /// </summary>
+    [Fact]
+    public async Task events_from_every_stream_fold_into_one_global_document()
+    {
+        await theFixture.ConfigureAsync(_ledgerConfiguration);
+
+        await appendAsync(new EmployeeHired("eng", "Ada"));
+        await appendAsync(new EmployeeHired("ops", "Grace"), new EmployeeHired("eng", "Edsger"));
+        await appendAsync(new EmployeeDeparted("eng", "Ada"));
+
+        var ledger = await departmentAsync(ComplianceDepartmentLedgerProjection.LedgerId);
+        ledger.ShouldNotBeNull();
+        ledger.HeadCount.ShouldBe(2);
+        ledger.Names.ToArray().ShouldBe(new[] { "+Ada", "+Grace", "+Edsger", "-Ada" });
+    }
+
+    /// <summary>
+    /// Marten's <c>inline_and_async_multi_stream_projections_fold_one_save_in_the_same_order.the_events_of_one_save</c>:
+    /// interleaved events of two types in one save fold in stream order, inline and on a rebuild alike.
+    /// </summary>
+    [Fact]
+    public async Task the_events_of_one_save_fold_in_order_inline_and_on_a_rebuild()
+    {
+        await theFixture.ConfigureAsync(_ledgerConfiguration);
+
+        await appendAsync(new EmployeeHired("eng", "a1"), new EmployeeDeparted("eng", "b1"),
+            new EmployeeHired("eng", "a2"), new EmployeeDeparted("eng", "b2"), new EmployeeHired("eng", "a3"));
+
+        var expected = new[] { "+a1", "-b1", "+a2", "-b2", "+a3" };
+        (await departmentAsync(ComplianceDepartmentLedgerProjection.LedgerId))!.Names.ToArray().ShouldBe(expected);
+
+        Assert.SkipUnless(theFixture.SupportsAsyncDaemon,
+            "This event store does not support the async projection daemon under test");
+
+        var daemon = await StartDaemonAsync();
+        await daemon.RebuildProjectionAsync<ComplianceDepartment>(Cancellation);
+
+        (await departmentAsync(ComplianceDepartmentLedgerProjection.LedgerId))!.Names.ToArray().ShouldBe(expected);
+    }
+
+    /// <summary>
+    /// Marten's <c>a_new_event_added_before_the_save</c> and <c>a_new_event_added_after_the_save</c>
+    /// (jasperfx#1399): an event a custom grouping made up has no sequence, so it folds before the stored events
+    /// wherever the grouping put it, and inline agrees with the rebuild.
+    /// </summary>
+    [Fact]
+    public async Task an_event_a_custom_grouping_made_up_folds_first_inline_and_on_a_rebuild()
+    {
+        await theFixture.ConfigureAsync(_syntheticConfiguration);
+
+        await appendAsync(new EmployeeHired("eng", "a"), new EmployeeHired("eng", "b"));
+
+        (await departmentAsync(ComplianceSyntheticAuditProjection.BeforeId))!.Names.ToArray()
+            .ShouldBe(new[] { "audit", "a", "b" });
+        (await departmentAsync(ComplianceSyntheticAuditProjection.AfterId))!.Names.ToArray()
+            .ShouldBe(new[] { "audit", "a", "b" });
+
+        Assert.SkipUnless(theFixture.SupportsAsyncDaemon,
+            "This event store does not support the async projection daemon under test");
+
+        var daemon = await StartDaemonAsync();
+        await daemon.RebuildProjectionAsync<ComplianceDepartment>(Cancellation);
+
+        // Marten's own expectation for both cases: the made-up event has no sequence, so a replay folds it first.
+        (await departmentAsync(ComplianceSyntheticAuditProjection.BeforeId))!.Names.ToArray()
+            .ShouldBe(new[] { "audit", "a", "b" });
+        (await departmentAsync(ComplianceSyntheticAuditProjection.AfterId))!.Names.ToArray()
+            .ShouldBe(new[] { "audit", "a", "b" });
+    }
+
+    /// <summary>
+    /// Marten's <c>Bug_2883_ievent_not_working_as_identity_source.CanUseIEventAsSourceForIdentity</c>: an identity
+    /// read off the envelope (<c>IEvent&lt;T&gt;</c>) groups events from many streams.
+    /// </summary>
+    [Fact]
+    public async Task an_identity_can_be_read_off_the_event_envelope()
+    {
+        await theFixture.ConfigureAsync(_byDayConfiguration);
+
+        var streams = new List<Guid>();
+        for (var i = 0; i < 15; i++)
+        {
+            var streamId = Guid.NewGuid();
+            streams.Add(streamId);
+
+            await using var session = OpenSession();
+            EventsFor(session).StartStream(streamId,
+                i < 10 ? new EmployeeHired("eng", "hire-" + i) : new EmployeeDeparted("eng", "hire-" + i));
+            await SaveChangesAsync(session);
+        }
+
+        // Whatever day the events were stamped with: read the keys back from the events themselves, so the fact
+        // does not fail when it straddles midnight.
+        await using var query = OpenSession();
+        var all = new List<IEvent>();
+        foreach (var streamId in streams)
+        {
+            all.AddRange(await EventsFor(query).FetchStreamAsync(streamId, token: Cancellation));
+        }
+
+        var days = all.GroupBy(ComplianceHiresByDayProjection.DayOf).ToList();
+        days.ShouldNotBeEmpty();
+
+        foreach (var day in days)
+        {
+            var doc = await LoadDocumentAsync<ComplianceDepartment>(query, day.Key);
+            doc.ShouldNotBeNull();
+            doc.HeadCount.ShouldBe(day.Count(x => x.Data is EmployeeHired) - day.Count(x => x.Data is EmployeeDeparted));
+        }
+
+        days.Sum(d => d.Count(x => x.Data is EmployeeHired) - d.Count(x => x.Data is EmployeeDeparted)).ShouldBe(5);
+    }
+
+    #endregion
 }
