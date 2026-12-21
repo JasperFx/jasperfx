@@ -218,6 +218,8 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override bool SupportsComputedAggregateSelectors => true;
 
+    public override bool SupportsAggregatesOverJoins => true;
+
     /// <summary>
     /// The in-memory store's terminators: LINQ to Objects, synchronously, over the store's queryable.
     /// </summary>
