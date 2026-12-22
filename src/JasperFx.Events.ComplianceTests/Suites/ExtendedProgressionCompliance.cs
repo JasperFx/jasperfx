@@ -704,6 +704,254 @@ public abstract class ExtendedProgressionCompliance<TFixture, TOperations, TQuer
     }
 
     #endregion
+
+    #region the failure on a progression row, read back (jasperfx#1493)
+
+    // From Marten's Bug_5048_shard_failure_progression_columns and Polecat's shard_failure_progression_columns_tests,
+    // which seed a committed row and write states straight through the extended progression writer, so the call under
+    // test is the only writer. The stores read their own failure columns; these read the same facts back through
+    // AllProjectionProgress, which is what a supervisor polling a node that is down sees (marten#5048, jasperfx#565).
+
+    private static ShardState pausedWith(ShardName shard, ShardFailureCategory category, long eventSequence,
+        string eventTypeName, string? tenantId = null)
+    {
+        var failure = new ShardFailure
+        {
+            Category = category,
+            ExceptionType = "JasperFx.Events.EventDeserializationFailureException",
+            RootExceptionType = "System.DivideByZeroException",
+            Message = "Boom!",
+            Detail = "JasperFx.Events.EventDeserializationFailureException: Boom!\n   at Somewhere",
+            OccurredAt = DateTimeOffset.UtcNow,
+            Event = new EventFailureDetails { Sequence = eventSequence, EventTypeName = eventTypeName, TenantId = tenantId }
+        };
+
+        return new ShardState(shard.Identity, 10)
+        {
+            Action = ShardAction.Paused,
+            AgentStatus = "Paused",
+            PauseReason = failure.Detail,
+            Failure = failure,
+            LastHeartbeat = DateTimeOffset.UtcNow
+        };
+    }
+
+    private static ShardState withoutFailure(ShardName shard, ShardAction action, string status)
+        => new(shard.Identity, 10) { Action = action, AgentStatus = status, LastHeartbeat = DateTimeOffset.UtcNow };
+
+    /// <summary>
+    /// A poller gets the same classified failure a live <see cref="ShardState" /> observer does: the category, the
+    /// failing event's sequence, type and tenant, and the reason, which is exactly what the pause reason carries.
+    /// </summary>
+    [Fact]
+    public async Task the_failure_on_a_paused_shard_is_read_back_whole()
+    {
+        SkipUnlessSupported();
+        var database = await seedProgressionRowsAsync();
+
+        await database.WriteExtendedProgressionAsync(
+            pausedWith(Telemetry, ShardFailureCategory.UnknownEventType, 1623, "trip_started", "tenant-b"), Cancellation);
+
+        var state = (await progressionAsync(Telemetry.Identity)).ShouldNotBeNull();
+        var failure = state.Failure.ShouldNotBeNull();
+        failure.Category.ShouldBe(ShardFailureCategory.UnknownEventType);
+
+        var failedEvent = failure.Event.ShouldNotBeNull();
+        failedEvent.Sequence.ShouldBe(1623);
+        failedEvent.EventTypeName.ShouldBe("trip_started");
+        failedEvent.TenantId.ShouldBe("tenant-b");
+
+        failure.Detail.ShouldBe(state.PauseReason);
+        state.Sequence.ShouldBe(10);
+    }
+
+    /// <summary>
+    /// A restart supersedes whatever paused the shard last. Without this, every supervisor reading the row alerts
+    /// forever on a failure the operator already fixed.
+    /// </summary>
+    [Fact]
+    public async Task a_recovered_shard_stops_reporting_the_reason_it_paused()
+    {
+        SkipUnlessSupported();
+        var database = await seedProgressionRowsAsync();
+
+        await database.WriteExtendedProgressionAsync(
+            pausedWith(Telemetry, ShardFailureCategory.ApplyEvent, 99, "progression_ticked"), Cancellation);
+        (await progressionAsync(Telemetry.Identity)).ShouldNotBeNull().Failure.ShouldNotBeNull();
+
+        await database.WriteExtendedProgressionAsync(withoutFailure(Telemetry, ShardAction.Started, "Running"),
+            Cancellation);
+
+        (await progressionAsync(Telemetry.Identity)).ShouldNotBeNull().Failure.ShouldBeNull();
+    }
+
+    /// <summary>
+    /// The load-bearing case: an agent publishes a plain Stopped state right behind the Paused one, and a heartbeat can
+    /// arrive with no failure at all. Only a start clears the reason; an unconditional write would erase it moments
+    /// after recording it.
+    /// </summary>
+    [Fact]
+    public async Task a_failureless_state_other_than_a_start_leaves_the_reason_alone()
+    {
+        SkipUnlessSupported();
+        var database = await seedProgressionRowsAsync();
+
+        await database.WriteExtendedProgressionAsync(
+            pausedWith(Telemetry, ShardFailureCategory.EventSerialization, 4815, "progression_ticked"), Cancellation);
+
+        await database.WriteExtendedProgressionAsync(withoutFailure(Telemetry, ShardAction.Stopped, "Stopped"),
+            Cancellation);
+        await database.WriteExtendedProgressionAsync(withoutFailure(Telemetry, ShardAction.Updated, "Running"),
+            Cancellation);
+
+        var failure = (await progressionAsync(Telemetry.Identity)).ShouldNotBeNull().Failure.ShouldNotBeNull();
+        failure.Category.ShouldBe(ShardFailureCategory.EventSerialization);
+        failure.Event.ShouldNotBeNull().Sequence.ShouldBe(4815);
+    }
+
+    [Fact]
+    public async Task a_healthy_shard_reports_no_failure()
+    {
+        SkipUnlessSupported();
+        var database = await seedProgressionRowsAsync();
+
+        await database.WriteExtendedProgressionAsync(withoutFailure(Telemetry, ShardAction.Started, "Running"),
+            Cancellation);
+
+        (await progressionAsync(Telemetry.Identity)).ShouldNotBeNull().Failure.ShouldBeNull();
+    }
+
+    /// <summary>
+    /// From Polecat's <c>shard_failure_progression_columns_tests.the_parked_count_is_read_back_and_kept_when_a_state_does_not_say</c>
+    /// and Fisher's <c>extended_progression_tracking.all_projection_progress_carries_the_status_and_the_failure</c>
+    /// (marten#6003): how many identities a shard holds parked is read back for a poller, a state that says nothing
+    /// about parking leaves the count alone, and a count of zero clears it.
+    /// </summary>
+    [Fact]
+    public async Task the_parked_count_is_read_back_and_kept_when_a_state_does_not_say()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsParkedIdentities,
+            "This event store does not implement the parked-identity seams (marten#6003)");
+        var database = await seedProgressionRowsAsync();
+
+        var parked = withoutFailure(Telemetry, ShardAction.Updated, "Running");
+        parked.ParkedCount = 3;
+        await database.WriteExtendedProgressionAsync(parked, Cancellation);
+        (await progressionAsync(Telemetry.Identity)).ShouldNotBeNull().ParkedCount.ShouldBe(3);
+
+        await database.WriteExtendedProgressionAsync(withoutFailure(Telemetry, ShardAction.Stopped, "Stopped"),
+            Cancellation);
+        (await progressionAsync(Telemetry.Identity)).ShouldNotBeNull().ParkedCount.ShouldBe(3);
+
+        var unparked = withoutFailure(Telemetry, ShardAction.Updated, "Running");
+        unparked.ParkedCount = 0;
+        await database.WriteExtendedProgressionAsync(unparked, Cancellation);
+        (await progressionAsync(Telemetry.Identity)).ShouldNotBeNull().ParkedCount.ShouldBe(0);
+    }
+
+    #endregion
+
+    #region a from-present subscription that fails before its first commit (jasperfx#1493)
+
+    // From Marten's Bug_6127_failure_before_the_first_commit, Polecat's Bug_1112_failure_before_the_first_commit and
+    // Fisher's failure_before_the_first_commit (marten#6127): the from-present facts the stores kept because the
+    // shared registration could not start a subscription from the present. ComplianceSubscription.StartsFromPresent
+    // and Fails are that seam.
+
+    private void SkipUnlessFromPresentIsSupported()
+    {
+        SkipUnlessTheDaemonIsSupported();
+        Assert.SkipUnless(theFixture.SupportsSubscriptionStartFromPresent,
+            "This event store's registrar cannot start a subscription from the present (jasperfx#1493)");
+    }
+
+    // A fresh subscription, and so a fresh configuration delegate and store, per fact: the subscription records what
+    // it was handed, and a delegate shared across facts would share it too.
+    private async Task<(ComplianceSubscription subscription, string shard)> failingFromPresentSubscriptionAsync()
+    {
+        var subscription = new ComplianceSubscription { StartsFromPresent = true, Fails = true };
+
+        await theFixture.ConfigureAsync(config =>
+        {
+            config.SchemaName = "compliance_progression_present";
+            config.EnableExtendedProgressionTracking = true;
+
+            config.AddEventType<ProgressionTicked>();
+            config.Subscribe(subscription);
+        });
+        await theFixture.CleanEventDataAsync();
+
+        // A subscription that fails pauses its shard, and its failure is recorded
+        Store.ContinuousErrors.ApplyErrors = ProjectionErrorAction.Pause;
+
+        return (subscription, EventStore.RegisteredShardNames().Single().Identity);
+    }
+
+    private async Task appendTicksAsync(int count)
+    {
+        await using var session = OpenSession();
+        EventsFor(session).Append(Guid.NewGuid(),
+            Enumerable.Range(0, count).Select(_ => (object)new ProgressionTicked()).ToArray());
+        await SaveChangesAsync(session);
+    }
+
+    /// <summary>
+    /// The failure row a from-present subscription gets before its first commit sits at the present it started from,
+    /// and it must not become where the subscription starts next time: restarted, the subscription starts from the
+    /// present again, so it is handed only what was appended after the restart.
+    /// </summary>
+    [Fact]
+    public async Task a_from_present_subscription_that_fails_before_its_first_commit_starts_from_present_after_a_restart()
+    {
+        SkipUnlessFromPresentIsSupported();
+        var (subscription, shard) = await failingFromPresentSubscriptionAsync();
+
+        var present = await highestSequenceAsync();
+
+        await StartDaemonAsync();
+        await appendTicksAsync(2);
+
+        var failed = await waitForAsync(shard, x => x.Failure != null, "the subscription's failure is written");
+        failed.Sequence.ShouldBe(present);
+
+        await StopDaemonAsync();
+
+        subscription.Fails = false;
+
+        await StartDaemonAsync();
+        await appendTicksAsync(1);
+
+        var last = await highestSequenceAsync();
+        await waitForAsync(shard, x => x.Sequence >= last, "the subscription commits the event appended after the restart");
+        await StopDaemonAsync();
+
+        // Only the event appended after the restart: it started from the present, not from the failure row
+        subscription.Received.Select(x => x.Sequence).ToArray().ShouldBe(new[] { last });
+        (await progressionAsync(shard)).ShouldNotBeNull().Sequence.ShouldBe(last);
+    }
+
+    /// <summary>
+    /// A from-present subscription started over events already in the store records its failure at the present it
+    /// started from, not at the beginning of the store.
+    /// </summary>
+    [Fact]
+    public async Task a_from_present_subscription_keeps_its_present_mark_when_it_fails_before_its_first_commit()
+    {
+        SkipUnlessFromPresentIsSupported();
+        var (_, shard) = await failingFromPresentSubscriptionAsync();
+
+        await appendTicksAsync(3);
+        var present = await highestSequenceAsync();
+
+        await StartDaemonAsync();
+        await appendTicksAsync(1);
+
+        var failed = await waitForAsync(shard, x => x.Failure != null, "the subscription's failure is written");
+        failed.Sequence.ShouldBe(present);
+    }
+
+    #endregion
 }
 
 /// <summary>

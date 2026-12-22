@@ -92,6 +92,21 @@ public partial class ComplianceSubscription
     public void IncludeType<T>() => IncludedEventTypes.Add(typeof(T));
 
     /// <summary>
+    /// jasperfx#1493: start this subscription from the present rather than from the beginning of the store. A
+    /// registrar replays it onto the store's own registration as <c>Options.SubscribeFromPresent()</c>, and only a
+    /// fixture with <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsSubscriptionStartFromPresent" />
+    /// true is asked to. Must be set before the store is built.
+    /// </summary>
+    public bool StartsFromPresent { get; set; }
+
+    /// <summary>
+    /// jasperfx#1493: while true, <see cref="Record" /> throws instead of recording, so every page the daemon hands
+    /// this subscription fails before anything commits. Each consumer's partial calls <see cref="Record" /> from its
+    /// <c>ProcessEventsAsync</c>, which is what makes this reach every store with no change to the partials.
+    /// </summary>
+    public bool Fails { get; set; }
+
+    /// <summary>
     /// Optional read of the <em>committed</em> state, run from the change listener this
     /// subscription returns. Set by a suite before the act.
     /// </summary>
@@ -155,6 +170,8 @@ public partial class ComplianceSubscription
     /// </summary>
     protected void Record(IEnumerable<IEvent> events)
     {
+        if (Fails) throw new InvalidOperationException("This subscription is failing on purpose (jasperfx#1493).");
+
         lock (_lock)
         {
             _received.AddRange(events);

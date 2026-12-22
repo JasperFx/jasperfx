@@ -64,4 +64,18 @@ public interface IComplianceCoordinatorHost<out TOperations> : IAsyncDisposable
     IEventStore EventStore
         => throw new NotSupportedException(
             $"{GetType().FullName} does not expose the hosted store as IEventStore, so it cannot run the daemon-visible facts of ProjectionStatusCompliance (jasperfx#818).");
+
+    /// <summary>
+    /// jasperfx#1493: open a writable session against the hosted <em>ancillary</em> store, on a host started with
+    /// <see cref="ComplianceCoordinatorHostOptions.IncludeAncillaryStore" />. Callers dispose it. Only called when
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsAncillaryCoordinatorSessions" /> is true.
+    /// </summary>
+    /// <remarks>
+    /// Typed as the fixture's session pair like <see cref="OpenSession" />: every product's ancillary store hands out
+    /// the same session types as its primary store, so the suite's session seams work on it unchanged. A
+    /// default-throwing member, so existing wrappers keep compiling.
+    /// </remarks>
+    TOperations OpenAncillarySession()
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not open sessions on the hosted ancillary store (jasperfx#1493).");
 }

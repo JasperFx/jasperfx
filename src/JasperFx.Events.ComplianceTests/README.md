@@ -492,11 +492,11 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | `AggregateToManyAsync` through a registered projection | `AggregateToManyCompliance` |
 | Event upcasting — old stored schemas read as the current types | `UpcastingCompliance` |
 | Projection `RaiseSideEffects` — raised events and published messages | `ProjectionSideEffectCompliance` |
-| A reachable `IProjectionCoordinator` over the documented registration, stopped twice and raced through overlapping stops and pauses (jasperfx#1482) | `ProjectionCoordinatorCompliance` |
-| Extended progression tracking (jasperfx#1470): telemetry written in batches onto existing rows only, the running node from the daemon's tracker, a failure before the first commit recorded at the start position and cleared by that commit, a failed rebuild-mode run resumed from its committed progress; gated by `SupportsExtendedProgression`, with `CommitProjectionProgressAsync` the store's own progression write | `ExtendedProgressionCompliance` |
+| A reachable `IProjectionCoordinator` over the documented registration, stopped twice and raced through overlapping stops and pauses (jasperfx#1482); with the host's options (jasperfx#1493), a mode that hosts nothing, a second `HotCold` node taking over, the daemon registered twice, an ancillary store's coordinator running its own projections, and a paused shard restarted by the coordinator, each behind its own flag | `ProjectionCoordinatorCompliance` |
+| Extended progression tracking (jasperfx#1470): telemetry written in batches onto existing rows only, the running node from the daemon's tracker, a failure before the first commit recorded at the start position and cleared by that commit, a failed rebuild-mode run resumed from its committed progress; gated by `SupportsExtendedProgression`, with `CommitProjectionProgressAsync` the store's own progression write. jasperfx#1493 added the failure's lifecycle read back through `AllProjectionProgress` (whole, cleared by a start, kept by any other state), the parked-count round trip (with `SupportsParkedIdentities`), and the from-present subscription that fails before its first commit (with `SupportsSubscriptionStartFromPresent`) | `ExtendedProgressionCompliance` |
 | Previewing and advancing the high water mark (`IEventStore.PreviewHighWaterAdvanceAsync` / `AdvanceHighWaterMarkToLatestAsync`, jasperfx#1031) over one store-global mark; gated by `SupportsHighWaterAdvance`, with the `DeleteStreamEventRowsAsync` and `WriteHighWaterMarkAsync` data seams | `HighWaterAdvanceCompliance` |
 | Read-your-writes (marten#6004): `LastAppendedPosition` and `IEventStore.WaitForProjectionsAsync` reached, timed out, paused and rebuilding; gated by `SupportsReadYourWrites` | `ReadYourWritesCompliance` |
-| A projection batch that fails transiently is built again through the store's daemon batch pipeline under every error policy, and pauses the shard as transient only once that pipeline gives up (jasperfx#1256, jasperfx#1482); gated by `SupportsTransientBatchRetry`, with `CreateTransientBatchBuildException` and `DaemonBatchRetryAttempts` | `TransientBatchBuildCompliance` |
+| A projection batch that fails transiently is built again through the store's daemon batch pipeline under every error policy, and pauses the shard as transient only once that pipeline gives up (jasperfx#1256, jasperfx#1482); gated by `SupportsTransientBatchRetry`, with `CreateTransientBatchBuildException` and `DaemonBatchRetryAttempts`. jasperfx#1493 added a permanent native database error from projection code, which pauses the shard as the event's apply failure, built once and never dead-lettered under `Pause` or `Skip`; gated by `SupportsPermanentDatabaseErrors`, with `CreatePermanentDatabaseException` | `TransientBatchBuildCompliance` |
 | The daemon over a database per tenant (jasperfx#1482): each tenant's daemon projects into and records progress in its own database only, and a daemon with no tenant is refused when the default tenant is disabled; runs where `SupportsMultipleDatabases` | `MultiDatabaseDaemonCompliance` |
 | The `Pause` and `Skip` error policies seen through the daemon (jasperfx#1482): an apply error and an unreadable event pause the shard naming the event and its category, and a skipped unreadable event is dead-lettered while the shard carries on | `DaemonErrorHandlingCompliance` |
 | Natural keys — reaching a stream by its business identifier, and its uniqueness across streams | `NaturalKeyCompliance` |
@@ -755,6 +755,29 @@ ancillary marker types cannot be shared: every product constrains them to its ow
 so only the fixture can name one. The default host registers only the primary store, and that is
 load-bearing: the hosted-service walk asserts **exactly one** coordinator, so the ancillary store
 only joins the host the ancillary fact asks for (`includeAncillaryStore: true`).
+
+#### The host's options (jasperfx#1493)
+
+`StartCoordinatorHostAsync(ComplianceStoreConfig, ComplianceCoordinatorHostOptions)` is the second
+form of the seam. Its default hands the original shape (Solo, registered once, the ancillary store
+when asked) to the two-argument form, so a store that implements only that one keeps every fact it
+had and throws for anything else. A store that overrides the options form can route the
+two-argument form through it, as Marten does. Each option is set only by facts gated on its own
+flag, every one defaulting to false:
+
+| Option | Flag | Facts |
+|---|---|---|
+| `Mode = Disabled` or `ExternallyManaged` | `SupportsCoordinatorHostDaemonModes` | the mode registers no coordinator, and nothing on the host projects |
+| `Mode = HotCold` (with `FastCoordinatorLoop`) | `SupportsHotColdCoordinatorHosts` | a second node runs nothing until the first stops, then takes the shard over |
+| `RegisterDaemonTwice` | `SupportsRepeatedDaemonRegistration` | the host has the same hosted services as one registered once, and one coordinator per store |
+| `IncludeAncillaryStore` plus `IComplianceCoordinatorHost.OpenAncillarySession()` | `SupportsAncillaryCoordinatorSessions` | the ancillary coordinator runs the ancillary store's projections, and writes nothing into the primary store |
+| `FastCoordinatorLoop` plus `IComplianceCoordinatorHost.EventStore` | `SupportsCoordinatorPausedShardRestart` | a shard paused on an apply error is restarted by the coordinator once the cause has gone |
+
+`FastCoordinatorLoop` asks the fixture to apply `ComplianceDaemonTimings.ApplyCoordinatorTimings`
+(a 100 ms leadership poll, a 250 ms health check, a 100 ms agent pause) on top of the usual timings.
+It is off for every other fact, because a fast restart changes what a fact that watches a paused
+shard sees. With `SupportsAncillaryCoordinatorSessions`, the fixture replays the suite's
+configuration onto the ancillary store too.
 
 ### Subscriptions beyond delivery (jasperfx#768)
 
@@ -1352,12 +1375,39 @@ coordinator facts in `ProjectionCoordinatorCompliance`. These stay in the stores
   `daemon_event_loading` call the store's `IEventLoader` with hand-built requests. The behaviour they pin
   is in `DaemonErrorHandlingCompliance`, through the daemon; the loader requests stay with the store.
 
-Duplicated daemon tests that need a fixture seam the stores do not have yet are still listed on
-jasperfx#1482 rather than here: the daemon mode of the coordinator host (`Disabled` and `ExternallyManaged`
-hosting nothing, a second `HotCold` node taking over), registering the daemon twice, a session on an
-ancillary store's coordinator, master-table tenancy at runtime (a tenant added, disabled, enabled or removed
-while the host runs), the from-present subscription start, log capture, and the failure-column lifecycle on
-the progression row.
+jasperfx#1493 gave the rest of the duplicated daemon tests their seams: the coordinator host's options
+(daemon modes, a second `HotCold` node, the daemon registered twice, sessions on the ancillary store, a
+paused shard restarted; see "The host's options" above), `ComplianceSubscription.StartsFromPresent` and
+`Fails` for the from-present subscription that fails before its first commit,
+`CreatePermanentDatabaseException` for a permanent native database error from projection code, and the
+failure's lifecycle and the parked count read back through `AllProjectionProgress`, which needed no seam.
+These stay with each store:
+
+* **The failure columns themselves.** Marten's `Bug_5048_shard_failure_progression_columns` and Polecat's
+  `shard_failure_progression_columns_tests` also read the progression row's failure columns directly: the
+  category stored as the enum's name rather than its ordinal, and every column nulled by a start. That is how
+  each store lays its row out; `ExtendedProgressionCompliance` pins what a poller reads back.
+* **A real failing statement.** Marten's `database_errors_in_projection_code` provokes a real 42703 through its
+  own command path from an `EventProjection`, and checks the `PostgresException` is reachable from what the
+  daemon reports. The shared fact throws the driver's exception from a snapshot's `Apply()`, so the command
+  path and the exception graph stay with the store.
+* **Registration details.** Which service types and options a registration produces (Marten's
+  `daemon_mode_externally_managed` reading its own `IProjectionCoordinator` and `AsyncMode`, Polecat's
+  `the_mode_lands_on_the_marked_store_and_not_on_the_default_one`) are each product's own API. The shared
+  facts pin what the host does with them.
+* **Master-table tenancy at runtime.** Polecat's `coordinator_master_table_tenancy_tests` and its Marten and
+  Fisher counterparts add, disable, enable and remove tenants in a master table while hosts run, on this node
+  and on another. Sharing them needs a coordinator host over master-table tenancy, a fixture seam that
+  provisions a database per tenant on demand, and an agreed way to reach the store's
+  `IDynamicTenantSource<T>` from the host. Each of those is a design decision, so it waits for one.
+* **What a daemon logs.** Polecat's and Fisher's `daemon_logging` check that a daemon built through
+  `BuildProjectionDaemonAsync(DatabaseId)` logs through the host's `ILoggerFactory`. The messages, categories
+  and levels are each store's, so a shared fact would need a shared logging vocabulary first; a log-capture
+  option on the coordinator host is the seam once there is one.
+* **Default error policies.** Marten's `error_handling_defaults`, Polecat's `polecat_6_default_tests` and
+  Fisher's `restore_v1_defaults` read each product's defaults and its `RestoreVxDefaults()` switch, which are
+  product configuration. What the daemon does under each policy is `DaemonErrorHandlingCompliance`,
+  `ParkedIdentityCompliance` and `DeadLetterCompliance`.
 
 ## The shared LINQ suites (jasperfx#1473)
 

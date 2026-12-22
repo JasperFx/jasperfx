@@ -39,6 +39,40 @@ public static class ComplianceDaemonTimings
     }
 
     /// <summary>
+    /// jasperfx#1493: the coordinator's leadership poll on a host started with
+    /// <see cref="ComplianceCoordinatorHostOptions.FastCoordinatorLoop" />: 100 ms instead of the default five seconds, so
+    /// a <see cref="DaemonMode.HotCold" /> node takes over within a fact's patience.
+    /// </summary>
+    public const int LeadershipPollingTime = 100;
+
+    /// <summary>
+    /// jasperfx#1493: how often the coordinator checks its agents' health on a fast host: 250 ms instead of five
+    /// seconds.
+    /// </summary>
+    public static readonly TimeSpan HealthCheckPollingTime = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// jasperfx#1493: how long a paused agent waits before the coordinator restarts it on a fast host: 100 ms instead
+    /// of a second.
+    /// </summary>
+    public static readonly TimeSpan AgentPauseTime = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>
+    /// jasperfx#1493: apply the coordinator timings to a hosted store's daemon settings. Called, on top of
+    /// <see cref="Apply" />, by a fixture's coordinator host when
+    /// <see cref="ComplianceCoordinatorHostOptions.FastCoordinatorLoop" /> is set, and only then: it shortens how long a
+    /// paused shard stays paused, which other facts observe.
+    /// </summary>
+    public static void ApplyCoordinatorTimings(DaemonSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        settings.LeadershipPollingTime = LeadershipPollingTime;
+        settings.HealthCheckPollingTime = HealthCheckPollingTime;
+        settings.AgentPauseTime = AgentPauseTime;
+    }
+
+    /// <summary>
     /// How long a fact waits for something the shard heartbeat does (a durable parked request, a slice-index prune):
     /// ten beats, and never less than five seconds. With the default ten-second heartbeat that is 100 seconds.
     /// </summary>
