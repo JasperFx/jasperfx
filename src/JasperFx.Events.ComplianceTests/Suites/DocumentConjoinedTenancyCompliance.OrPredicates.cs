@@ -30,15 +30,17 @@ public abstract partial class DocumentConjoinedTenancyCompliance<TFixture>
         await PersistForAsync(TenantA, mine);
         await PersistForAsync(TenantB, orPredicateWidgets());
 
-        var expected = mine.Where(x => x.Color == "Red" || x.Color == "Orange").Select(x => x.Id).OrderBy(x => x)
+        // jasperfx#1495: compare as an unordered set. SQL Server sorts uniqueidentifier differently
+        // from .NET Guid.CompareTo, so ordering by Id made this fact fail at random on that store.
+        var expected = mine.Where(x => x.Color == "Red" || x.Color == "Orange").Select(x => x.Id)
             .ToArray();
 
         await using var query = QuerySession(TenantA);
         var actual = await query.Query<ComplianceWidget>()
             .Where(x => x.Color == "Red" || x.Color == "Orange")
-            .OrderBy(x => x.Id).Select(x => x.Id).ToListAsync(Cancellation);
+            .Select(x => x.Id).ToListAsync(Cancellation);
 
-        actual.ShouldBe(expected);
+        actual.ShouldBe(expected, ignoreOrder: true);
     }
 
     // Marten Bug_854, the same predicate through Count
