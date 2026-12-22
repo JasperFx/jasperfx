@@ -259,8 +259,7 @@ public abstract class TenantPartitionedEventsCompliance<TFixture, TOperations, T
         var alphaStream = await raiseAsync(tenants[0], 3);
         var betaStream = await raiseAsync(tenants[1], 2);
 
-        var daemon = await StartDaemonAsync();
-        await daemon.StopAllAsync();
+        using var daemon = await EventStore.BuildProjectionDaemonAsync();
         await daemon.RebuildProjectionAsync(PartitionedWatchtowerProjection.ProjectionName, tenants[0], _timeout,
             Cancellation);
 
@@ -281,8 +280,7 @@ public abstract class TenantPartitionedEventsCompliance<TFixture, TOperations, T
 
         var tenants = await registeredTenantsAsync(1);
 
-        var daemon = await StartDaemonAsync();
-        await daemon.StopAllAsync();
+        using var daemon = await EventStore.BuildProjectionDaemonAsync();
         await daemon.RebuildProjectionAsync(PartitionedWatchtowerProjection.ProjectionName, tenants[0], _timeout,
             Cancellation);
 
@@ -299,8 +297,7 @@ public abstract class TenantPartitionedEventsCompliance<TFixture, TOperations, T
         await raiseAsync(tenants[0], 4);
         await raiseAsync(tenants[1], 8);
 
-        var daemon = await StartDaemonAsync();
-        await daemon.StopAllAsync();
+        using var daemon = await EventStore.BuildProjectionDaemonAsync();
         await daemon.RebuildProjectionAsync(PartitionedWatchtowerProjection.ProjectionName, tenants[0], _timeout,
             Cancellation);
 
@@ -323,8 +320,7 @@ public abstract class TenantPartitionedEventsCompliance<TFixture, TOperations, T
         var alphaStream = await raiseAsync(tenants[0], 2);
         var betaStream = await raiseAsync(tenants[1], 3);
 
-        var daemon = await StartDaemonAsync();
-        await daemon.StopAllAsync();
+        using var daemon = await EventStore.BuildProjectionDaemonAsync();
         await daemon.RebuildProjectionAsync(PartitionedWatchtowerProjection.ProjectionName, tenants[0], _timeout,
             Cancellation);
         await daemon.RebuildProjectionAsync(PartitionedWatchtowerProjection.ProjectionName, tenants[1], _timeout,

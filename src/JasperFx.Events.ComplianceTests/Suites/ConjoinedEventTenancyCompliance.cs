@@ -1023,6 +1023,7 @@ public abstract class ConjoinedEventTenancyCompliance<TFixture, TOperations, TQu
 
         var shared = Guid.NewGuid();
         var tenants = Enumerable.Range(0, RebuildTenantCount).Select(i => $"tenant{i:D4}").ToArray();
+        await theFixture.RegisterTenantsIfPartitionedAsync(tenants);
 
         foreach (var tenant in tenants)
         {

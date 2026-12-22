@@ -318,7 +318,9 @@ public abstract class EventRangeCountCompliance<TFixture, TOperations, TQuerySes
             0L, // a tenant with no events
             6L, // no tenant: every tenant's events count
             1L, // past acme's first stream, only acme's third event; globex's in between do not count
-            1L, // globex's first event lies between acme's
+            // globex's first event lies between acme's. jasperfx#1468: unless every tenant draws its own sequence,
+            // where acme's positions say nothing about globex's, and the range is globex's own events 2 and 3
+            EventStore.DistributesAgentsPerTenant ? 2L : 1L,
             0L  // acme is caught up, though globex has events past acme's last
         ]);
     }

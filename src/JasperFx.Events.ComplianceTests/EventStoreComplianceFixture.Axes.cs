@@ -101,6 +101,13 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
         => throw new NotSupportedException(
             $"{GetType().FullName} does not implement RegisterTenantsAsync; leave SupportsTenantPartitionedEvents false.");
 
+    /// <summary>
+    /// Register tenants a fact makes up on the fly (rather than one of <see cref="ComplianceTenants.All" />) when the
+    /// current store is tenant-partitioned, and do nothing otherwise.
+    /// </summary>
+    public Task RegisterTenantsIfPartitionedAsync(IReadOnlyList<string> tenantIds)
+        => CurrentConfig?.TenantPartitionedEvents == true ? RegisterTenantsAsync(tenantIds) : Task.CompletedTask;
+
     private void applyAxes(ComplianceStoreConfig config)
     {
         if (AppendModeAxis is { } mode && config.AppendMode == null)
