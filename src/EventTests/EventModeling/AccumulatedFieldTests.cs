@@ -253,7 +253,7 @@ public class AccumulatedFieldTests
     [Fact]
     public void no_role_is_added()
     {
-        // The 3.27 rule: a role goes on the wire by name, and an older reader refuses one it has no member for
-        Enum.GetNames<EventModelRole>().Last().ShouldBe(nameof(EventModelRole.Fields));
+        // A role goes on the wire by name. The last ones added are jasperfx#1429's, none for accumulated fields
+        Enum.GetNames<EventModelRole>().Last().ShouldBe(nameof(EventModelRole.ReadKeys));
     }
 }

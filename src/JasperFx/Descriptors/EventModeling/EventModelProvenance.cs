@@ -283,4 +283,23 @@ public enum EventModelRole
     /// <see cref="Origin"/>.
     /// </summary>
     Fields,
+
+    /// <summary>
+    /// <see cref="EventModelSliceDescriptor.ViewLifecycle"/> — when a view's read model is brought up to date (jasperfx#1429).
+    /// A declared lifecycle the code does not use becomes a <see cref="HotspotOrigin.SourceDisagreement"/> on this role.
+    /// Appended for the same wire reason as <see cref="Origin"/>.
+    /// </summary>
+    /// <remarks>
+    /// ⚠️ A reader on JasperFx 3.27 or older, such as a CritterWatch 2.0.0–2.0.2 console (JasperFx 3.24), cannot read a
+    /// model that names this role. Readers tolerate role names they do not know from 3.28 (CritterWatch 2.1.0).
+    /// </remarks>
+    ViewLifecycle,
+
+    /// <summary>
+    /// <see cref="EventModelSliceDescriptor.ReadKeys"/> — which member of the command or trigger identifies each read
+    /// model the slice reads (jasperfx#1429). A declared key the code keys differently becomes a
+    /// <see cref="HotspotOrigin.SourceDisagreement"/> on this role. Appended for the same wire reason as
+    /// <see cref="Origin"/>, with the same caution about older readers as <see cref="ViewLifecycle"/>.
+    /// </summary>
+    ReadKeys,
 }

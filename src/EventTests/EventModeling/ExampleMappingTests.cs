@@ -542,7 +542,7 @@ public class ExampleMappingTests
     {
         // No role for rules: a role is a dictionary key in ClaimedBy, and an older consumer cannot read a key it
         // has no member for. A rule carries its own rung instead (RuleDescriptor.Provenance).
-        Enum.GetValues<EventModelRole>().Max().ShouldBe(EventModelRole.Fields);
+        Enum.GetValues<EventModelRole>().Max().ShouldBe(EventModelRole.ReadKeys);
         ((int)EventModelRole.Fields).ShouldBe(36);
 
         ((int)HotspotOrigin.IncompleteInformation).ShouldBe(8);

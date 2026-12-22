@@ -204,6 +204,14 @@ The rules:
 
 The derived claim is the winning one and the declaration the losing one, as in every disagreement between the code and the model, and both are on the merged read: the merge keeps the declared `EventTypes` beside the derived `DerivedEventTypes` rather than dropping either. So the hotspot is computed on every read, on `EventModelSliceDescriptor.BoundaryDisagreements`, not stored in `Hotspots`. It goes away as soon as the declaration or the code is corrected, and each one is also drawn as a `Hotspot` element. `HotspotDescriptor.BoundaryDisagreement(readType, derived, declared, text?)` builds one, so a source can raise it itself.
 
+### A lifecycle or a read key the code says differently is a hotspot <Badge type="tip" text="3.37" />
+
+A view [declared](/event-modeling/declaring#keyed-reads-and-view-lifecycles) `Inline()` whose projection the store registers `Async` has a `SourceDisagreement` on `ViewLifecycle`. A keyed read declared `Reads<Inventories, AddItem>(x => x.ProductId)` that a derived source keys by `CartId` has one on `ReadKeys`, valued `Inventories by ProductId` against `Inventories by CartId`, one per read model the two sides key differently.
+
+Unlike other disagreements, the declared claim is the winning one here. The declared lifecycle and key are what code generation advises from, so the merge keeps them, and the code's value is the losing claim. A lifecycle or key only one side states is not a disagreement, and neither is the same value on both sides.
+
+Both roles were added in JasperFx 3.37. A reader on 3.27 or older, such as a CritterWatch 2.0.0 to 2.0.2 console, can't read a model that names them: upgrade CritterWatch to 2.1.0 or later.
+
 ### How the canvas draws a disagreement
 
 `@jasperfx/event-model-vue` (0.16.0 and later) draws a source disagreement as a small muted **≠** on the card that renders the disputed role, not as a red sticky of its own. A disagreement is often benign, for example two sources naming one handler differently, and a canvas of red stickies teaches operators to ignore all of them. The handler card carries a `HandlerType` disagreement, the event cards an `EmittedEvents` one, and a role with no card (`Origin`, `TriggerKind`, `Pattern`, …) badges the slice header, as does a label disagreement, which has no role. In the behaviour view (0.24.0, the toolbar's **Hide implementation**), the canvas draws no handler, aggregate, message or projection cards, so a disagreement about one of them badges the slice header too. Both claims go on the tooltip. The other hotspot kinds are findings and keep their stickies. A host that wants the old rendering passes `disagreement-presentation="sticky"`.
