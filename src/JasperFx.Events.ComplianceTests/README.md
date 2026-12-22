@@ -1246,6 +1246,27 @@ Every fact registers fresh tenants, so the sequences start at 1 and no fact sees
 the products: the partition and sequence DDL, high-water internals (deleting a row to make a gap is not portable),
 the managed-tenant registry and sharded placement.
 
+### Patching, identities and hierarchies (jasperfx#1474, jasperfx#1471)
+
+Under the rule that a test duplicated across Marten, Polecat and Fisher belongs here, four document suites came in
+from the stores' own test projects. Each fact names the store test it was ported from.
+
+| Suite | Gate | What a fixture supplies |
+|---|---|---|
+| `PatchingCompliance` | `SupportsPatching`; the element-predicate overloads also need `SupportsPatchingByElementPredicate` | `Patch<T>(session, id)` and `PatchWhere<T>(session, filter)`, the store's own `session.Patch<T>(...)`; `StoredMemberName` when the store's JSON is not cased as the C# member |
+| `StrongTypedDocumentIdCompliance` | `SupportsStrongTypedNumericAndStringIds` | replay `ValueTypes`; `DocumentIdTypeMismatchExceptionType` for the refusal facts |
+| `DocumentIdentityAssignmentCompliance` | none for `Guid`; `SupportsNumericIdentityAssignment` for `int` / `long` | nothing |
+| `DocumentHierarchyCompliance` | `SupportsDocumentHierarchies` | replay `SubClasses` |
+
+Patching is pinned through the shared `IPatchExpression<T>`, which all three stores already return. The patching
+suite is a .NET-syntax suite in the way a LINQ one would be: a port on another platform reads it as the behavioural
+reference for its own patch API, not as something it runs. `DocumentIdTypeMismatchExceptionType` follows
+`ComplianceExceptionKind`'s reasoning: a store names the type it throws, and a store that names none skips the facts
+asserting it rather than passing them loosely. Insert and update semantics are `DocumentWriteContractCompliance`'s
+(jasperfx#1469).
+`SoftDeleteCompliance`, `DocumentConjoinedTenancyCompliance` and `DocumentHierarchyCompliance` also gained facts for
+an implicit filter wrapping an OR predicate (Marten's `Bug_854` and `Bug_997`).
+
 ## The duplication rule (jasperfx#1465)
 
 Decided by the Critter Stack owner on 2026-12-21: **any test that is logically duplicated in Marten,
@@ -1338,7 +1359,9 @@ Session semantics *are* now in scope, via the document contract above, and so ar
 (`IDocumentCommitListener`, jasperfx#679). Patching, bulk insert and LINQ joins / grouping / `Include`
 were left out when jasperfx#647 declined to abstract them; under the duplication rule they come in as
 the stores' duplicated tests move up. Schema management and the parts of the stores' `Advanced`
-surfaces that only one store has stay out.
+surfaces that only one store has stay out. Patching came in with jasperfx#1474: it is still not on the session
+contract, but every store returns the shared `IPatchExpression<T>`, so `PatchingCompliance` reaches it through two
+fixture members.
 
 Soft deletes and document metadata stay off the session *contract* as well, but they are no longer
 unpinned (jasperfx#785). The survey behind that issue found that their declarative half was already

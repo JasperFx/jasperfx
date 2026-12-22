@@ -56,7 +56,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// means the contract has the hole.
 /// </para>
 /// </remarks>
-public abstract class DocumentConjoinedTenancyCompliance<TFixture> : DocumentStorageComplianceSuite<TFixture>
+public abstract partial class DocumentConjoinedTenancyCompliance<TFixture> : DocumentStorageComplianceSuite<TFixture>
     where TFixture : DocumentStorageComplianceFixture, new()
 {
     private const string TenantA = "acme";

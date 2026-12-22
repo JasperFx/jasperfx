@@ -525,6 +525,101 @@ public abstract class DocumentStorageComplianceFixture : IAsyncLifetime
     /// </summary>
     public virtual bool SupportsDocumentHierarchies => false;
 
+    // ------------------------------------------------------------ jasperfx#1474: patching
+
+    /// <summary>
+    /// Does this store implement <see cref="IPatchExpression{T}" /> patching, reached through <see cref="Patch{T}" />
+    /// and <see cref="PatchWhere{T}" />? Gates <see cref="PatchingCompliance{TFixture}" /> (jasperfx#1474).
+    /// </summary>
+    /// <remarks>
+    /// Default <b>false</b>. Patching is not on the session contract — the contract's own remarks list it as
+    /// deliberately left out — but all three stores hand back the shared <see cref="IPatchExpression{T}" />, so the
+    /// only thing a store has to supply is how a session starts a patch. Implement the two members and flip this.
+    /// </remarks>
+    public virtual bool SupportsPatching => false;
+
+    /// <summary>
+    /// Does this store translate the element-predicate overloads of <see cref="IPatchExpression{T}" /> —
+    /// <c>AppendIfNotExists(..., predicate)</c>, <c>InsertIfNotExists(..., predicate, ...)</c> and
+    /// <c>Remove(..., predicate, ...)</c>? Gates those facts of <see cref="PatchingCompliance{TFixture}" />.
+    /// </summary>
+    /// <remarks>
+    /// Default <b>false</b>. Separate from <see cref="SupportsPatching" /> because a store can patch everything else
+    /// and still refuse these: Polecat's <c>JSON_MODIFY</c> translation throws <see cref="NotSupportedException" /> for
+    /// all three today, since the predicate has to become a search over the JSON array.
+    /// </remarks>
+    public virtual bool SupportsPatchingByElementPredicate => false;
+
+    /// <summary>
+    /// Start a patch of the one <typeparamref name="T" /> whose identity is <paramref name="id" />, queued on
+    /// <paramref name="session" /> to commit with its next <c>SaveChangesAsync</c> — the store's own
+    /// <c>session.Patch&lt;T&gt;(id)</c>. <paramref name="id" /> is a <see cref="Guid" />, <see cref="string" />,
+    /// <see cref="int" /> or <see cref="long" />.
+    /// </summary>
+    /// <remarks>
+    /// A seam because every store spells the entry point on its own session type (an extension method on Marten and
+    /// Polecat, a session member on Fisher), with an overload per identity type.
+    /// </remarks>
+    public virtual IPatchExpression<T> Patch<T>(IDocumentSessionOperations session, object id) where T : notnull
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement Patch, so it cannot run the patching compliance facts.");
+
+    /// <summary>
+    /// Start a patch of every <typeparamref name="T" /> matching <paramref name="filter" /> — the store's own
+    /// <c>session.Patch&lt;T&gt;(filter)</c> — queued on <paramref name="session" />.
+    /// </summary>
+    public virtual IPatchExpression<T> PatchWhere<T>(IDocumentSessionOperations session,
+        Expression<Func<T, bool>> filter) where T : notnull
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement PatchWhere, so it cannot run the patching compliance facts.");
+
+    /// <summary>
+    /// The key a document member is stored under in this store's JSON, for the <see cref="IPatchExpression{T}" />
+    /// members that take a name rather than an expression (<c>Set(name, ...)</c>, <c>Delete(name)</c>,
+    /// <c>Rename(oldName, ...)</c>). Default: the member name as is.
+    /// </summary>
+    /// <remarks>
+    /// Those members address the stored key, not the C# member, and the stores' default casings differ (Marten and
+    /// Polecat store member names as is, Fisher stores them camelCased). Override this to apply the store's own
+    /// naming policy.
+    /// </remarks>
+    public virtual string StoredMemberName(string memberName) => memberName;
+
+    // ------------------------------------------------------------ jasperfx#1471: identities
+
+    /// <summary>
+    /// Does this store accept strong-typed identifiers wrapping <see cref="int" />, <see cref="long" /> and
+    /// <see cref="string" />, and assign the numeric ones on <c>Store</c>? Gates
+    /// <see cref="StrongTypedDocumentIdCompliance{TFixture}" /> (jasperfx#1471).
+    /// </summary>
+    /// <remarks>
+    /// Default <b>false</b>. A <see cref="Guid" /> wrapper is already part of
+    /// <see cref="DocumentLoadAndStoreCompliance{TFixture}" />, ungated; the other three backings are their own suite
+    /// so a store that has not built them keeps a green load-and-store suite. The fixture must replay
+    /// <see cref="DocumentComplianceConfig.ValueTypes" />.
+    /// </remarks>
+    public virtual bool SupportsStrongTypedNumericAndStringIds => false;
+
+    /// <summary>
+    /// Does this store assign an <see cref="int" /> or <see cref="long" /> identity left at zero when the document is
+    /// stored (HiLo on every current store)? Gates the numeric facts of
+    /// <see cref="DocumentIdentityAssignmentCompliance{TFixture}" />. Default <b>false</b>.
+    /// </summary>
+    public virtual bool SupportsNumericIdentityAssignment => false;
+
+    /// <summary>
+    /// The exception type this store raises when a document is loaded by an identity of a type it is not keyed by —
+    /// the wrapped primitive instead of the strong-typed identifier, say (Marten's
+    /// <c>DocumentIdTypeMismatchException</c>). <see langword="null" />, the default, skips the facts asserting it
+    /// (jasperfx#1471).
+    /// </summary>
+    /// <remarks>
+    /// There is no shared type for this failure, and a store may own its exception hierarchy (Marten's all derive from
+    /// <c>MartenException</c>), so the store names it — the same reasoning as <c>ComplianceExceptionKind</c> on the
+    /// event side. Null skips rather than loosening the assertion to "something threw".
+    /// </remarks>
+    public virtual Type? DocumentIdTypeMismatchExceptionType => null;
+
     /// <summary>
     /// jasperfx#1469: the exception a commit raises for an <see cref="IDocumentWriteOperations.Update{T}" /> of a
     /// document that does not exist. There is no lifted JasperFx type for this one, so each store names its own:
