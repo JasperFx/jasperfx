@@ -24,7 +24,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// anything about the event store.
 /// </para>
 /// </remarks>
-public sealed class DocumentComplianceConfig
+public sealed partial class DocumentComplianceConfig
 {
     /// <summary>
     /// Optional schema/namespace override. When null the fixture picks its own.
