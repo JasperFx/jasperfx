@@ -266,4 +266,51 @@ public abstract class TransientBatchBuildCompliance<TFixture, TOperations, TQuer
         (await parkedAsync()).ShouldBe(1);
         TransientBatchFaults.Attempts(streams[0]).ShouldBe(1);
     }
+
+    public static TheoryData<ProjectionErrorAction> PauseAndSkip => new()
+    {
+        ProjectionErrorAction.Pause, ProjectionErrorAction.Skip
+    };
+
+    /// <summary>
+    /// jasperfx#1493, from Marten's <c>database_errors_in_projection_code.an_undefined_column_in_projection_code_pauses_the_shard_naming_the_event_without_dead_lettering</c>
+    /// (marten#5741, jasperfx#1029 and jasperfx#1064): a native database error that will not clear on its own, thrown
+    /// from projection code, is not transient, so it is built once and never handed to the pipeline. It pauses the shard
+    /// as the event's apply failure, naming the event and the driver's exception, and it is not dead-lettered even
+    /// when the policy skips apply errors, because a broken statement would otherwise dead-letter event after event.
+    /// The transient half (an exhausted pool stays transient and is not dead-lettered) is
+    /// <see cref="a_transient_failure_that_outlasts_the_pipeline_pauses_the_shard_as_transient" />.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(PauseAndSkip))]
+    public async Task a_permanent_database_error_from_projection_code_pauses_the_shard_naming_the_event(
+        ProjectionErrorAction policy)
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsPermanentDatabaseErrors,
+            "This event store's fixture cannot make a permanent native database error (jasperfx#1493)");
+        Store.ContinuousErrors.ApplyErrors = policy;
+
+        var streams = await streamsAsync(1);
+        TransientBatchFaults.Fail(streams[0], int.MaxValue, theFixture.CreatePermanentDatabaseException);
+
+        var daemon = await StartDaemonAsync();
+        var state = await daemon.Tracker.WaitForShardCondition(isPaused, "a paused shard", _timeout);
+
+        var failure = state.Failure.ShouldNotBeNull();
+        failure.IsTransient.ShouldBeFalse();
+        failure.RootExceptionType.ShouldBe(rootTypeOf(theFixture.CreatePermanentDatabaseException()));
+        failure.Category.ShouldBe(ShardFailureCategory.ApplyEvent);
+
+        await using (var session = OpenSession())
+        {
+            var stored = (await EventsFor(session).FetchStreamAsync(streams[0], token: Cancellation)).Single();
+            failure.Event.ShouldNotBeNull().Sequence.ShouldBe(stored.Sequence);
+        }
+
+        // Built once: a permanent failure is never handed to the pipeline
+        TransientBatchFaults.Attempts(streams[0]).ShouldBe(1);
+
+        (await deadLettersAsync()).ShouldBe(0);
+    }
 }

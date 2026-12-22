@@ -658,7 +658,10 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
                 "ConfigureAsync must run before a coordinator host can be started.");
         }
 
-        return StartCoordinatorHostAsync(CurrentConfig, includeAncillaryStore);
+        // jasperfx#1493: through the options seam, whose default hands this shape back to the two-argument seam, so a
+        // store that implements either one serves this call.
+        return StartCoordinatorHostAsync(CurrentConfig,
+            new ComplianceCoordinatorHostOptions { IncludeAncillaryStore = includeAncillaryStore });
     }
 
     /// <summary>
@@ -1382,6 +1385,18 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsSubscriptionEventFilters => false;
 
     /// <summary>
+    /// jasperfx#1493: true in a store whose registrar replays <see cref="ComplianceSubscription.StartsFromPresent" />
+    /// onto its own subscription registration (<c>Options.SubscribeFromPresent()</c>). Gates the from-present facts of
+    /// <see cref="ExtendedProgressionCompliance{TFixture,TOperations,TQuerySession}" />, which are also gated on
+    /// <see cref="SupportsExtendedProgression" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong> for the same reason as <see cref="SupportsSubscriptionEventFilters" />: the
+    /// start position lives on the store's own wrapper, so only the registrar can carry it across.
+    /// </remarks>
+    public virtual bool SupportsSubscriptionStartFromPresent => false;
+
+    /// <summary>
     /// True in a store that subclasses the shared
     /// <see cref="TestSupport.ProjectionScenario{TOperations,TQuerySession}"/> harness, exposes a
     /// scenario entry point on its own advanced operations, and has implemented the two seam members
@@ -1594,6 +1609,28 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual int DaemonBatchRetryAttempts
         => throw new NotSupportedException(
             $"{GetType().FullName} does not implement DaemonBatchRetryAttempts, so it cannot run the transient batch build compliance facts (jasperfx#1482).");
+
+    /// <summary>
+    /// jasperfx#1493: true in a store whose fixture implements <see cref="CreatePermanentDatabaseException" />, and
+    /// whose daemon treats that native database error from projection code as the event's apply failure: not
+    /// transient, not built again, and never dead-lettered (jasperfx#1064), because a broken statement is not the
+    /// event's fault. Gates the permanent database error facts of
+    /// <see cref="TransientBatchBuildCompliance{TFixture,TOperations,TQuerySession}" />, which are also gated on
+    /// <see cref="SupportsTransientBatchRetry" />.
+    /// </summary>
+    /// <remarks>Defaults to <strong>false</strong>.</remarks>
+    public virtual bool SupportsPermanentDatabaseErrors => false;
+
+    /// <summary>
+    /// jasperfx#1493: a new instance of the exception the store's driver throws for a fault that will not clear on its
+    /// own, such as a statement naming a column that does not exist: a <c>PostgresException</c> with SQLSTATE 42703 on
+    /// Marten, a <c>SqlException</c> on Polecat (which has no public constructor, so a fixture may run a failing
+    /// statement and return what it caught), a <c>SqliteException</c> on Fisher. The suite throws it from a projection's
+    /// <c>Apply()</c>. Only called when <see cref="SupportsPermanentDatabaseErrors" /> is true.
+    /// </summary>
+    public virtual Exception CreatePermanentDatabaseException()
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement CreatePermanentDatabaseException, so it cannot run the permanent database error compliance facts (jasperfx#1493).");
 
     public virtual ValueTask InitializeAsync() => default;
 

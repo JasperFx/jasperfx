@@ -220,6 +220,14 @@ public abstract class EventStoreComplianceSuite<TFixture, TOperations, TQuerySes
         bool includeAncillaryStore = false)
         => theFixture.StartCoordinatorHostAsync(includeAncillaryStore);
 
+    /// <summary>
+    /// jasperfx#1493: start the coordinator host with <paramref name="options" />. See
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.StartCoordinatorHostAsync(ComplianceCoordinatorHostOptions)"/>.
+    /// </summary>
+    protected Task<IComplianceCoordinatorHost<TOperations>> StartCoordinatorHostAsync(
+        ComplianceCoordinatorHostOptions options)
+        => theFixture.StartCoordinatorHostAsync(options);
+
     protected Task WaitForNonStaleProjectionDataAsync(TimeSpan timeout)
         => theFixture.WaitForNonStaleProjectionDataAsync(timeout);
 
