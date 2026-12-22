@@ -191,6 +191,59 @@ public abstract class ProjectionCoordinatorCompliance<TFixture, TOperations, TQu
     }
 
     /// <summary>
+    /// jasperfx#1482, from Marten's <c>Bug_5055_5056_coordinator_double_stop.stopping_the_coordinator_twice_is_quiet_and_safe</c>:
+    /// at shutdown a coordinator is routinely stopped twice (a double hosted-service registration, a user's pause
+    /// followed by the host's stop, Wolverine quiescing before the host stops). The second stop finds nothing to stop
+    /// and must not throw over daemons the first one already disposed. Marten's check of its own error log stays in
+    /// Marten.
+    /// </summary>
+    [Fact]
+    public async Task stopping_the_coordinator_twice_is_quiet_and_safe()
+    {
+        await using var host = await StartCoordinatorHostAsync();
+        var coordinator = host.Services.GetRequiredService<IProjectionCoordinator>();
+
+        // Get the coordinator genuinely running agents before stopping it
+        await OpenWingAsync(host, "Before Stop");
+        await coordinator.DaemonForMainDatabase().WaitForNonStaleData(_timeout);
+
+        var hosted = (IHostedService)coordinator;
+        await hosted.StopAsync(default);
+        await Should.NotThrowAsync(() => hosted.StopAsync(default));
+    }
+
+    /// <summary>
+    /// jasperfx#1482, from Fisher's <c>overlapping_daemon_lifecycle.overlapping_stops_and_pauses_never_throw</c> and
+    /// Marten's <c>Bug_5842_explicit_coordinator_overlapping_lifecycle</c>: stops and pauses racing each other, round
+    /// after round with a resume between, never throw. Added here: after the last round a resume leaves the coordinator
+    /// projecting, so a race that left the coordinator holding a disposed daemon shows as a timeout rather than passing.
+    /// </summary>
+    [Fact]
+    public async Task overlapping_stops_and_pauses_never_throw_and_a_resume_projects_again()
+    {
+        await using var host = await StartCoordinatorHostAsync();
+        var coordinator = host.Services.GetRequiredService<IProjectionCoordinator>();
+        var hosted = (IHostedService)coordinator;
+
+        for (var round = 0; round < 20; round++)
+        {
+            await coordinator.ResumeAsync();
+
+            await Task.WhenAll(Enumerable.Range(0, 16).Select(i => Task.Run(() => i % 2 == 0
+                ? hosted.StopAsync(default)
+                : coordinator.PauseAsync())));
+        }
+
+        await coordinator.ResumeAsync();
+
+        var id = await OpenWingAsync(host, "After The Race");
+        await coordinator.DaemonForMainDatabase().WaitForNonStaleData(_timeout);
+
+        await using var query = host.OpenSession();
+        (await LoadDocumentAsync<WingRoster>(query, id)).ShouldNotBeNull().Name.ShouldBe("After The Race");
+    }
+
+    /// <summary>
     /// The one gated fact, because not every store has ancillary store registration. When it does,
     /// the ancillary coordinator must be its own instance — one non-generic coordinator can only
     /// mean one store — and must itself be registered as a hosted service exactly once, for the
