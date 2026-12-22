@@ -36,6 +36,15 @@ public class CompliancePatchTarget
     public CompliancePatchChild[] Children { get; set; } = [];
     public CompliancePatchNested? NestedObject { get; set; }
 
+    /// <summary>
+    /// Arrays with no initializer, so a member absent from the stored JSON loads as <c>null</c> rather than hiding
+    /// behind an empty collection (jasperfx#1498).
+    /// </summary>
+    public int[]? OptionalNumbers { get; set; }
+
+    /// <inheritdoc cref="OptionalNumbers" />
+    public CompliancePatchChild[]? OptionalChildren { get; set; }
+
     public Dictionary<string, int> NumberByKey { get; set; } = new();
     public Dictionary<Guid, int> NumberByGuidKey { get; set; } = new();
     public Dictionary<string, long> LongByKey { get; set; } = new();

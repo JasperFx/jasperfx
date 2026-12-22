@@ -9,8 +9,8 @@ using Shouldly;
 namespace EventTests.EventModeling;
 
 /// <summary>
-/// jasperfx#1429, step 1: a reader one release behind a writer that added an <see cref="EventModelRole"/> (the
-/// ViewLifecycle and ReadKeys roles are next) reads the rest of the model and leaves the role it does not know out,
+/// jasperfx#1429, step 1: a reader one release behind a writer that added an <see cref="EventModelRole"/> (as
+/// ViewLifecycle and ReadKeys were, in step 2) reads the rest of the model and leaves the role it does not know out,
 /// where it used to throw and lose the model. Roles go on the wire by name as <c>ClaimedBy</c> keys always, and as a
 /// hotspot's and an inferred hint's role under CritterWatch's <c>JsonStringEnumConverter</c>.
 /// </summary>
@@ -57,7 +57,7 @@ public class UnknownRoleToleranceTests
         => options.PropertyNamingPolicy?.ConvertName(property) ?? property;
 
     /// <summary>
-    /// The model as a writer with a role this build does not know (<c>ViewLifecycle</c>) would put it on the wire:
+    /// The model as a writer with a role this build does not know (<c>SomeFutureRole</c>) would put it on the wire:
     /// one more ClaimedBy entry, a disagreement about that role, and a hint of it.
     /// </summary>
     private static string fromANewerWriter(JsonSerializerOptions options)
@@ -65,17 +65,17 @@ public class UnknownRoleToleranceTests
         var json = JsonNode.Parse(JsonSerializer.Serialize(model(), options))!;
         var slice = json[propertyName(options, "Slices")]![0]!;
 
-        slice[propertyName(options, "ClaimedBy")]![name(options, "ViewLifecycle")] =
+        slice[propertyName(options, "ClaimedBy")]![name(options, "SomeFutureRole")] =
             JsonSerializer.SerializeToNode(EventModelProvenance.Declared, options);
 
         var hotspot = JsonSerializer.SerializeToNode(HotspotDescriptor.SourceDisagreement(EventModelRole.ReadsFrom,
             new EventModelClaim(EventModelProvenance.Derived, "Inline"),
             new EventModelClaim(EventModelProvenance.Declared, "Async")), options)!;
-        hotspot[propertyName(options, "Role")] = name(options, "ViewLifecycle");
+        hotspot[propertyName(options, "Role")] = name(options, "SomeFutureRole");
         slice[propertyName(options, "Hotspots")]!.AsArray().Add(hotspot);
 
         var hint = JsonSerializer.SerializeToNode(new InferredHintDescriptor(EventModelRole.Pattern, "Inline"), options)!;
-        hint[propertyName(options, "Role")] = name(options, "ViewLifecycle");
+        hint[propertyName(options, "Role")] = name(options, "SomeFutureRole");
         slice[propertyName(options, "InferredHints")]!.AsArray().Add(hint);
 
         return json.ToJsonString();
@@ -141,10 +141,10 @@ public class UnknownRoleToleranceTests
     {
         var options = critterWatchWire ? CritterWatchWire : Defaults;
 
-        // ViewLifecycle as fromANewerWriter puts it, and a ReadKeys entry whose value is more than a name or a
+        // SomeFutureRole as fromANewerWriter puts it, and another unknown entry whose value is more than a name or a
         // number, which the converter skips whole
         var json = JsonNode.Parse(fromANewerWriter(options))!;
-        json[propertyName(options, "Slices")]![0]![propertyName(options, "ClaimedBy")]![name(options, "ReadKeys")] =
+        json[propertyName(options, "Slices")]![0]![propertyName(options, "ClaimedBy")]![name(options, "AnotherFutureRole")] =
             new JsonObject { ["provenance"] = "Declared", ["keys"] = new JsonArray("cartId") };
 
         var read = await readFromAStream(json.ToJsonString(), options);

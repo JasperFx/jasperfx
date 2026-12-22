@@ -279,9 +279,9 @@ public sealed record EventModelSliceDescriptor(
     /// <remarks>
     /// Wolverine's scaffold writes a nullable write model for it (<c>[WriteModel] Cart?</c>) with the creation events
     /// appended when the stream is missing, rather than a <c>StartStream</c> that would collide on the second call.
-    /// Like <see cref="ViewLifecycle"/>, it is a plain field outside the provenance ladder, with no role of its own: a
-    /// role goes on the wire by name, and a JasperFx 3.27 reader refuses one it does not know. Only a declaration says
-    /// it, so a merge keeps it when either side does. Not written when false, so a model that does not use it
+    /// It is a plain field outside the provenance ladder, with no role of its own: a role goes on the wire by name, and
+    /// a reader on JasperFx 3.27 or older refuses one it does not know. Only a declaration says it, so a merge keeps it
+    /// when either side does. Not written when false, so a model that does not use it
     /// serializes as before.
     /// </remarks>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -354,9 +354,11 @@ public sealed record EventModelSliceDescriptor(
     /// keeps the declared one, since that is what a scaffold advises from.
     /// </para>
     /// <para>
-    /// Deliberately not an <see cref="EventModelRole"/>: a role goes on the wire as a <see cref="ClaimedBy"/> key and a
-    /// hotspot's role, and a reader built before it cannot read a name it has no member for. So a lifecycle the code
-    /// does not use is not a hotspot yet, and the lifecycle has no entry in <see cref="ClaimedBy"/>.
+    /// The <see cref="EventModelRole.ViewLifecycle"/> role since jasperfx#1429: a merge records the kept lifecycle's rung
+    /// in <see cref="ClaimedBy"/>, and a lifecycle the other side says differently (a declared <c>Inline</c> view the
+    /// store registers <c>Async</c>) becomes a <see cref="HotspotOrigin.SourceDisagreement"/>, with the declared one
+    /// as the winner. ⚠️ A reader on JasperFx 3.27 or older, such as a CritterWatch 2.0.0–2.0.2 console, cannot read a
+    /// model that names the role; CritterWatch 2.1.0 and later can.
     /// </para>
     /// </remarks>
     public ViewLifecycle? ViewLifecycle { get; init; }
@@ -367,7 +369,9 @@ public sealed record EventModelSliceDescriptor(
     internal EventModelProvenance? ViewLifecycleRung { get; init; }
     internal EventModelProvenance? ReadKeysRung { get; init; }
 
-    private EventModelProvenance rungOf(EventModelProvenance? tracked) => tracked ?? Provenance ?? EventModelProvenance.Declared;
+    // A deserialized slice has no tracked rung, but since jasperfx#1429 a merged one says in ClaimedBy
+    private EventModelProvenance rungOf(EventModelProvenance? tracked, EventModelRole role)
+        => tracked ?? ProvenanceFor(role) ?? Provenance ?? EventModelProvenance.Declared;
 
     // The value either side has, and the declared side's when both do; otherwise the first side's, as a tie always is
     private static (T?, EventModelProvenance?) preferDeclared<T>(T? mine, EventModelProvenance mineRung, T? theirs,
@@ -389,8 +393,11 @@ public sealed record EventModelSliceDescriptor(
     /// <remarks>
     /// Declared with <c>Reads&lt;TView, TCommand&gt;(x =&gt; x.ProductId)</c>, or <c>Reads&lt;TView&gt;("ProductId")</c>
     /// before the command has a type. Wolverine's scaffold writes <c>[Entity(nameof(AddItem.ProductId))]</c> from it.
-    /// Not an <see cref="EventModelRole"/>, for the wire reason <see cref="ViewLifecycle"/> gives: <see cref="Merge"/>
-    /// keeps, per read model, the declared side's key when both sides key it.
+    /// The <see cref="EventModelRole.ReadKeys"/> role since jasperfx#1429: <see cref="Merge"/> keeps, per read model,
+    /// the declared side's key when both sides key it, records the kept keys' rung in <see cref="ClaimedBy"/>, and
+    /// records a read model the two sides key by different members as a
+    /// <see cref="HotspotOrigin.SourceDisagreement"/>. The same caution about older readers as
+    /// <see cref="ViewLifecycle"/> applies.
     /// </remarks>
     public IReadOnlyList<ReadKeyDescriptor> ReadKeys
     {
@@ -1040,6 +1047,8 @@ public sealed record EventModelSliceDescriptor(
         EventModelRole.Schedule => Schedule is not null,
         EventModelRole.Screen => Screen is not null,
         EventModelRole.Description => Description is not null || ElementDescriptions.Count > 0,
+        EventModelRole.ViewLifecycle => ViewLifecycle is not null,
+        EventModelRole.ReadKeys => ReadKeys.Count > 0,
         _ => false,
     };
 
@@ -1520,13 +1529,23 @@ public sealed record EventModelSliceDescriptor(
         var deciderModel = mergeType(EventModelRole.DeciderModel, DeciderModel, other.DeciderModel);
         var viewProjection = mergeValue(EventModelRole.ViewProjection, ViewProjection, other.ViewProjection);
 
-        // jasperfx#1427. No EventModelRole on purpose: a role is a ClaimedBy key and a hotspot's Role on the wire,
-        // and a reader built before the role (JasperFx 3.26 and earlier) refuses a name it has no member for. So
-        // the lifecycle merges outside the ladder: whichever side has one, and the declared one when both do --
-        // it is what the scaffold advises from. Nothing is recorded; the disagreement hotspot waits until readers
-        // tolerate role names they do not know.
+        // jasperfx#1427 / jasperfx#1429. The lifecycle keeps its own precedence rather than the ladder's: whichever
+        // side has one, and the declared one when both do, since it is what the scaffold advises from. Since #1429 it
+        // is a role: the winning rung goes in ClaimedBy, and a lifecycle the other side says differently is a
+        // SourceDisagreement with the kept one as the winner.
+        var myLifecycleRung = rungOf(ViewLifecycleRung, EventModelRole.ViewLifecycle);
+        var theirLifecycleRung = other.rungOf(other.ViewLifecycleRung, EventModelRole.ViewLifecycle);
         var (viewLifecycle, viewLifecycleRung) = preferDeclared(
-            ViewLifecycle, rungOf(ViewLifecycleRung), other.ViewLifecycle, other.rungOf(other.ViewLifecycleRung));
+            ViewLifecycle, myLifecycleRung, other.ViewLifecycle, theirLifecycleRung);
+        if (viewLifecycleRung is { } lifecycleRung) claimedBy[EventModelRole.ViewLifecycle] = lifecycleRung;
+        if (ViewLifecycle is { } myLifecycle && other.ViewLifecycle is { } theirLifecycle && myLifecycle != theirLifecycle)
+        {
+            var mineClaim = new EventModelClaim(myLifecycleRung, myLifecycle.ToString(), Origin?.OriginalString);
+            var theirsClaim = new EventModelClaim(theirLifecycleRung, theirLifecycle.ToString(), other.Origin?.OriginalString);
+            disagreements.Add(viewLifecycle == myLifecycle
+                ? HotspotDescriptor.SourceDisagreement(EventModelRole.ViewLifecycle, mineClaim, theirsClaim)
+                : HotspotDescriptor.SourceDisagreement(EventModelRole.ViewLifecycle, theirsClaim, mineClaim));
+        }
 
         // Only a declaration says a slice starts or appends to its stream (StartsOrAppendsTo<T>()); the code derives a
         // plain start or a write model, so the declared fact passes through a merge with it
@@ -1635,19 +1654,37 @@ public sealed record EventModelSliceDescriptor(
         reads = carryBoundaryEventTypes(reads, Reads, other.Reads);
         var untaggedProjections = mergeTypes(EventModelRole.UntaggedProjections, UntaggedProjections, other.UntaggedProjections);
 
-        // jasperfx#1427. Outside the ladder for the reason the lifecycle is (see above): per read model, the declared
-        // side's key wins when both sides key it, and a read model only one side keys keeps that key.
+        // jasperfx#1427 / jasperfx#1429. Its own precedence, for the reason the lifecycle's is (see above): per read
+        // model, the declared side's key wins when both sides key it, and a read model only one side keys keeps that
+        // key. Since #1429 the winning rung goes in ClaimedBy, and a read model the two sides key by different members
+        // is a SourceDisagreement with the kept key as the winner.
         var (readKeys, readKeysRung) = mergeReadKeys();
+        if (readKeys.Count > 0 && readKeysRung is { } keysRung) claimedBy[EventModelRole.ReadKeys] = keysRung;
 
         (IReadOnlyList<ReadKeyDescriptor>, EventModelProvenance?) mergeReadKeys()
         {
-            if (other.ReadKeys.Count == 0) return (ReadKeys, ReadKeysRung);
-            if (ReadKeys.Count == 0) return (other.ReadKeys, other.ReadKeysRung);
+            if (other.ReadKeys.Count == 0)
+                return (ReadKeys, ReadKeys.Count == 0 ? ReadKeysRung : rungOf(ReadKeysRung, EventModelRole.ReadKeys));
+            if (ReadKeys.Count == 0) return (other.ReadKeys, other.rungOf(other.ReadKeysRung, EventModelRole.ReadKeys));
 
-            var mine = rungOf(ReadKeysRung);
-            var theirs = other.rungOf(other.ReadKeysRung);
+            var mine = rungOf(ReadKeysRung, EventModelRole.ReadKeys);
+            var theirs = other.rungOf(other.ReadKeysRung, EventModelRole.ReadKeys);
             var theirsFirst = theirs == EventModelProvenance.Declared && mine != EventModelProvenance.Declared;
             var (first, second) = theirsFirst ? (other.ReadKeys, ReadKeys) : (ReadKeys, other.ReadKeys);
+            var (firstRung, secondRung) = theirsFirst ? (theirs, mine) : (mine, theirs);
+            var (firstSource, secondSource) = theirsFirst
+                ? (other.Origin?.OriginalString, Origin?.OriginalString)
+                : (Origin?.OriginalString, other.Origin?.OriginalString);
+
+            foreach (var kept in first)
+            {
+                var lost = second.FirstOrDefault(x => SameType(x.ReadModel, kept.ReadModel));
+                if (lost is null || string.Equals(lost.Member, kept.Member, StringComparison.Ordinal)) continue;
+
+                disagreements.Add(HotspotDescriptor.SourceDisagreement(EventModelRole.ReadKeys,
+                    new EventModelClaim(firstRung, $"{kept.ReadModel.Name} by {kept.Member}", firstSource),
+                    new EventModelClaim(secondRung, $"{lost.ReadModel.Name} by {lost.Member}", secondSource)));
+            }
 
             var merged = first.ToList();
             merged.AddRange(second.Where(x => !first.Any(k => SameType(k.ReadModel, x.ReadModel))));

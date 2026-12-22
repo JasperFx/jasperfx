@@ -451,7 +451,8 @@ public class InferredHintTests
     {
         ((int)HotspotOrigin.UnclaimedRule).ShouldBe(10);
         ((int)HotspotOrigin.InferredHint).ShouldBe(11);
-        Enum.GetValues<EventModelRole>().Max().ShouldBe(EventModelRole.Fields);
+        // jasperfx#1429 appended ViewLifecycle and ReadKeys after Fields; nothing since
+        Enum.GetValues<EventModelRole>().Max().ShouldBe(EventModelRole.ReadKeys);
     }
 
     // ---- the hotspot ----------------------------------------------------------------------------
@@ -623,7 +624,7 @@ public class InferredHintTests
         var merged = first.Merge(second).Merge(derived(typeof(Appointment)));
 
         merged.InferredHints.Select(x => x.ToString()).ShouldBe(["Against Appointment", "Pattern Command", "Against HomeCheck"]);
-        merged.ClaimedBy.Keys.ShouldAllBe(x => (int)x <= (int)EventModelRole.Fields);
+        merged.ClaimedBy.Keys.ShouldAllBe(x => (int)x <= (int)EventModelRole.ReadKeys);
     }
 
     [Fact]

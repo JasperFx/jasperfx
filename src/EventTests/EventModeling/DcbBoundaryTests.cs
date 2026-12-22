@@ -666,6 +666,8 @@ public class DcbBoundaryTests
         ((int)EventModelRole.Screen).ShouldBe(34);
         ((int)EventModelRole.Description).ShouldBe(35);
         ((int)EventModelRole.Fields).ShouldBe(36);
+        ((int)EventModelRole.ViewLifecycle).ShouldBe(37);
+        ((int)EventModelRole.ReadKeys).ShouldBe(38);
 
         ((int)HotspotOrigin.PatternViolation).ShouldBe(6);
         ((int)HotspotOrigin.UndeclaredRejection).ShouldBe(7);
