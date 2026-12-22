@@ -806,7 +806,7 @@ alongside the event store — `JasperFx.Events.Documents`:
 | `Store` and `LoadAsync` — `Guid`, `string` and strong-typed identities | `DocumentLoadAndStoreCompliance` |
 | `Delete`, its identity overloads, and `DeleteWhere` | `DocumentDeleteCompliance` |
 | Soft deletes — exclusion, the four operators, undelete, hard delete, refusal on a hard-deleting type | `SoftDeleteCompliance` |
-| `ITracked` stamping and the created / last-modified timestamps | `DocumentMetadataCompliance` |
+| `ITracked` stamping, the created / last-modified timestamps and the filters on them, metadata mapped onto members, session headers | `DocumentMetadataCompliance` |
 | `Query<T>()`, its minimum translatable operator set, and the async terminators | `DocumentQueryCompliance` |
 | LINQ that Marten, Polecat and Fisher kept in step by hand (jasperfx#1473): where-clause operators, strings, dates, ordering and paging, projections, `Distinct`/`SelectMany`, aggregates and single-value terminators, child collections, `GroupBy` and joins. See "The shared LINQ suites" below | `LinqWhereCompliance`, `LinqStringCompliance`, `LinqDateCompliance`, `LinqOrderingAndPagingCompliance`, `LinqSelectCompliance`, `LinqAggregateCompliance`, `LinqChildCollectionCompliance`, `LinqGroupByCompliance`, `LinqJoinCompliance` |
 | The route from a session to its event store | `DocumentSessionEventsCompliance` |
@@ -1320,6 +1320,12 @@ forwarding to its own extension methods. Many facts use LINQ to Objects as the o
 in-memory reference store answers through LINQ to Objects, so it runs every non-refusal fact. For the JVM port these
 suites need a translation into its property-path DSL rather than a port: they are the behavioural reference.
 
+A `Where` after an anonymous-type or object-initializer `Select`, nested anonymous projections included, and a
+`Count(predicate)` / `Any(predicate)` after one (jasperfx#1490, marten#6389) sit behind `SupportsWhereAfterAnonymousSelect`:
+Polecat and Marten 10.6 translate them, Fisher refuses them. One fact runs with no flag,
+`a_where_after_a_projection_is_applied_or_refused_never_dropped`: a store may refuse such a query, but answering as though
+the `Where` were not there (what Marten did before marten#6389) is a failure everywhere.
+
 ## What is deliberately out of scope
 
 Storage layout and DDL, table partitioning, node distribution / HotCold, and high-water detection
@@ -1397,7 +1403,12 @@ soft-deleted is refused** (polecat#558). Loading a soft-deleted document by id i
 it pins rather than rules on: null by default, or the document flagged deleted on a store that sets
 `LoadExcludesSoftDeletedDocuments` false, as Marten does and documents. `DocumentMetadataCompliance` needs no seam beyond a
 `SetSessionMetadata` default that works for any `IMetadataContext` session. It pins `ITracked` stamping
-behind `SupportsTrackedDocuments`, and reads created / last-modified through `IDocumentStoreDiagnostics`.
+behind `SupportsTrackedDocuments`, and reads created / last-modified through `IDocumentStoreDiagnostics`. jasperfx#1488
+added three flagged groups: metadata columns mapped onto document members (`SupportsMappedMetadataMembers`, replaying
+`DocumentComplianceConfig.MapMetadataTo<T>`), the `ModifiedSince` / `ModifiedBefore` / `CreatedSince` / `CreatedBefore`
+filters, applied through the store's own operators in `ApplyMetadataTimestampFilter` (`SupportsMetadataTimestampQueries`,
+with `TrackCreatedTimestamps<T>` for a store whose created column is opt-in), and session headers (`SupportsSessionHeaders`,
+`SetSessionHeader`).
 
 **A tenant axis does not reopen any of it**, and that is worth stating plainly because it has already
 been proposed once. jasperfx#898 asked for tenant-scoping facts over bulk insert, patching, soft

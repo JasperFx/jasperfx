@@ -149,10 +149,28 @@ public abstract partial class DocumentStorageComplianceFixture
     /// <remarks>
     /// Marten and Polecat translate them. Fisher refuses a <c>Where</c> or second <c>Select</c> after a projection, and
     /// computes a computed projection in .NET, so it refuses the operators over it. A <c>Where</c> after an anonymous or
-    /// DTO projection is not pinned at all: only Polecat answers it (Marten ignores the <c>Where</c> and returns every
-    /// row).
+    /// object-initializer projection is a separate claim, <see cref="SupportsWhereAfterAnonymousSelect" />.
     /// </remarks>
     public virtual bool SupportsWhereAfterSelect => false;
+
+    /// <summary>
+    /// Does a <c>Where</c> — or a <c>Count(predicate)</c> / <c>Any(predicate)</c> — placed after an anonymous-type or
+    /// object-initializer <c>Select</c> filter on the projected members, nested anonymous projections included
+    /// (jasperfx#1490, marten#6389)?
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Polecat translates it (<c>projected_member_tests</c>) and Marten does from 10.6 (marten#6389; before that it
+    /// ignored the <c>Where</c> and returned every row). Fisher refuses a <c>Where</c> after a <c>Select</c>.
+    /// </para>
+    /// <para>
+    /// Separate from <see cref="SupportsWhereAfterSelect" /> so a store that reads a member or scalar projection back
+    /// does not claim the anonymous and object-initializer shapes on that flag's green. Left false, the flagged facts
+    /// skip, but <c>a_where_after_a_projection_is_applied_or_refused_never_dropped</c> still runs: refusing the query
+    /// is allowed everywhere, silently dropping the filter is allowed nowhere.
+    /// </para>
+    /// </remarks>
+    public virtual bool SupportsWhereAfterAnonymousSelect => false;
 
     /// <summary>
     /// Does <c>DistinctBy(key)</c> over whole documents keep one document per key?

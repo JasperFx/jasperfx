@@ -543,8 +543,7 @@ public abstract class LinqSelectCompliance<TFixture> : LinqComplianceSuite<TFixt
 
     // Ported from: Marten Bugs/Bug_3009_select_before_where.cs::select_before_where_with_different_type; Polecat
     // projected_member_tests.cs::a_where_reads_a_member_of_a_projected_object. Fisher refuses a Where after a Select.
-    // Polecat's a_where_reads_an_anonymous_projection_and_a_dto is left out: Polecat is the only store that answers it
-    // (Marten ignores a Where after an anonymous projection and returns every row; Fisher refuses it).
+    // A Where after an anonymous or object-initializer projection is in the next section (jasperfx#1490).
     [Fact]
     public async Task a_where_after_a_select_reads_the_projection()
     {
@@ -559,6 +558,190 @@ public abstract class LinqSelectCompliance<TFixture> : LinqComplianceSuite<TFixt
         await ShouldMatchLinqToObjectsAsync(docs, q => q.OrderBy(x => x.Number).Select(x => x.Number)
             .Where(n => n > 25));
     }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // A Where after an anonymous or object-initializer projection (jasperfx#1490, marten#6389)
+    // ---------------------------------------------------------------------------------------------------------------
+
+    // Ported from: Marten Bugs/Select/Bug_3009_select_before_where.cs (select_regressions)::
+    // where_after_an_anonymous_projection; Polecat projected_member_tests.cs::a_where_reads_an_anonymous_projection_and_a_dto,
+    // a_nested_projection_is_followed_all_the_way_down. Fisher refuses a Where after a Select.
+    [Fact]
+    public async Task a_where_after_an_anonymous_projection_filters_on_the_projected_members()
+    {
+        Require(theFixture.SupportsWhereAfterAnonymousSelect,
+            nameof(DocumentStorageComplianceFixture.SupportsWhereAfterAnonymousSelect));
+
+        var docs = await fiveTargetsAsync();
+
+        var rows = await queryTargetsAsync(q => q.Select(x => new { N = x.String, V = x.Number })
+            .Where(y => y.V > 28 && y.N != "bob"));
+        rows.Single().N.ShouldBe("charlie");
+
+        await ShouldMatchLinqToObjectsIgnoringOrderAsync(docs,
+            q => q.Select(x => new { N = x.String, V = x.Number, x.Flag }).Where(y => y.Flag && y.V < 30));
+
+        // A whole object inside a nested anonymous projection, filtered on one of its members and on a sibling
+        var nested = await queryTargetsAsync(q => q.Select(x => new { Outer = new { x.Inner, Label = x.String } })
+            .Where(y => y.Outer.Inner!.City == "dianaville" && y.Outer.Label == "diana"));
+        nested.Single().Outer.Inner!.Number.ShouldBe(280);
+
+        var nestedMiss = await queryTargetsAsync(q => q.Select(x => new { Outer = new { x.Inner, Label = x.String } })
+            .Where(y => y.Outer.Inner!.City == "dianaville" && y.Outer.Label == "bob"));
+        nestedMiss.ShouldBeEmpty();
+    }
+
+    // Ported from: Marten Bugs/Select/Bug_3009_select_before_where.cs (select_regressions)::
+    // where_after_an_object_initializer_projection; Polecat projected_member_tests.cs::
+    // a_where_reads_an_anonymous_projection_and_a_dto (the DTO half). Fisher refuses a Where after a Select.
+    [Fact]
+    public async Task a_where_after_an_object_initializer_projection_filters_on_the_projected_members()
+    {
+        Require(theFixture.SupportsWhereAfterAnonymousSelect,
+            nameof(DocumentStorageComplianceFixture.SupportsWhereAfterAnonymousSelect));
+
+        await fiveTargetsAsync();
+
+        var young = await QueryAsync<ComplianceLinqTarget, LinqSelectSummary>(q => q
+            .Select(x => new LinqSelectSummary { Name = x.String, Number = x.Number, Amount = x.Decimal })
+            .Where(y => y.Number < 28));
+        young.Select(x => x.Name).OrderBy(x => x).ShouldBe(new[] { "alice", "eve" });
+
+        var dear = await QueryAsync<ComplianceLinqTarget, LinqSelectSummary>(q => q
+            .Select(x => new LinqSelectSummary { Name = x.String, Number = x.Number, Amount = x.Decimal })
+            .Where(y => y.Amount >= 3m && y.Name != "nobody"));
+        dear.Select(x => (x.Name, x.Number, x.Amount)).OrderBy(x => x.Name)
+            .ShouldBe(new[] { ("bob", 35, 10m), ("eve", 22, 3m) });
+    }
+
+    // Ported from: Marten Bugs/Select/Bug_3009_select_before_where.cs (select_regressions)::
+    // predicate_terminators_after_an_anonymous_projection; Polecat projected_member_tests.cs::
+    // a_terminal_operator_reads_the_projection. Fisher refuses a predicate terminator after a Select.
+    [Fact]
+    public async Task predicate_terminators_after_an_anonymous_projection_read_the_projection()
+    {
+        Require(theFixture.SupportsWhereAfterAnonymousSelect,
+            nameof(DocumentStorageComplianceFixture.SupportsWhereAfterAnonymousSelect));
+
+        await fiveTargetsAsync();
+
+        await using var session = QuerySession();
+        var projected = session.Query<ComplianceLinqTarget>().Select(x => new { N = x.String, V = x.Number });
+
+        (await projected.CountAsync(y => y.V > 26, Cancellation)).ShouldBe(3);
+        (await projected.CountAsync(y => y.N == "nobody", Cancellation)).ShouldBe(0);
+        (await projected.AnyAsync(y => y.N == "nobody", Cancellation)).ShouldBeFalse();
+        (await projected.AnyAsync(y => y.N == "eve" && y.V == 22, Cancellation)).ShouldBeTrue();
+        (await projected.Where(y => y.N == "alice").ToListAsync(Cancellation)).Single().V.ShouldBe(25);
+
+        if (theFixture.SupportsLinqTerminators)
+        {
+            (await Terminators.SingleAsync(projected.Where(y => y.N == "alice"), Cancellation)).V.ShouldBe(25);
+        }
+    }
+
+    // jasperfx#1490: the one behaviour no store may have is answering as though the Where were not there. Every store
+    // runs this, flag or no flag: a store either applies the Where to the projection, agreeing with LINQ to Objects, or
+    // refuses the query. Sources: Marten Bugs/Select/Bug_3009_select_before_where.cs (select_regressions)::
+    // untranslatable_where_after_a_projection_is_refused and marten#6386 (Marten refuses the constructor, the unset
+    // member and the paged shapes); Polecat projected_member_tests.cs (translates them); Fisher refuses a Where after a
+    // Select.
+    [Theory]
+    [InlineData("anonymous")]
+    [InlineData("nested_anonymous")]
+    [InlineData("object_initializer")]
+    [InlineData("constructor")]
+    [InlineData("member_the_initializer_does_not_set")]
+    [InlineData("anonymous_after_paging")]
+    [InlineData("count_predicate")]
+    [InlineData("any_predicate")]
+    public async Task a_where_after_a_projection_is_applied_or_refused_never_dropped(string shape)
+    {
+        var docs = await fiveTargetsAsync();
+
+        await (shape switch
+        {
+            "anonymous" => appliedOrRefusedAsync(docs,
+                q => q.Select(x => new { N = x.String, V = x.Number }).Where(y => y.V > 28), x => $"{x}"),
+            "nested_anonymous" => appliedOrRefusedAsync(docs,
+                q => q.Select(x => new { Outer = new { V = x.Number, N = x.String } })
+                    .Where(y => y.Outer.V < 26 && y.Outer.N != "eve"), x => $"{x}"),
+            "object_initializer" => appliedOrRefusedAsync(docs,
+                q => q.Select(x => new LinqSelectSummary { Name = x.String, Number = x.Number })
+                    .Where(y => y.Number > 28), x => $"{x.Name}:{x.Number}"),
+            "constructor" => appliedOrRefusedAsync(docs,
+                q => q.Select(x => new LinqSelectPair(x.Number, x.String)).Where(y => y.Number > 28), x => $"{x}"),
+            // LINQ to Objects says no row: the projection never sets Number. Reading the document's Number instead is
+            // as wrong as dropping the Where.
+            "member_the_initializer_does_not_set" => appliedOrRefusedAsync(docs,
+                q => q.Select(x => new LinqSelectSummary { Name = x.String }).Where(y => y.Number > 28),
+                x => $"{x.Name}:{x.Number}"),
+            // The Where applies to the page of three, not to every row before the paging
+            "anonymous_after_paging" => appliedOrRefusedAsync(docs,
+                q => q.OrderBy(x => x.Number).Select(x => new { N = x.String, V = x.Number }).Take(3)
+                    .Where(y => y.V > 24), x => $"{x}", ordered: true),
+            "count_predicate" => appliedOrRefusedAsync(
+                session => session.Query<ComplianceLinqTarget>().Select(x => new { N = x.String, V = x.Number })
+                    .CountAsync(y => y.V > 26, Cancellation), 3),
+            "any_predicate" => appliedOrRefusedAsync(
+                session => session.Query<ComplianceLinqTarget>().Select(x => new { N = x.String, V = x.Number })
+                    .AnyAsync(y => y.V > 100, Cancellation), false),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
+        });
+    }
+
+    private async Task appliedOrRefusedAsync<TResult>(IReadOnlyList<ComplianceLinqTarget> docs,
+        Func<IQueryable<ComplianceLinqTarget>, IQueryable<TResult>> query, Func<TResult, string> describe,
+        bool ordered = false)
+    {
+        var expected = query(docs.AsQueryable()).Select(describe).ToList();
+
+        IReadOnlyList<TResult> actual;
+        try
+        {
+            actual = await QueryAsync(query);
+        }
+        catch (Exception e) when (isARefusal(e))
+        {
+            return;
+        }
+
+        var described = actual.Select(describe).ToList();
+        if (ordered)
+        {
+            described.ShouldBe(expected, "The Where after the projection was not applied as LINQ applies it");
+        }
+        else
+        {
+            described.ShouldBe(expected, ignoreOrder: true,
+                customMessage: "The Where after the projection was not applied as LINQ applies it");
+        }
+    }
+
+    private async Task appliedOrRefusedAsync<TValue>(Func<IDocumentReadOperations, Task<TValue>> query, TValue expected)
+    {
+        await using var session = QuerySession();
+
+        TValue actual;
+        try
+        {
+            actual = await query(session);
+        }
+        catch (Exception e) when (isARefusal(e))
+        {
+            return;
+        }
+
+        actual.ShouldBe(expected, "The predicate after the projection was not applied");
+    }
+
+    /// <summary>
+    /// A store that claims <see cref="DocumentStorageComplianceFixture.RefusesUntranslatableLinqExpressions" /> refuses
+    /// with <see cref="BadLinqExpressionException" /> or <see cref="NotSupportedException" />; on any other store any
+    /// exception is a refusal. Either way a wrong answer is not.
+    /// </summary>
+    private bool isARefusal(Exception e)
+        => !theFixture.RefusesUntranslatableLinqExpressions || e is BadLinqExpressionException or NotSupportedException;
 
     // ---------------------------------------------------------------------------------------------------------------
     // SelectMany over child collections (marten#5928, #5933, #5921, #5941)
