@@ -492,10 +492,13 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | `AggregateToManyAsync` through a registered projection | `AggregateToManyCompliance` |
 | Event upcasting — old stored schemas read as the current types | `UpcastingCompliance` |
 | Projection `RaiseSideEffects` — raised events and published messages | `ProjectionSideEffectCompliance` |
-| A reachable `IProjectionCoordinator` over the documented registration | `ProjectionCoordinatorCompliance` |
+| A reachable `IProjectionCoordinator` over the documented registration, stopped twice and raced through overlapping stops and pauses (jasperfx#1482) | `ProjectionCoordinatorCompliance` |
 | Extended progression tracking (jasperfx#1470): telemetry written in batches onto existing rows only, the running node from the daemon's tracker, a failure before the first commit recorded at the start position and cleared by that commit, a failed rebuild-mode run resumed from its committed progress; gated by `SupportsExtendedProgression`, with `CommitProjectionProgressAsync` the store's own progression write | `ExtendedProgressionCompliance` |
 | Previewing and advancing the high water mark (`IEventStore.PreviewHighWaterAdvanceAsync` / `AdvanceHighWaterMarkToLatestAsync`, jasperfx#1031) over one store-global mark; gated by `SupportsHighWaterAdvance`, with the `DeleteStreamEventRowsAsync` and `WriteHighWaterMarkAsync` data seams | `HighWaterAdvanceCompliance` |
 | Read-your-writes (marten#6004): `LastAppendedPosition` and `IEventStore.WaitForProjectionsAsync` reached, timed out, paused and rebuilding; gated by `SupportsReadYourWrites` | `ReadYourWritesCompliance` |
+| A projection batch that fails transiently is built again through the store's daemon batch pipeline under every error policy, and pauses the shard as transient only once that pipeline gives up (jasperfx#1256, jasperfx#1482); gated by `SupportsTransientBatchRetry`, with `CreateTransientBatchBuildException` and `DaemonBatchRetryAttempts` | `TransientBatchBuildCompliance` |
+| The daemon over a database per tenant (jasperfx#1482): each tenant's daemon projects into and records progress in its own database only, and a daemon with no tenant is refused when the default tenant is disabled; runs where `SupportsMultipleDatabases` | `MultiDatabaseDaemonCompliance` |
+| The `Pause` and `Skip` error policies seen through the daemon (jasperfx#1482): an apply error and an unreadable event pause the shard naming the event and its category, and a skipped unreadable event is dead-lettered while the shard carries on | `DaemonErrorHandlingCompliance` |
 | Natural keys — reaching a stream by its business identifier, and its uniqueness across streams | `NaturalKeyCompliance` |
 | `AlwaysEnforceConsistency` — a version check with no events appended | `AlwaysEnforceConsistencyCompliance` |
 | The stream-fetch query plans, standalone and batched | `StreamQueryPlanCompliance` |
@@ -1320,6 +1323,41 @@ Tests that are duplicated but are .NET integration features rather than store be
 streaming, ETags and health checks, EF Core projections, pgvector projections) live in a separate .NET
 integration compliance package (jasperfx#1475) rather than here, so these suites stay close to pure
 store behaviour and to what the JVM port adopts.
+
+## Daemon tests that stay with each store (jasperfx#1482)
+
+jasperfx#1470 and jasperfx#1482 moved the daemon contract tests the stores duplicate into
+`ExtendedProgressionCompliance`, `HighWaterAdvanceCompliance`, `ReadYourWritesCompliance`,
+`TransientBatchBuildCompliance`, `MultiDatabaseDaemonCompliance`, `DaemonErrorHandlingCompliance` and two
+coordinator facts in `ProjectionCoordinatorCompliance`. These stay in the stores on purpose:
+
+* **`late_events_in_skipped_ranges` and `high_water_skip_retention`** (Marten and Polecat). They test the
+  high water detector's skip ledger and late-event ledger: which ranges it skipped, how long it keeps them,
+  and how it probes them for events that committed late. There is no shared surface for either ledger, or for
+  the options that drive them (the stale-sequence threshold, the skip retention and the probe), and each store
+  keeps its ledger in its own tables. A shared port could only assert storage internals, which the duplication
+  rule leaves with the store. Should a ledger reach the shared contract (for example a read of skipped ranges
+  on `IEventDatabase`), the facts that read it can move up then.
+* **The coordinator's distributor and locks.** Which `IProjectionDistributor` a mode picks (Marten's
+  `service_registrations`, Polecat's `solo_takes_no_locks_and_hot_cold_does` and
+  `master_table_tenancy_gets_the_multi_database_distributor`), a coordinator built directly in `Disabled` mode,
+  and how promptly a stopped or disposed host gives its advisory lock or app lock back (Marten's
+  `Bug_4874`, `Bug_4915` and `Bug_5567`, Polecat's `coordinator_disposal_tests`) read each store's own
+  coordinator type and its database's lock tables. Fisher has no distributor and refuses `HotCold`.
+* **Marten's own daemon pipeline API.** `ConfigureDaemonPolly`, `daemon_batch_pipeline_defaults` and the
+  event projection that fails from projection code in `transient_batch_build_failures` test Marten's options,
+  not the daemon contract. So does Marten's fake-daemon check of `ExplicitProjectionCoordinator` in
+  `Bug_5842`.
+* **Event loaders called directly.** Polecat's `event_loader_resiliency_tests` and Fisher's
+  `daemon_event_loading` call the store's `IEventLoader` with hand-built requests. The behaviour they pin
+  is in `DaemonErrorHandlingCompliance`, through the daemon; the loader requests stay with the store.
+
+Duplicated daemon tests that need a fixture seam the stores do not have yet are still listed on
+jasperfx#1482 rather than here: the daemon mode of the coordinator host (`Disabled` and `ExternallyManaged`
+hosting nothing, a second `HotCold` node taking over), registering the daemon twice, a session on an
+ancillary store's coordinator, master-table tenancy at runtime (a tenant added, disabled, enabled or removed
+while the host runs), the from-present subscription start, log capture, and the failure-column lifecycle on
+the progression row.
 
 ## The shared LINQ suites (jasperfx#1473)
 
