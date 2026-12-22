@@ -1280,7 +1280,7 @@ from the stores' own test projects. Each fact names the store test it was ported
 
 | Suite | Gate | What a fixture supplies |
 |---|---|---|
-| `PatchingCompliance` | `SupportsPatching`; the element-predicate overloads also need `SupportsPatchingByElementPredicate`; the remove-from-an-absent-member facts also need `PatchRemoveLeavesAnAbsentMemberAbsent` (jasperfx#1498) | `Patch<T>(session, id)` and `PatchWhere<T>(session, filter)`, the store's own `session.Patch<T>(...)`; `StoredMemberName` when the store's JSON is not cased as the C# member |
+| `PatchingCompliance` | `SupportsPatching`; the element-predicate overloads also need `SupportsPatchingByElementPredicate`; the remove-from-an-absent-member facts also need `PatchRemoveLeavesAnAbsentMemberAbsent` (jasperfx#1498); the remove-by-predicate `RemoveFirst` fact also needs `PatchRemoveByPredicateHonoursRemoveAction` (marten#6406) | `Patch<T>(session, id)` and `PatchWhere<T>(session, filter)`, the store's own `session.Patch<T>(...)`; `StoredMemberName` when the store's JSON is not cased as the C# member |
 | `StrongTypedDocumentIdCompliance` | `SupportsStrongTypedNumericAndStringIds` | replay `ValueTypes`; `DocumentIdTypeMismatchExceptionType` for the refusal facts |
 | `DocumentIdentityAssignmentCompliance` | none for `Guid`; `SupportsNumericIdentityAssignment` for `int` / `long` | nothing |
 | `DocumentHierarchyCompliance` | `SupportsDocumentHierarchies` | replay `SubClasses` |

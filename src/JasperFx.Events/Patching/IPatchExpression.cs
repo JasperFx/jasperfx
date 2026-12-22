@@ -125,7 +125,9 @@ public interface IPatchExpression<T>
     IPatchExpression<T> Remove<TElement>(Expression<Func<T, IDictionary<string, TElement>>> expression, string key);
 
     /// <summary>
-    /// Remove element from a child collection by predicate on the persisted document
+    /// Remove elements matching <paramref name="predicate" /> from a child collection on the persisted document: the
+    /// first match under <see cref="RemoveAction.RemoveFirst" /> (the default, as for the value form), every match
+    /// under <see cref="RemoveAction.RemoveAll" /> (marten#6406)
     /// </summary>
     IPatchExpression<T> Remove<TElement>(Expression<Func<T, IEnumerable<TElement>>> expression,
         Expression<Func<TElement, bool>> predicate, RemoveAction action = RemoveAction.RemoveFirst);

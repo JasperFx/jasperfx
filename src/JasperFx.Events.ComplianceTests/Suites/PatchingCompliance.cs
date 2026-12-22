@@ -972,7 +972,12 @@ public abstract class PatchingCompliance<TFixture> : DocumentStorageComplianceSu
         loaded.Children.ShouldNotContain(t => t.Id == child.Id);
     }
 
-    /// <remarks>The predicate matches every element but one, under the default <see cref="RemoveAction.RemoveFirst" />.</remarks>
+    /// <remarks>
+    /// The predicate matches every element but one. Under <see cref="RemoveAction.RemoveAll" /> every match goes.
+    /// Marten's original fact used the default action and expected the same, which marten#6406 changed: the predicate
+    /// form now honours the action as the value form does (see
+    /// <see cref="remove_by_predicate_honours_remove_first" />).
+    /// </remarks>
     // Marten patching_api.remove_complex_elements_by_predicate
     [Fact]
     public async Task remove_complex_elements_by_predicate()
@@ -983,11 +988,40 @@ public abstract class PatchingCompliance<TFixture> : DocumentStorageComplianceSu
         var child = target.Children[1];
         await PersistAsync(target);
 
-        await patchAsync(target.Id, p => p.Remove(x => x.Children, x => x.Id != child.Id));
+        await patchAsync(target.Id, p => p.Remove(x => x.Children, x => x.Id != child.Id, RemoveAction.RemoveAll));
 
         var loaded = await loadAsync(target.Id);
         loaded.Children.Length.ShouldBe(1);
         loaded.Children.ShouldContain(t => t.Id == child.Id);
+    }
+
+    /// <summary>
+    /// marten#6406: the predicate form of <c>Remove</c> honours <see cref="RemoveAction" /> exactly as the value form
+    /// does, with the same default. <see cref="RemoveAction.RemoveFirst" />, said or defaulted, takes only the first
+    /// element the predicate matches.
+    /// </summary>
+    // Marten patching_api (marten#6406); the predicate counterpart of remove_takes_the_first_match_by_default
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task remove_by_predicate_honours_remove_first(bool saysRemoveFirst)
+    {
+        skipUnlessElementPredicates();
+        Assert.SkipUnless(theFixture.PatchRemoveByPredicateHonoursRemoveAction,
+            "This store removes every predicate match whatever the RemoveAction (marten#6406).");
+
+        var target = CompliancePatchTarget.Random();
+        target.Children = [CompliancePatchChild.Random(), CompliancePatchChild.Random(), CompliancePatchChild.Random(), CompliancePatchChild.Random()];
+        var kept = target.Children[1];
+        await PersistAsync(target);
+
+        await patchAsync(target.Id, saysRemoveFirst
+            ? p => p.Remove(x => x.Children, x => x.Id != kept.Id, RemoveAction.RemoveFirst)
+            : p => p.Remove(x => x.Children, x => x.Id != kept.Id));
+
+        // Children 0, 2 and 3 match; only the first of them goes
+        (await loadAsync(target.Id)).Children.Select(x => x.Id)
+            .ShouldBe(target.Children.Skip(1).Select(x => x.Id).ToArray());
     }
 
     // Marten patching_api.remove_complex_nested_elements_by_predicate

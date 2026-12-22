@@ -564,6 +564,19 @@ public abstract partial class DocumentStorageComplianceFixture : IAsyncLifetime
     public virtual bool PatchRemoveLeavesAnAbsentMemberAbsent => false;
 
     /// <summary>
+    /// Does the element-predicate form of a patch <c>Remove(...)</c> honour <see cref="RemoveAction" /> as the value
+    /// form does — <see cref="RemoveAction.RemoveFirst" /> (the default) takes only the first match,
+    /// <see cref="RemoveAction.RemoveAll" /> every match? Gates that fact of <see cref="PatchingCompliance{TFixture}" />
+    /// (marten#6406).
+    /// </summary>
+    /// <remarks>
+    /// Default <b>false</b>, so a store that removed every match whatever the action, as all of them did before
+    /// marten#6406, is not broken by the fact arriving. Flip it once the store honours the action. Also needs
+    /// <see cref="SupportsPatchingByElementPredicate" />.
+    /// </remarks>
+    public virtual bool PatchRemoveByPredicateHonoursRemoveAction => false;
+
+    /// <summary>
     /// Start a patch of the one <typeparamref name="T" /> whose identity is <paramref name="id" />, queued on
     /// <paramref name="session" /> to commit with its next <c>SaveChangesAsync</c> — the store's own
     /// <c>session.Patch&lt;T&gt;(id)</c>. <paramref name="id" /> is a <see cref="Guid" />, <see cref="string" />,
