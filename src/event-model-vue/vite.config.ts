@@ -5,7 +5,7 @@ import vue from '@vitejs/plugin-vue'
 import dts from 'vite-plugin-dts'
 
 export default defineConfig({
-  plugins: [vue(), dts({ rollupTypes: true, tsconfigPath: './tsconfig.json' })],
+  plugins: [vue(), dts({ bundleTypes: true, tsconfigPath: './tsconfig.json' })],
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) }
   },
