@@ -2,7 +2,7 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
 import EventModelView from '../EventModelView.vue'
 import { layoutEventModel } from '../layout'
-import { minimapScale } from '../focus'
+import { minimapScale, type ViewportState } from '../focus'
 import { chapteredModel, largeModel, linkedModel, withdrawFundsModel } from './fixtures'
 import type { EventModelDescriptor } from '../types'
 
@@ -431,7 +431,7 @@ describe('wheel zoom and the viewport report (#296)', () => {
     await wrapper.vm.$nextTick()
 
     const reports = wrapper.emitted('viewport-change')!
-    const last = reports[reports.length - 1][0] as Record<string, unknown>
+    const last = reports[reports.length - 1][0] as ViewportState
     expect(last.focus).toEqual({ kind: 'slice', name: 'WithdrawFunds' })
     expect(last.selection).toBe('slice:WithdrawFunds')
     expect(typeof last.zoom).toBe('number')
