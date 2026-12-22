@@ -1268,6 +1268,28 @@ asserting it rather than passing them loosely. Insert and update semantics are `
 `SoftDeleteCompliance`, `DocumentConjoinedTenancyCompliance` and `DocumentHierarchyCompliance` also gained facts for
 an implicit filter wrapping an OR predicate (Marten's `Bug_854` and `Bug_997`).
 
+### Document foreign keys and database-per-tenant tenancy (jasperfx#1488)
+
+| Suite | Gate | What a fixture supplies |
+|---|---|---|
+| `DocumentForeignKeyCompliance` | `SupportsDocumentForeignKeys`; `SupportsForeignKeyOnIdentity` for the key on a document's own id; `SupportsDocumentHierarchies` for the hierarchy fact; `SupportsExternalTableForeignKeys` for the external-table facts | replay `ForeignKeys` (with the cascade flag) and `ExternalForeignKeys` (create each external table, one integer key column, before the store builds its own); `ForeignKeyViolationExceptionType`; `InsertExternalRowsAsync` |
+| `MultiDatabaseTenancyCompliance` | `SupportsMultipleDatabases`; `SupportsQueryAcrossAllDatabases` for the query-across facts; `SupportsReadYourWrites` (and `SupportsAsyncDaemon`) for the position facts | replay `TenantDatabases` and `DatabaseForTenantAsync`, as for the explorer arms; `QueryAcrossAllDatabasesAsync`, forwarding to the store's `Advanced.QueryAcrossAllDatabasesAsync` |
+
+The foreign key suite pins three things: a write that would break a key is refused at `SaveChangesAsync`, the store
+orders one unit of work's inserts and deletes so a valid change set never trips a key whatever order the session got
+them in, and deleting a referenced document is refused by default and cascades when the key says so. The DDL (names,
+the index on the column, re-applying), cycle detection and keys on a custom identity member stay with the stores.
+
+The tenancy suite asks for three databases of its own (`MultiDatabaseTenancyCompliance.DatabaseNames`), so it never
+shares one with the explorer arms; a consumer that wants them dropped after a run reads the names from there. Which
+database a tenant resolves to, that a tenant's documents and events land only there, that a session naming no tenant
+is refused, read-your-writes positions per database, and one query run across every database are in. How a store
+provisions a tenant's database (single-server tenancy, a master table, a custom tenancy) is configuration the
+store-neutral config cannot describe, and stays out. So does `hilo_set_floor_never_steps_back`, which all three stores
+keep under that name: it holds a store's own hilo sequence subclass between reserving a block and installing it, and
+the shared half of it already lives in `Weasel.Core.Tests` against `HiloSequenceBase`, which this package cannot
+reference.
+
 ## The duplication rule (jasperfx#1465)
 
 Decided by the Critter Stack owner on 2026-12-21: **any test that is logically duplicated in Marten,
