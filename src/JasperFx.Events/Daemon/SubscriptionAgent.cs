@@ -212,7 +212,10 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             var failure = ShardFailure.For(ex, _timeProvider.GetUtcNow(), wasStopping);
             Failure = failure;
 
-            if (ex is ProgressionProgressOutOfOrderException)
+            // jasperfx#1501: decided by the classified category rather than the exception's type, so a progression
+            // conflict that reaches here wrapped, or as a store's duplicate key on the progression row's first insert,
+            // stops the shard as a bare ProgressionProgressOutOfOrderException always has
+            if (failure.Category == ShardFailureCategory.ProgressionOutOfOrder)
             {
                 PausedTime = null;
                 Status = AgentStatus.Stopped;
