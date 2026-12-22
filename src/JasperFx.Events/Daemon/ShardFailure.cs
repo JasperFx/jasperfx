@@ -109,6 +109,12 @@ public record ShardFailure
     /// <see cref="AggregateException"/> of several apply failures). The category comes from that context,
     /// so a store's exception declares its own kind rather than the daemon sniffing type names.
     /// </para>
+    ///
+    /// <para>
+    /// With no event to blame, a failure is <see cref="ShardFailureCategory.ProgressionOutOfOrder" /> when
+    /// <see cref="ProgressionConflicts.IsProgressionConflict" /> says so: a <see cref="ProgressionProgressOutOfOrderException" />
+    /// anywhere in the graph, or a store's own duplicate key on its progression row's first insert (jasperfx#1501).
+    /// </para>
     /// </summary>
     public static ShardFailure For(Exception exception, DateTimeOffset occurredAt)
         => For(exception, occurredAt, false);
@@ -123,7 +129,7 @@ public record ShardFailure
     {
         var context = findEventFailure(exception);
         var category = context?.Category
-                       ?? (hasProgressionOutOfOrder(exception)
+                       ?? (ProgressionConflicts.IsProgressionConflict(exception)
                            ? ShardFailureCategory.ProgressionOutOfOrder
                            : ShardFailureCategory.Other);
 
@@ -162,18 +168,6 @@ public record ShardFailure
 
     private static long sequenceOf(Exception exception)
         => findEventFailure(exception)?.Sequence ?? long.MaxValue;
-
-    private static bool hasProgressionOutOfOrder(Exception exception)
-    {
-        if (exception is ProgressionProgressOutOfOrderException) return true;
-
-        if (exception is AggregateException aggregate)
-        {
-            return aggregate.InnerExceptions.Any(hasProgressionOutOfOrder);
-        }
-
-        return exception.InnerException != null && hasProgressionOutOfOrder(exception.InnerException);
-    }
 
     private static Exception rootOf(Exception exception)
     {

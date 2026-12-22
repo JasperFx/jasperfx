@@ -447,7 +447,9 @@ public abstract class MultiStreamParkedIdentityCompliance<TFixture, TOperations,
         await poisonedAsync(parked);
         await tickAsync(parked);
         await tickAsync(bystander);
-        await WaitForNonStaleProjectionDataAsync(_timeout);
+
+        // jasperfx#1499: as ParkedIdentityCompliance, the daemon's parked set lags the committed progression
+        await WaitForTheDaemonToCatchUpAsync(daemon, _timeout);
 
         var row = (await parkedRowsAsync()).ShouldHaveSingleItem();
         row.IdentityText.ShouldBe(ParkedIdentityText.Format(parked));
