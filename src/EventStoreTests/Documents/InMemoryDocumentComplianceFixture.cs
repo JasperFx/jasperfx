@@ -189,6 +189,109 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
     /// </summary>
     public override bool SupportsMappedConcurrencyMember => true;
 
+    // jasperfx#1473. The in-memory store answers LINQ through LINQ to Objects, which is the oracle the LINQ suites
+    // compare against, so it claims every operator. RefusesUntranslatableLinqExpressions stays false: nothing is
+    // untranslatable here, so there is nothing to refuse.
+    public override bool SupportsLinqTerminators => true;
+
+    public override ComplianceLinqTerminators LinqTerminators { get; } = new InMemoryLinqTerminators();
+
+    public override bool SupportsLinqLast => true;
+
+    public override bool SupportsCaseSensitiveStringComparison => true;
+
+    public override bool SupportsStringComparisonOverloads => true;
+
+    public override bool LinqFollowsCSharpNullSemantics => true;
+
+    public override bool SupportsChildCollectionOperators => true;
+
+    public override bool SupportsLinqGroupBy => true;
+
+    public override bool SupportsLinqJoins => true;
+
+    public override bool SupportsDatePartMembers => true;
+
+    public override bool ComposesRepeatedPaging => true;
+
+    public override bool SupportsWhereAfterSelect => true;
+
+    public override bool SupportsDistinctByOnDocuments => true;
+
+    public override bool SupportsDistinctByAfterSelect => true;
+
+    public override bool SupportsComputedAggregateSelectors => true;
+
+    public override bool SupportsOperatorsAfterPaging => true;
+
+    public override bool SupportsAggregatesOverOrderedOrPagedQueries => true;
+
+    public override bool SupportsSelectManyResultSelectors => true;
+
+    public override bool SupportsOrderingGroupsBeforeTheSelect => true;
+
+    public override bool SupportsCountPredicatesInHaving => true;
+
+    public override bool SupportsAggregatesOverJoins => true;
+
+    /// <summary>
+    /// The in-memory store's terminators: LINQ to Objects, synchronously, over the store's queryable.
+    /// </summary>
+    private sealed class InMemoryLinqTerminators : ComplianceLinqTerminators
+    {
+        public override Task<T> FirstAsync<T>(IQueryable<T> queryable, CancellationToken token)
+            => Task.FromResult(queryable.First());
+
+        public override Task<T> SingleAsync<T>(IQueryable<T> queryable, CancellationToken token)
+            => Task.FromResult(queryable.Single());
+
+        public override Task<T?> SingleOrDefaultAsync<T>(IQueryable<T> queryable, CancellationToken token)
+            where T : default
+            => Task.FromResult<T?>(queryable.SingleOrDefault());
+
+        public override Task<long> LongCountAsync<T>(IQueryable<T> queryable, CancellationToken token)
+            => Task.FromResult(queryable.LongCount());
+
+        public override Task<TResult> SumAsync<T, TResult>(IQueryable<T> queryable,
+            Expression<Func<T, TResult>> selector, CancellationToken token)
+        {
+            // Queryable.Sum has one overload per numeric type, so dispatch on the selected values in memory.
+            var values = queryable.Select(selector).ToList();
+            object sum = typeof(TResult) switch
+            {
+                var t when t == typeof(int) => values.Cast<int>().Sum(),
+                var t when t == typeof(long) => values.Cast<long>().Sum(),
+                var t when t == typeof(decimal) => values.Cast<decimal>().Sum(),
+                var t when t == typeof(double) => values.Cast<double>().Sum(),
+                var t when t == typeof(float) => values.Cast<float>().Sum(),
+                var t when t == typeof(int?) => values.Cast<int?>().Sum() ?? 0,
+                var t when t == typeof(decimal?) => values.Cast<decimal?>().Sum() ?? 0m,
+                _ => throw new NotSupportedException($"No in-memory Sum over {typeof(TResult)}")
+            };
+
+            return Task.FromResult((TResult)sum);
+        }
+
+        public override Task<TResult> MinAsync<T, TResult>(IQueryable<T> queryable,
+            Expression<Func<T, TResult>> selector, CancellationToken token)
+            => Task.FromResult(queryable.Select(selector).Min()!);
+
+        public override Task<TResult> MaxAsync<T, TResult>(IQueryable<T> queryable,
+            Expression<Func<T, TResult>> selector, CancellationToken token)
+            => Task.FromResult(queryable.Select(selector).Max()!);
+
+        public override Task<double> AverageAsync<T, TMember>(IQueryable<T> queryable,
+            Expression<Func<T, TMember>> selector, CancellationToken token)
+            => Task.FromResult(queryable.Select(selector).ToList().Select(x => Convert.ToDouble(x)).Average());
+
+        public override Task<T> LastAsync<T>(IQueryable<T> queryable, CancellationToken token)
+            => Task.FromResult(queryable.Last());
+
+        public override Task<T?> LastOrDefaultAsync<T>(IQueryable<T> queryable, CancellationToken token)
+            where T : default
+            => Task.FromResult<T?>(queryable.LastOrDefault());
+    }
+
     /// <inheritdoc />
     /// <remarks>
     /// The session argument is ignored, and legitimately so: the escape's whole meaning is that it
@@ -301,6 +404,33 @@ public class in_memory_document_session_events_compliance
 
 public class in_memory_pending_stream_actions_compliance
     : PendingStreamActionsCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_linq_where_compliance
+    : LinqWhereCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_linq_string_compliance
+    : LinqStringCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_linq_date_compliance
+    : LinqDateCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_linq_ordering_and_paging_compliance
+    : LinqOrderingAndPagingCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_linq_select_compliance
+    : LinqSelectCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_linq_aggregate_compliance
+    : LinqAggregateCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_linq_child_collection_compliance
+    : LinqChildCollectionCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_linq_group_by_compliance
+    : LinqGroupByCompliance<InMemoryDocumentComplianceFixture>;
+
+public class in_memory_linq_join_compliance
+    : LinqJoinCompliance<InMemoryDocumentComplianceFixture>;
 
 /// <summary>
 /// jasperfx#1474 / jasperfx#1471: enrolled so the suites are COMPILED against a real fixture. Every fact skips: the
