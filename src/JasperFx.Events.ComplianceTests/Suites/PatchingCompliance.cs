@@ -1007,6 +1007,97 @@ public abstract class PatchingCompliance<TFixture> : DocumentStorageComplianceSu
         loaded.NestedObject.Children.ShouldNotContain(x => x.Id == item.Id);
     }
 
+    private void skipUnlessRemoveLeavesAnAbsentMemberAbsent()
+    {
+        skipUnlessPatching();
+        Assert.SkipUnless(theFixture.PatchRemoveLeavesAnAbsentMemberAbsent,
+            "This store does not leave an absent member absent on a patch Remove (jasperfx#1498).");
+    }
+
+    /// <summary>
+    /// A target whose <see cref="CompliancePatchTarget.OptionalNumbers" /> and
+    /// <see cref="CompliancePatchTarget.OptionalChildren" /> were stored and then patched away, so the stored JSON has
+    /// neither member.
+    /// </summary>
+    private async Task<CompliancePatchTarget> persistWithoutOptionalArraysAsync(CompliancePatchChild child)
+    {
+        var target = CompliancePatchTarget.Random();
+        target.Number = 42;
+        target.OptionalNumbers = [3];
+        target.OptionalChildren = [child];
+        await PersistAsync(target);
+
+        await patchAsync(target.Id, p => p.Delete(x => x.OptionalNumbers));
+        await patchAsync(target.Id, p => p.Delete(x => x.OptionalChildren));
+
+        var loaded = await loadAsync(target.Id);
+        loaded.OptionalNumbers.ShouldBeNull();
+        loaded.OptionalChildren.ShouldBeNull();
+
+        return target;
+    }
+
+    /// <summary>
+    /// What a remove from an absent member must leave behind: the document as it was, the member still absent rather
+    /// than an empty array (Polecat before polecat#1267) or a failed update over a NULL document (Marten before
+    /// marten#6407).
+    /// </summary>
+    private async Task shouldBeUnchangedAsync(CompliancePatchTarget target)
+    {
+        var loaded = await loadAsync(target.Id);
+        loaded.Number.ShouldBe(42);
+        loaded.String.ShouldBe(target.String);
+        loaded.NumberArray.ShouldBe(target.NumberArray);
+        loaded.OptionalNumbers.ShouldBeNull();
+        loaded.OptionalChildren.ShouldBeNull();
+    }
+
+    // Marten patching_api.remove_all_from_an_absent_member_leaves_document_unchanged (marten#6407);
+    // Polecat remove_from_an_absent_member_leaves_the_document_unchanged (polecat#1267)
+    [Theory]
+    [InlineData(RemoveAction.RemoveFirst)]
+    [InlineData(RemoveAction.RemoveAll)]
+    public async Task remove_a_value_from_an_absent_member_leaves_the_document_unchanged(RemoveAction action)
+    {
+        skipUnlessRemoveLeavesAnAbsentMemberAbsent();
+        var target = await persistWithoutOptionalArraysAsync(CompliancePatchChild.Random());
+
+        await patchAsync(target.Id, p => p.Remove(x => x.OptionalNumbers!, 3, action));
+
+        await shouldBeUnchangedAsync(target);
+    }
+
+    // Polecat remove_of_an_object_from_an_absent_member_leaves_the_document_unchanged (polecat#1267)
+    [Theory]
+    [InlineData(RemoveAction.RemoveFirst)]
+    [InlineData(RemoveAction.RemoveAll)]
+    public async Task remove_an_object_from_an_absent_member_leaves_the_document_unchanged(RemoveAction action)
+    {
+        skipUnlessRemoveLeavesAnAbsentMemberAbsent();
+        var child = CompliancePatchChild.Random();
+        var target = await persistWithoutOptionalArraysAsync(child);
+
+        await patchAsync(target.Id, p => p.Remove(x => x.OptionalChildren!, child, action));
+
+        await shouldBeUnchangedAsync(target);
+    }
+
+    // Marten patching_api.remove_by_predicate_from_an_absent_member_leaves_document_unchanged (marten#6407)
+    [Theory]
+    [InlineData(RemoveAction.RemoveFirst)]
+    [InlineData(RemoveAction.RemoveAll)]
+    public async Task remove_by_predicate_from_an_absent_member_leaves_the_document_unchanged(RemoveAction action)
+    {
+        skipUnlessRemoveLeavesAnAbsentMemberAbsent();
+        skipUnlessElementPredicates();
+        var child = CompliancePatchChild.Random();
+        var target = await persistWithoutOptionalArraysAsync(child);
+
+        await patchAsync(target.Id, p => p.Remove(x => x.OptionalChildren!, x => x.Id == child.Id, action));
+
+        await shouldBeUnchangedAsync(target);
+    }
+
     // ------------------------------------------------------------ Delete
 
     // Marten and Polecat patching_api.delete_redundant_property
