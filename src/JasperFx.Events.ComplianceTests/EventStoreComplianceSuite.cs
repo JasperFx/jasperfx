@@ -232,6 +232,50 @@ public abstract class EventStoreComplianceSuite<TFixture, TOperations, TQuerySes
         => theFixture.WaitForNonStaleProjectionDataAsync(timeout);
 
     /// <summary>
+    /// jasperfx#1499: wait for the projections to catch up as <see cref="WaitForNonStaleProjectionDataAsync" /> does, and
+    /// then for every running shard of <paramref name="daemon" /> to have taken in the batches that got them there.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="WaitForNonStaleProjectionDataAsync" /> reads the progression the store committed. A shard commits a
+    /// batch's progression first and only then publishes what the batch changed in its own process -- the parked set,
+    /// the aggregate cache -- and moves its <see cref="ISubscriptionAgent.Position" />. A fact that asks the daemon about
+    /// that in-process state right after the store says it caught up, such as
+    /// <see cref="IProjectionDaemon.IsIdentityParked" />, raced that window, and lost it about one run in seventy on the
+    /// in-memory store. The position moves after the batch's in-process state is published, so a shard at the highest
+    /// sequence has published all of it.
+    /// </remarks>
+    protected async Task WaitForTheDaemonToCatchUpAsync(IProjectionDaemon daemon, TimeSpan timeout)
+    {
+        var deadline = DateTimeOffset.UtcNow.Add(timeout);
+        await WaitForNonStaleProjectionDataAsync(timeout).ConfigureAwait(false);
+
+        long highest = 0;
+        foreach (var database in await EventStore.AllDatabases().ConfigureAwait(false))
+        {
+            highest = Math.Max(highest,
+                await database.FetchHighestEventSequenceNumber(Cancellation).ConfigureAwait(false));
+        }
+
+        while (true)
+        {
+            var behind = daemon.CurrentAgents()
+                .Where(x => x.Status == AgentStatus.Running && x.Position < highest)
+                .ToList();
+
+            if (behind.Count == 0) return;
+
+            if (DateTimeOffset.UtcNow > deadline)
+            {
+                throw new TimeoutException(
+                    $"The daemon's shards did not take in event sequence {highest} within {timeout}: " +
+                    string.Join(", ", behind.Select(x => $"{x.Name.Identity} at {x.Position}")));
+            }
+
+            await Task.Delay(10, Cancellation).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
     /// Every row of a flat-table projection's table. See
     /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.QueryTableAsync"/> for why
     /// this is deliberately predicate-free.

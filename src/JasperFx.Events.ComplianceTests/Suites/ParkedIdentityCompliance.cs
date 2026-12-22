@@ -471,7 +471,10 @@ public abstract class ParkedIdentityCompliance<TFixture, TOperations, TQuerySess
         ParkingPoison.On(parked);
         await appendAsync(parked, new ParkPoisoned(), new ParkTicked());
         await appendAsync(bystander, new ParkTicked());
-        await WaitForNonStaleProjectionDataAsync(_timeout);
+
+        // jasperfx#1499: the daemon's parked set is published after the batch commits, so a fact that asks the daemon
+        // (IsIdentityParked) waits for the shard to take the batch in, not only for the store's progression
+        await WaitForTheDaemonToCatchUpAsync(daemon, _timeout);
 
         return (daemon, parked, bystander, resumeAfter);
     }
