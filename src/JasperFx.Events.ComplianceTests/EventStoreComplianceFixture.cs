@@ -27,7 +27,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// The products deliberately close it differently and convergence is a non-goal, so the compliance
 /// library is generic over the same pair rather than trying to unify them.
 /// </remarks>
-public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : IAsyncLifetime
+public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySession> : IAsyncLifetime
     where TOperations : TQuerySession, IStorageOperations
 {
     private Action<ComplianceStoreConfig>? _lastConfiguration;
@@ -64,7 +64,16 @@ public abstract class EventStoreComplianceFixture<TOperations, TQuerySession> : 
         var config = new ComplianceStoreConfig();
         configure(config);
 
+        // jasperfx#1467/#1468: the fixture's axis, on top of the suite's own configuration
+        applyAxes(config);
+
         await BuildStoreAsync(config).ConfigureAwait(false);
+
+        // jasperfx#1468: a partitioned store refuses a tenant's first append until the tenant is registered
+        if (config.TenantPartitionedEvents)
+        {
+            await RegisterTenantsAsync(ComplianceTenants.All).ConfigureAwait(false);
+        }
 
         CurrentConfig = config;
         _lastConfiguration = configure;

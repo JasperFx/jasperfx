@@ -317,7 +317,11 @@ public abstract class PendingEventAgeCompliance<TFixture, TOperations, TQuerySes
         // acme's later event does not keep globex behind
         ages[3].Timestamp.ShouldBeNull();
 
-        // No tenant: every tenant's events count
-        ShouldBeTheTimestampOf(ages[4], globex);
+        // No tenant: every tenant's events count. jasperfx#1468: unless every tenant draws its own sequence, where a
+        // store-wide position compares against each tenant's own and acme's position says nothing about globex's
+        if (!EventStore.DistributesAgentsPerTenant)
+        {
+            ShouldBeTheTimestampOf(ages[4], globex);
+        }
     }
 }

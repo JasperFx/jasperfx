@@ -57,6 +57,56 @@ public sealed class ComplianceStoreConfig
     public StreamIdentity? StreamIdentity { get; set; }
 
     /// <summary>
+    /// The append mode to build the store with (jasperfx#1467). Null leaves the store on its own default: Rich in
+    /// Marten, Quick in Polecat and Fisher.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Normally set by the fixture's <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.AppendModeAxis" />
+    /// rather than by a suite, so that every suite enrolled over an axis fixture runs under the other mode. A plain
+    /// property for the same reason as <see cref="StreamIdentity" />: the value is the shared
+    /// <see cref="EventAppendMode" />, the options object it hangs off is the product's own event graph.
+    /// </para>
+    /// <para>
+    /// A fixture that ignores it does not fail anything. It runs the suite twice under one mode, which is why the
+    /// axis refuses to run unless the fixture declares the mode with
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsRichAppendMode" /> or
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsQuickAppendMode" />.
+    /// </para>
+    /// </remarks>
+    public EventAppendMode? AppendMode { get; set; }
+
+    /// <summary>
+    /// Where the store keeps DCB tags (jasperfx#1467). Null leaves the store on its own default, which is
+    /// <see cref="ComplianceTagStorage.TagTables" /> in every product today.
+    /// </summary>
+    /// <remarks>
+    /// Normally set by <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.TagStorageAxis" />; see
+    /// <see cref="AppendMode" />.
+    /// </remarks>
+    public ComplianceTagStorage? TagStorage { get; set; }
+
+    /// <summary>
+    /// Partition the event storage by tenant, each tenant with its own event sequence (jasperfx#1468): Marten's and
+    /// Polecat's <c>Events.UseTenantPartitionedEvents</c>, which the shared contract reports through
+    /// <see cref="IEventStore.DistributesAgentsPerTenant" />.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Implies <see cref="ConjoinedEventTenancy" />: a partition per tenant needs a tenant on every event. A store
+    /// that also needs a particular append mode for it (Marten refuses Rich) picks it in its own fixture when this is
+    /// set and <see cref="AppendMode" /> is null.
+    /// </para>
+    /// <para>
+    /// A tenant's partition has to exist before its first append, so a fixture building a partitioned store
+    /// registers every tenant in <see cref="ComplianceTenants.All" /> once the store exists, through
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.RegisterTenantsAsync" />. The shared base
+    /// does that itself in <c>ConfigureAsync</c>.
+    /// </para>
+    /// </remarks>
+    public bool TenantPartitionedEvents { get; set; }
+
+    /// <summary>
     /// Persist correlation and causation metadata onto appended events. Off by default in both
     /// products, and spelled differently in each — Marten's <c>Events.MetadataConfig</c>, Polecat's
     /// <c>Events.EnableCorrelationId</c>/<c>EnableCausationId</c>.
@@ -169,6 +219,14 @@ public sealed class ComplianceStoreConfig
     public bool HasJobHost { get; set; }
 
     /// <summary>
+    /// jasperfx#1472: let events be marked as skipped, so reads leave them out — Marten's
+    /// <c>Events.EnableEventSkippingInProjectionsOrSubscriptions</c>. A plain property the fixture resolves, for the
+    /// same reason as <see cref="StreamIdentity" />. Only <c>EventSkippingCompliance</c> sets it, gated by
+    /// <c>SupportsEventSkipping</c>.
+    /// </summary>
+    public bool EnableEventSkipping { get; set; }
+
+    /// <summary>
     /// Turn on extended progression tracking (jasperfx#537): heartbeat, agent status, pause reason, running node
     /// and the classified failure written onto each shard's progression row and read back by
     /// <c>AllProjectionProgress</c>. Set by the progression suites (jasperfx#1470).
@@ -239,6 +297,17 @@ public sealed class ComplianceStoreConfig
     }
 
     /// <summary>
+    /// jasperfx#1472: store events of <typeparamref name="T" /> under <paramref name="eventTypeName" />. See
+    /// <see cref="IComplianceStoreRegistrar.MapEventType" />.
+    /// </summary>
+    public ComplianceStoreConfig MapEventType<T>(string eventTypeName)
+    {
+        EventTypes.Add(typeof(T));
+        _registrations.Add(registrar => registrar.MapEventType(typeof(T), eventTypeName));
+        return this;
+    }
+
+    /// <summary>
     /// Event types the suite asked to be stored through a binary serializer, with the serializer.
     /// </summary>
     public List<(Type Event, IEventBinarySerializer Serializer)> BinarySerializers { get; } = new();
@@ -270,6 +339,26 @@ public sealed class ComplianceStoreConfig
         _registrations.Add(registrar =>
         {
             var registration = registrar.RegisterTagType<TTag>(tableSuffix);
+            if (aggregateType != null)
+            {
+                registration.ForAggregate(aggregateType);
+            }
+        });
+
+        return this;
+    }
+
+    /// <summary>
+    /// jasperfx#1472: register a tag type through the explicit, trim and AOT safe overload. Listed in
+    /// <see cref="TagTypes" /> like any tag type. See <see cref="IComplianceStoreRegistrar.RegisterTagType{TTag,TInner}" />.
+    /// </summary>
+    public ComplianceStoreConfig RegisterTagType<TTag, TInner>(Func<TTag, TInner> unwrapper, string tableSuffix,
+        Type? aggregateType = null) where TTag : notnull where TInner : notnull
+    {
+        TagTypes.Add((typeof(TTag), tableSuffix, aggregateType));
+        _registrations.Add(registrar =>
+        {
+            var registration = registrar.RegisterTagType(unwrapper, tableSuffix);
             if (aggregateType != null)
             {
                 registration.ForAggregate(aggregateType);

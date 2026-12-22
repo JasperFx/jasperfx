@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using JasperFx.Events.Projections;
@@ -1022,6 +1023,7 @@ public abstract class ConjoinedEventTenancyCompliance<TFixture, TOperations, TQu
 
         var shared = Guid.NewGuid();
         var tenants = Enumerable.Range(0, RebuildTenantCount).Select(i => $"tenant{i:D4}").ToArray();
+        await theFixture.RegisterTenantsIfPartitionedAsync(tenants);
 
         foreach (var tenant in tenants)
         {
@@ -1044,4 +1046,125 @@ public abstract class ConjoinedEventTenancyCompliance<TFixture, TOperations, TQu
             ledger.ScanCount.ShouldBe(1);
         }
     }
+
+    #region Stream types and multi-stream projections per tenant (jasperfx#1472)
+
+    private static readonly Action<ComplianceStoreConfig> _multiStreamConfiguration = config =>
+    {
+        config.SchemaName = "compliance_conjoined_multi_stream";
+        config.ConjoinedEventTenancy = true;
+
+        config.AddEventType<EmployeeHired>();
+        config.AddEventType<EmployeeDeparted>();
+
+        config.AddProjection(new ComplianceDepartmentProjection(), ProjectionLifecycle.Inline);
+    };
+
+    /// <summary>
+    /// Marten's <c>Bug_3995_start_stream_with_for_tenant_and_aggregate_type_mapper.should_have_the_aggregate_type</c>:
+    /// a stream a tenant starts for an aggregate type records that type.
+    /// </summary>
+    [Fact]
+    public async Task a_tenant_stream_started_for_an_aggregate_records_its_aggregate_type()
+    {
+        var streamId = Guid.NewGuid();
+        await appendAsync(TenantA, streamId, new ConsignmentBooked("Boston"), new ConsignmentScanned("Depot"));
+
+        await using var session = await openForTenantAsync(TenantA);
+        var state = await EventsFor(session).FetchStreamStateAsync(streamId, Cancellation);
+
+        state.ShouldNotBeNull();
+        state.AggregateType.ShouldBe(typeof(ComplianceConsignment));
+    }
+
+    /// <summary>
+    /// The same, through a session switched to the tenant (Marten's <c>theSession.ForTenant("one")</c>).
+    /// </summary>
+    [Fact]
+    public async Task a_stream_started_through_a_session_switched_to_a_tenant_records_its_aggregate_type()
+    {
+        Assert.SkipUnless(theFixture.SupportsSessionTenantSwitching,
+            "This event store does not switch an open session to another tenant.");
+
+        var streamId = Guid.NewGuid();
+
+        await using (var session = OpenSession())
+        {
+            var tenant = theFixture.ForTenant(session, TenantA);
+            EventsFor(tenant).StartStream<ComplianceConsignment>(streamId, new ConsignmentBooked("Boston"));
+            await SaveChangesAsync(session);
+        }
+
+        await using var query = await openForTenantAsync(TenantA);
+        var state = await EventsFor(query).FetchStreamStateAsync(streamId, Cancellation);
+
+        state.ShouldNotBeNull();
+        state.AggregateType.ShouldBe(typeof(ComplianceConsignment));
+    }
+
+    private async Task hireAsync(string tenantId, params object[] events)
+    {
+        await using var session = await openForTenantAsync(tenantId);
+        EventsFor(session).StartStream(Guid.NewGuid(), events);
+        await SaveChangesAsync(session);
+    }
+
+    /// <summary>
+    /// Marten's <c>Bug_3946_tenancy_with_for_tenant_and_projection_issues</c> (without the rebuild) and
+    /// <c>ConjoinedTenancyProjectionsTests.ForEventsAppendedToTenantedSession_AndConjoinedTenancyProjection_ShouldBeUpdated</c>:
+    /// an inline multi-stream projection over one tenant's events writes that tenant's document, and the same
+    /// identity in another tenant is a separate document.
+    /// </summary>
+    [Fact]
+    public async Task an_inline_multi_stream_projection_writes_each_tenants_document_into_that_tenant()
+    {
+        await theFixture.ConfigureAsync(_multiStreamConfiguration);
+
+        var dept = "eng-" + Guid.NewGuid().ToString("N");
+        await hireAsync(TenantA, new EmployeeHired(dept, "Ada"));
+        await hireAsync(TenantA, new EmployeeHired(dept, "Grace"));
+        await hireAsync(TenantB, new EmployeeHired(dept, "Edsger"));
+
+        await using (var a = await openForTenantAsync(TenantA))
+        {
+            var doc = await LoadDocumentAsync<ComplianceDepartment>(a, dept);
+            doc.ShouldNotBeNull();
+            doc.HeadCount.ShouldBe(2);
+            doc.Names.OrderBy(x => x).ToArray().ShouldBe(new[] { "Ada", "Grace" });
+        }
+
+        await using var b = await openForTenantAsync(TenantB);
+        var other = await LoadDocumentAsync<ComplianceDepartment>(b, dept);
+        other.ShouldNotBeNull();
+        other.HeadCount.ShouldBe(1);
+        other.Names.ShouldBe(new List<string> { "Edsger" });
+    }
+
+    /// <summary>
+    /// Marten's <c>Bug_3946_tenancy_with_for_tenant_and_projection_issues</c> with <c>useRebuild: true</c>: a rebuild
+    /// of a multi-stream projection puts each document back into its own tenant.
+    /// </summary>
+    [Fact]
+    public async Task a_rebuilt_multi_stream_projection_puts_each_document_back_into_its_tenant()
+    {
+        SkipUnlessDaemonIsSupported();
+        await theFixture.ConfigureAsync(_multiStreamConfiguration);
+
+        var dept = "ops-" + Guid.NewGuid().ToString("N");
+        await hireAsync(TenantA, new EmployeeHired(dept, "Ada"), new EmployeeHired(dept, "Grace"));
+        await hireAsync(TenantB, new EmployeeHired(dept, "Edsger"));
+
+        var daemon = await StartDaemonAsync();
+        await daemon.RebuildProjectionAsync<ComplianceDepartment>(Cancellation);
+
+        await using (var a = await openForTenantAsync(TenantA))
+        {
+            (await LoadDocumentAsync<ComplianceDepartment>(a, dept))!.HeadCount.ShouldBe(2);
+        }
+
+        await using var b = await openForTenantAsync(TenantB);
+        (await LoadDocumentAsync<ComplianceDepartment>(b, dept))!.HeadCount.ShouldBe(1);
+    }
+
+    #endregion
 }

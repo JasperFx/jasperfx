@@ -30,6 +30,21 @@ public interface IComplianceStoreRegistrar
     ITagTypeRegistration RegisterTagType<TTag>(string tableSuffix) where TTag : notnull;
 
     /// <summary>
+    /// jasperfx#1472: register a DCB tag type with an explicit unwrapper, the overload that works under trimming and
+    /// Native AOT. Maps to the store's own <c>Events.RegisterTagType&lt;TTag, TInner&gt;(unwrapper, tableSuffix)</c>,
+    /// which is <see cref="EventRegistry.RegisterTagType{TTag,TInner}" /> in every store.
+    /// </summary>
+    /// <remarks>
+    /// Carries a throwing default: only the explicit registration fact of
+    /// <see cref="DcbTagLifecycleCompliance{TFixture,TOperations,TQuerySession}" /> calls it, gated by
+    /// <c>SupportsExplicitTagTypeRegistration</c>.
+    /// </remarks>
+    ITagTypeRegistration RegisterTagType<TTag, TInner>(Func<TTag, TInner> unwrapper, string tableSuffix)
+        where TTag : notnull where TInner : notnull
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement RegisterTagType<TTag, TInner>, so it cannot run the explicit tag type registration fact (jasperfx#1472).");
+
+    /// <summary>
     /// Register a binary serializer for one event type. Maps to each store's
     /// <c>Events.UseBinarySerializer&lt;TEvent&gt;(serializer)</c>.
     /// </summary>
@@ -309,4 +324,18 @@ public interface IComplianceStoreRegistrar
         where TDoc : notnull where TTag : notnull where TId : notnull
         => throw new NotSupportedException(
             $"{GetType().FullName} does not implement AddSingleTagProjection, so it cannot run the single-tag projection facts (jasperfx#1420).");
+
+    /// <summary>
+    /// jasperfx#1472: store events of <paramref name="eventType" /> under <paramref name="eventTypeName" /> rather than
+    /// the name derived from the CLR type — Marten's <c>Events.MapEventType(type, name)</c>, which sets
+    /// <see cref="IEventType.EventTypeName" /> on the store's own mapping.
+    /// </summary>
+    /// <remarks>
+    /// Carries a throwing default: only the alias facts of
+    /// <see cref="EventTypeMappingCompliance{TFixture,TOperations,TQuerySession}" /> call it, gated by
+    /// <c>SupportsEventTypeAliases</c>.
+    /// </remarks>
+    void MapEventType(Type eventType, string eventTypeName)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement MapEventType, so it cannot run the event type alias facts (jasperfx#1472).");
 }

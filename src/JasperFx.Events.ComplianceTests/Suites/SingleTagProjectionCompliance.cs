@@ -149,6 +149,10 @@ public abstract class SingleTagProjectionCompliance<TFixture, TOperations, TQuer
     // Each event in a stream of its own: the grouping is by tag, never by stream
     private async Task appendAsync(object body, params int[] cabins)
     {
+        // jasperfx#1467: Marten's HStore tag storage keeps one value per tag type on an event
+        Assert.SkipUnless(cabins.Length < 2 || theFixture.SupportsSeveralValuesOfOneTagType,
+            "This event store's tag storage keeps one value per tag type on an event");
+
         await using var session = OpenSession();
         var wrapped = EventsFor(session).BuildEvent(body);
         foreach (var cabin in cabins) wrapped.WithTag(new CabinNumber(cabin));

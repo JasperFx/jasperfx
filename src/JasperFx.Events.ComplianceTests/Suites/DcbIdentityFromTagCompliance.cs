@@ -102,6 +102,10 @@ public abstract class DcbIdentityFromTagCompliance<TFixture, TOperations, TQuery
 
     private async Task appendTaggedAsync(object body, params Guid[] ledgers)
     {
+        // jasperfx#1467: Marten's HStore tag storage keeps one value per tag type on an event
+        Assert.SkipUnless(ledgers.Length < 2 || theFixture.SupportsSeveralValuesOfOneTagType,
+            "This event store's tag storage keeps one value per tag type on an event");
+
         await using var session = OpenSession();
         var tagged = EventsFor(session).BuildEvent(body);
         foreach (var ledger in ledgers) tagged.WithTag(new LedgerTag(ledger));

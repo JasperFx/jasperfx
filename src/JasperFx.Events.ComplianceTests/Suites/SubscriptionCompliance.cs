@@ -610,6 +610,11 @@ public abstract class SubscriptionCompliance<TFixture, TOperations, TQuerySessio
     {
         SkipUnlessDaemonIsSupported();
 
+        // jasperfx#1468: a store-wide floor names no position when every tenant draws its own sequence, and the
+        // shared daemon refuses it there (rewindSubscriptionPerTenantAsync), pointing at the per-tenant overload
+        Assert.SkipWhen(EventStore.DistributesAgentsPerTenant,
+            "Every tenant has its own sequence in this store, so a store-wide sequence floor is refused");
+
         var streamId = await aBeaconAsync(new BeaconLit("Eilenach"), new BeaconDimmed(1),
             new BeaconDimmed(2), new BeaconDimmed(3), new BeaconExtinguished());
 

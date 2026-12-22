@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Threading.Tasks;
 using JasperFx.Events.Documents;
 using Shouldly;
@@ -197,4 +199,111 @@ public abstract class EventDataQueryCompliance<TFixture, TOperations, TQuerySess
         (await Loads.ToListAsync(Cancellation)).ShouldBeEmpty();
         (await Loads.CountAsync(Cancellation)).ShouldBe(0);
     }
+
+    #region Raw events by a predicate over IEvent (jasperfx#1472)
+
+    // The same-named querying_event_data_with_linq classes in Marten, Polecat and Fisher, cut down to what the
+    // single-Where seam can say: one predicate over the envelope's members. Their ordering, paging, Any, First
+    // and Select facts are a query provider's operator set, which stays out of scope.
+
+    private void skipUnlessRawEventPredicates()
+        => Assert.SkipUnless(theFixture.SupportsRawEventPredicates,
+            "This event store does not run a predicate over IEvent through the compliance fixture.");
+
+    private async Task<IReadOnlyList<IEvent>> rawEventsAsync(Expression<Func<IEvent, bool>> filter)
+    {
+        await using var query = OpenSession();
+        return await theFixture.QueryRawEventsAsync(query, filter, Cancellation);
+    }
+
+    private async Task<(Guid First, Guid Second)> twoStreamsAsync()
+    {
+        var first = await aStreamAsync(new BargeLoaded("Coal", 100), new BargeUnloaded("Coal", 100));
+        var second = await aStreamAsync(new BargeLoaded("Steel", 200), new BargeUnloaded("Steel", 200));
+        return (first, second);
+    }
+
+    /// <summary>The <c>can_fetch_all_events</c> facts: every event of every stream.</summary>
+    [Fact]
+    public async Task a_raw_event_predicate_true_of_every_event_returns_every_event()
+    {
+        skipUnlessRawEventPredicates();
+        await twoStreamsAsync();
+
+        (await rawEventsAsync(e => e.Version > 0)).Count.ShouldBe(4);
+    }
+
+    /// <summary>The <c>can_fetch_by_version</c> facts.</summary>
+    [Fact]
+    public async Task raw_events_by_version()
+    {
+        skipUnlessRawEventPredicates();
+        var (first, second) = await twoStreamsAsync();
+
+        var events = await rawEventsAsync(e => e.Version == 1);
+        events.Count.ShouldBe(2);
+        events.Select(x => x.StreamId).OrderBy(x => x).ShouldBe(new[] { first, second }.OrderBy(x => x));
+        events.ShouldAllBe(x => x.Data is BargeLoaded);
+    }
+
+    /// <summary>The <c>can_search_by_stream</c> facts.</summary>
+    [Fact]
+    public async Task raw_events_by_stream()
+    {
+        skipUnlessRawEventPredicates();
+        var (first, _) = await twoStreamsAsync();
+
+        var events = await rawEventsAsync(e => e.StreamId == first);
+        events.Count.ShouldBe(2);
+        events.ShouldAllBe(x => x.StreamId == first);
+    }
+
+    /// <summary>
+    /// The <c>can_query_against_event_metadata</c> / <c>can_query_against_event_metadata_sequence</c> facts, relative
+    /// to the first stream's own sequence numbers rather than to a sequence that starts at 1.
+    /// </summary>
+    [Fact]
+    public async Task raw_events_by_sequence()
+    {
+        skipUnlessRawEventPredicates();
+        var (first, _) = await twoStreamsAsync();
+
+        long last;
+        await using (var session = OpenSession())
+        {
+            last = (await EventsFor(session).FetchStreamAsync(first, token: Cancellation)).Max(x => x.Sequence);
+        }
+
+        var events = await rawEventsAsync(e => e.Sequence <= last);
+        events.Count.ShouldBe(2);
+        events.ShouldAllBe(x => x.StreamId == first);
+    }
+
+    /// <summary>Polecat's and Fisher's <c>can_filter_by_event_type_name</c>.</summary>
+    [Fact]
+    public async Task raw_events_by_event_type_name()
+    {
+        skipUnlessRawEventPredicates();
+        await twoStreamsAsync();
+
+        var typeName = EventTypeNameFor<BargeLoaded>();
+        var events = await rawEventsAsync(e => e.EventTypeName == typeName);
+        events.Count.ShouldBe(2);
+        events.ShouldAllBe(x => x.Data is BargeLoaded);
+    }
+
+    /// <summary>The <c>can_fetch_all_events_after_now</c> / <c>can_fetch_all_events_after_timestamp</c> facts.</summary>
+    [Fact]
+    public async Task raw_events_by_timestamp()
+    {
+        skipUnlessRawEventPredicates();
+        var before = DateTimeOffset.UtcNow.AddMinutes(-1);
+        await twoStreamsAsync();
+        var after = DateTimeOffset.UtcNow.AddMinutes(1);
+
+        (await rawEventsAsync(e => e.Timestamp > before)).Count.ShouldBe(4);
+        (await rawEventsAsync(e => e.Timestamp > after)).ShouldBeEmpty();
+    }
+
+    #endregion
 }

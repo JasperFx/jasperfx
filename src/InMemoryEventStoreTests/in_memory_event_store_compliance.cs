@@ -143,6 +143,14 @@ public class dcb_tag_query_and_consistency_compliance
 public class dcb_append_condition_compliance
     : DcbAppendConditionCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// jasperfx#1472: the store has no tombstones or archiving, so the lifecycle facts it runs are the assignment,
+// compaction and registration ones. It has no conjoined tenancy, so every conjoined fact skips.
+public class dcb_tag_lifecycle_compliance
+    : DcbTagLifecycleCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class dcb_conjoined_tenancy_compliance
+    : DcbConjoinedTenancyCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 public class assign_tag_where_compliance
     : AssignTagWhereCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
@@ -165,3 +173,13 @@ public class dcb_stream_identity_tag_compliance
 
 public class single_tag_projection_compliance
     : SingleTagProjectionCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+// jasperfx#1472: the new event suites a prototyping store can run. Not StreamIdentityGuardCompliance (it compacts,
+// which this store does not do), EventTypeMappingCompliance (a "new build" is a new store, and this one keeps its
+// events in the store instance, so they would be gone) or ProjectionValidationCompliance (this store never runs the
+// projection graph's validation, so it refuses nothing at build time).
+public class event_append_compliance
+    : EventAppendCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class aggregation_convention_compliance
+    : AggregationConventionCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;

@@ -636,8 +636,8 @@ is saved the stream is appendable again — plainly, at an expected version, and
 all come back at the version it had, that unarchiving a stream that is not archived or does not exist is
 a no-op that creates nothing, that a re-opened stream can be archived again, and that only the stream
 named is re-opened: not its neighbours, not a string-keyed sibling, and under conjoined tenancy not the
-same id in another tenant. The suite has no append-mode axis, so a store with more than one append path
-covers the others in its own tests. Unarchive and append in the *same* save is deliberately not pinned:
+same id in another tenant. A store with more than one append path runs the suite again over an append-mode
+axis fixture (see "Fixture axes" below). Unarchive and append in the *same* save is deliberately not pinned:
 a store that checks for an archived stream before it writes the batch refuses that append.
 
 ### The DCB append condition, raced (marten#5887)
@@ -689,7 +689,8 @@ commits having missed the in-flight event. Either its read saw it, or its save f
 Left with the products, because they are storage rather than behaviour:
 
 * the version rows a check does or does not move;
-* alternative tag storage layouts, such as Marten's HStore mode;
+* alternative tag storage layouts themselves, such as Marten's HStore mode. The *behaviour* under each layout is
+  shared: the DCB suites run again over a tag-storage axis fixture (see "Fixture axes" below);
 * any setting a store offers for rolling a cluster onto type-scoped checks, such as Marten's
   `TagValueRecordingEventTypes` step and the conflict it misses when the step is skipped.
 
@@ -1106,6 +1107,146 @@ will hit an ambiguity between that product's async LINQ terminators and
 `JasperFx.Events.Documents.DocumentQueryableExtensions`, which share names and receiver types.
 Scoping or removing the global using for the compliance compile resolves it.
 
+### Appends, stream identity, type mapping, conventions and validation (jasperfx#1472)
+
+Six suites from the Marten test inventory (marten#6366, workstream 3d). Each fact names the Marten test it was ported
+from.
+
+- `EventAppendCompliance`: what `StartStream`, `AppendOptimistic` and `AppendExclusive` refuse (an existing stream, no
+  events, a missing string-keyed stream, a lost optimistic race) and several streams in one unit of work. It is the first
+  suite to assert `ComplianceExceptionKind.ExistingStreamIdCollision`. The Guid-keyed missing-stream pair is in
+  `EventFailureCategoryCompliance` (jasperfx#1469). No new seam.
+- `StreamIdentityGuardCompliance`: `Guid.Empty`, `""` and `null` name no stream, so a read, a live fold, `FetchLatest`
+  or `CompactStreamAsync` never treats them as a wildcard (marten#6283). No new seam.
+- `EventTypeMappingCompliance`: the event type name, not the CLR type, is what a store resolves. A "new build" of the
+  application is a second configuration over the same schema, as in `UpcastingCompliance`. The alias facts go through
+  the new registrar member `MapEventType`, gated on `SupportsEventTypeAliases`. An unknown type and an undeserializable
+  payload on read are `EventFailureCategoryCompliance`'s (jasperfx#1469).
+- `AggregationConventionCompliance`: `Create` versus `Apply` versus a default constructor, an event constructor beside
+  `ShouldDelete`, `Apply` on a base type or interface, the stamped `Version` member and unhandled events, each a theory
+  over Live, Inline and Async. CLR-shape-only cases stay with the products.
+- `ProjectionValidationCompliance`: registrations refused when the store is built (two projections with one name, a
+  version-bumped aggregate projection started from the prior version's mark) and the neighbours that are accepted.
+  `NaturalKeyRegistrationCompliance` is the precedent.
+- `EventSkippingCompliance`: events marked skipped are left out of the live fold, `FetchLatest` and `FetchForWriting`.
+  Declare-then-implement: gated on `SupportsEventSkipping` (default false), with the fixture seam
+  `MarkEventsAsSkippedAsync` and `ComplianceStoreConfig.EnableEventSkipping`.
+
+### The DCB tag lifecycle (jasperfx#1472)
+
+`DcbTagLifecycleCompliance` pins what happens to DCB tags when the events carrying them stop being, or start
+being, what a boundary reads without anything being appended: `TombstoneStream`, `ArchiveStream` and
+`UnArchiveStream`, `AssignTagWhere` and `CompactStreamAsync`. Two rules cover it. A boundary that read events an
+operation then took away or added loses its save with a `DcbConcurrencyException`. And a tag value whose last
+carrier is tombstoned is gone, from `QueryByTagsAsync`, `EventsExistAsync` and `FetchTagValuesAsync`, because a tag
+can be personal data (marten#6035, polecat#890).
+
+The facts come from Marten's `Bug_6035_tombstone_erases_dcb_tag_values` (which says it carries the same facts as
+Polecat's `tombstone_tag_erasure_tests`), `Bug_6078_operations_move_dcb_tag_versions`, `deleting_tagged_events` and
+`explicit_tag_type_registration`. Those classes assert on the store's version rows; the facts here assert what the
+rows exist for, the conflict a later save gets and what a read returns. **Left with the stores:** the version rows
+themselves and whether an operation moves or deletes them, the facts that delete those rows to imitate a store older
+than the version table, `DcbConflictScope` (Marten's own setting), and the cleaner and tenant-data deletes
+(`DeleteSingleEventStreamAsync`, `DeleteAllTenantDataAsync`), which are not on the shared contract.
+
+The facts gate on the operation they use: `SupportsTombstoneStream`, `SupportsStreamArchiving`,
+`SupportsUnarchiveStream`, `SupportsTagValueListing`, `SupportsBatchedQueries`. One gate is new,
+`SupportsExplicitTagTypeRegistration` (default false), for the one fact that registers its tags through
+`IComplianceStoreRegistrar.RegisterTagType<TTag, TInner>(unwrapper, tableSuffix)`, the trim and AOT safe overload.
+The registrar member has a throwing default; it is one forward to the store's own
+`Events.RegisterTagType<TTag, TInner>`. The registration rules (the first registration wins, a conflicting inner type
+and an empty suffix are refused) are `EventRegistry`'s own and JasperFx's `EventRegistryTagTypeTests` pin them, so
+Marten's copies of them run the same code twice.
+
+`compacting_a_tagged_stream_leaves_its_survivor_and_its_neighbour_in_the_tag_reads` also pins that the compacted
+event keeps the tags of the event it replaced: four tagged events, three on the compacted stream, leave two in a tag
+read.
+
+### DCB under conjoined tenancy (jasperfx#1472)
+
+`DcbConjoinedTenancyCompliance` scopes every DCB surface to the session's tenant: tag reads, `EventsExistAsync`,
+`AggregateByTagsAsync`, the batched tag reads, `FetchForWritingByTags` and its conflict check, `AssignTagWhere`, and
+the tombstone and archive conflicts. Two tenants sharing a tag value is the ordinary case, since a tag is usually a
+business key, and a conflict check scoped by tag value alone would make one tenant's append a conflict for the
+other's decision. Ported from Marten's `conjoined_tenancy_dcb_tag_tests` (Polecat's
+`conjoined_tenancy_dcb_and_natural_key_tests` has the same DCB facts), `Bug_6080_assign_tag_where_stays_in_its_tenant`,
+and the tenant facts of `Bug_6035` and `Bug_6078`. Every fact skips without `SupportsConjoinedEventTenancy`, and
+such a store is never asked to build the suite's store.
+
+### Batched tag reads and several boundaries in one session (jasperfx#1472)
+
+`IComplianceBatch` gains `QueryByTags` and `AggregateByTags<T>`, default members that throw, gated by
+`SupportsBatchedTagQueries` (default false). Every store's batch already has both under those names, so an adapter
+forwards two calls. The facts are Marten's `dcb_tag_queries_in_a_batch` (Polecat has the same class), in
+`DcbTagQueryAndConsistencyCompliance`, and one of them pins that a batched `AggregateByTags` is a read, not a
+boundary: it adds no conflict check to the save.
+
+`DcbAppendConditionCompliance` gains the facts for a session that fetches boundaries more than once, over the same
+tags or overlapping ones, or saves having appended nothing: Marten's `Bug_5280_repeated_boundary_fetch_tests`
+(marten#5280, a session that conflicted with itself), `dcb_repeated_boundary_fetch_edge_cases` and
+`dcb_noop_boundary_tag_version_tests`, less the facts that read version rows.
+
+### Fixture axes: append mode, tag storage, tenant partitioning (jasperfx#1467, jasperfx#1468)
+
+About 170 of Marten's tests only re-ran shared facts under another store configuration: 19 under QuickAppend,
+about 60 hand-written HStore copies of the DCB suites reusing the suites' own test names, and about 90 under
+`UseTenantPartitionedEvents`. An **axis** runs the existing suites under that configuration instead, with no new
+facts. A store subclasses its own fixture, overrides one axis member, and enrolls the suites with the subclass as
+`TFixture`:
+
+```csharp
+public class MartenQuickAppendComplianceFixture : MartenComplianceFixture
+{
+    public override EventAppendMode? AppendModeAxis => EventAppendMode.Quick;
+}
+
+public class quick_append_snapshot_lifecycle_compliance
+    : SnapshotLifecycleCompliance<MartenQuickAppendComplianceFixture, IDocumentOperations, IQuerySession>;
+```
+
+| Axis member | Sets on `ComplianceStoreConfig` | The store declares it with |
+|---|---|---|
+| `AppendModeAxis` | `AppendMode` (`EventAppendMode`) | `SupportsRichAppendMode`, `SupportsQuickAppendMode` |
+| `TagStorageAxis` | `TagStorage` (`ComplianceTagStorage.TagTables` / `HStore`) | `SupportsHStoreTagStorage` |
+| `TenantPartitionedAxis` | `TenantPartitionedEvents`, plus `ConjoinedEventTenancy` | `SupportsTenantPartitionedEvents` |
+
+`ConfigureAsync` applies the axis after the suite's own configuration, and only where the suite left the setting
+alone. It moves the store into a schema of its own (the suite's schema plus `_quick`, `_hstore`, `_part` and so on),
+so two cells never migrate each other's tables. An axis asked of a fixture that does not declare the mode refuses
+to build rather than skip: a fixture that ignored the setting would run one configuration twice and report it as
+two. The flags all default to false. Marten declares all four. Polecat and Fisher default to quick appends, so
+their extra cell, where they have one, is the rich mode.
+
+A fixture replays the three config properties onto its own options, the same way as `StreamIdentity`: Marten's
+`Events.AppendMode`, `Events.DcbStorageMode` and `Events.UseTenantPartitionedEvents`. Nothing a fact asserts may
+depend on the axis. Where a fact genuinely differs by mode, the fixture says so through a flag, as
+`SupportsEventTimestampOverrides` does for quick appends that take their timestamps from the database.
+
+**Tenant partitioning needs tenants registered.** A partitioned store refuses a tenant's first append until the
+tenant's partitions exist, so `ConfigureAsync` calls `RegisterTenantsAsync(ComplianceTenants.All)` once a
+partitioned store is built. `ComplianceTenants.All` lists every tenant id the suites open a session for, the
+default tenant included, which a store maps onto whatever its default partition is called (Marten's reserved
+`__default__`). A suite that starts using a new tenant id adds it there. Under the partitioned axis a missing id
+fails rather than skips, because a partitioned store refuses it too.
+
+`TenantPartitionedEventsCompliance` (`[RequiresCapability("SupportsTenantPartitionedEvents")]`, so Fisher is
+excused) holds what only a partitioned store has, ported from Marten's `TenantPartitionedEventsTests`:
+
+- `DistributesAgentsPerTenant`, against conjoined tenancy alone as the control.
+- Each tenant draws its own sequence from 1, and keeps it across saves and streams.
+- An append for an unregistered tenant is refused and leaves nothing behind. The failure type stays each store's
+  own: Marten raises SQLSTATE `MT002`.
+- `FetchHighestEventSequenceNumber(tenantId)` reads the tenant's own head.
+- A rebuild for one tenant projects that tenant only, does nothing for a tenant with no events, and records
+  progress under the tenant's own shard name at a position in the tenant's own sequence.
+- `DeleteProjectionProgressAsync` for one tenant tears down that tenant's documents and progress and leaves the
+  other tenant's.
+- The running daemon catches every tenant up on its own progress.
+
+Every fact registers fresh tenants, so the sequences start at 1 and no fact sees another fact's progress. Left with
+the products: the partition and sequence DDL, high-water internals (deleting a row to make a gap is not portable),
+the managed-tenant registry and sharded placement.
+
 ### Patching, identities and hierarchies (jasperfx#1474, jasperfx#1471)
 
 Under the rule that a test duplicated across Marten, Polecat and Fisher belongs here, four document suites came in
@@ -1182,6 +1323,11 @@ suites need a translation into its property-path DSL rather than a port: they ar
 ## What is deliberately out of scope
 
 Storage layout and DDL, table partitioning, node distribution / HotCold, and high-water detection
+internals. Tenant-partitioned events are the one partitioning that is in (jasperfx#1468): what a tenant sees,
+its own sequence and its own projection progress are behaviour, and the shared contract already reports the mode
+through `IEventStore.DistributesAgentsPerTenant`. The partitions, sequences and DDL behind it stay out. If a behavior only makes sense in terms of one engine's storage, it belongs in that
+product's own test suite, not here.
+
 internals, and behaviour only one store has. See the duplication rule above for what moves here.
 
 `DocumentQueryCompliance` pins a closed **minimum translatable set** — `Where`, `Select`, `OrderBy` /

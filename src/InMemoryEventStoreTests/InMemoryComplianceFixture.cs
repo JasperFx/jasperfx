@@ -128,6 +128,12 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // jasperfx#1317: the reference implementation of the tag value listing
     public override bool SupportsTagValueListing => true;
 
+    // jasperfx#1472: the registrar forwards RegisterTagType<TTag, TInner> to the store's EventRegistry
+    public override bool SupportsExplicitTagTypeRegistration => true;
+
+    // jasperfx#1472: no CompactStreamAsync, which is why StreamCompactingCompliance is not enrolled here either
+    public override bool SupportsStreamCompacting => false;
+
     // jasperfx#1342 / #1343: the reference store for tag rules, [DcbTag] and the DCB queries. It has no batched queries.
     public override bool SupportsTagRules => true;
 
@@ -225,6 +231,11 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
         // queries read
         public ITagTypeRegistration RegisterTagType<TTag>(string tableSuffix) where TTag : notnull
             => store.Events.RegisterTagType<TTag>(tableSuffix);
+
+        // jasperfx#1472: the explicit, AOT safe overload on the shared EventRegistry
+        public ITagTypeRegistration RegisterTagType<TTag, TInner>(Func<TTag, TInner> unwrapper, string tableSuffix)
+            where TTag : notnull where TInner : notnull
+            => store.Events.RegisterTagType(unwrapper, tableSuffix);
 
         // jasperfx#1343: the shared rules on EventRegistry
         public void TagWith<TEvent>(Func<TEvent, object?> rule) where TEvent : notnull
