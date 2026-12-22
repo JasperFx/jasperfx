@@ -807,6 +807,7 @@ alongside the event store — `JasperFx.Events.Documents`:
 | Soft deletes — exclusion, the four operators, undelete, hard delete, refusal on a hard-deleting type | `SoftDeleteCompliance` |
 | `ITracked` stamping and the created / last-modified timestamps | `DocumentMetadataCompliance` |
 | `Query<T>()`, its minimum translatable operator set, and the async terminators | `DocumentQueryCompliance` |
+| LINQ that Marten, Polecat and Fisher kept in step by hand (jasperfx#1473): where-clause operators, strings, dates, ordering and paging, projections, `Distinct`/`SelectMany`, aggregates and single-value terminators, child collections, `GroupBy` and joins. See "The shared LINQ suites" below | `LinqWhereCompliance`, `LinqStringCompliance`, `LinqDateCompliance`, `LinqOrderingAndPagingCompliance`, `LinqSelectCompliance`, `LinqAggregateCompliance`, `LinqChildCollectionCompliance`, `LinqGroupByCompliance`, `LinqJoinCompliance` |
 | The route from a session to its event store | `DocumentSessionEventsCompliance` |
 | The stream actions a session has queued but not committed | `PendingStreamActionsCompliance` |
 | Post-commit session listeners and the change set they receive | `DocumentCommitListenerCompliance` |
@@ -1156,6 +1157,27 @@ Tests that are duplicated but are .NET integration features rather than store be
 streaming, ETags and health checks, EF Core projections, pgvector projections) live in a separate .NET
 integration compliance package (jasperfx#1475) rather than here, so these suites stay close to pure
 store behaviour and to what the JVM port adopts.
+
+## The shared LINQ suites (jasperfx#1473)
+
+The `Linq*Compliance` suites are the LINQ tests the three stores kept in step by hand, moved up under the
+duplication rule. Membership is decided by duplication, not by operator coverage:
+
+* a fact moves up only if at least two of the three stores already tested the behaviour, and each fact names its
+  sources in a `// Ported from:` comment;
+* SQL-shape and expression-parsing tests, PostgreSQL-only operators (full text, JSONB containment, jsonpath) and
+  store-only APIs (`Include`, `Stats`, paged lists, compiled queries, raw JSON, the `IsOneOf`/`In`/`IsEmpty` markers)
+  stay in each store;
+* where the stores answer differently, the fact pins the answer two of them share and a capability flag on the fixture
+  lets the third excuse itself, with the reason recorded on the flag (`DocumentStorageComplianceFixture.Linq.cs`):
+  string case (`SupportsCaseSensitiveStringComparison`), `!=` against null (`LinqFollowsCSharpNullSemantics`), child
+  collection operators, `Last`, repeated paging, `DistinctBy`, operators after a projection, and so on.
+
+The terminators the document contract does not carry (`FirstAsync`, `SingleAsync`, `SumAsync`, ...) reach the store
+through `DocumentStorageComplianceFixture.LinqTerminators`, a `ComplianceLinqTerminators` the store implements by
+forwarding to its own extension methods. Many facts use LINQ to Objects as the oracle, as the stores' own ports did; the
+in-memory reference store answers through LINQ to Objects, so it runs every non-refusal fact. For the JVM port these
+suites need a translation into its property-path DSL rather than a port: they are the behavioural reference.
 
 ## What is deliberately out of scope
 
