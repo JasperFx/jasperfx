@@ -351,6 +351,42 @@ public class MethodCall : Frame
                 ReturnVariable.VariableType.CanBeCastTo<IAsyncDisposable>()) && DisposalMode == DisposalMode.UsingBlock;
     }
 
+    /// <summary>
+    ///     Whether the F# path should bind this call with <c>use</c> / <c>use!</c>.
+    /// </summary>
+    /// <remarks>
+    ///     Mirrors <see cref="shouldWriteInUsingBlock"/>, with F#-specific constraints:
+    ///     <list type="bullet">
+    ///         <item><c>use</c> / <c>use!</c> only apply to a newly initialized binding (<see cref="ReturnAction.Initialize"/>).</item>
+    ///         <item>Inside <c>task { }</c>, both <see cref="IDisposable"/> and <see cref="IAsyncDisposable"/> are valid; a type that implements both prefers <see cref="IAsyncDisposable"/>.</item>
+    ///         <item>Outside a computation expression, F# <c>use</c> requires <see cref="IDisposable"/>, so an <see cref="IAsyncDisposable"/>-only type in a synchronous body stays a <c>let</c> binding.</item>
+    ///     </list>
+    /// </remarks>
+    private bool shouldWriteInFSharpUsingBlock(GeneratedMethod method)
+    {
+        if (!shouldWriteInUsingBlock(method))
+        {
+            return false;
+        }
+
+        if (ReturnAction != ReturnAction.Initialize)
+        {
+            return false;
+        }
+
+        if (ReturnVariable!.VariableType.IsValueTuple())
+        {
+            return false;
+        }
+
+        if (method.AsyncMode == AsyncMode.AsyncTask)
+        {
+            return true;
+        }
+
+        return ReturnVariable.VariableType.CanBeCastTo<IDisposable>();
+    }
+
     public override void GenerateCode(GeneratedMethod method, ISourceWriter writer)
     {
         if (CommentText.IsNotEmpty())
@@ -405,6 +441,8 @@ public class MethodCall : Frame
         // Activity events use C#-specific object-initializer syntax; they are
         // intentionally not emitted on the F# path for milestone 1.
 
+        // DisposalMode.UsingBlock is handled in fsharpReturnActionCode: `use` / `use!`
+        // instead of `let` / `let!`. See jasperfx#1494.
         writer.Write($"{fsharpReturnActionCode(method)}{fsharpInvocationCode()}");
 
         if (CommentText.IsNotEmpty())
@@ -507,11 +545,21 @@ public class MethodCall : Frame
         }
 
         var awaited = IsAsync && insideTaskBlock;
+        var dispose = shouldWriteInFSharpUsingBlock(method);
 
         switch (ReturnAction)
         {
             case ReturnAction.Initialize:
-                // `let x =` (sync) or `let! x =` (await inside the task block)
+                // `let x =` / `let! x =`, or `use x =` / `use! x =` when DisposalMode.UsingBlock
+                // applies. Inside a `task { }` block F# `use`/`use!` accept IDisposable or
+                // IAsyncDisposable; when a type implements both, IAsyncDisposable is preferred —
+                // the same choice C# `await using` makes. Outside a computation expression, F#
+                // `use` requires IDisposable.
+                if (dispose)
+                {
+                    return awaited ? $"use! {ReturnVariable.Usage} = " : $"use {ReturnVariable.Usage} = ";
+                }
+
                 return awaited ? $"let! {ReturnVariable.Usage} = " : $"{ReturnVariable.FSharpAssignmentUsage} = ";
             case ReturnAction.Assign:
                 // F# reassignment of a `let mutable` binding uses the `<-` operator.
