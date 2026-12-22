@@ -24,7 +24,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// anything about the event store.
 /// </para>
 /// </remarks>
-public sealed class DocumentComplianceConfig
+public sealed partial class DocumentComplianceConfig
 {
     /// <summary>
     /// Optional schema/namespace override. When null the fixture picks its own.
@@ -409,6 +409,45 @@ public sealed class DocumentComplianceConfig
     public DocumentComplianceConfig MapVersionTo<T>(string memberName) where T : notnull
     {
         MappedVersionMembers.Add(new MappedVersionDeclaration(typeof(T), memberName));
+        return this;
+    }
+
+    /// <summary>
+    /// Document metadata columns a suite asked the store to map onto document members — Marten's and Polecat's
+    /// <c>Schema.For&lt;T&gt;().Metadata(m =&gt; m.CorrelationId.MapTo(x =&gt; x.Member))</c> — rather than reach the
+    /// document through a marker interface (jasperfx#1488).
+    /// </summary>
+    /// <remarks>
+    /// A member <em>name</em>, as with <see cref="MapVersionTo{T}" />: each store spells the mapping with its own
+    /// expression type. Mapping a column also turns it on for the type. Gated by
+    /// <see cref="DocumentStorageComplianceFixture.SupportsMappedMetadataMembers" />, which defaults false, so a fixture
+    /// that does not replay this skips the mapped-member facts rather than failing them.
+    /// </remarks>
+    public List<MappedMetadataDeclaration> MappedMetadataMembers { get; } = new();
+
+    /// <inheritdoc cref="MappedMetadataMembers" />
+    public DocumentComplianceConfig MapMetadataTo<T>(ComplianceMetadataColumn column, string memberName)
+        where T : notnull
+    {
+        MappedMetadataMembers.Add(new MappedMetadataDeclaration(typeof(T), column, memberName));
+        return this;
+    }
+
+    /// <summary>
+    /// Document types a suite needs a created timestamp recorded for — Marten's <c>Metadata.CreatedAt.Enabled</c>,
+    /// which is off by default there (jasperfx#1488).
+    /// </summary>
+    /// <remarks>
+    /// A store that records the created timestamp for every type can ignore this. A fixture that drops it on a store
+    /// where it is opt-in makes the created facts skip, not fail: they skip when
+    /// <see cref="JasperFx.Documents.StoredDocument.Created" /> comes back empty.
+    /// </remarks>
+    public List<Type> CreatedTimestampTypes { get; } = new();
+
+    /// <inheritdoc cref="CreatedTimestampTypes" />
+    public DocumentComplianceConfig TrackCreatedTimestamps<T>() where T : notnull
+    {
+        CreatedTimestampTypes.Add(typeof(T));
         return this;
     }
 }

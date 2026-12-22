@@ -216,6 +216,8 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override bool SupportsWhereAfterSelect => true;
 
+    public override bool SupportsWhereAfterAnonymousSelect => true;
+
     public override bool SupportsDistinctByOnDocuments => true;
 
     public override bool SupportsDistinctByAfterSelect => true;

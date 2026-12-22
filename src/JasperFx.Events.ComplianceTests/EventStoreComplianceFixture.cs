@@ -1565,6 +1565,36 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     /// </remarks>
     public virtual bool SupportsReadYourWrites => false;
 
+    /// <summary>
+    /// True in a store whose async daemon builds a projection batch again through the store's daemon batch pipeline
+    /// after a transient failure (jasperfx#1256), and whose fixture implements
+    /// <see cref="CreateTransientBatchBuildException" /> and <see cref="DaemonBatchRetryAttempts" />. Gates
+    /// <see cref="TransientBatchBuildCompliance{TFixture,TOperations,TQuerySession}" /> (jasperfx#1482).
+    /// </summary>
+    /// <remarks>Defaults to <strong>false</strong>.</remarks>
+    public virtual bool SupportsTransientBatchRetry => false;
+
+    /// <summary>
+    /// A new instance of the exception the store's driver throws for a fault expected to clear on its own: an
+    /// exhausted connection pool on Marten (<c>NpgsqlException</c> over a <see cref="TimeoutException" />), a busy
+    /// database on Fisher (<c>SqliteException</c>, SQLITE_BUSY). The suite throws it from a projection's
+    /// <c>Apply()</c>, so it must be one the store's projection code rethrows to the daemon unwrapped, and one the
+    /// store's default daemon batch pipeline retries. Only called when <see cref="SupportsTransientBatchRetry" /> is
+    /// true.
+    /// </summary>
+    public virtual Exception CreateTransientBatchBuildException()
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement CreateTransientBatchBuildException, so it cannot run the transient batch build compliance facts (jasperfx#1482).");
+
+    /// <summary>
+    /// How many times the store's <em>default</em> daemon batch pipeline builds a batch again before the shard pauses:
+    /// 3 on Marten, 5 on Fisher. A batch that keeps failing is built <c>1 + DaemonBatchRetryAttempts</c> times. Only
+    /// read when <see cref="SupportsTransientBatchRetry" /> is true.
+    /// </summary>
+    public virtual int DaemonBatchRetryAttempts
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement DaemonBatchRetryAttempts, so it cannot run the transient batch build compliance facts (jasperfx#1482).");
+
     public virtual ValueTask InitializeAsync() => default;
 
     public virtual ValueTask DisposeAsync() => default;
