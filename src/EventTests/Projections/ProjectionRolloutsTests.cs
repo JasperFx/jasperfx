@@ -16,6 +16,7 @@ public class ProjectionRolloutsTests
     private readonly RolloutDatabase two = new("two");
     private readonly RolloutDatabase three = new("three");
     private readonly List<RolloutDatabase> theDatabases;
+    private readonly RolloutStorage theStorage = new();
 
     public ProjectionRolloutsTests()
     {
@@ -34,8 +35,10 @@ public class ProjectionRolloutsTests
 
         return new ProjectionRollouts(() => registered,
             () => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>(theDatabases.Select(x => x.Database).ToArray()),
-            NullLogger.Instance);
+            theStorage, NullLogger.Instance) { MaximumAgeAtStart = TimeSpan.Zero };
     }
+
+    private ProjectionRolloutRecord theRecord => theStorage.Records.ShouldHaveSingleItem();
 
     [Fact]
     public async Task a_version_that_waits_is_held_and_nothing_is_stored_for_it()
@@ -45,7 +48,7 @@ public class ProjectionRolloutsTests
 
         rollouts.IsHeld(Claims53).ShouldBeTrue();
         rollouts.IsHeld(new ShardName("invoices")).ShouldBeFalse();
-        theDatabases.ShouldAllBe(x => x.Writes == 0);
+        theStorage.Writes.ShouldBe(0);
     }
 
     [Fact]
@@ -61,28 +64,32 @@ public class ProjectionRolloutsTests
         await rollouts.RefreshAsync(Token);
 
         (await rollouts.AllAsync(Token)).ShouldBeEmpty();
+        theStorage.Reads.ShouldBe(0);
         theDatabases.ShouldAllBe(x => x.Reads == 0);
     }
 
     [Fact]
-    public async Task a_release_is_stored_in_every_database()
+    public async Task a_release_is_stored_once_for_the_whole_store()
     {
         var rollouts = start();
 
         (await rollouts.ReleaseAsync("claims", 53, Token)).ShouldBeTrue();
 
         rollouts.IsHeld(Claims53).ShouldBeFalse();
-        theDatabases.ShouldAllBe(x => x.Rollouts[new("claims", 53)].State == ProjectionRolloutState.Building);
+        theRecord.ShouldSatisfyAllConditions(
+            x => (x.ProjectionName, x.Version).ShouldBe(("claims", 53u)),
+            x => x.Scope.ShouldBe(ProjectionRolloutRecord.StoreScope),
+            x => x.State.ShouldBe("Building"));
     }
 
     [Fact]
     public async Task releasing_twice_does_nothing_the_second_time()
     {
         (await start().ReleaseAsync("claims", 53, Token)).ShouldBeTrue();
-        var stored = one.Rollouts[new("claims", 53)];
+        var stored = theRecord;
 
         (await start().ReleaseAsync("claims", 53, Token)).ShouldBeFalse();
-        one.Rollouts[new("claims", 53)].ShouldBe(stored);
+        theRecord.ShouldBe(stored);
     }
 
     [Fact]
@@ -90,7 +97,7 @@ public class ProjectionRolloutsTests
     {
         (await start().ReleaseAsync("Claims", token: Token)).ShouldBeTrue();
 
-        one.Rollouts.Keys.ShouldHaveSingleItem().ShouldBe(("claims", 53u));
+        (theRecord.ProjectionName, theRecord.Version).ShouldBe(("claims", 53u));
     }
 
     [Fact]
@@ -98,7 +105,7 @@ public class ProjectionRolloutsTests
     {
         (await start().ReleaseAsync("invoices", token: Token)).ShouldBeFalse();
 
-        theDatabases.ShouldAllBe(x => x.Writes == 0);
+        theStorage.Writes.ShouldBe(0);
     }
 
     [Fact]
@@ -146,20 +153,42 @@ public class ProjectionRolloutsTests
         next.IsHeld(ShardName.Compose("claims", version: 54)).ShouldBeTrue();
     }
 
-    [Fact]
-    public async Task a_refresh_reads_every_database_once_and_then_one_at_a_time()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(16)]
+    [InlineData(512)]
+    public async Task a_refresh_is_one_query_however_many_databases_there_are(int databases)
     {
+        theDatabases.Clear();
+        theDatabases.AddRange(Enumerable.Range(0, databases).Select(i => new RolloutDatabase("db" + i)));
         var rollouts = start();
 
         await rollouts.RefreshAsync(Token);
-        theDatabases.Select(x => x.Reads).ShouldBe([1, 1, 1]);
+        theStorage.Reads.ShouldBe(1);
+
+        // Only the first look asks whether the version ran before it was told to wait
+        var sampled = theDatabases.Sum(x => x.Reads);
+        sampled.ShouldBeLessThanOrEqualTo(8);
 
         await rollouts.RefreshAsync(Token);
-        theDatabases.Sum(x => x.Reads).ShouldBe(4);
+        theStorage.Reads.ShouldBe(2);
+        theDatabases.Sum(x => x.Reads).ShouldBe(sampled);
+    }
 
+    [Fact]
+    public async Task many_daemons_that_start_at_once_ask_once()
+    {
+        var rollouts = start();
+        rollouts.MaximumAgeAtStart = TimeSpan.FromMinutes(1);
+
+        await Task.WhenAll(Enumerable.Range(0, 512).Select(_ => rollouts.TryStartAsync(Claims53, Token)));
+
+        theStorage.Reads.ShouldBe(1);
+
+        // But somebody who asks for news gets it
+        await start().ReleaseAsync("claims", 53, Token);
         await rollouts.RefreshAsync(Token);
-        await rollouts.RefreshAsync(Token);
-        theDatabases.Select(x => x.Reads).ShouldBe([2, 2, 2]);
+        rollouts.IsHeld(Claims53).ShouldBeFalse();
     }
 
     [Fact]
@@ -167,77 +196,57 @@ public class ProjectionRolloutsTests
     {
         var rollouts = start();
         await rollouts.ReleaseAsync("claims", 53, Token);
-        var reads = theDatabases.Sum(x => x.Reads);
+        var reads = theStorage.Reads;
 
         await rollouts.RefreshAsync(Token);
 
-        theDatabases.Sum(x => x.Reads).ShouldBe(reads);
+        theStorage.Reads.ShouldBe(reads);
     }
 
     [Fact]
-    public async Task a_database_that_is_down_does_not_stop_a_release_and_catches_up_when_the_version_starts_there()
+    public async Task a_release_that_could_not_be_stored_fails()
     {
-        two.IsDown = true;
-        (await start().ReleaseAsync("claims", 53, Token)).ShouldBeTrue();
-        two.Rollouts.ShouldBeEmpty();
-        two.IsDown = false;
-
-        // The database that missed the release follows the others
-        (await start().TryStartAsync(Claims53, two.Database, Token)).ShouldBeTrue();
-        two.Rollouts.Keys.ShouldHaveSingleItem().ShouldBe(("claims", 53u));
-    }
-
-    [Fact]
-    public async Task a_release_that_could_not_be_stored_anywhere_fails()
-    {
-        theDatabases.Each(x => x.IsDown = true);
+        theStorage.IsDown = true;
         var rollouts = start();
 
-        await Should.ThrowAsync<AggregateException>(() => rollouts.ReleaseAsync("claims", 53, Token));
-        rollouts.IsHeld(Claims53).ShouldBeTrue();
-
-        theDatabases.Clear();
         await Should.ThrowAsync<InvalidOperationException>(() => rollouts.ReleaseAsync("claims", 53, Token));
+        rollouts.IsHeld(Claims53).ShouldBeTrue();
     }
 
     [Fact]
-    public async Task a_refresh_never_fails_on_a_database_that_is_down()
+    public async Task a_refresh_never_fails_and_a_version_stays_held_until_its_release_was_read()
     {
         await start().ReleaseAsync("claims", 53, Token);
-        one.IsDown = true;
+        theStorage.IsDown = true;
 
         var rollouts = start();
         await rollouts.RefreshAsync(Token);
-        rollouts.IsHeld(Claims53).ShouldBeFalse();
-
-        theDatabases.Each(x => x.IsDown = true);
-        rollouts = start();
-        await rollouts.RefreshAsync(Token);
         rollouts.IsHeld(Claims53).ShouldBeTrue();
+
+        theStorage.IsDown = false;
+        await rollouts.RefreshAsync(Token);
+        rollouts.IsHeld(Claims53).ShouldBeFalse();
     }
 
     [Fact]
-    public async Task a_database_that_is_added_after_the_release_follows_it()
+    public async Task a_database_that_is_added_or_down_does_not_matter_to_a_release()
     {
+        theDatabases.Each(x => x.IsDown = true);
         var running = start();
-        await running.ReleaseAsync("claims", 53, Token);
+        (await running.ReleaseAsync("claims", 53, Token)).ShouldBeTrue();
 
-        var added = new RolloutDatabase("four");
-        theDatabases.Add(added);
+        theDatabases.Add(new RolloutDatabase("four"));
 
-        (await running.TryStartAsync(Claims53, added.Database, Token)).ShouldBeTrue();
-        added.Rollouts.Keys.ShouldHaveSingleItem().ShouldBe(("claims", 53u));
-
-        // Stored once, however many tenant shards start there
-        (await running.TryStartAsync(Claims53.ForTenant("t1"), added.Database, Token)).ShouldBeTrue();
-        added.Writes.ShouldBe(1);
+        (await running.TryStartAsync(Claims53, Token)).ShouldBeTrue();
+        (await start().TryStartAsync(Claims53.ForTenant("t1"), Token)).ShouldBeTrue();
+        theStorage.Writes.ShouldBe(1);
     }
 
     [Fact]
     public async Task a_held_version_may_not_start()
     {
-        (await start().TryStartAsync(Claims53, one.Database, Token)).ShouldBeFalse();
-        one.Writes.ShouldBe(0);
+        (await start().TryStartAsync(Claims53, Token)).ShouldBeFalse();
+        theStorage.Writes.ShouldBe(0);
     }
 
     [Fact]
@@ -279,15 +288,13 @@ public class ProjectionRolloutsTests
             ("audit", 2u, ProjectionRolloutState.Held),
             ("claims", 53u, ProjectionRolloutState.Building)
         ]);
-        all[0].LastUpdated.ShouldBeNull();
-        all[1].LastUpdated.ShouldNotBeNull();
+        all[0].Since.ShouldBeNull();
+        all[1].Since.ShouldNotBeNull();
     }
 
     [Fact]
-    public async Task concurrent_releases_of_one_database_have_one_winner()
+    public async Task concurrent_releases_have_one_winner()
     {
-        theDatabases.RemoveRange(1, 2);
-
         var results = await Task.WhenAll(Enumerable.Range(0, 20)
             .Select(_ => Task.Run(() => start().ReleaseAsync("claims", 53, Token))));
 
@@ -297,7 +304,9 @@ public class ProjectionRolloutsTests
     [Theory]
     [InlineData("Held", ProjectionRolloutState.Held)]
     [InlineData("Building", ProjectionRolloutState.Building)]
-    [InlineData("Promoted", ProjectionRolloutState.Building)]
+    [InlineData("Retired", ProjectionRolloutState.Retired)]
+    [InlineData("SomethingNew", ProjectionRolloutState.Building)]
+    [InlineData("17", ProjectionRolloutState.Building)]
     public void a_state_from_a_newer_version_reads_as_released(string stored, ProjectionRolloutState expected)
     {
         ProjectionRollout.ParseState(stored).ShouldBe(expected);

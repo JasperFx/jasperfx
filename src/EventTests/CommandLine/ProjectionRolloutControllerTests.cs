@@ -13,18 +13,18 @@ namespace EventTests.CommandLine;
 // marten#6420: projections release and projections rollouts
 public class ProjectionRolloutControllerTests
 {
-    private readonly RolloutDatabase theDatabase = new("main");
+    private readonly RolloutStorage theStorage = new();
     private readonly RecordingView theView = new();
     private readonly IEventStore theStore;
 
     public ProjectionRolloutControllerTests()
     {
-        theStore = storeFor("marten://main", theDatabase, new("claims", 53, true), new("invoices", 1, false));
+        theStore = storeFor("marten://main", theStorage, new("claims", 53, true), new("invoices", 1, false));
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    private static IEventStore storeFor(string subject, RolloutDatabase database,
+    private static IEventStore storeFor(string subject, RolloutStorage storage,
         params ProjectionRollouts.RegisteredVersion[] registered)
     {
         var store = Substitute.For<IEventStore>();
@@ -32,7 +32,7 @@ public class ProjectionRolloutControllerTests
         store.RegisteredShardNames(true)
             .Returns(registered.Select(x => ShardName.Compose(x.Name, version: x.Version)).ToArray());
         store.ProjectionRollouts.Returns(new ProjectionRollouts(() => registered,
-            () => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([database.Database]), NullLogger.Instance));
+            () => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([new RolloutDatabase("main").Database]), storage, NullLogger.Instance));
         return store;
     }
 
@@ -78,7 +78,7 @@ public class ProjectionRolloutControllerTests
     {
         (await execute("release", "claims", "--version", "53")).ShouldBeTrue();
 
-        theDatabase.Rollouts.Keys.ShouldHaveSingleItem().ShouldBe(("claims", 53u));
+        theStorage.Records.Select(x => (x.ProjectionName, x.Version)).ShouldBe([("claims", 53u)]);
         theView.Messages.ShouldHaveSingleItem().ShouldStartWith("Released claims");
     }
 
@@ -102,20 +102,20 @@ public class ProjectionRolloutControllerTests
         (await execute(args)).ShouldBeFalse();
 
         theView.Errors.ShouldHaveSingleItem();
-        theDatabase.Rollouts.ShouldBeEmpty();
+        theStorage.Records.ShouldBeEmpty();
     }
 
     [Fact]
     public async Task only_the_stores_that_know_the_projection_release_it()
     {
-        var other = new RolloutDatabase("other");
+        var other = new RolloutStorage();
         var otherStore = storeFor("marten://other", other, new ProjectionRollouts.RegisteredVersion("audit", 1, true));
 
         (await executeAgainst([theStore, otherStore], "release", "claims")).ShouldBeTrue();
 
         theView.Errors.ShouldBeEmpty();
-        theDatabase.Rollouts.Count.ShouldBe(1);
-        other.Rollouts.ShouldBeEmpty();
+        theStorage.Records.Count.ShouldBe(1);
+        other.Records.ShouldBeEmpty();
     }
 
     [Fact]

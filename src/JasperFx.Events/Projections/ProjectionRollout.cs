@@ -6,29 +6,47 @@ namespace JasperFx.Events.Projections;
 public enum ProjectionRolloutState
 {
     /// <summary>
-    ///     Registered with <see cref="AsyncOptions.StartWhenReleased" /> and not released yet. Nothing runs for it:
-    ///     no agents, no event loading, no writes.
+    ///     Not released yet, or given up. Nothing runs for it: no agents, no event loading, no writes.
     /// </summary>
     Held,
 
     /// <summary>
-    ///     Released, so its agents run and build it like any other asynchronous projection.
+    ///     Its agents run and process history. If a prior version is kept, that one is served and performs the side
+    ///     effects.
     /// </summary>
-    Building
+    Building,
+
+    /// <summary>
+    ///     Within a small distance of the prior version for every shard, in every database. The prior version still
+    ///     performs the side effects, and hands them over from here.
+    /// </summary>
+    CaughtUp,
+
+    /// <summary>
+    ///     This version performs the side effects, in every database. A deployment may drop the prior version.
+    /// </summary>
+    Promoted,
+
+    /// <summary>
+    ///     No running application registers the prior version any more, so nothing keeps its documents up to date.
+    /// </summary>
+    Retired
 }
 
 /// <summary>
-///     The rollout state of one version of a projection or subscription (marten#6420).
+///     The rollout state of one version of a projection or subscription, for the whole event store (marten#6420).
 /// </summary>
 /// <param name="ProjectionName">The projection or subscription name, without its version.</param>
 /// <param name="Version">The version the state belongs to.</param>
 /// <param name="State">The state.</param>
-/// <param name="LastUpdated">When the state was stored. Null while nothing is stored, which is the case for a held version.</param>
+/// <param name="PriorVersion">The version that is served while this one is built, if one is kept.</param>
+/// <param name="Since">When the version got this state. Null while nothing is stored, as for a version that was never released.</param>
 public record ProjectionRollout(
     string ProjectionName,
     uint Version,
     ProjectionRolloutState State,
-    DateTimeOffset? LastUpdated = null)
+    uint? PriorVersion = null,
+    DateTimeOffset? Since = null)
 {
     /// <summary>
     ///     Read a state as an event store wrote it, which is by its name. A name this version of JasperFx does not
@@ -36,7 +54,7 @@ public record ProjectionRollout(
     ///     the version was released, so it reads as <see cref="ProjectionRolloutState.Building" />.
     /// </summary>
     public static ProjectionRolloutState ParseState(string state)
-        => string.Equals(state, nameof(ProjectionRolloutState.Held), StringComparison.OrdinalIgnoreCase)
-            ? ProjectionRolloutState.Held
+        => Enum.TryParse<ProjectionRolloutState>(state, true, out var known) && Enum.IsDefined(known)
+            ? known
             : ProjectionRolloutState.Building;
 }

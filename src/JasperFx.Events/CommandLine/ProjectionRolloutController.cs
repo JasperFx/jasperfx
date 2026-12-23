@@ -145,7 +145,7 @@ internal class ProjectionRolloutView : IProjectionRolloutView
         foreach (var (store, rollout) in rows)
         {
             table.AddRow(Markup.Escape(store.ToString()), Markup.Escape(rollout.ProjectionName),
-                rollout.Version.ToString(), rollout.State.ToString(), rollout.LastUpdated?.ToString("u") ?? "");
+                rollout.Version.ToString(), rollout.State.ToString(), rollout.Since?.ToString("u") ?? "");
         }
 
         AnsiConsole.Write(table);

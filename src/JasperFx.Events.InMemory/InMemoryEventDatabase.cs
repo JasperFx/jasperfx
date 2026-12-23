@@ -133,20 +133,6 @@ public sealed class InMemoryEventDatabase : IEventDatabase
         return Task.CompletedTask;
     }
 
-    // marten#6420: projection rollout states, keyed by projection name and version. Like the floors, they outlive
-    // Clear() and rebuild teardown.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Projection, uint Version), ProjectionRollout> _rollouts = new();
-
-    /// <inheritdoc />
-    public Task<IReadOnlyList<ProjectionRollout>> FetchProjectionRolloutsAsync(CancellationToken token = default)
-        => Task.FromResult<IReadOnlyList<ProjectionRollout>>(_rollouts.Values.ToArray());
-
-    /// <inheritdoc />
-    public Task<bool> TryAddProjectionRolloutAsync(string projectionName, uint version, ProjectionRolloutState state,
-        CancellationToken token = default)
-        => Task.FromResult(_rollouts.TryAdd((projectionName, version),
-            new ProjectionRollout(projectionName, version, state, _store.Events.TimeProvider.GetUtcNow())));
-
     // jasperfx#1215 / #1222: event-range marks, keyed by a string and the tenant. Like the floors, they outlive Clear()
     // and rebuild teardown.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Key, string Tenant), long> _marks = new();

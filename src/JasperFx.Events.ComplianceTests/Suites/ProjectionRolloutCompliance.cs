@@ -11,11 +11,11 @@ namespace JasperFx.Events.ComplianceTests;
 
 /// <summary>
 /// Projection versions that wait for a release (marten#6420): <see cref="AsyncOptions.StartWhenReleased" />,
-/// <see cref="IEventStore.ProjectionRollouts" /> and the two rollout members of <see cref="IEventDatabase" />.
+/// <see cref="IEventStore.ProjectionRollouts" /> and the <see cref="IProjectionRolloutStorage" /> behind it.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Pins what each store implements: the insert-if-absent storage keyed by name and version, a store that hands out
+/// Pins what each store implements: the storage keyed by name, version and scope, a store that hands out
 /// one <see cref="ProjectionRollouts" />, and that a held version is neither listed as startable, started, rebuilt
 /// nor waited for. The rules themselves are JasperFx's and are tested there.
 /// </para>
@@ -53,77 +53,146 @@ public abstract class ProjectionRolloutCompliance<TFixture, TOperations, TQueryS
         => Assert.SkipUnless(theFixture.SupportsProjectionRollouts,
             "This event store does not implement projection rollouts (marten#6420).");
 
-    private async Task<IEventDatabase> DatabaseAsync()
+    private async Task<IProjectionRolloutStorage> StorageAsync()
     {
         SkipUnlessSupported();
-        return (await EventStore.AllDatabases()).First();
+
+        // The schema has to be there, which is up to the store
+        await EventStore.AllDatabases();
+        return EventStore.ProjectionRollouts.ShouldNotBeNull().Storage;
     }
 
-    private async Task<ProjectionRollout?> storedAsync(IEventDatabase database, string name, uint version)
-        => (await database.FetchProjectionRolloutsAsync(Cancellation))
-            .SingleOrDefault(x => x.ProjectionName == name && x.Version == version);
+    private static ProjectionRolloutRecord aRecord(string name, uint version = 1, string scope = "",
+        ProjectionRolloutState state = ProjectionRolloutState.Building) => new(name, version, scope, state.ToString());
+
+    private async Task<ProjectionRolloutRecord?> storedAsync(IProjectionRolloutStorage storage, string name,
+        uint version = 1, string scope = "")
+        => (await storage.FetchAsync(Cancellation)).Records
+            .SingleOrDefault(x => x.ProjectionName == name && x.Version == version && x.Scope == scope);
 
     [Fact]
-    public async Task nothing_is_stored_until_a_state_is_added()
+    public async Task nothing_is_stored_until_a_state_is_written()
     {
-        var database = await DatabaseAsync();
+        var storage = await StorageAsync();
 
-        (await storedAsync(database, AName(), 1)).ShouldBeNull();
+        (await storedAsync(storage, AName())).ShouldBeNull();
     }
 
     [Fact]
-    public async Task a_state_is_stored_per_name_and_version()
+    public async Task a_state_is_stored_per_name_version_and_scope()
     {
-        var database = await DatabaseAsync();
+        var storage = await StorageAsync();
         var name = AName();
 
-        (await database.TryAddProjectionRolloutAsync(name, 53, ProjectionRolloutState.Building, Cancellation))
-            .ShouldBeTrue();
+        var record = aRecord(name, 53) with { PriorVersion = 52, Behind = 12_000_000_000, Detail = "waiting" };
+        (await storage.TryChangeStateAsync(record, null, Cancellation)).ShouldBeTrue();
 
-        var stored = (await storedAsync(database, name, 53)).ShouldNotBeNull();
-        stored.State.ShouldBe(ProjectionRolloutState.Building);
+        var stored = (await storedAsync(storage, name, 53)).ShouldNotBeNull();
+        stored.StateSince.ShouldNotBeNull();
         stored.LastUpdated.ShouldNotBeNull();
-        (await storedAsync(database, name, 52)).ShouldBeNull();
+        (stored with { StateSince = null, LastUpdated = null }).ShouldBe(record);
 
-        (await database.TryAddProjectionRolloutAsync(name, 52, ProjectionRolloutState.Building, Cancellation))
-            .ShouldBeTrue();
+        (await storedAsync(storage, name, 52)).ShouldBeNull();
+        (await storedAsync(storage, name, 53, ProjectionRolloutRecord.DatabaseScope("one"))).ShouldBeNull();
+
+        (await storage.TryChangeStateAsync(aRecord(name, 52), null, Cancellation)).ShouldBeTrue();
     }
 
     [Fact]
-    public async Task a_later_add_stores_nothing()
+    public async Task a_state_only_changes_from_the_expected_one()
     {
-        var database = await DatabaseAsync();
+        var storage = await StorageAsync();
         var name = AName();
-        await database.TryAddProjectionRolloutAsync(name, 1, ProjectionRolloutState.Building, Cancellation);
-        var first = await storedAsync(database, name, 1);
+        await storage.TryChangeStateAsync(aRecord(name), null, Cancellation);
+        var first = await storedAsync(storage, name);
 
-        (await database.TryAddProjectionRolloutAsync(name, 1, ProjectionRolloutState.Held, Cancellation))
-            .ShouldBeFalse();
-        (await storedAsync(database, name, 1)).ShouldBe(first);
+        var next = aRecord(name, state: ProjectionRolloutState.CaughtUp);
+        (await storage.TryChangeStateAsync(next, null, Cancellation)).ShouldBeFalse();
+        (await storage.TryChangeStateAsync(next, "Held", Cancellation)).ShouldBeFalse();
+        (await storedAsync(storage, name)).ShouldBe(first);
+
+        (await storage.TryChangeStateAsync(next, "Building", Cancellation)).ShouldBeTrue();
+        (await storedAsync(storage, name))!.State.ShouldBe("CaughtUp");
     }
 
     [Fact]
-    public async Task concurrent_adds_have_one_winner()
+    public async Task concurrent_changes_have_one_winner()
     {
-        var database = await DatabaseAsync();
+        var storage = await StorageAsync();
         var name = AName();
 
         var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
-            Task.Run(() => database.TryAddProjectionRolloutAsync(name, 1, ProjectionRolloutState.Building, Cancellation))));
-
+            Task.Run(() => storage.TryChangeStateAsync(aRecord(name), null, Cancellation))));
         results.Count(x => x).ShouldBe(1);
+
+        results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+            storage.TryChangeStateAsync(aRecord(name, state: ProjectionRolloutState.CaughtUp), "Building",
+                Cancellation))));
+        results.Count(x => x).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task reports_are_overwritten_and_keep_the_moment_their_state_began()
+    {
+        var storage = await StorageAsync();
+        var name = AName();
+        var one = aRecord(name, scope: ProjectionRolloutRecord.DatabaseScope("one")) with { Behind = 100 };
+        var two = aRecord(name, scope: ProjectionRolloutRecord.DatabaseScope("two"));
+
+        await storage.WriteAsync([one, two], Cancellation);
+        var first = (await storedAsync(storage, name, 1, one.Scope)).ShouldNotBeNull();
+        first.Behind.ShouldBe(100);
+        first.Database.ShouldBe("one");
+
+        await storage.WriteAsync([one with { Behind = 50 }], Cancellation);
+        var second = (await storedAsync(storage, name, 1, one.Scope)).ShouldNotBeNull();
+        second.Behind.ShouldBe(50);
+        second.StateSince.ShouldBe(first.StateSince);
+        second.LastUpdated.ShouldNotBeNull().ShouldBeGreaterThan(first.LastUpdated!.Value);
+
+        await storage.WriteAsync([one with { State = "CaughtUp" }], Cancellation);
+        (await storedAsync(storage, name, 1, one.Scope))!.StateSince.ShouldNotBe(first.StateSince);
+        (await storedAsync(storage, name, 1, two.Scope))!.State.ShouldBe("Building");
+    }
+
+    [Fact]
+    public async Task records_are_deleted_by_their_key()
+    {
+        var storage = await StorageAsync();
+        var name = AName();
+        var node = aRecord(name, scope: ProjectionRolloutRecord.NodeScope(Guid.NewGuid()));
+        await storage.WriteAsync([aRecord(name), node], Cancellation);
+
+        await storage.DeleteAsync([node], Cancellation);
+
+        (await storedAsync(storage, name, 1, node.Scope)).ShouldBeNull();
+        (await storedAsync(storage, name)).ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task the_time_of_the_storage_is_the_time_in_the_records()
+    {
+        var storage = await StorageAsync();
+        var name = AName();
+
+        var before = (await storage.FetchAsync(Cancellation)).Now;
+        await storage.WriteAsync([aRecord(name)], Cancellation);
+        var after = await storage.FetchAsync(Cancellation);
+
+        var written = after.Records.Single(x => x.ProjectionName == name).LastUpdated!.Value;
+        written.ShouldBeInRange(before, after.Now);
     }
 
     [Fact]
     public async Task a_release_survives_cleaning_the_event_data()
     {
-        var database = await DatabaseAsync();
+        var storage = await StorageAsync();
         var name = AName();
-        await database.TryAddProjectionRolloutAsync(name, 1, ProjectionRolloutState.Building, Cancellation);
+        await storage.TryChangeStateAsync(aRecord(name), null, Cancellation);
 
         await theFixture.CleanEventDataAsync();
 
-        (await storedAsync(database, name, 1)).ShouldNotBeNull();
+        (await storedAsync(storage, name)).ShouldNotBeNull();
     }
 
     [Fact]

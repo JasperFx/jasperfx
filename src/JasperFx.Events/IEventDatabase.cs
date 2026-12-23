@@ -1,3 +1,4 @@
+using JasperFx.Core;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Tags;
@@ -498,33 +499,22 @@ public interface IEventDatabase
             $"{GetType().FullName} does not implement {nameof(IEventDatabase)}.{nameof(SetEventRangeMarkAsync)} (jasperfx#1222), so it cannot store event-range marks.");
 
     /// <summary>
-    ///     marten#6420: every projection rollout state stored in this database. <see cref="ProjectionRollouts" /> is
-    ///     what reads and writes them; a store returns its own from <see cref="IEventStore.ProjectionRollouts" />.
+    ///     marten#6420: how far every version of a projection or subscription is in this database, one entry for each
+    ///     shard that has progress.
     /// </summary>
     /// <remarks>
-    /// <para>
-    ///     Stored like the projection floors (<see cref="FetchProjectionFloorAsync" />): a small table of its own,
-    ///     keyed by projection name and version, that <b>survives rebuild teardown</b> and any cleaning of event data
-    ///     or projection progress. Store the state by its name and read it with
-    ///     <see cref="ProjectionRollout.ParseState" />, so that a database written by a newer version stays readable.
-    /// </para>
-    /// <para>
-    ///     The default implementation throws <see cref="NotSupportedException" />.
-    /// </para>
+    ///     The default implementation picks them from <see cref="AllProjectionProgress" />. A store that can have
+    ///     thousands of progression rows, one for each tenant, answers with a query for only this projection.
     /// </remarks>
-    Task<IReadOnlyList<ProjectionRollout>> FetchProjectionRolloutsAsync(CancellationToken token = default)
-        => throw new NotSupportedException(
-            $"{GetType().FullName} does not implement {nameof(IEventDatabase)}.{nameof(FetchProjectionRolloutsAsync)} (marten#6420), so it cannot store projection rollouts.");
-
-    /// <summary>
-    ///     marten#6420: store the rollout state of one projection version <b>only if none is stored yet</b>. True when
-    ///     this call stored it, so of several concurrent callers exactly one gets true.
-    /// </summary>
-    /// <remarks>See <see cref="FetchProjectionRolloutsAsync" /> for the key and the storage rule.</remarks>
-    Task<bool> TryAddProjectionRolloutAsync(string projectionName, uint version, ProjectionRolloutState state,
+    /// <param name="projectionName">The projection or subscription name, without its version.</param>
+    async Task<IReadOnlyList<ProjectionPosition>> FetchProjectionPositionsAsync(string projectionName,
         CancellationToken token = default)
-        => throw new NotSupportedException(
-            $"{GetType().FullName} does not implement {nameof(IEventDatabase)}.{nameof(TryAddProjectionRolloutAsync)} (marten#6420), so it cannot store projection rollouts.");
+        => (await AllProjectionProgress(token).ConfigureAwait(false))
+            .Select(x => ShardName.TryParse(x.ShardName, out var name) && name!.Name.EqualsIgnoreCase(projectionName)
+                ? new ProjectionPosition(name, x.Sequence)
+                : null)
+            .OfType<ProjectionPosition>()
+            .ToArray();
 
     /// <summary>
     ///     Persist the extended progression telemetry for a single projection/subscription shard —

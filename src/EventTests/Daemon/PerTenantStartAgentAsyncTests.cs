@@ -711,7 +711,7 @@ public class PerTenantStartAgentAsyncTests
 
         harness.Store.AllDatabases()
             .Returns(ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([harness.Database]));
-        var rollouts = ProjectionRollouts.For(harness.Store, new NulloLogger());
+        var rollouts = ProjectionRollouts.For(harness.Store, new RolloutStorage(), new NulloLogger());
         harness.Store.ProjectionRollouts.Returns(rollouts);
 
         return (harness, database);
