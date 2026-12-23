@@ -13,6 +13,9 @@ public sealed partial class ProjectionRollouts
     // Prior versions that this environment is done with, or never had. This process doesn't have them
     private readonly ConcurrentDictionary<VersionKey, bool> _dropped = new();
 
+    // The state of the record of a process that has not decided yet
+    private const string Starts = "Starts";
+
     private readonly object _startLock = new();
     private Task? _started;
 
@@ -72,7 +75,7 @@ public sealed partial class ProjectionRollouts
 
         // Before the state is read, so that nobody concludes that these versions are gone right after that
         var keeps = all.Any(x => x.PriorVersion != null);
-        if (keeps) await _storage.WriteAsync(nodeRecords(), CancellationToken.None).ConfigureAwait(false);
+        if (keeps) await _storage.WriteAsync(nodeRecords(Starts), CancellationToken.None).ConfigureAwait(false);
 
         await ReadAgainAsync(CancellationToken.None).ConfigureAwait(false);
         foreach (var version in all.Where(x => all.All(y => y.Name != x.Name || y.PriorVersion != x.Version)))
@@ -94,13 +97,25 @@ public sealed partial class ProjectionRollouts
                     .ToArray(), CancellationToken.None).ConfigureAwait(false);
         }
 
-        if (nodeRecords().Count > 0) Watch(false);
+        if (nodeRecords(Starts).Count > 0) Watch(false);
     }
 
     private async Task decideAsync(RegisteredVersion next, uint prior)
     {
         var key = new VersionKey(next.Name, next.Version);
         var stored = _snapshot.StateOf(key);
+
+        // A release that comes back, while the one after it is still running. Nothing has kept the prior version up to
+        // date since that one took over, and the new version is complete
+        if (stored?.State == nameof(ProjectionRolloutState.Promoted) && stored.PriorVersion == prior
+                                                                     && IsAlive(next.Name, next.Version, true)
+                                                                     && !IsAlive(next.Name, prior, true))
+        {
+            await _storage.TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Retired, prior), stored.State,
+                CancellationToken.None).ConfigureAwait(false);
+            await ReadAgainAsync(CancellationToken.None).ConfigureAwait(false);
+            stored = _snapshot.StateOf(key);
+        }
 
         if (stored is { PriorVersion: { } servedNext } && stored.State != nameof(ProjectionRolloutState.Held))
         {

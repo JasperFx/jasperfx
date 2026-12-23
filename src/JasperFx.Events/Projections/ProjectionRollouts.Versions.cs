@@ -159,9 +159,14 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     /// <summary>
     ///     Another process that is running registers this version.
     /// </summary>
-    internal bool IsAlive(string projectionName, uint version)
+    /// <param name="projectionName">The projection name, without a version.</param>
+    /// <param name="version">The version.</param>
+    /// <param name="decided">
+    ///     Leave out a process that is starting and may still find out that it doesn't need the version.
+    /// </param>
+    internal bool IsAlive(string projectionName, uint version, bool decided = false)
         => _snapshot.LiveNodes(NodeExpiry).Any(x =>
-            x.ProjectionName == projectionName && x.Version == version &&
+            x.ProjectionName == projectionName && x.Version == version && (!decided || x.State != Starts) &&
             x.Scope != ProjectionRolloutRecord.NodeScope(_nodeId));
 
     /// <summary>
@@ -315,7 +320,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
 
         try
         {
-            var mine = nodeRecords();
+            var mine = nodeRecords(Starts);
             using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             if (mine.Count > 0) await _storage.DeleteAsync(mine, patience.Token).ConfigureAwait(false);
         }
@@ -365,9 +370,8 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     private IEnumerable<ProjectionVersionPair> pairs()
         => registered().Select(x => x.Name).Distinct().SelectMany(knownPairs).Select(x => x.Pair);
 
-    private IReadOnlyList<ProjectionRolloutRecord> nodeRecords()
+    private IReadOnlyList<ProjectionRolloutRecord> nodeRecords(string state)
     {
-        var state = _runsAgents ? "Runs" : "Reads";
         return registered().Select(x => ShardName.Compose(x.Name, version: x.Version))
             .Where(x => PairsOf(x).Count > 0)
             .Select(x => new ProjectionRolloutRecord(x.Name, x.Version, ProjectionRolloutRecord.NodeScope(_nodeId), state))
@@ -437,7 +441,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         var heartbeat = _registeredAt == 0 || Stopwatch.GetElapsedTime(_registeredAt) >= HeartbeatInterval;
         var reports = _reports.Where(x => heartbeat || x.Value.IsNews).ToArray();
         var records = reports.Select(x => x.Value.Record).ToList();
-        if (heartbeat) records.AddRange(nodeRecords());
+        if (heartbeat) records.AddRange(nodeRecords(_runsAgents ? "Runs" : "Reads"));
 
         if (records.Count > 0)
         {
@@ -483,7 +487,6 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
 
         var next = await stateOfAllDatabasesAsync(key, state, token).ConfigureAwait(false);
         if (next == ProjectionRolloutState.Promoted && state == ProjectionRolloutState.Promoted
-            && stored.StateSince < _snapshot.Now - NodeExpiry
             && !pair.RunsPrior
             && !IsAlive(key.Name, prior))
         {

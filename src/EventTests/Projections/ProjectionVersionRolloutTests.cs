@@ -405,6 +405,29 @@ public class ProjectionVersionRolloutTests
         (await serves(Both)).ShouldBe(53u);
     }
 
+    [Fact]
+    public async Task the_new_version_is_served_when_nothing_kept_the_prior_one_up_to_date()
+    {
+        built(52, 1000);
+        await stored(53, "Promoted", 52);
+        await using var old = start(Both);
+        await old.StartAsync(Token);
+        await old.BeatAsync(Token);
+
+        // The next release, side by side with the one before
+        await using var node = start(OnlyNext);
+        await node.StartAsync(Token);
+        await node.BeatAsync(Token);
+        (await serves(Both)).ShouldBe(52u);
+
+        // The last one that had both is gone, and has been for less time than it takes to notice
+        await old.StopWatchingAsync();
+        await theStorage.DeleteAsync(theStorage.Records.Where(x => x.Version == 52).ToArray(), Token);
+        await theStorage.WriteAsync([new ProjectionRolloutRecord("claims", 52, ProjectionRolloutRecord.NodeScope(Guid.NewGuid()), "Starts")], Token);
+        (await serves(Both)).ShouldBe(53u);
+        theStorage.Records.Single(x => x.Scope == ProjectionRolloutRecord.StoreScope).State.ShouldBe("Retired");
+    }
+
     [Theory]
     [InlineData("Building", true)]
     [InlineData("Held", true)]

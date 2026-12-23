@@ -552,7 +552,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         foreach (var shard in shards)
         {
             var (prior, next) = (shard.Situation.Prior, shard.Situation.Next);
-            if (shard.Situation.NextOwns || (prior.Sequence == 0 && next.Sequence == 0)) continue;
+            // Or a version after that has them already, and that only gets them from this one
+            if (shard.Situation.Owner.Name.Version >= pair.Next || (prior.Sequence == 0 && next.Sequence == 0)) continue;
 
             // Once in a while a shard is a bit behind, which is no reason to go back
             shard.HasCaughtUp |= shard.Situation.NextHasCaughtUp && shard.Setbacks == 0;
