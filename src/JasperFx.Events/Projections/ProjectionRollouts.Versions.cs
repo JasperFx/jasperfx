@@ -18,6 +18,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     private long _registeredAt;
     private long _probedAt;
     private bool _settling;
+    private volatile TaskCompletionSource _news = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _beating = new(1, 1);
 
     /// <summary>
@@ -265,6 +266,8 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
             (_, last) => last.Record.State == record.State && !last.IsNews
                 ? new Report(record, false)
                 : new Report(record, true));
+
+        if (_reports[(new VersionKey(projectionName, version), database)].IsNews) _news.TrySetResult();
     }
 
     /// <summary>
@@ -330,6 +333,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     {
         while (!token.IsCancellationRequested)
         {
+            _news = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             try
             {
                 await BeatAsync(token).ConfigureAwait(false);
@@ -345,7 +349,9 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
 
             try
             {
-                await Task.Delay(PollingInterval, token).ConfigureAwait(false);
+                // Whoever waits for the version hears it soon, and databases that arrive together share a write
+                await Task.WhenAny(_news.Task, Task.Delay(PollingInterval, token)).ConfigureAwait(false);
+                await Task.Delay(PollingInterval / 20, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

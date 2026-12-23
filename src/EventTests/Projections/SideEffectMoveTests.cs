@@ -125,7 +125,7 @@ public class SideEffectMoveTests
     private static ProjectionVersionSituation situation(ProjectionRolloutState state, ProjectionPosition prior,
         ProjectionPosition next, bool runsPrior = true, bool runsNext = true)
         => new(new ProjectionVersionPair("claims", 52, 53, runsPrior, runsNext), state, prior, next,
-            ProjectionVersionPair.OwnerOf(prior.Name, [Chain[0]], [prior, next]))
+            ProjectionVersionPair.OwnerOf(prior.Name, [Chain[0]], [prior, next]) == next.Name.Version ? next : prior)
         {
             PriorIsLocal = runsPrior, NextIsLocal = runsNext, NextHasCaughtUp = true, PriorIsAlive = true, NextIsAlive = true
         };
@@ -189,9 +189,41 @@ public class SideEffectMoveTests
     public void a_later_version_hands_them_back_to_the_one_before_it_first()
     {
         // The release with 52 and 53 comes back after the one with 53 and 54
-        var promoted = situation(ProjectionRolloutState.Promoted, PriorSilent, at(Next, 1000, 2)) with { Owner = 54 };
+        var promoted = situation(ProjectionRolloutState.Promoted, PriorSilent, at(Next, 1000, 2)) with
+        {
+            Owner = at(Later, 1000, 2, 900), OwnerIsAlive = true
+        };
         promoted.Decide().ShouldBeNull();
-        (promoted with { OwnerIsStuck = true }).Decide().ShouldBeNull();
+        (promoted with { OwnerIsStuck = true }).Decide().ShouldNotBeNull().To.ShouldBe(Next);
+    }
+
+    [Fact]
+    public void a_version_that_nothing_runs_any_more_loses_them_to_the_nearest_one_that_does_run()
+    {
+        // Back over two releases at once
+        var back = situation(ProjectionRolloutState.Promoted, PriorSilent, at(Next, 1000, 2)) with
+        {
+            Owner = at(Later, 1000, 2, 900)
+        };
+        var move = back.Decide().ShouldNotBeNull();
+        (move.From, move.To).ShouldBe((Later, Next));
+        (move.FromEpoch, move.ToEpoch).ShouldBe((2L, 2L));
+        (back with { NextIsLocal = false }).Decide().ShouldNotBeNull().To.ShouldBe(Prior);
+        (back with { State = ProjectionRolloutState.Held }).Decide().ShouldNotBeNull().To.ShouldBe(Prior);
+
+        // And forward again
+        var first = ShardName.Compose(Prior.Name, Prior.ShardKey, Prior.TenantId, 51);
+        var forward = back with { Owner = at(first, 1000, 2, 900) };
+        forward.Decide().ShouldNotBeNull().To.ShouldBe(Prior);
+
+        // The last release has only the new version left
+        var alone = situation(ProjectionRolloutState.Promoted, PriorSilent, at(Next, 1000, 2), runsPrior: false) with
+        {
+            Owner = at(first, 1000, 2, 900)
+        };
+        alone.Decide().ShouldNotBeNull().To.ShouldBe(Next);
+        (alone with { OwnerIsAlive = true }).Decide().ShouldBeNull();
+        (alone with { NextIsLocal = false }).Decide().ShouldBeNull();
     }
 
     // Nodes that come and go at any moment, that remember an old epoch or an old position of the other version, and

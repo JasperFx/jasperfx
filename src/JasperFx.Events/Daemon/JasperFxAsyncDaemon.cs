@@ -2077,10 +2077,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         if (_tenantHighWater != null && Database is ICrossTenantRebuildSource crossTenantSource)
         {
             await rebuildProjectionAllTenants(crossTenantSource, source, shardTimeout, token).ConfigureAwait(false);
-            return;
+        }
+        else
+        {
+            await rebuildProjection(source, shardTimeout, token).ConfigureAwait(false);
         }
 
-        await rebuildProjection(source, shardTimeout, token).ConfigureAwait(false);
+        await reportRebuildAsync(source, token).ConfigureAwait(false);
     }
 
     // marten#6420: a rebuild builds the version, which is what a held one waits for permission to do
@@ -2270,6 +2273,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         using var claim = claimRebuild(source, tenantId);
         await rebuildProjectionForTenantCore(source, tenantId, shardTimeout, token).ConfigureAwait(false);
+        await reportRebuildAsync(source, token).ConfigureAwait(false);
     }
 
     private async Task rebuildProjectionForTenantCore(IProjectionSource<TOperations, TQuerySession> source,

@@ -43,10 +43,11 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             for (var i = 0; i < 2; i++)
             {
                 // One that waited for the other, or one that has the side effects from now on
-                await compareOnceAsync(token).ConfigureAwait(false);
-                await rollouts.SettleAsync(token).ConfigureAwait(false);
-                await compareOnceAsync(token).ConfigureAwait(false);
-                await rollouts.SettleAsync(token).ConfigureAwait(false);
+                for (var j = 0; j < 2; j++)
+                {
+                    await compareOnceAsync(token, versions.Select(x => x.Name)).ConfigureAwait(false);
+                    await rollouts.SettleAsync(token).ConfigureAwait(false);
+                }
 
                 if (i == 0) await catchUp(versions).ConfigureAwait(false);
             }
@@ -57,7 +58,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
     }
 
-    // Only touched by the loop
+    private readonly SemaphoreSlim _comparingOnce = new(1, 1);
     private readonly Dictionary<string, WatchedShard> _watchedShards = new();
     private readonly object _versionsLock = new();
     private CancellationTokenSource? _comparing;
@@ -223,14 +224,26 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     }
 
     // One query for each projection that has two versions
-    private async Task<TimeSpan> compareOnceAsync(CancellationToken token)
+    private async Task<TimeSpan> compareOnceAsync(CancellationToken token, IEnumerable<ShardName>? among = null)
+    {
+        await _comparingOnce.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return await compareAsync(among ?? CurrentAgents().Select(x => x.Name), token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _comparingOnce.Release();
+        }
+    }
+
+    private async Task<TimeSpan> compareAsync(IEnumerable<ShardName> among, CancellationToken token)
     {
         var rollouts = _store.ProjectionRollouts!;
         var slow = _projections.VersionComparisonTime * 6;
         var pause = slow;
 
-        var running = _catchingUp ? _store.AllShards().Select(x => x.Name) : CurrentAgents().Select(x => x.Name);
-        var pairs = running.SelectMany(rollouts.PairsOf).Distinct().ToArray();
+        var pairs = among.SelectMany(rollouts.PairsOf).Distinct().ToArray();
         foreach (var pair in pairs)
         {
             var state = rollouts.StateOf(ShardName.Compose(pair.ProjectionName, version: pair.Next)) ??
@@ -242,7 +255,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             var shards = new List<WatchedShard>();
             foreach (var (prior, next) in await shardsOfAsync(pair, positions, token).ConfigureAwait(false))
             {
-                var owner = rollouts.OwnerOf(next.Name, versionsOf(next.Name, positions));
+                var version = rollouts.OwnerOf(next.Name, versionsOf(next.Name, positions));
+                var owner = find(positions, at(next.Name, version)) ?? new ProjectionPosition(at(next.Name, version), 0);
                 var shard = observe(pair, state, prior, next, owner, rollouts);
                 shards.Add(shard);
 
@@ -257,7 +271,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 {
                     await restartIfOutdatedAsync(prior, state, token).ConfigureAwait(false);
                     await restartIfOutdatedAsync(next, state, token).ConfigureAwait(false);
-                    pause = min(pause, keepUp(shard, find(positions, at(next.Name, owner))?.Sequence ?? 0));
+                    pause = min(pause, keepUp(shard));
                 }
             }
 
@@ -274,20 +288,21 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     private static TimeSpan min(TimeSpan one, TimeSpan other) => one < other ? one : other;
 
     // The other version may run on another node, and then the progress row is the only thing that tells how far it is
-    private TimeSpan keepUp(WatchedShard shard, long ownerPosition)
+    private TimeSpan keepUp(WatchedShard shard)
     {
+        var owner = shard.Situation.Owner;
         var pause = TimeSpan.MaxValue;
         foreach (var silent in new[] { shard.Situation.Prior, shard.Situation.Next })
         {
-            if (silent.Name.Version == shard.Situation.Owner
+            if (silent.Name.Version == owner.Name.Version
                 || !_agents.TryFind(silent.Name.Identity, out var agent) || agent is not SubscriptionAgent follower)
             {
                 continue;
             }
 
-            follower.MarkOwnerPosition(ownerPosition);
-            if (!_agents.TryFind(at(silent.Name, shard.Situation.Owner).Identity, out _)
-                && silent.Sequence >= ownerPosition)
+            follower.MarkOwnerPosition(owner.Sequence);
+            if (!_agents.TryFind(owner.Name.Identity, out _)
+                && silent.Sequence >= owner.Sequence)
             {
                 pause = min(1.Seconds(), _projections.VersionComparisonTime);
             }
@@ -329,7 +344,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     }
 
     private WatchedShard observe(ProjectionVersionPair pair, ProjectionRolloutState state, ProjectionPosition prior,
-        ProjectionPosition next, uint ownerVersion, ProjectionRollouts rollouts)
+        ProjectionPosition next, ProjectionPosition owner, ProjectionRollouts rollouts)
     {
         var now = _store.TimeProvider.GetUtcNow();
         var key = $"{prior.Name.Identity} {next.Name.Identity}";
@@ -338,8 +353,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             _watchedShards[key] = shard = new WatchedShard { PriorBefore = prior.Sequence, BehindSince = now };
         }
 
-        var nextOwns = ownerVersion == pair.Next;
-        var owner = nextOwns ? next : prior;
+        var nextOwns = owner.Name.Version == pair.Next;
         var highWater = highWaterOf(owner.Name);
         if (shard.Owner != owner.Name.Identity || shard.OwnerPosition != owner.Sequence || owner.Sequence >= highWater)
         {
@@ -352,12 +366,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         if (!nextOwns || next.Sequence >= prior.Sequence) shard.BehindSince = now;
 
         var patience = now - _projections.VersionTakeoverTime;
-        shard.Situation = new ProjectionVersionSituation(pair, state, prior, next, ownerVersion)
+        shard.Situation = new ProjectionVersionSituation(pair, state, prior, next, owner)
         {
             PriorIsLocal = _catchingUp ? pair.RunsPrior : isRunning(prior.Name),
             NextIsLocal = _catchingUp ? pair.RunsNext : isRunning(next.Name),
             PriorIsAlive = rollouts.IsAlive(pair.ProjectionName, pair.Prior),
             NextIsAlive = rollouts.IsAlive(pair.ProjectionName, pair.Next),
+            OwnerIsAlive = rollouts.IsAlive(pair.ProjectionName, owner.Name.Version),
             OwnerIsStuck = shard.StuckSince <= patience || shard.BehindSince <= patience,
             NextHasCaughtUp = next.Sequence >= Math.Min(shard.PriorBefore, prior.Sequence)
         };
@@ -412,7 +427,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             Logger.LogInformation("The side effects of {From} in database {Database} are handed over to {To}",
                 move.From.Identity, Database.Identifier, move.To.Identity);
 
-            if (move.To.Version == situation.Pair.Prior && situation.Pair.RunsNext)
+            if (situation.NextOwns && situation.Pair.RunsNext)
             {
                 shard.Setbacks = Math.Min(shard.Setbacks + 1, 6);
                 shard.NotBefore = _store.TimeProvider.GetUtcNow() +
@@ -426,7 +441,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 }
             }
 
-            var (from, to) = situation.NextOwns ? (situation.Next, situation.Prior) : (situation.Prior, situation.Next);
+            var from = situation.Owner;
+            var to = move.To.Version == situation.Pair.Next ? situation.Next : situation.Prior;
             if (to.Sequence > from.Sequence && from.SideEffects == null)
             {
                 Logger.LogWarning(
@@ -463,6 +479,25 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         _positions.TryRemove(source.Name, out _);
         lock (_versionsLock) _compareNow.TrySetResult();
+    }
+
+    // The rebuild is what the state of the version waits for. In an application that runs its agents, the comparison
+    // finds out. This is for one that only rebuilds.
+    private async Task reportRebuildAsync(ISubscriptionSource source, CancellationToken token)
+    {
+        if (_comparing != null || _store.ProjectionRollouts is not { } rollouts) return;
+        if (!rollouts.PairsOf(ShardName.Compose(source.Name, version: source.Version)).Any(x => x.Next == source.Version && x.RunsPrior)) return;
+
+        try
+        {
+            await compareOnceAsync(token, _store.AllShards().Select(x => x.Name).Where(x => x.Name == source.Name)).ConfigureAwait(false);
+            await rollouts.SettleAsync(token).ConfigureAwait(false);
+        }
+        catch (Exception e) when (!token.IsCancellationRequested)
+        {
+            Logger.LogWarning(e, "Could not store that {Projection} was rebuilt in database {Database}", source.Name,
+                Database.Identifier);
+        }
     }
 
     // The side effects were moved from elsewhere, or a page was refused because they were

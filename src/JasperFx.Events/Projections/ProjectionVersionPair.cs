@@ -66,7 +66,7 @@ internal sealed record ProjectionVersionPair(string ProjectionName, uint Prior, 
 ///     One shard of a <see cref="ProjectionVersionPair" />, as the daemon of its database sees it.
 /// </summary>
 internal sealed record ProjectionVersionSituation(ProjectionVersionPair Pair, ProjectionRolloutState State,
-    ProjectionPosition Prior, ProjectionPosition Next, uint Owner)
+    ProjectionPosition Prior, ProjectionPosition Next, ProjectionPosition Owner)
 {
     /// <summary>
     ///     This daemon runs the agent of the prior version, so what writes its progress knows about epochs.
@@ -82,6 +82,8 @@ internal sealed record ProjectionVersionSituation(ProjectionVersionPair Pair, Pr
 
     public bool NextIsAlive { get; init; }
 
+    public bool OwnerIsAlive { get; init; }
+
     /// <summary>
     ///     The version with the side effects had events to process for a while, and did not get any further or did not
     ///     even get to where the prior version is already.
@@ -94,7 +96,7 @@ internal sealed record ProjectionVersionSituation(ProjectionVersionPair Pair, Pr
     /// </summary>
     public bool NextHasCaughtUp { get; init; }
 
-    public bool NextOwns => Owner == Pair.Next;
+    public bool NextOwns => Owner.Name.Version == Pair.Next;
 
     /// <summary>
     ///     Whether the side effects have to move now, and to which version. Wrong timing costs time, never a message:
@@ -119,8 +121,7 @@ internal sealed record ProjectionVersionSituation(ProjectionVersionPair Pair, Pr
             return OwnerIsStuck ? back : null;
         }
 
-        // Neither of the two: a later version has them, and hands them back to the one before it first
-        if (Owner != Pair.Prior) return null;
+        if (Owner.Name.Version != Pair.Prior) return takeFromOutside();
 
         if (State == ProjectionRolloutState.Held || !Pair.RunsNext) return null;
 
@@ -143,5 +144,21 @@ internal sealed record ProjectionVersionSituation(ProjectionVersionPair Pair, Pr
         return State >= ProjectionRolloutState.CaughtUp && NextHasCaughtUp && PriorIsLocal && NextIsLocal
             ? forward with { OnlyWhenNotAhead = true }
             : null;
+    }
+
+    // Neither of the two has them. Normally that is a matter of time, because versions hand them over one step at a time.
+    // Unless releases were skipped, on the way back or on the way forward again, and nothing runs the version that has
+    // them. Of the versions that this process does run, the one that is nearest takes them.
+    private SideEffectMove? takeFromOutside()
+    {
+        if (OwnerIsAlive && !OwnerIsStuck) return null;
+
+        var prior = Pair.RunsPrior && PriorIsLocal ? Prior : null;
+        var next = Pair.RunsNext && NextIsLocal && State != ProjectionRolloutState.Held ? Next : null;
+        var nearest = Owner.Name.Version > Pair.Next ? next ?? prior : prior ?? next;
+
+        return nearest == null
+            ? null
+            : new SideEffectMove(Owner.Name, nearest.Name, Owner.SideEffects?.Epoch, nearest.SideEffects?.Epoch);
     }
 }
