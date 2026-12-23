@@ -698,6 +698,86 @@ public class PerTenantStartAgentAsyncTests
         ReferenceEquals(restarted, original).ShouldBeFalse();
     }
 
+    // marten#6420: a version registered with StartWhenReleased() is held for every tenant until it is released
+    private static (DaemonHarness Harness, RolloutDatabase Database) heldHarness()
+    {
+        var detector = new StubPartitionedDetector();
+        detector.SetTenantMark("t1", 42);
+        detector.SetTenantMark("t2", 42);
+
+        var harness = new DaemonHarness(detector, ["t1", "t2"], null,
+            shardFor(new ShardName("Trip"), new AsyncOptions().StartWhenReleased()), shardFor(new ShardName("Other")));
+        var database = new RolloutDatabase("db1", harness.Database);
+
+        harness.Store.AllDatabases()
+            .Returns(ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([harness.Database]));
+        var rollouts = ProjectionRollouts.For(harness.Store, new NulloLogger());
+        harness.Store.ProjectionRollouts.Returns(rollouts);
+
+        return (harness, database);
+    }
+
+    [Theory]
+    [InlineData("Trip:All:t1")]
+    [InlineData("Trip:All")]
+    [InlineData("Trip")]
+    public async Task a_held_version_is_not_started_however_it_is_named(string name)
+    {
+        var (harness, _) = heldHarness();
+        await using var _ = harness;
+
+        var failure = await Should.ThrowAsync<ShardStartException>(() =>
+            harness.Daemon.StartAgentAsync(name, CancellationToken.None));
+
+        failure.Reason.ShouldBe(ShardStartFailureReason.Held);
+        failure.IsTransient.ShouldBeFalse();
+        failure.Message.ShouldContain("projections release Trip --version 1");
+        harness.Daemon.CurrentAgents().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task start_all_starts_everything_except_the_held_version_and_all_of_it_after_the_release()
+    {
+        var (harness, _) = heldHarness();
+        await using var _ = harness;
+
+        await harness.Daemon.StartAllAsync();
+        harness.Daemon.CurrentAgents().Select(x => x.Name.Identity).Order()
+            .ShouldBe(["Other:All:t1", "Other:All:t2"]);
+
+        (await harness.Store.ProjectionRollouts!.ReleaseAsync("Trip")).ShouldBeTrue();
+
+        await harness.Daemon.StartAgentAsync("Trip:All:t1", CancellationToken.None);
+        await harness.Daemon.StartAgentAsync("Trip:All:t2", CancellationToken.None);
+        harness.Daemon.CurrentAgents().Count.ShouldBe(4);
+    }
+
+    [Fact]
+    public async Task a_held_version_cannot_be_rewound_for_every_tenant_or_for_one()
+    {
+        var (harness, _) = heldHarness();
+        await using var _ = harness;
+
+        (await Should.ThrowAsync<ShardStartException>(() =>
+                harness.Daemon.RewindSubscriptionAsync("Trip", CancellationToken.None)))
+            .Reason.ShouldBe(ShardStartFailureReason.Held);
+        (await Should.ThrowAsync<ShardStartException>(() =>
+                harness.Daemon.RewindSubscriptionAsync("Trip", "t1", CancellationToken.None)))
+            .Reason.ShouldBe(ShardStartFailureReason.Held);
+    }
+
+    [Fact]
+    public async Task a_store_without_rollouts_never_starts_a_version_that_waits_and_says_why()
+    {
+        var detector = new StubPartitionedDetector();
+        await using var harness = new DaemonHarness(detector,
+            shardFor(new ShardName("Trip"), new AsyncOptions().StartWhenReleased()));
+
+        (await Should.ThrowAsync<ShardStartException>(() =>
+                harness.Daemon.StartAgentAsync("Trip:All", CancellationToken.None)))
+            .Message.ShouldContain("does not support");
+    }
+
     // Real daemon + real SubscriptionAgents over a substituted store/database. The store-global
     // high-water detector reading is pinned at mark 0, so any nonzero seed/floor a test observes can
     // only have come from the per-tenant coordinator.

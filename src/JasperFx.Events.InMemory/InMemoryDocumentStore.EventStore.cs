@@ -29,10 +29,22 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
     private readonly OpenTelemetryOptions _openTelemetry = new("JasperFx.Events.InMemory");
     private InMemoryEventDatabase? _database;
     private object? _databaseLock;
+    private ProjectionRollouts? _rollouts;
+    private object? _rolloutsLock;
 
     // jasperfx#1415: built exactly once, so every caller (and assertOwnDatabase) sees the same database
     internal InMemoryEventDatabase Database =>
         LazyInitializer.EnsureInitialized(ref _database, ref _databaseLock, () => new InMemoryEventDatabase(this));
+
+    /// <summary>
+    /// Release the projection versions registered with <see cref="AsyncOptions.StartWhenReleased" />, and see which
+    /// are still held (marten#6420).
+    /// </summary>
+    public ProjectionRollouts ProjectionRollouts =>
+        LazyInitializer.EnsureInitialized(ref _rollouts, ref _rolloutsLock,
+            () => ProjectionRollouts.For(this, NullLogger.Instance));
+
+    ProjectionRollouts? IEventStore.ProjectionRollouts => ProjectionRollouts;
 
     // ---- IEventStore ----
 

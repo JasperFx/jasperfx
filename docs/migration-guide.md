@@ -1,5 +1,14 @@
 # Migration Guide
 
+## Key Changes in 3.39.0
+
+* **A projection version can wait for a release** ([marten#6420](https://github.com/JasperFx/marten/issues/6420)). `AsyncOptions.StartWhenReleased()` registers and deploys a version of an async projection or subscription without starting it. `projections release <name>` or `ProjectionRollouts.ReleaseAsync()` starts it, in every database and for every tenant, and a running application picks that up without a restart. Nothing changes for a projection that doesn't set it. See [Releasing a Projection Version](/events/projection-rollouts).
+  * **New store members, all with defaults**: `IEventStore.ProjectionRollouts`, `IEventStore<,>.StartableShards()`, `IEventDatabase.FetchProjectionRolloutsAsync` and `TryAddProjectionRolloutAsync`, and `ProjectionCoordinatorBase.Rollouts`. The contract is `ProjectionRolloutCompliance`, behind the fixture flag `SupportsProjectionRollouts`. A store that runs `ComplianceSuiteInventory.AssertEnrolled` has to enroll it, and it skips until the flag is on.
+  * `IEventStore.RegisteredShardNames()` leaves held versions out, because a daemon doesn't start them. `RegisteredShardNames(true)` lists them.
+  * `ShardStartFailureReason.Held` is new. It isn't transient.
+
+* **`projections <action> <name>`** is the same as `projections <action> --projection <name>`, for every action.
+
 ## Key Changes in 3.35.0
 
 * **The fetch suites run across the lifecycle matrix** ([#1466](https://github.com/JasperFx/jasperfx/issues/1466)). `FetchForWritingCompliance` and `FetchLatestCompliance` used to cover an inline snapshot only.

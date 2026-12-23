@@ -722,6 +722,45 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         => await EventRangeMarks.FindPriorVersionProgressAsync(Database, name, token).ConfigureAwait(false) ?? 0;
 
 
+    // marten#6420: a version registered with StartWhenReleased() runs on this database only after its release
+    private async Task<bool> isReleasedAsync(ShardName name, AsyncOptions options, CancellationToken token)
+        => !options.WaitsForRelease
+           || (_store.ProjectionRollouts is { } rollouts
+               && await rollouts.TryStartAsync(name, Database, token).ConfigureAwait(false));
+
+    private async Task assertReleasedAsync(ShardName name, AsyncOptions options, CancellationToken token)
+    {
+        if (await isReleasedAsync(name, options, token).ConfigureAwait(false)) return;
+
+        throw new ShardStartException(name.Identity, describeHeld(name), ShardStartFailureReason.Held);
+    }
+
+    private string describeHeld(ShardName name)
+        => _store.ProjectionRollouts == null
+            ? $"It is registered with {nameof(AsyncOptions.StartWhenReleased)}(), which this event store does not support, so it can never be released."
+            : ProjectionRollouts.DescribeHeld(name);
+
+    // What StartAllAsync and CatchUpAsync run: every registered shard except the held ones
+    private async Task<IReadOnlyList<AsyncShard<TOperations, TQuerySession>>> releasedShardsAsync(
+        CancellationToken token)
+    {
+        var shards = new List<AsyncShard<TOperations, TQuerySession>>();
+        foreach (var shard in _store.AllShards())
+        {
+            if (await isReleasedAsync(shard.Name, shard.Options, token).ConfigureAwait(false))
+            {
+                shards.Add(shard);
+            }
+            else
+            {
+                Logger.LogInformation("Projection shard {Name} is not started. {Reason}", shard.Name.Identity,
+                    describeHeld(shard.Name));
+            }
+        }
+
+        return shards;
+    }
+
     public Task StartAgentAsync(string shardName, CancellationToken token)
     {
         return startAgentAsync(shardName, false, token);
@@ -756,6 +795,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var shard = _store.AllShards().FirstOrDefault(x => x.Name.Identity == shardName);
         if (shard != null)
         {
+            await assertReleasedAsync(shard.Name, shard.Options, token).ConfigureAwait(false);
             await startShardAsync(shard, followInRebuildMode).ConfigureAwait(false);
             return;
         }
@@ -785,6 +825,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 throw new ArgumentOutOfRangeException(nameof(shardName),
                     $"Unknown shard name '{shardName}'. Value options are {_store.AllShards().Select(x => x.Name.Identity).Join(", ")}");
             }
+
+            await assertReleasedAsync(baseShard.Name, baseShard.Options, token).ConfigureAwait(false);
 
             // Prime the tenant's ceiling BEFORE starting the agent, mirroring StartAllAsync's
             // prime-then-start order. tryStartAgentAsync seeds the agent from CeilingFor(tenant) and the
@@ -1067,7 +1109,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
         else
         {
-            shards.AddRange(_store.AllShards());
+            shards.AddRange(await releasedShardsAsync(_cancellation.Token).ConfigureAwait(false));
         }
 
         foreach (var shard in shards)
@@ -1082,7 +1124,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     private async Task buildPerTenantContinuousShards(
         ICrossTenantRebuildSource crossTenantSource, List<AsyncShard<TOperations, TQuerySession>> shards)
     {
-        foreach (var shard in _store.AllShards())
+        foreach (var shard in await releasedShardsAsync(_cancellation.Token).ConfigureAwait(false))
         {
             var tenants = await crossTenantSource
                 .FindRebuildTenantsAsync(shard.Name.Name, _cancellation.Token).ConfigureAwait(false);
@@ -1998,15 +2040,28 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // high water of 0 and visits no tenant at all.) Fan out and rebuild every registered tenant's shard instead,
     // exactly as CatchUpAsync does. Non-partitioned stores (no ICrossTenantRebuildSource / no tenant high-water)
     // keep the unchanged store-global rebuild, so single-tenant behavior is byte-for-byte.
-    private Task rebuildStoreWide(IProjectionSource<TOperations, TQuerySession> source, TimeSpan shardTimeout,
+    private async Task rebuildStoreWide(IProjectionSource<TOperations, TQuerySession> source, TimeSpan shardTimeout,
         CancellationToken token)
     {
+        await assertReleasedAsync(source, token).ConfigureAwait(false);
+
         if (_tenantHighWater != null && Database is ICrossTenantRebuildSource crossTenantSource)
         {
-            return rebuildProjectionAllTenants(crossTenantSource, source, shardTimeout, token);
+            await rebuildProjectionAllTenants(crossTenantSource, source, shardTimeout, token).ConfigureAwait(false);
+            return;
         }
 
-        return rebuildProjection(source, shardTimeout, token);
+        await rebuildProjection(source, shardTimeout, token).ConfigureAwait(false);
+    }
+
+    // marten#6420: a rebuild builds the version, which is what a held one waits for permission to do
+    private async Task assertReleasedAsync(ISubscriptionSource<TOperations, TQuerySession> source,
+        CancellationToken token)
+    {
+        foreach (var shard in source.Shards())
+        {
+            await assertReleasedAsync(shard.Name, shard.Options, token).ConfigureAwait(false);
+        }
     }
 
     // CritterWatch#303 / #371: visit EVERY registered tenant's shard for a store-global rebuild under
@@ -2181,6 +2236,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     private async Task rebuildProjectionForTenant(IProjectionSource<TOperations, TQuerySession> source,
         string tenantId, TimeSpan shardTimeout, CancellationToken token)
     {
+        await assertReleasedAsync(source, token).ConfigureAwait(false);
+
         using var claim = claimRebuild(source.Name, tenantId);
         await rebuildProjectionForTenantCore(source, tenantId, shardTimeout, token).ConfigureAwait(false);
     }
@@ -2401,6 +2458,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     public async Task RewindSubscriptionAsync(string subscriptionName, CancellationToken token, long? sequenceFloor = 0,
         DateTimeOffset? timestamp = null)
     {
+        await assertSubscriptionReleasedAsync(subscriptionName, token).ConfigureAwait(false);
+
         // Under per-tenant event partitioning every tenant runs its own agent ("{Name}:{ShardKey}:{tenant}")
         // over its own sequence and progression row, so the store-global path below would stop every
         // tenant's agent, rewind only the store-global row, and restart store-global agents that read every
@@ -2468,6 +2527,15 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         return rewindSubscriptionForTenantAsync(subscriptionName, tenantId, token, sequenceFloor, timestamp);
     }
 
+    // marten#6420: a rewind restarts the subscription's agents
+    private async Task assertSubscriptionReleasedAsync(string subscriptionName, CancellationToken token)
+    {
+        foreach (var shard in _store.AllShards().Where(x => x.Name.Name.EqualsIgnoreCase(subscriptionName)))
+        {
+            await assertReleasedAsync(shard.Name, shard.Options, token).ConfigureAwait(false);
+        }
+    }
+
     // The tenants are the ones this daemon runs an agent of the subscription for, never the store's whole tenant
     // list: under a node-distributed host another node runs the other tenants, and rewinding a row that node's
     // agent is advancing would fail its next progress write, while restarting it here would run a duplicate.
@@ -2523,6 +2591,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             throw new ArgumentOutOfRangeException(nameof(subscriptionName),
                 $"Unknown subscription name '{subscriptionName}'. Available options are {_store.AllShards().Select(x => x.Name.Name).Distinct().Join(", ")}");
         }
+
+        await assertSubscriptionReleasedAsync(subscriptionName, token).ConfigureAwait(false);
 
         if (timestamp.HasValue)
         {
@@ -2644,7 +2714,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         var progress = await Database.AllProjectionProgress(cancellation);
 
-        foreach (var asyncShard in _store.AllShards())
+        foreach (var asyncShard in await releasedShardsAsync(cancellation).ConfigureAwait(false))
         {
             var state = progress.FirstOrDefault(x => x.ShardName == asyncShard.Name.Identity)
                         ?? new ShardState(asyncShard.Name, 0);
@@ -2667,7 +2737,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         var progress = await Database.AllProjectionProgress(cancellation).ConfigureAwait(false);
 
-        foreach (var asyncShard in _store.AllShards())
+        foreach (var asyncShard in await releasedShardsAsync(cancellation).ConfigureAwait(false))
         {
             if (cancellation.IsCancellationRequested) return;
 

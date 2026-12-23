@@ -801,6 +801,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             .Concat(FindOwnedNaturalKeysInComposites())
             .Concat(ResolveMappedNaturalKeys())
             .Concat(FindUnregisteredIdentityTagTypes())
+            .Concat(findInlineProjectionsWaitingForRelease(all))
             .Concat(_events is EventRegistry registry ? registry.ValidateStreamIdentityTags() : [])
             .ToArray();
 
@@ -818,5 +819,12 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             throw new InvalidProjectionException(messages);
         }
     }
+
+    // marten#6420: an inline projection runs inside the commit, where nothing could hold it
+    private static IEnumerable<string> findInlineProjectionsWaitingForRelease(
+        IEnumerable<IProjectionSource<TOperations, TQuerySession>> all)
+        => all.Where(x => x.Lifecycle == ProjectionLifecycle.Inline && x.Options.WaitsForRelease)
+            .Select(x =>
+                $"Projection '{x.Name}' is registered inline with {nameof(AsyncOptions.StartWhenReleased)}(). Only an asynchronous projection or subscription can wait for a release.");
 }
 
