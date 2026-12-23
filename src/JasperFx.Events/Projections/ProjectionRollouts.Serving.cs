@@ -74,6 +74,9 @@ public sealed partial class ProjectionRollouts
         var all = _registeredInCode();
         if (all.Count == 0) return;
 
+        // Before the storage is read, because that is likely to fail for the same reason and says less about it
+        foreach (var version in newest()) assertIsKnown(version);
+
         // Before the state is read, so that nobody concludes that these versions are gone right after that
         var keeps = all.Any(x => x.PriorVersion != null);
         if (keeps) await _storage.WriteAsync(nodeRecords(Starts), CancellationToken.None).ConfigureAwait(false);
@@ -134,13 +137,7 @@ public sealed partial class ProjectionRollouts
     // Only reads
     private async Task<Decision> decideAsync(RegisteredVersion next, CancellationToken token)
     {
-        if (next.PriorVersionProblem is { } problem)
-        {
-            if (problem is ProjectionVersionNotServedException) ExceptionDispatchInfo.Throw(problem);
-            throw new InvalidOperationException(
-                $"It is not known which version of projection '{next.Name}' is served here, so this application can't start. That is looked up once, when the event store is built, so start the application again. {problem.Message}",
-                problem);
-        }
+        assertIsKnown(next);
 
         var key = new VersionKey(next.Name, next.Version);
         var stored = _snapshot.StateOf(key);
@@ -203,6 +200,16 @@ public sealed partial class ProjectionRollouts
 
         // From now on it is known what is served next to this version
         return isHeld(key) ? default : new Decision(ProjectionRolloutState.Building);
+    }
+
+    private static void assertIsKnown(RegisteredVersion version)
+    {
+        if (version.PriorVersionProblem is not { } problem) return;
+
+        if (problem is ProjectionVersionNotServedException) ExceptionDispatchInfo.Throw(problem);
+        throw new InvalidOperationException(
+            $"It is not known which version of projection '{version.Name}' is served here, so this application can't start. That is looked up once, when the event store is built, so start the application again. {problem.Message}",
+            problem);
     }
 
     // Stored so that every other process, and every one after this, comes to the same answer. Whoever stores something

@@ -292,6 +292,8 @@ public class KeepServedVersionTests
     {
         theStorage.IsDown = true;
         await using var rollouts = await configure(53);
+        (await Should.ThrowAsync<InvalidOperationException>(() => rollouts.StartAsync(Token)))
+            .Message.ShouldContain("It is not known which version of projection 'claims' is served here");
         theStorage.IsDown = false;
 
         // Also not when the storage is back, because by then everything was configured without a prior version
