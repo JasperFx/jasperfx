@@ -559,7 +559,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     private void report(ProjectionVersionPair pair, IReadOnlyList<WatchedShard> shards, ProjectionRollouts rollouts)
     {
         var state = ProjectionRolloutState.Promoted;
-        var waiting = new List<(string Name, long Behind)>();
+        var shardsThatWait = new List<(string Name, long Behind, ProjectionRolloutState State)>();
         var exempt = new Dictionary<string, (long Behind, bool HasCaughtUp)>();
         foreach (var shard in shards)
         {
@@ -581,9 +581,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             if (reached < state) state = reached;
 
             var behind = Math.Max(0, prior.Sequence - next.Sequence);
-            waiting.Add((shard.Situation.NextIsLocal
+            shardsThatWait.Add((shard.Situation.NextIsLocal
                 ? $"{next.Name.Identity} ({behind} behind)"
-                : $"{next.Name.Identity} ({behind} behind, not running)", behind));
+                : $"{next.Name.Identity} ({behind} behind, not running)", behind, reached));
         }
 
         foreach (var (tenant, (behind, hasCaughtUp)) in exempt)
@@ -591,11 +591,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             rollouts.ReportExemptTenant(pair.ProjectionName, pair.Next, tenant, Database.Identifier, behind, hasCaughtUp);
         }
 
+        // As long as one is still being built, those that have caught up are not in the way
+        var waiting = shardsThatWait.Where(x => x.State == state).ToArray();
         var worst = waiting.OrderByDescending(x => x.Behind).Take(5).Select(x => x.Name).ToList();
-        if (waiting.Count > worst.Count) worst.Add($"and {waiting.Count - worst.Count} more");
+        if (waiting.Length > worst.Count) worst.Add($"and {waiting.Length - worst.Count} more");
         rollouts.ReportDatabase(pair.ProjectionName, pair.Next, pair.Prior, Database.Identifier, state,
-            waiting.Count == 0 ? 0 : waiting.Max(x => x.Behind),
-            waiting.Count == 0 ? null : $"{waiting.Count} of {shards.Count} shards: {worst.Join(", ")}");
+            waiting.Length == 0 ? 0 : waiting.Max(x => x.Behind),
+            waiting.Length == 0 ? null : $"{waiting.Length} of {shards.Count} shards: {worst.Join(", ")}");
     }
 
     private sealed class WatchedShard
