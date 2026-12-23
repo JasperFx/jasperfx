@@ -89,7 +89,7 @@ internal class ProjectionHost: IProjectionHost
 
         foreach (var name in held.Where(x => projectionNames.Contains(x.Name, StringComparer.OrdinalIgnoreCase)))
         {
-            console.WriteLine($"Skipped {name.Name}. {ProjectionRollouts.DescribeHeld(name)}",
+            console.WriteLine($"Skipped {name.Name}. {rollouts.DescribeHeld(name)}",
                 new Style(Color.Yellow));
         }
 

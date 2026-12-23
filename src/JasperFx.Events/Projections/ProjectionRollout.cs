@@ -49,6 +49,19 @@ public record ProjectionRollout(
     DateTimeOffset? Since = null)
 {
     /// <summary>
+    ///     The version that this one waits for, because it came along while that one was still being built. It is
+    ///     <see cref="ProjectionRolloutState.Held" /> then, and goes on by itself when the other one is given up. Null for a
+    ///     version that waits for nothing, or for its own release.
+    /// </summary>
+    public uint? WaitsForVersion { get; init; }
+
+    /// <summary>
+    ///     No running application has this version, while it is not complete yet. It goes on when a release that has it
+    ///     comes back.
+    /// </summary>
+    public bool IsPaused { get; init; }
+
+    /// <summary>
     ///     The databases that are in the way of the next state, the one that is furthest behind first. Empty for a version
     ///     that is <see cref="ProjectionRolloutState.Promoted" /> and for one that keeps no prior version.
     /// </summary>

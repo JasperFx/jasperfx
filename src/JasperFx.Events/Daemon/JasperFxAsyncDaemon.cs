@@ -773,7 +773,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     private string describeHeld(ShardName name)
         => _store.ProjectionRollouts == null
             ? $"It is registered with {nameof(AsyncOptions.StartWhenReleased)}(), which this event store does not support, so it can never be released."
-            : ProjectionRollouts.DescribeHeld(name);
+            : _store.ProjectionRollouts.DescribeHeld(name);
 
     // What StartAllAsync and CatchUpAsync run: every registered shard except the held ones
     private async Task<IReadOnlyList<AsyncShard<TOperations, TQuerySession>>> releasedShardsAsync(

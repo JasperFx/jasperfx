@@ -206,7 +206,7 @@ public class ProjectionRolloutControllerTests
 
     [Theory]
     [InlineData("Building", 54, 53, false)]
-    [InlineData("Building", 54, 52, false)]
+    [InlineData("Building", 54, 52, true)]
     [InlineData("Building", 53, 52, true)]
     [InlineData("Promoted", 54, 53, true)]
     [InlineData("Promoted", 54, 52, false)]
@@ -218,6 +218,25 @@ public class ProjectionRolloutControllerTests
         (await executeAgainst([keeping(version, prior)], "rollouts", "--assert-deployable")).ShouldBe(fits);
         theView.Errors.Count.ShouldBe(fits ? 0 : 1);
         theStorage.Writes.ShouldBe(before);
+    }
+
+    // It can be deployed, but a pipeline that rather waits until the other one is done can tell
+    [Fact]
+    public async Task a_pipeline_can_ask_whether_a_new_version_has_to_wait()
+    {
+        await stored("Building");
+        (await executeAgainst([keeping(54, 52)], "rollouts", "--assert-deployable")).ShouldBeTrue();
+        (await executeAgainst([keeping(54, 52)], "rollouts", "--assert-deployable", "--assert-not-waiting")).ShouldBeFalse();
+        theView.Errors.ShouldHaveSingleItem().ShouldContain("waits for version 53");
+        (await executeAgainst([keeping(53, 52)], "rollouts", "--assert-not-waiting")).ShouldBeTrue();
+
+        await executeAgainst([keeping(54, 52)], "rollouts", "--json");
+        using var json = JsonDocument.Parse(ProjectionRolloutView.ToJson(theView.Reports.ShouldHaveSingleItem()));
+        var rollouts = json.RootElement.GetProperty("rollouts").EnumerateArray().Select(x => x.GetProperty("rollout")).ToArray();
+        rollouts[0].GetProperty("isPaused").GetBoolean().ShouldBeTrue();
+        rollouts[1].GetProperty("waitsForVersion").GetUInt32().ShouldBe(53u);
+
+        (await executeAgainst([keeping(54, 52)], "release", "claims")).ShouldBeFalse();
     }
 
     [Fact]

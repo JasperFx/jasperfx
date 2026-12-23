@@ -132,7 +132,13 @@ public class ProjectionRolloutController
             _view.WriteError($"Version {rollout.Version} of {rollout.ProjectionName} is {rollout.State}, not {ProjectionRolloutState.Promoted}.");
         }
 
-        return conflicts.Count == 0 && unfinished.Length == 0;
+        var waiting = rows.Select(x => x.Rollout).Where(x => input.AssertNotWaitingFlag && x.WaitsForVersion != null).ToArray();
+        foreach (var rollout in waiting)
+        {
+            _view.WriteError($"Version {rollout.Version} of {rollout.ProjectionName} waits for version {rollout.WaitsForVersion}, which is still being built.");
+        }
+
+        return conflicts.Count == 0 && unfinished.Length == 0 && waiting.Length == 0;
 
         bool isSelected(string name, uint version)
             => (input.ProjectionFlag.IsEmpty() || name.EqualsIgnoreCase(input.ProjectionFlag))
@@ -215,11 +221,16 @@ internal class ProjectionRolloutView : IProjectionRolloutView
         foreach (var (store, rollout) in rows)
         {
             table.AddRow(Markup.Escape(store.ToString()), Markup.Escape(rollout.ProjectionName),
-                rollout.Version.ToString(), rollout.State.ToString(), rollout.Since?.ToString("u") ?? "",
+                rollout.Version.ToString(), rollout.IsPaused ? $"{rollout.State}, paused" : rollout.State.ToString(), rollout.Since?.ToString("u") ?? "",
                 rollout.Behind?.ToString("N0") ?? "");
         }
 
         AnsiConsole.Write(table);
+
+        foreach (var rollout in rows.Select(x => x.Rollout).Where(x => x.WaitsForVersion != null))
+        {
+            WriteMessage($"Version {rollout.Version} of {rollout.ProjectionName} waits for version {rollout.WaitsForVersion}, which is still being built. Version {rollout.PriorVersion} is served.");
+        }
 
         foreach (var rollout in rows.Select(x => x.Rollout).Where(x => x.WaitingFor.Count > 0))
         {

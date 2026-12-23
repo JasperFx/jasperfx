@@ -5,6 +5,7 @@ namespace JasperFx.Events.Projections;
 /// <summary>
 ///     marten#6420: finds the prior version of a projection that keeps "the one that is being served", without a number. The
 ///     store knows it: from what is stored about the versions of the projection, or else from their progress. Only reads.
+///     A number in the code is right except for one thing, the version before it that was never completed here.
 /// </summary>
 internal sealed class ServedVersionFinder(
     IProjectionRolloutStorage storage,
@@ -19,7 +20,7 @@ internal sealed class ServedVersionFinder(
     ///     serve: it replaced the others here, or there was never another one.
     /// </summary>
     /// <exception cref="ProjectionVersionNotServedException">
-    ///     Another version is still being built here, or it can't be told which one is complete.
+    ///     It can't be told which version is complete here.
     /// </exception>
     public async Task<uint?> FindAsync(string projectionName, uint version, string release, CancellationToken token)
     {
@@ -44,6 +45,27 @@ internal sealed class ServedVersionFinder(
         }
     }
 
+    /// <summary>
+    ///     The version to keep next to <paramref name="version" /> for a projection that has a number in the code. That is
+    ///     <paramref name="expected" />, unless it is of a version that is still being built here or was given up: then it is
+    ///     the version that is served instead. Whether <paramref name="expected" /> is right is not decided here.
+    /// </summary>
+    public async Task<uint> FindAsync(string projectionName, uint version, uint expected, CancellationToken token)
+    {
+        var states = statesOf(await (_snapshot ??= storage.FetchAsync(token)).ConfigureAwait(false), projectionName);
+
+        return lastBefore(states, version) is { PriorVersion: { } servedNow } last && last.Version == expected &&
+               !isComplete(last)
+            ? servedNow
+            : expected;
+    }
+
+    private static ProjectionRolloutRecord? lastBefore(IReadOnlyList<ProjectionRolloutRecord> states, uint version)
+        => states.Where(x => x.Version < version && isServedOrReplaces(x)).MaxBy(x => x.Version);
+
+    private static bool isComplete(ProjectionRolloutRecord record) => ProjectionRollout.ParseState(record.State) is
+        ProjectionRolloutState.Promoted or ProjectionRolloutState.Retired;
+
     private static IReadOnlyList<ProjectionRolloutRecord> statesOf(ProjectionRolloutSnapshot snapshot,
         string projectionName)
         => snapshot.Records.Where(x => x.IsStore && x.ProjectionName == projectionName).ToArray();
@@ -55,7 +77,9 @@ internal sealed class ServedVersionFinder(
         prior = null;
         if (statesOf(snapshot, projectionName).FirstOrDefault(x => x.Version == version) is not { } stored) return false;
 
+        // One that was given up has nothing to go on from. Another version may have been completed since
         var state = ProjectionRollout.ParseState(stored.State);
+        if (state == ProjectionRolloutState.Held) return false;
         if (stored.PriorVersion == null) return state == ProjectionRolloutState.Retired;
 
         // It is complete everywhere from Promoted on. The next release serves it. A process of the same release that
@@ -73,12 +97,12 @@ internal sealed class ServedVersionFinder(
     private async Task<uint?> findServedAsync(string projectionName, uint version,
         IReadOnlyList<ProjectionRolloutRecord> states, CancellationToken token)
     {
-        var last = states.Where(x => x.Version < version && isServedOrReplaces(x)).MaxBy(x => x.Version);
+        // Another one is being built already, so this one waits next to the version that both of them are to replace
+        var last = lastBefore(states, version);
         if (last is { PriorVersion: { } servedNow } &&
             ProjectionRollout.ParseState(last.State) is ProjectionRolloutState.Building or ProjectionRolloutState.CaughtUp)
         {
-            throw new ProjectionVersionNotServedException(projectionName, version, null, servedNow,
-                $"Version {last.Version} is being built to replace it. Wait until that is done, or give it up with 'projections abandon {projectionName} --version {last.Version}', and start this application again.");
+            return servedNow;
         }
 
         var held = states.Where(x => ProjectionRollout.ParseState(x.State) == ProjectionRolloutState.Held)
@@ -87,7 +111,7 @@ internal sealed class ServedVersionFinder(
         var ran = progress.Where(x => x.Name.Version <= version && !held.Contains(x.Name.Version)).ToArray();
 
         // A version that was given up is no candidate, but the one it was meant to replace is
-        var served = last == null ? 0
+        var served = last == null ? states.FirstOrDefault(x => x.Version == version)?.PriorVersion ?? 0
             : ProjectionRollout.ParseState(last.State) == ProjectionRolloutState.Held ? last.PriorVersion ?? 0
             : last.Version;
 

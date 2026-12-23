@@ -64,7 +64,8 @@ public sealed partial class ProjectionRollouts
             () => store.AllShards()
                 .Select(x => new RegisteredVersion(x.Name.Name, x.Name.Version, x.WaitsForRelease, x.PriorVersion)
                 {
-                    KeepsServedVersion = x.KeepsServedVersion, PriorVersionProblem = x.PriorVersionProblem,
+                    KeepsServedVersion = x.KeepsServedVersion, ExpectedPriorVersion = x.ExpectedPriorVersion,
+                    PriorVersionProblem = x.PriorVersionProblem,
                     Release = x.Release
                 })
                 .Distinct()
@@ -100,6 +101,9 @@ public sealed partial class ProjectionRollouts
     ///     This application registers no asynchronous projection or subscription by that name, or not that version.
     ///     A held version that was replaced by a newer one can no longer be released.
     /// </exception>
+    /// <exception cref="InvalidOperationException">
+    ///     The version waits for another one that is still being built, see <see cref="ProjectionRollout.WaitsForVersion" />.
+    /// </exception>
     public async Task<bool> ReleaseAsync(string projectionName, uint? version = null, CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectionName);
@@ -109,6 +113,7 @@ public sealed partial class ProjectionRollouts
 
         await readAsync(token).ConfigureAwait(false);
         if (findHeld(projectionName, version) is not { } waiting) return false;
+        if (waitsFor(waiting) != null) throw new InvalidOperationException(describeHeld(waiting));
 
         var stored = _snapshot.StateOf(waiting);
         var record = (stored ?? new ProjectionRolloutRecord(waiting.Name, waiting.Version,
@@ -244,8 +249,19 @@ public sealed partial class ProjectionRollouts
     /// <summary>
     ///     What to tell somebody who tries to run a held version.
     /// </summary>
-    internal static string DescribeHeld(ShardName name)
-        => $"Version {name.Version} of '{name.Name}' is registered with {nameof(AsyncOptions.StartWhenReleased)}() and has not been released. Release it with 'projections release {name.Name} --version {name.Version}' on the command line, or with {nameof(ProjectionRollouts)}.{nameof(ReleaseAsync)}(\"{name.Name}\", {name.Version}).";
+    internal string DescribeHeld(ShardName name) => describeHeld(new VersionKey(name.Name, name.Version));
+
+    private string describeHeld(VersionKey key)
+    {
+        if (waitsFor(key) is not { } other)
+        {
+            return $"Version {key.Version} of '{key.Name}' is registered with {nameof(AsyncOptions.StartWhenReleased)}() and has not been released. Release it with 'projections release {key.Name} --version {key.Version}' on the command line, or with {nameof(ProjectionRollouts)}.{nameof(ReleaseAsync)}(\"{key.Name}\", {key.Version}).";
+        }
+
+        return isComplete(other)
+            ? $"Version {key.Version} of '{key.Name}' waits, because version {other.Version} was completed after this application started. It is built next to version {other.Version} as soon as this application starts again."
+            : $"Version {key.Version} of '{key.Name}' waits, because version {other.Version} is still being built to replace version {other.PriorVersion}. Deploy the release with version {other.Version} again to complete that one first, or give it up with 'projections abandon {key.Name} --version {other.Version}'. Version {key.Version} starts by itself after that.";
+    }
 
     private VersionKey? findHeld(string projectionName, uint? version)
     {
@@ -287,18 +303,46 @@ public sealed partial class ProjectionRollouts
     private bool isHeld(VersionKey key)
         => _dropped.ContainsKey(key) || (_snapshot.StateOf(key) is { } stored
                 ? ProjectionRollout.ParseState(stored.State) == ProjectionRolloutState.Held
-                : waitingVersions().Contains(key));
+                : waitingVersions().Contains(key) || waitsFor(key) != null);
+
+    private static bool isComplete(ProjectionRolloutRecord record) => ProjectionRollout.ParseState(record.State) is
+        ProjectionRolloutState.Promoted or ProjectionRolloutState.Retired;
+
+    // A new version is built next to the one that is served, one at a time. So this one waits while the one before it is
+    // still being built, and also when that was completed after this process started, because then it is that version that
+    // it should be built next to. Nothing is stored for that: it follows from the state of the other one.
+    private ProjectionRolloutRecord? waitsFor(VersionKey key)
+    {
+        if (_snapshot.StateOf(key) is { } stored && ProjectionRollout.ParseState(stored.State) != ProjectionRolloutState.Held) return null;
+
+        var version = registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version);
+        if (version.PriorVersion is not { } prior || lastBefore(version) is not { } last) return null;
+
+        return isComplete(last)
+            ? last.Version > prior ? last : null
+            : ProjectionRollout.ParseState(last.State) != ProjectionRolloutState.Held ? last : null;
+    }
 
     private bool needsRefresh()
         => registered().Any(x => (x.WaitsForRelease || x.PriorVersion != null) && isHeld(new VersionKey(x.Name, x.Version)));
 
     private ProjectionRollout rolloutOf(VersionKey key)
-        => _snapshot.StateOf(key) is { } stored
+    {
+        var rollout = _snapshot.StateOf(key) is { } stored
             ? new ProjectionRollout(key.Name, key.Version, ProjectionRollout.ParseState(stored.State),
                 stored.PriorVersion, stored.StateSince)
+            {
+                IsPaused = stored.PriorVersion != null &&
+                           ProjectionRollout.ParseState(stored.State) != ProjectionRolloutState.Held &&
+                           !isComplete(stored) && _snapshot.LiveNodes(NodeExpiry)
+                               .All(x => x.ProjectionName != key.Name || x.Version != key.Version)
+            }
             : new ProjectionRollout(key.Name, key.Version,
                 isHeld(key) ? ProjectionRolloutState.Held : ProjectionRolloutState.Building,
                 registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion);
+
+        return rollout with { WaitsForVersion = waitsFor(key)?.Version };
+    }
 
     // Always asks the storage, and fails when it can't be reached: an answer to a caller has to be based on something
     private async Task readAsync(CancellationToken token)
@@ -383,10 +427,20 @@ public sealed partial class ProjectionRollouts
     {
         if (Interlocked.Exchange(ref _heldReported, 1) == 1) return;
 
-        foreach (var key in waitingVersions().Where(isHeld))
+        foreach (var key in waitingVersions().Where(x => isHeld(x) && waitsFor(x) == null))
         {
             _logger.LogInformation("Version {Version} of {Projection} is held and does not run until it is released",
                 key.Version, key.Name);
+        }
+
+        foreach (var key in registered().Select(x => new VersionKey(x.Name, x.Version)).Distinct())
+        {
+            if (waitsFor(key) is { } other)
+            {
+                _logger.LogInformation(
+                    "Version {Version} of {Projection} waits, because version {Other} is still being built and this application doesn't have that one",
+                    key.Version, key.Name, other.Version);
+            }
         }
     }
 
@@ -397,6 +451,11 @@ public sealed partial class ProjectionRollouts
         ///     The prior version was looked up when the event store started, and there may be none to keep
         /// </summary>
         public bool KeepsServedVersion { get; init; }
+
+        /// <summary>
+        ///     The number in the code
+        /// </summary>
+        public uint? ExpectedPriorVersion { get; init; }
 
         public Exception? PriorVersionProblem { get; init; }
 

@@ -80,8 +80,14 @@ public abstract class ProjectionBase : EventFilterable, IHasLogger
     public bool KeepsServedVersion { get; protected set; }
 
     /// <summary>
-    /// The event store found the prior version of a projection with <see cref="KeepsServedVersion" />. It does that once,
-    /// before it looks at anything else of the projection.
+    /// The number in <c>KeepPriorVersion()</c>, or null without one. <see cref="PriorVersion" /> is the same, except while
+    /// that version is not complete here: then it is the version that is served until it is (marten#6420).
+    /// </summary>
+    public uint? ExpectedPriorVersion { get; protected set; }
+
+    /// <summary>
+    /// The event store found the prior version of a projection with <see cref="KeepsServedVersion" />, or another one than
+    /// <see cref="ExpectedPriorVersion" />. It does that once, before it looks at anything else of the projection.
     /// </summary>
     /// <param name="version">The version to keep, or null when there is none to keep here</param>
     public virtual void UsePriorVersion(uint? version)

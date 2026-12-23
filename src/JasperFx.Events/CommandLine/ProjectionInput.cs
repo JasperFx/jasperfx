@@ -131,6 +131,10 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("assert-deployable", longAliasOnly: true)]
     public bool AssertDeployableFlag { get; set; }
 
+    [Description("With the rollouts action: fail when a new version of this application has to wait here, because another one is still being built. The application starts and serves the prior version, but builds nothing. Ask this before a deployment to let the other one finish first")]
+    [FlagAlias("assert-not-waiting", longAliasOnly: true)]
+    public bool AssertNotWaitingFlag { get; set; }
+
     [Description("Maximum number of projections to rebuild concurrently within a single database. Caps the per-database rebuild fan-out for one-off operational rebuilds. Default is unbounded.")]
     [FlagAlias("max-concurrent", longAliasOnly: true)]
     public int? MaxConcurrentFlag { get; set; }

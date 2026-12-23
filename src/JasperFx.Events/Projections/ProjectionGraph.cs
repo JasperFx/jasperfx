@@ -167,9 +167,10 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
     /// <summary>
     ///     Find the version that is served here for every projection with <c>KeepPriorVersion()</c> without a number, so
-    ///     that from here on it is a projection with that number (marten#6420). An event store calls this once, before
-    ///     <see cref="AssertValidity" /> and before it configures any storage. It costs one query, and
-    ///     for each projection one for at most eight databases while nothing is stored about its version yet.
+    ///     that from here on it is a projection with that number (marten#6420). One with a number gets another one while
+    ///     that version is not complete here. An event store calls this once, before <see cref="AssertValidity" /> and
+    ///     before it configures any storage. It costs one query, and for each projection without a number one for at most
+    ///     eight databases while nothing is stored about its version yet.
     /// </summary>
     /// <remarks>
     ///     Never throws for what it finds: a tool that only needs the configuration goes on, and
@@ -197,6 +198,35 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             }
 
             source.UsePriorVersion(prior);
+        }
+
+        foreach (var source in All.Where(x => x.ExpectedPriorVersion < x.Version).ToArray())
+        {
+            _priorVersionProblems.Remove(source.Name);
+            var expected = source.ExpectedPriorVersion!.Value;
+            var prior = expected;
+            try
+            {
+                prior = await finder.FindAsync(source.Name, source.Version, expected, token).ConfigureAwait(false);
+            }
+            catch (Exception e) when (!token.IsCancellationRequested)
+            {
+                // Then the number in the code it is, and starting the event store finds out whether that is right
+                logger.LogDebug(e, "Could not read whether version {Version} of {Projection} is complete", expected,
+                    source.Name);
+            }
+
+            if (prior == source.PriorVersion) continue;
+
+            try
+            {
+                source.UsePriorVersion(prior);
+            }
+            catch (Exception e)
+            {
+                // The projection has no way to run that version
+                _priorVersionProblems[source.Name] = e;
+            }
         }
     }
 
@@ -640,9 +670,14 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             }).ToArray();
         }
 
+        else if (_priorVersionProblems.GetValueOrDefault(source.Name) is { } problem)
+        {
+            shards = shards.Select(x => x with { PriorVersionProblem = problem }).ToArray();
+        }
+
         if (source.PriorVersion is not { } prior) return shards;
 
-        return shards.Select(x => x with { PriorVersion = prior })
+        return shards.Select(x => x with { PriorVersion = prior, ExpectedPriorVersion = source.ExpectedPriorVersion })
             .Concat(shards.Select(x => x with
             {
                 NextVersion = x.Name.Version,

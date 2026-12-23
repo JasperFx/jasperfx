@@ -24,10 +24,12 @@ public class KeepServedVersionTests
         => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>(theDatabases.Select(x => x.Database).ToArray());
 
     // What a process does before it runs anything
-    private async Task<ProjectionRollouts> configure(uint version, bool waitsForRelease = false, string? release = null)
+    private async Task<ProjectionRollouts> configure(uint version, bool waitsForRelease = false, string? release = null,
+        uint? prior = null)
     {
         var projection = new ClaimsProjection { Version = version };
-        projection.KeepPriorVersion();
+        if (prior.HasValue) projection.KeepPriorVersion(prior.Value);
+        else projection.KeepPriorVersion();
         if (waitsForRelease) projection.Options.StartWhenReleased();
 
         var graph = new FakeGraph { ReleaseName = release };
@@ -179,25 +181,106 @@ public class KeepServedVersionTests
         stateOf(54)!.PriorVersion.ShouldBe(expected);
     }
 
+    // A release with something else in it must be able to go out, whatever is still being built
     [Theory]
-    [InlineData("Building")]
-    [InlineData("CaughtUp")]
-    public async Task the_next_version_waits_for_the_one_that_is_being_built(string state)
+    [InlineData("Building", null)]
+    [InlineData("CaughtUp", null)]
+    [InlineData("Building", 53u)]
+    [InlineData("CaughtUp", 53u)]
+    [InlineData("Building", 52u)]
+    public async Task the_next_version_waits_while_another_one_is_being_built(string state, uint? prior)
     {
+        ran(52, 1000);
+        ran(53, 100);
         await stored(53, state, 52);
 
-        // Configuring it is no problem, which a tool such as 'projections abandon' needs
-        await using var rollouts = await configure(54);
-        (await rollouts.FindConflictsAsync(Token)).ShouldHaveSingleItem().ServedVersion.ShouldBe(52u);
-        (await rollouts.AllAsync(Token)).ShouldHaveSingleItem().Version.ShouldBe(53u);
+        await using var rollouts = await configure(54, prior: prior);
+        await rollouts.StartAsync(Token);
+        rollouts.ServedVersionOf("claims").ShouldBe(52u);
+        rollouts.IsHeld(Claims54).ShouldBeTrue();
+        rollouts.IsHeld(ShardName.Compose("claims", version: 52)).ShouldBeFalse();
 
-        var e = await refuses<ProjectionVersionNotServedException>(54);
-        e.Message.ShouldContain("projections abandon claims --version 53");
+        // Version 53 is not given up, so the release that has it can come back and go on
+        stateOf(53)!.State.ShouldBe(state);
         stateOf(54).ShouldBeNull();
+        (await rollouts.FindConflictsAsync(Token)).ShouldBeEmpty();
+
+        // A pipeline can tell this from a version that is on its way
+        var waiting = (await rollouts.AllAsync(Token)).Single(x => x.Version == 54);
+        (waiting.State, waiting.PriorVersion, waiting.WaitsForVersion).ShouldBe((ProjectionRolloutState.Held, 52u, 53u));
+
+        // Not by accident either
+        (await Should.ThrowAsync<InvalidOperationException>(() => rollouts.ReleaseAsync("claims", 54, Token)))
+            .Message.ShouldContain("projections abandon claims --version 53");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(53u)]
+    public async Task it_goes_on_by_itself_once_the_other_one_is_given_up(uint? prior)
+    {
+        ran(52, 1000);
+        ran(53, 100);
+        await stored(53, "Building", 52);
+        await using var rollouts = await configure(54, prior: prior);
+        await rollouts.StartAsync(Token);
 
         await rollouts.AbandonAsync("claims", 53, Token);
-        (await start(54)).Served.ShouldBe(52u);
+        await rollouts.RefreshAsync(Token);
+        rollouts.IsHeld(Claims54).ShouldBeFalse();
+        await rollouts.BeatAsync(Token);
+        (stateOf(54)!.State, stateOf(54)!.PriorVersion).ShouldBe(("Building", 52u));
+
+        // And a process that restarts then finds the same, also when the code has the number of the version that was
+        // given up
+        await using var restarted = await configure(54, prior: prior);
+        await restarted.StartAsync(Token);
+        restarted.ServedVersionOf("claims").ShouldBe(52u);
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(53u)]
+    public async Task the_release_after_the_other_one_is_done_goes_on_from_there(uint? prior)
+    {
+        await stored(53, "Building", 52);
+        await using var rollouts = await configure(54, prior: prior);
+        await rollouts.StartAsync(Token);
+
+        // The release with version 53 came back for that. Version 54 can't follow up version 52 any more
+        await using var other = await configure(53, prior: 52);
+        await other.StartAsync(Token);
+        await other.BeatAsync(Token);
+        await stored(53, "Promoted", 52);
+        await rollouts.RefreshAsync(Token);
+        rollouts.IsHeld(Claims54).ShouldBeTrue();
+        rollouts.ServedVersionOf("claims").ShouldBe(52u);
+
+        await using var next = await configure(54, prior: prior, release: "2026.2");
+        await next.StartAsync(Token);
+        next.ServedVersionOf("claims").ShouldBe(53u);
+        next.IsHeld(Claims54).ShouldBeFalse();
+        stateOf(54)!.PriorVersion.ShouldBe(53u);
+    }
+
+    // Nothing keeps it up to date in the meantime, so what it had caught up with doesn't count any more
+    [Theory]
+    [InlineData("CaughtUp")]
+    [InlineData("Promoted")]
+    public async Task a_version_that_nothing_runs_any_more_is_not_complete(string state)
+    {
+        await stored(53, state, 52);
+        await using var previous = await configure(52, prior: 51);
+        previous.RunsAgents(true);
+        await stored(52, "Retired", 51);
+        await previous.StartAsync(Token);
+        await previous.BeatAsync(Token);
+
+        stateOf(53)!.State.ShouldBe("Building");
+        (await start(53)).Served.ShouldBe(52u);
+    }
+
+    private static readonly ShardName Claims54 = ShardName.Compose("claims", version: 54);
 
     [Fact]
     public async Task nothing_happens_for_as_long_as_the_version_is_not_raised()

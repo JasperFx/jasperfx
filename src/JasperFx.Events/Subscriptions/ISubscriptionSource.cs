@@ -32,7 +32,13 @@ public interface ISubscriptionSource
     bool KeepsServedVersion => false;
 
     /// <summary>
-    /// Tells a source with <see cref="KeepsServedVersion" /> what its <see cref="PriorVersion" /> is.
+    /// The number in the code, see <see cref="ProjectionBase.ExpectedPriorVersion" /> (marten#6420).
+    /// </summary>
+    uint? ExpectedPriorVersion => null;
+
+    /// <summary>
+    /// Tells a source with <see cref="KeepsServedVersion" /> or an <see cref="ExpectedPriorVersion" /> what its
+    /// <see cref="PriorVersion" /> is.
     /// </summary>
     void UsePriorVersion(uint? version)
     {

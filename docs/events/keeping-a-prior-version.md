@@ -73,6 +73,7 @@ and how much they are behind, and the databases and tenants they wait for. For a
 | `--json` | Write everything as JSON to the standard output. Errors go to the standard error. |
 | `--assert-promoted` | Fail as long as a new version is not `Promoted`. This tells when `KeepPriorVersion()` can be removed. |
 | `--assert-deployable` | Fail when this build would refuse to start here, see below. It changes nothing. |
+| `--assert-not-waiting` | Fail when a new version in this build would have to wait for another one, see below. The build can be deployed. |
 
 ## Which Version Is Served
 
@@ -83,10 +84,27 @@ nothing is stored yet, and settles for the rest of the life of the process which
 - A prior version that is replaced already does not run, nor does one that would have to be built from nothing in a store that
   has events. The new version is served then.
 - `ProjectionVersionNotServedException` stops an application that would serve something incomplete: another version than the
-  prior one is served here, a newer version is still being built, or `KeepPriorVersion()` was removed too early. The message
-  says which version to keep. `ProjectionRollouts.FindConflictsAsync()` gives the same answer beforehand.
+  prior one is served here, or `KeepPriorVersion()` was removed too early. The message says which version to keep. `ProjectionRollouts.FindConflictsAsync()` gives the same answer beforehand.
 
 When the storage of the state can't be reached, a store that keeps a prior version does not start.
+
+## Another Version While One Is Being Built {#another-version-while-one-is-being-built}
+
+A release can have something in it that can't wait, while a version is still being built. So a release with version 4 starts
+while version 3 is on its way, with `KeepPriorVersion(3)`, `KeepPriorVersion(2)` or no number:
+
+- It serves version 2 and keeps that up to date, as the release with version 3 did.
+- Version 4 is `Held`. Its `WaitsForVersion` is 3, and nothing of it runs. `ReleaseAsync()` refuses to release it.
+- Version 3 is `Building` with `IsPaused` as soon as no running application has it. What was built of it stays. If it had
+  caught up in some databases, it has to do so again when it comes back, because nothing keeps it up to date.
+
+There are two ways on from there. Deploy the release with version 3 again: it goes on where it was, and a later deployment
+of version 4 is built next to version 3. Or give version 3 up with `projections abandon Trip --version 3`: version 4 starts by
+itself, next to version 2. Neither happens by accident.
+
+A deployment pipeline that would rather let version 3 finish first asks `projections rollouts --assert-not-waiting` before it
+deploys. A release with version 4 that has no `KeepPriorVersion()` at all still doesn't start, because it would serve
+something incomplete.
 
 ## Without a Number
 
@@ -104,16 +122,15 @@ The event store looks the number up when it is built, and it is an ordinary `Kee
 
 | What is stored about version 3 | The prior version |
 | --- | --- |
-| `Held`, `Building` or `CaughtUp` | The one that is stored with it. |
+| `Building` or `CaughtUp` | The one that is stored with it. |
 | `Promoted` | None. This process serves version 3 and doesn't run another one. Unless a process of the same release still runs the prior version: then it is that one. |
 | `Retired` | None. |
-| Nothing | The version that was served last, from what is stored about earlier versions and the progress in at most eight databases. None if version 3 is the one that runs already, or if there is nothing. |
+| Nothing, or `Held` | The version that is served while the version before it is being built. Otherwise the version that was served last, from what is stored about earlier versions and the progress in at most eight databases. None if version 3 is the one that runs already, or if there is nothing. |
 
 So the first release after version 3 was promoted reads version 3, and nobody has to remove anything. A process that restarts
 by accident goes along with the others of its release, which it recognizes by `DaemonSettings.ReleaseName` or else by the
 builds of the application and of the projection's assembly. `StartAsync()`
-refuses with a `ProjectionVersionNotServedException` when another version is still being built, or when it can't be told which
-of two versions is complete. It refuses with an `InvalidOperationException` when the storage could not be reached. That is
+refuses with a `ProjectionVersionNotServedException` when it can't be told which of two versions is complete. It refuses with an `InvalidOperationException` when the storage could not be reached. That is
 final for the process, because its documents were configured without a prior version by then.
 
 ## For Event Store Authors
@@ -123,7 +140,8 @@ Two versions need two sets of documents, so a store has to opt in. A store that 
 
 1. Override `CanKeepPriorVersions` on your `ProjectionGraph`.
 2. Await `ProjectionGraph.FindPriorVersionsAsync()` when the store is built, before anything looks at the projections. This is
-   for `KeepPriorVersion()` without a number, and reads nothing if there is no such projection. Call `SkipPriorVersions()`
+   for `KeepPriorVersion()` without a number, and for a number of a version that is still being built. It reads nothing if
+   there is no such projection. Call `SkipPriorVersions()`
    instead for a tool that has no database.
 3. Implement `IEventStore<TOperations, TQuerySession>.OpenSession(database, tenantId, shardName)`, and bind the session to
    the documents of `shardName.Version`. Do the same for the batch you start for an `EventRange`, whose `ShardName` has the

@@ -246,8 +246,12 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var pairs = among.SelectMany(rollouts.PairsOf).Distinct().ToArray();
         foreach (var pair in pairs)
         {
-            var state = rollouts.StateOf(ShardName.Compose(pair.ProjectionName, version: pair.Next)) ??
-                        ProjectionRolloutState.Building;
+            var stored = rollouts.StateOf(ShardName.Compose(pair.ProjectionName, version: pair.Next));
+
+            // Waits for something, so there is nothing of it yet
+            if (stored == null && rollouts.IsHeld(ShardName.Compose(pair.ProjectionName, version: pair.Next))) continue;
+
+            var state = stored ?? ProjectionRolloutState.Building;
 
             var positions = await Database.FetchProjectionPositionsAsync(pair.ProjectionName, token)
                 .ConfigureAwait(false);

@@ -29,6 +29,11 @@ public record AsyncShard<TOperations, TQuerySession>(
     public bool KeepsServedVersion { get; init; }
 
     /// <summary>
+    /// marten#6420: the number in the code. <see cref="PriorVersion" /> is another one while that version is not complete.
+    /// </summary>
+    internal uint? ExpectedPriorVersion { get; init; }
+
+    /// <summary>
     /// marten#6420: why the prior version could not be found, so that nothing may be served.
     /// </summary>
     internal Exception? PriorVersionProblem { get; init; }

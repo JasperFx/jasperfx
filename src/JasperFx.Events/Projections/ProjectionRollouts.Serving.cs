@@ -182,6 +182,9 @@ public sealed partial class ProjectionRollouts
             var state = ProjectionRollout.ParseState(last.State);
             if (state is ProjectionRolloutState.Building or ProjectionRolloutState.CaughtUp)
             {
+                // Both are to replace the same version. This one waits, see waitsFor()
+                if (last.PriorVersion == prior) return default;
+
                 throw new ProjectionVersionNotServedException(next.Name, next.Version, prior, last.PriorVersion!.Value,
                     $"Version {last.Version} is being built to replace it. Wait until that is done and use KeepPriorVersion({last.Version}), or give it up with 'projections abandon {next.Name} --version {last.Version}' and use KeepPriorVersion({last.PriorVersion}).");
             }
@@ -189,8 +192,12 @@ public sealed partial class ProjectionRollouts
             var served = state == ProjectionRolloutState.Held ? last.PriorVersion!.Value : last.Version;
             if (served != prior && !await runsAsync(next.Name, prior, served, token).ConfigureAwait(false))
             {
+                // Then it was found when the event store was built, and is something else by now
+                var isFound = next.KeepsServedVersion || next.ExpectedPriorVersion == served;
                 throw new ProjectionVersionNotServedException(next.Name, next.Version, prior, served,
-                    $"Use KeepPriorVersion({served}).");
+                    isFound
+                        ? "That changed while this application started. Start it again."
+                        : $"Use KeepPriorVersion({served}).");
             }
         }
         else if (!isServedAlone && !await isNeededAsync(next, prior, token).ConfigureAwait(false) && !isHeld(key))

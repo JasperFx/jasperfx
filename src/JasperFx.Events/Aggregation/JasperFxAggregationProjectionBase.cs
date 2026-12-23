@@ -202,6 +202,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     public void KeepPriorVersion(uint version)
     {
         PriorVersion = version;
+        ExpectedPriorVersion = version;
         KeepsServedVersion = false;
     }
 
@@ -218,6 +219,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     public void KeepPriorVersion()
     {
         PriorVersion = null;
+        ExpectedPriorVersion = null;
         KeepsServedVersion = true;
     }
     public ShardName[] ShardNames() => [ShardName.Compose(Name, version: Version)];

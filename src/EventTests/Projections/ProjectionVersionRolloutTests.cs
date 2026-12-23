@@ -370,12 +370,17 @@ public class ProjectionVersionRolloutTests
         var e = await refuses(keeps(54, 53));
         e.ServedVersion.ShouldBe(52u);
         e.Message.ShouldContain("projections abandon claims --version 53");
-        (await refuses(keeps(54, 52))).Message.ShouldContain("projections abandon claims --version 53");
         (await refuses(alone(54))).ServedVersion.ShouldBe(52u);
 
-        // Given up from the build that has the newer one
+        // Next to the version that both are to replace there is nothing against it
         await using (var node = start(keeps(54, 52)))
         {
+            await node.StartAsync(Token);
+            node.ServedVersionOf("claims").ShouldBe(52u);
+            node.IsHeld(Claims52).ShouldBeFalse();
+            node.IsHeld(ShardName.Compose("claims", version: 54)).ShouldBeTrue();
+
+            // Given up from the build that has the newer one
             (await node.AbandonAsync("claims", 53, Token)).ShouldBeTrue();
         }
 
@@ -390,7 +395,8 @@ public class ProjectionVersionRolloutTests
     {
         await stored(53, state, 52);
         (await serves(keeps(54, 53))).ShouldBe(53u);
-        (await refuses(keeps(55, 52))).Message.ShouldContain("projections abandon claims --version 54");
+        (await refuses(keeps(55, 52))).ServedVersion.ShouldBe(53u);
+        (await serves(keeps(55, 53))).ShouldBe(53u);
     }
 
     [Fact]

@@ -69,6 +69,7 @@ public class ProjectionWrapper<TOperations, TQuerySession> :
             Version = source.Version;
             PriorVersion = source.PriorVersion;
             KeepsServedVersion = source.KeepsServedVersion;
+            ExpectedPriorVersion = source.ExpectedPriorVersion;
 
             replaceOptions(source.Options);
 

@@ -48,6 +48,7 @@ public abstract class ProjectionSourceWrapperBase<TSource, TOperations, TQuerySe
         Version = source.Version;
         PriorVersion = source.PriorVersion;
         KeepsServedVersion = source.KeepsServedVersion;
+        ExpectedPriorVersion = source.ExpectedPriorVersion;
 
         replaceOptions(source.Options);
         Options.DeleteTablesPublishedBy(source);

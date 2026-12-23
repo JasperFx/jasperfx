@@ -501,6 +501,8 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
 
         if (state is ProjectionRolloutState.Held or ProjectionRolloutState.Retired) return false;
 
+        if (!runsNext && pair.RunsPrior && !IsAlive(key.Name, pair.Next)) return await pauseAsync(key, stored, token).ConfigureAwait(false);
+
         var next = await stateOfAllDatabasesAsync(key, state, token).ConfigureAwait(false);
         if (next == ProjectionRolloutState.Promoted && state == ProjectionRolloutState.Promoted
             && !pair.RunsPrior
@@ -521,6 +523,32 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         }
 
         return changed;
+    }
+
+    // The release with this version was replaced or put back, and the prior version goes on. What this version had caught
+    // up with doesn't count any more when it comes back, or it would be served before it is up to date.
+    private async Task<bool> pauseAsync(VersionKey key, ProjectionRolloutRecord stored, CancellationToken token)
+    {
+        if (stored.State != nameof(ProjectionRolloutState.Building))
+        {
+            if (!await _storage
+                    .TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Building, stored.PriorVersion), stored.State, token)
+                    .ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            _logger.LogInformation(
+                "Version {Version} of {Projection} was {State}, but no application has it any more. It goes on from where it is when it comes back",
+                key.Version, key.Name, stored.State);
+        }
+        else if (_snapshot.ReportsOf(key).All(x => ProjectionRollout.ParseState(x.State) <= ProjectionRolloutState.Building))
+        {
+            return false;
+        }
+
+        await forgetReportsAsync(key, token).ConfigureAwait(false);
+        return true;
     }
 
     // The version is as far as the database that is the least far
