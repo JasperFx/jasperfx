@@ -68,6 +68,11 @@ public record ProjectionRollout(
     public IReadOnlyList<ProjectionRolloutDatabase> WaitingFor { get; init; } = [];
 
     /// <summary>
+    ///     The tenants and databases that this version goes on without, see <see cref="ProjectionRollouts.ExemptAsync" />.
+    /// </summary>
+    public IReadOnlyList<ProjectionRolloutExemption> Exemptions { get; init; } = [];
+
+    /// <summary>
     ///     How many events the database that is the least far is behind on the prior version. Null when no database
     ///     has reported anything.
     /// </summary>
@@ -83,6 +88,16 @@ public record ProjectionRollout(
             ? known
             : ProjectionRolloutState.Building;
 }
+
+/// <summary>
+///     A tenant or a database that a version doesn't wait for any more (marten#6420), because somebody decided so. What
+///     the version has for it is incomplete until it has caught up, and that ends the exemption of a tenant.
+/// </summary>
+/// <param name="TenantId">The tenant, or null when it is about a whole database.</param>
+/// <param name="Database">The database, or null as long as no daemon has reported where the tenant is.</param>
+/// <param name="Behind">How many events it is behind on the prior version. Null when nothing was reported.</param>
+/// <param name="Since">When somebody decided so.</param>
+public record ProjectionRolloutExemption(string? TenantId, string? Database, long? Behind, DateTimeOffset? Since);
 
 /// <summary>
 ///     How far a version is in one database (marten#6420), as the daemon of that database last reported it.

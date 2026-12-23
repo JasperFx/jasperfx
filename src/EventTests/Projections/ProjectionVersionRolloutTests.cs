@@ -249,6 +249,95 @@ public class ProjectionVersionRolloutTests
         await Should.ThrowAsync<InvalidOperationException>(() => start(OnlyNext).AbandonAsync("claims", token: Token));
     }
 
+    // One database that can't be built would keep the new version from taking over for all the others
+    [Fact]
+    public async Task somebody_can_decide_to_go_on_without_a_database()
+    {
+        var node = start(Both);
+        await node.BeatAsync(Token);
+        report(node, "one", ProjectionRolloutState.Promoted);
+        report(node, "two", ProjectionRolloutState.Building, 500);
+        await node.BeatAsync(Token);
+        node.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Building);
+
+        (await node.ExemptAsync("claims", 53, null, "two", Token)).ShouldBeTrue();
+        (await node.ExemptAsync("claims", 53, null, "two", Token)).ShouldBeFalse();
+        await node.BeatAsync(Token);
+        node.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Promoted);
+
+        var rollout = (await node.AllAsync(Token)).Single(x => x.Version == 53);
+        rollout.WaitingFor.ShouldBeEmpty();
+        var exemption = rollout.Exemptions.ShouldHaveSingleItem();
+        (exemption.Database, exemption.TenantId, exemption.Behind).ShouldBe(("two", null, 500L));
+
+        (await node.EndExemptionAsync("claims", 53, null, "two", Token)).ShouldBeTrue();
+        (await node.EndExemptionAsync("claims", 53, null, "two", Token)).ShouldBeFalse();
+        await node.BeatAsync(Token);
+        node.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Building);
+    }
+
+    [Fact]
+    public async Task the_exemption_of_a_tenant_ends_when_it_has_caught_up()
+    {
+        var node = start(Both);
+        await node.BeatAsync(Token);
+        await node.ExemptAsync("claims", 53, "acme", null, Token);
+        node.IsExempt("claims", 53, "acme").ShouldBeTrue();
+        node.IsExempt("claims", 53, "other").ShouldBeFalse();
+        node.IsExempt("claims", 53, null).ShouldBeFalse();
+
+        async Task<ProjectionRolloutExemption?> exemption()
+            => (await node.AllAsync(Token)).Single(x => x.Version == 53).Exemptions.SingleOrDefault();
+
+        (await exemption()).ShouldNotBeNull().Behind.ShouldBeNull();
+        node.ReportExemptTenant("claims", 53, "acme", "two", 700, false);
+        await node.BeatAsync(Token);
+        var reported = (await exemption()).ShouldNotBeNull();
+        (reported.TenantId, reported.Database, reported.Behind).ShouldBe(("acme", "two", 700L));
+
+        node.ReportExemptTenant("claims", 53, "acme", "two", 0, true);
+        await node.BeatAsync(Token);
+        (await exemption()).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task a_late_report_does_not_bring_an_exemption_back()
+    {
+        var (node, other) = (start(Both), start(Both));
+        await node.BeatAsync(Token);
+        await node.ExemptAsync("claims", 53, "acme", null, Token);
+        await other.ReadAgainAsync(Token);
+        await node.EndExemptionAsync("claims", 53, "acme", null, Token);
+
+        other.ReportExemptTenant("claims", 53, "acme", "two", 700, false);
+        await other.BeatAsync(Token);
+        await other.BeatAsync(Token);
+        (await other.AllAsync(Token)).Single(x => x.Version == 53).Exemptions.ShouldBeEmpty();
+
+        // Neither does a new attempt start with the exemptions of the one before
+        await node.ExemptAsync("claims", 53, "acme", null, Token);
+        await node.AbandonAsync("claims", 53, Token);
+        await node.ReleaseAsync("claims", 53, Token);
+        node.IsExempt("claims", 53, "acme").ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task there_has_to_be_something_that_waits()
+    {
+        var node = start(Both);
+        await Should.ThrowAsync<InvalidOperationException>(() => node.ExemptAsync("claims", 53, "acme", null, Token));
+        await node.BeatAsync(Token);
+        await Should.ThrowAsync<ArgumentException>(() => node.ExemptAsync("claims", 53, "acme", "two", Token));
+        await Should.ThrowAsync<ArgumentException>(() => node.ExemptAsync("claims", 53, null, null, Token));
+        await Should.ThrowAsync<ArgumentException>(() => node.ExemptAsync("clams", 53, "acme", null, Token));
+        await Should.ThrowAsync<InvalidOperationException>(() => node.ExemptAsync("claims", 54, "acme", null, Token));
+        (await Should.ThrowAsync<InvalidOperationException>(() => node.ExemptAsync("claims", 53, null, "three", Token)))
+            .Message.ShouldContain("no database 'three'");
+
+        await stored(53, "Retired", 52);
+        await Should.ThrowAsync<InvalidOperationException>(() => node.ExemptAsync("claims", 53, "acme", null, Token));
+    }
+
     // Its content turned out to be wrong, and the documents of the prior version are still there
     [Fact]
     public async Task somebody_can_decide_to_go_back_to_a_version_that_is_behind()

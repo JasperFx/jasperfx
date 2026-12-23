@@ -108,6 +108,30 @@ nothing is stored yet, and settles for the rest of the life of the process which
 
 When the storage of the state can't be reached, a store that keeps a prior version does not start.
 
+## Going On Without a Tenant {#going-on-without-a-tenant}
+
+Version 3 takes over when it has caught up for every tenant in every database. With many tenants there may always be one that
+doesn't get there, for example because an event of that tenant makes the new code fail. `projections rollouts` names the
+shards that are in the way, such as `Trip:V3:All:acme (1200 behind, not running)`, with the database they are in.
+
+If that can't wait until it is fixed, somebody can decide to go on without:
+
+```bash
+projections exempt Trip --version 3 --tenant acme
+projections exempt Trip --version 3 --database trips-7
+```
+
+From code that is `ProjectionRollouts.ExemptAsync()`. It only takes the tenant out of the count:
+
+| | What readers of the tenant get | Who performs its side effects |
+| --- | --- | --- |
+| As long as version 2 is served | Version 2, up to date | Version 2, until version 3 has caught up for the tenant |
+| A release that serves version 3 | **What version 3 has built so far**, which can be incomplete or nothing | Nobody, until version 3 is past the position where version 2 stopped. It goes on from there, so none is skipped or done twice |
+
+The exemption of a tenant ends by itself when version 3 has caught up for it. Until then `projections rollouts` lists it with
+how far it is behind, and an application that serves version 3 logs a warning when it starts. `--undo` takes it back.
+A tenant can only be exempt if the projection has a shard for each tenant.
+
 ## Another Version While One Is Being Built {#another-version-while-one-is-being-built}
 
 A release can have something in it that can't wait, while a version is still being built. So a release with version 4 starts

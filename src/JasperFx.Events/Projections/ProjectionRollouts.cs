@@ -177,7 +177,8 @@ public sealed partial class ProjectionRollouts
         var reports = _snapshot.ReportsOf(new VersionKey(rollout.ProjectionName, rollout.Version))
             .ToDictionary(x => x.Database!, StringComparer.Ordinal);
 
-        return databases.Select(x => reports.TryGetValue(x.Identifier, out var report)
+        var key = new VersionKey(rollout.ProjectionName, rollout.Version);
+        return databases.Where(x => !isExemptDatabase(key, x.Identifier)).Select(x => reports.TryGetValue(x.Identifier, out var report)
                 ? new ProjectionRolloutDatabase(x.Identifier, ProjectionRollout.ParseState(report.State), report.Behind,
                     report.Detail, report.LastUpdated)
                 : new ProjectionRolloutDatabase(x.Identifier, ProjectionRolloutState.Building, null,
@@ -341,7 +342,7 @@ public sealed partial class ProjectionRollouts
                 isHeld(key) ? ProjectionRolloutState.Held : ProjectionRolloutState.Building,
                 registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion);
 
-        return rollout with { WaitsForVersion = waitsFor(key)?.Version };
+        return rollout with { WaitsForVersion = waitsFor(key)?.Version, Exemptions = exemptionsOf(key) };
     }
 
     // Always asks the storage, and fails when it can't be reached: an answer to a caller has to be based on something
@@ -470,10 +471,12 @@ public sealed partial class ProjectionRollouts
 
         private readonly Dictionary<VersionKey, ProjectionRolloutRecord> _states;
         private readonly ProjectionRolloutSnapshot _stored;
+        private readonly IReadOnlyList<ProjectionRolloutRecord> _exemptions;
 
         public Snapshot(ProjectionRolloutSnapshot stored)
         {
             _stored = stored;
+            _exemptions = stored.Records.Where(x => x.State == ProjectionRolloutRecord.Exempt).ToArray();
             _states = stored.Records.Where(x => x.IsStore)
                 .ToDictionary(x => new VersionKey(x.ProjectionName, x.Version));
         }
@@ -487,6 +490,9 @@ public sealed partial class ProjectionRollouts
         public IReadOnlyList<ProjectionRolloutRecord> ReportsOf(VersionKey key)
             => _stored.Records.Where(x => x.Database != null && x.ProjectionName == key.Name && x.Version == key.Version)
                 .ToArray();
+
+        public IEnumerable<ProjectionRolloutRecord> ExemptionsOf(VersionKey key)
+            => _exemptions.Where(x => x.ProjectionName == key.Name && x.Version == key.Version);
 
         public IEnumerable<ProjectionRolloutRecord> LiveNodes(TimeSpan expiry) => _stored.LiveNodes(expiry);
 

@@ -560,10 +560,19 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         var state = ProjectionRolloutState.Promoted;
         var waiting = new List<(string Name, long Behind)>();
+        var exempt = new Dictionary<string, (long Behind, bool HasCaughtUp)>();
         foreach (var shard in shards)
         {
             var (prior, next) = (shard.Situation.Prior, shard.Situation.Next);
             // Or a version after that has them already, and that only gets them from this one
+            if (next.Name.TenantId is { } tenant && rollouts.IsExempt(pair.ProjectionName, pair.Next, tenant))
+            {
+                var isDone = shard.Situation.Owner.Name.Version >= pair.Next && next.Sequence >= (next.SideEffects?.After ?? 0);
+                var before = exempt.GetValueOrDefault(tenant, (0, true));
+                exempt[tenant] = (Math.Max(before.Item1, Math.Max(0, shard.Situation.Owner.Sequence - next.Sequence)), before.Item2 && isDone);
+                continue;
+            }
+
             if (shard.Situation.Owner.Name.Version >= pair.Next || (prior.Sequence == 0 && next.Sequence == 0)) continue;
 
             // Once in a while a shard is a bit behind, which is no reason to go back
@@ -571,10 +580,19 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             var reached = shard.HasCaughtUp ? ProjectionRolloutState.CaughtUp : ProjectionRolloutState.Building;
             if (reached < state) state = reached;
 
-            waiting.Add((next.Name.TenantId ?? next.Name.Identity, Math.Max(0, prior.Sequence - next.Sequence)));
+            var behind = Math.Max(0, prior.Sequence - next.Sequence);
+            waiting.Add((shard.Situation.NextIsLocal
+                ? $"{next.Name.Identity} ({behind} behind)"
+                : $"{next.Name.Identity} ({behind} behind, not running)", behind));
         }
 
-        var worst = waiting.OrderByDescending(x => x.Behind).Take(5).Select(x => $"{x.Name} ({x.Behind})");
+        foreach (var (tenant, (behind, hasCaughtUp)) in exempt)
+        {
+            rollouts.ReportExemptTenant(pair.ProjectionName, pair.Next, tenant, Database.Identifier, behind, hasCaughtUp);
+        }
+
+        var worst = waiting.OrderByDescending(x => x.Behind).Take(5).Select(x => x.Name).ToList();
+        if (waiting.Count > worst.Count) worst.Add($"and {waiting.Count - worst.Count} more");
         rollouts.ReportDatabase(pair.ProjectionName, pair.Next, pair.Prior, Database.Identifier, state,
             waiting.Count == 0 ? 0 : waiting.Max(x => x.Behind),
             waiting.Count == 0 ? null : $"{waiting.Count} of {shards.Count} shards: {worst.Join(", ")}");

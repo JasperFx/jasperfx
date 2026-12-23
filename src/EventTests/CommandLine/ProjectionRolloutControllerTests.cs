@@ -220,6 +220,20 @@ public class ProjectionRolloutControllerTests
         theStorage.Writes.ShouldBe(before);
     }
 
+    [Fact]
+    public async Task going_on_without_a_tenant()
+    {
+        await stored("Building");
+        (await executeAgainst([keeping()], "exempt", "claims", "--version", "53", "--tenant", "acme")).ShouldBeTrue();
+        theView.Messages.ShouldHaveSingleItem().ShouldContain("doesn't wait for tenant acme any more");
+        (await executeAgainst([keeping()], "exempt", "claims", "--version", "53", "--tenant", "acme", "--undo")).ShouldBeTrue();
+        theView.Messages.Last().ShouldBe("Version 53 of claims waits for tenant acme again.");
+
+        // Not for everybody by accident
+        (await executeAgainst([keeping()], "exempt", "claims", "--version", "53")).ShouldBeFalse();
+        (await executeAgainst([keeping()], "exempt", "claims", "--tenant", "acme")).ShouldBeFalse();
+    }
+
     // It can be deployed, but a pipeline that rather waits until the other one is done can tell
     [Fact]
     public async Task a_pipeline_can_ask_whether_a_new_version_has_to_wait()

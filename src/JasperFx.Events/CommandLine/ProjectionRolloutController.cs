@@ -64,7 +64,7 @@ public class ProjectionRolloutController
 
     public async Task<bool> ExecuteAsync(ProjectionInput input, CancellationToken token = default)
     {
-        if (input.TenantFlag.IsNotEmpty() || input.DatabaseFlag.IsNotEmpty())
+        if (input.Action != ProjectionAction.exempt && (input.TenantFlag.IsNotEmpty() || input.DatabaseFlag.IsNotEmpty()))
         {
             _view.WriteError("The state of a projection version is one for the whole event store, so --tenant and --database don't apply.");
             return false;
@@ -165,9 +165,12 @@ public class ProjectionRolloutController
         {
             try
             {
-                _view.WriteMessage(input.Action == ProjectionAction.release
-                    ? await releaseAsync(store, name, input.VersionFlag, token).ConfigureAwait(false)
-                    : await abandonAsync(store, name, input, token).ConfigureAwait(false));
+                _view.WriteMessage(await (input.Action switch
+                {
+                    ProjectionAction.release => releaseAsync(store, name, input.VersionFlag, token),
+                    ProjectionAction.exempt => exemptAsync(store, name, input, token),
+                    _ => abandonAsync(store, name, input, token)
+                }).ConfigureAwait(false));
             }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException)
             {
@@ -183,6 +186,31 @@ public class ProjectionRolloutController
         => await store.ProjectionRollouts!.ReleaseAsync(name, version, token).ConfigureAwait(false)
             ? $"Released {name} in {store.Subject}. Running applications start it by themselves."
             : $"{name} is not held in {store.Subject}, so there is nothing to release.";
+
+    private static async Task<string> exemptAsync(IEventStore store, string name, ProjectionInput input, CancellationToken token)
+    {
+        var (tenant, database) = (input.TenantFlag, input.DatabaseFlag);
+        if (tenant.IsEmpty() == database.IsEmpty() || input.VersionFlag is not { } version)
+        {
+            throw new ArgumentException($"Say which version and for whom: projections exempt {name} --version <version> --tenant <tenant>, or --database <database>.");
+        }
+
+        var who = tenant.IsNotEmpty() ? $"tenant {tenant}" : $"database {database}";
+        var rollouts = store.ProjectionRollouts!;
+        if (input.UndoFlag)
+        {
+            return await rollouts.EndExemptionAsync(name, version, tenant, database, token).ConfigureAwait(false)
+                ? $"Version {version} of {name} waits for {who} again."
+                : $"Version {version} of {name} waits for {who} already.";
+        }
+
+        if (!await rollouts.ExemptAsync(name, version, tenant, database, token).ConfigureAwait(false))
+        {
+            return $"Version {version} of {name} doesn't wait for {who} already.";
+        }
+
+        return $"Version {version} of {name} doesn't wait for {who} any more. As long as the prior version is served, nothing changes there. A release that serves version {version} shows what version {version} has built there so far, and its side effects go on from where the prior version stopped. 'projections rollouts' shows how far behind it is, and --undo takes this back.";
+    }
 
     private static async Task<string> abandonAsync(IEventStore store, string name, ProjectionInput input, CancellationToken token)
         => await store.ProjectionRollouts!.AbandonAsync(name, input.VersionFlag, input.AcceptBehindFlag, token).ConfigureAwait(false)
@@ -230,6 +258,15 @@ internal class ProjectionRolloutView : IProjectionRolloutView
         foreach (var rollout in rows.Select(x => x.Rollout).Where(x => x.WaitsForVersion != null))
         {
             WriteMessage($"Version {rollout.Version} of {rollout.ProjectionName} waits for version {rollout.WaitsForVersion}, which is still being built. Version {rollout.PriorVersion} is served.");
+        }
+
+        foreach (var rollout in rows.Select(x => x.Rollout))
+        {
+            foreach (var exemption in rollout.Exemptions)
+            {
+                var who = exemption.TenantId == null ? $"database {exemption.Database}" : $"tenant {exemption.TenantId}";
+                WriteMessage($"Version {rollout.Version} of {rollout.ProjectionName} doesn't wait for {who}, which is {exemption.Behind?.ToString("N0") ?? "an unknown number of"} events behind.");
+            }
         }
 
         foreach (var rollout in rows.Select(x => x.Rollout).Where(x => x.WaitingFor.Count > 0))

@@ -124,7 +124,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
 
             var held = storeRecord(key, ProjectionRolloutState.Held, pair.Prior, stored);
             var changed = await _storage.TryChangeStateAsync(held, stored?.State, token).ConfigureAwait(false);
-            if (changed) await forgetReportsAsync(key, token).ConfigureAwait(false);
+            if (changed) await forgetReportsAsync(key, token, true).ConfigureAwait(false);
 
             await readAsync(token).ConfigureAwait(false);
             if (changed) return true;
@@ -153,11 +153,12 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     }
 
     // What was reported about an earlier attempt says nothing about the next one
-    private Task forgetReportsAsync(VersionKey key, CancellationToken token)
+    private Task forgetReportsAsync(VersionKey key, CancellationToken token, bool isGivenUp = false)
     {
         foreach (var report in _reports.Keys.Where(x => x.Key == key).ToArray()) _reports.TryRemove(report, out _);
 
-        var records = _snapshot.ReportsOf(key);
+        var records = _snapshot.ReportsOf(key).ToList();
+        if (isGivenUp) records.AddRange(_snapshot.ExemptionsOf(key));
         return records.Count == 0 ? Task.CompletedTask : _storage.DeleteAsync(records, token);
     }
 
@@ -516,6 +517,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
 
         await readAsync(token).ConfigureAwait(false);
 
+        await writeExemptTenantsAsync(heartbeat, token).ConfigureAwait(false);
         if (await concludeAsync(token).ConfigureAwait(false)) await readAsync(token).ConfigureAwait(false);
         if (heartbeat && isLeader()) await forgetGoneNodesAsync(token).ConfigureAwait(false);
     }
@@ -601,14 +603,14 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     private async Task<ProjectionRolloutState> stateOfAllDatabasesAsync(VersionKey key, ProjectionRolloutState current,
         CancellationToken token)
     {
-        var reports = _snapshot.ReportsOf(key)
+        var reports = _snapshot.ReportsOf(key).Where(x => !isExemptDatabase(key, x.Database!))
             .ToDictionary(x => x.Database!, x => ProjectionRollout.ParseState(x.State), StringComparer.Ordinal);
 
         // The list of databases is only interesting when none of the ones that reported are in the way
         var lowest = reports.Count == 0 ? ProjectionRolloutState.Building : reports.Values.Min();
         if (lowest <= ProjectionRolloutState.Building && current == ProjectionRolloutState.Building) return current;
 
-        var databases = await _databases().ConfigureAwait(false);
+        var databases = (await _databases().ConfigureAwait(false)).Where(x => !isExemptDatabase(key, x.Identifier)).ToArray();
         var missing = databases.Where(x => !reports.ContainsKey(x.Identifier)).ToArray();
         if (missing.Length > 0)
         {
@@ -618,7 +620,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
             return current;
         }
 
-        return databases.Count == 0 ? current : databases.Min(x => reports[x.Identifier]);
+        return databases.Length == 0 ? current : databases.Min(x => reports[x.Identifier]);
     }
 
     // Nothing runs for a database without tenants, so nobody reports about it. One process looks at a few of those at a

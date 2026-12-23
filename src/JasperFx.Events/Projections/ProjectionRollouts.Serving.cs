@@ -101,6 +101,7 @@ public sealed partial class ProjectionRollouts
                     .ToArray(), CancellationToken.None).ConfigureAwait(false);
         }
 
+        warnAboutExemptions();
         if (nodeRecords(Starts).Count > 0) Watch(false);
     }
 

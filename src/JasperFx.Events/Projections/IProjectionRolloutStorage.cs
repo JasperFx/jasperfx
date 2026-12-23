@@ -73,6 +73,13 @@ public sealed record ProjectionRolloutRecord(string ProjectionName, uint Version
 
     private const string DatabasePrefix = "db:";
     private const string NodePrefix = "node:";
+    private const string ExemptTenantPrefix = "exempt-tenant:";
+    private const string ExemptDatabasePrefix = "exempt-db:";
+
+    /// <summary>
+    ///     The state of a record of a tenant or a database that a version doesn't wait for.
+    /// </summary>
+    internal const string Exempt = "Exempt";
 
     /// <summary>
     ///     The version that is served while <see cref="Version" /> is built.
@@ -114,6 +121,16 @@ public sealed record ProjectionRolloutRecord(string ProjectionName, uint Version
     ///     The database identifier of a record with a <see cref="DatabaseScope" />, null for any other.
     /// </summary>
     public string? Database => Scope.StartsWith(DatabasePrefix, StringComparison.Ordinal) ? Scope[DatabasePrefix.Length..] : null;
+
+    internal static string ExemptionScope(string? tenantId, string? databaseIdentifier)
+        => tenantId != null ? ExemptTenantPrefix + tenantId : ExemptDatabasePrefix + databaseIdentifier;
+
+    internal string? ExemptTenant => after(ExemptTenantPrefix);
+
+    internal string? ExemptDatabase => after(ExemptDatabasePrefix);
+
+    private string? after(string prefix)
+        => Scope.StartsWith(prefix, StringComparison.Ordinal) ? Scope[prefix.Length..] : null;
 
     internal bool IsStore => Scope.Length == 0;
 

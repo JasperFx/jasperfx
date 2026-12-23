@@ -36,7 +36,12 @@ public enum ProjectionAction
     /// Give up on a version that is being built next to the prior one, so that another version can take its place
     /// (marten#6420)
     /// </summary>
-    abandon
+    abandon,
+
+    /// <summary>
+    /// Let a version that is being built take over without waiting for one tenant or one database (marten#6420)
+    /// </summary>
+    exempt
 }
 
 public class ProjectionInput: NetCoreInput
@@ -115,7 +120,11 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("yes", longAliasOnly: true)]
     public bool YesFlag { get; set; }
 
-    [Description("With the release, rollouts or abandon action: only this version of the projection")]
+    [Description("With the exempt action: wait for the tenant or the database again")]
+    [FlagAlias("undo", longAliasOnly: true)]
+    public bool UndoFlag { get; set; }
+
+    [Description("With the release, rollouts, abandon or exempt action: only this version of the projection")]
     [FlagAlias("version", longAliasOnly: true)]
     public uint? VersionFlag { get; set; }
 
