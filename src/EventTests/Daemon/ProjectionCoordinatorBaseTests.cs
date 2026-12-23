@@ -89,20 +89,22 @@ public class ProjectionCoordinatorBaseTests
     {
         // marten#6420: the released shard has to be in the very next distribution
         var database = new RolloutDatabase("db1");
+        var storage = new RolloutStorage();
         var rollouts = new ProjectionRollouts(() => [new(TheShard.Name, TheShard.Version, true)],
-            () => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([database.Database]), NullLogger.Instance);
+            () => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([database.Database]), storage,
+            NullLogger.Instance) { RefreshAtMostEvery = TimeSpan.Zero };
 
         var distributor = new FakeDistributor([]) { LockHeld = true };
         var coordinator = new TestCoordinator(distributor, new FakeDaemon(),
             TimeSpan.FromMilliseconds(25), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)) { TheRollouts = rollouts };
 
         await coordinator.StartAsync(CancellationToken.None);
-        await WaitFor(() => database.Reads > 1);
+        await WaitFor(() => storage.Reads > 1);
         rollouts.IsHeld(TheShard).ShouldBeTrue();
 
         // As another process releases it
-        await database.Database.TryAddProjectionRolloutAsync(TheShard.Name, TheShard.Version,
-            ProjectionRolloutState.Building);
+        await storage.TryChangeStateAsync(new ProjectionRolloutRecord(TheShard.Name, TheShard.Version,
+            ProjectionRolloutRecord.StoreScope, nameof(ProjectionRolloutState.Building)), null, default);
         await WaitFor(() => !rollouts.IsHeld(TheShard));
 
         await coordinator.StopAsync(CancellationToken.None);

@@ -1250,9 +1250,8 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
 
     /// <summary>
     /// True in a store that returns one <see cref="ProjectionRollouts" /> from
-    /// <see cref="IEventStore.ProjectionRollouts" /> and whose <see cref="IEventDatabase" /> implements
-    /// <see cref="IEventDatabase.FetchProjectionRolloutsAsync" /> and
-    /// <see cref="IEventDatabase.TryAddProjectionRolloutAsync" /> (marten#6420). Gates
+    /// <see cref="IEventStore.ProjectionRollouts" />, over an <see cref="IProjectionRolloutStorage" /> of its own
+    /// (marten#6420). Gates
     /// <see cref="ProjectionRolloutCompliance{TFixture,TOperations,TQuerySession}" />.
     /// </summary>
     /// <remarks>

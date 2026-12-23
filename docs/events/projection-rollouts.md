@@ -40,7 +40,7 @@ await eventStore.ProjectionRollouts.ReleaseAsync("Trip", 2);
 ```
 
 - **A running application picks it up** at its next distribution of agents, without a restart.
-- **It's for the whole store.** One release covers every database and every tenant, including those added later.
+- **It's for the whole store.** One release is stored once, and covers every database and every tenant, including those added later.
 - **It lasts.** The release is stored in the database and survives restarts, rebuilds and data resets.
 - **It's safe to repeat.** Releasing a version that isn't held changes nothing and succeeds, so a schedule can call it every night. `ReleaseAsync()` returns true only for the call that made the difference.
 - **Without a version**, it releases whichever version the application registers.
@@ -53,7 +53,7 @@ To see what is held:
 dotnet run -- projections rollouts
 ```
 
-`ProjectionRollouts.AllAsync()` returns the same list, with a state per version: `Held` or `Building`.
+`ProjectionRollouts.AllAsync()` returns the same list, with the state of each version and since when it has it.
 
 ## Good to know
 
@@ -65,10 +65,12 @@ dotnet run -- projections rollouts
 
 A store supports this with three things:
 
-1. Implement `IEventDatabase.FetchProjectionRolloutsAsync()` and `TryAddProjectionRolloutAsync()` over a small table of its own, keyed by projection name and version. A rebuild or a reset of event data must leave it alone.
-2. Build one `ProjectionRollouts.For(store, logger)` and return it from `IEventStore.ProjectionRollouts`.
+1. Implement `IProjectionRolloutStorage` over a small table of its own, keyed by projection name, version and scope. A rebuild or a reset of event data must leave it alone.
+2. Build one `ProjectionRollouts.For(store, storage, logger)` and return it from `IEventStore.ProjectionRollouts`.
 3. In the projection coordinator, override `Rollouts` and give the distributor `StartableShards()` instead of `AllShards()`. If the store overrides `IEventStore.TryDescribeDatabasesAsync()`, call `RefreshAsync()` there too: a host that distributes agents asks for the databases right before the shards.
 
-Every database holds its own copy of a release, and one copy anywhere is enough. A database that was unreachable during the release, or that is added afterwards, follows the others and gets its copy when the version starts there.
+The table lives in **one place for the whole store**, however many databases the store has: its master database if it has one, and otherwise one database that every node and every release of the application picks the same way. So looking for a release is one query, and a database that is unreachable or added later has nothing to catch up on.
+
+If the store can have thousands of progression rows in a database, also override `IEventDatabase.FetchProjectionPositionsAsync()` with a query for one projection. The default reads all progress and filters it.
 
 `ProjectionRolloutCompliance` is the contract. Set `SupportsProjectionRollouts` on the fixture to run it. On a store without rollouts, a version that waits for a release never starts, and the daemon says so.

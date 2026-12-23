@@ -726,7 +726,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     private async Task<bool> isReleasedAsync(ShardName name, AsyncOptions options, CancellationToken token)
         => !options.WaitsForRelease
            || (_store.ProjectionRollouts is { } rollouts
-               && await rollouts.TryStartAsync(name, Database, token).ConfigureAwait(false));
+               && await rollouts.TryStartAsync(name, token).ConfigureAwait(false));
 
     private async Task assertReleasedAsync(ShardName name, AsyncOptions options, CancellationToken token)
     {

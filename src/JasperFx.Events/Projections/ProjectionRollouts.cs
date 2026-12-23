@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using JasperFx.Core;
-using JasperFx.Events.Daemon;
 using Microsoft.Extensions.Logging;
 
 namespace JasperFx.Events.Projections;
@@ -12,42 +12,41 @@ namespace JasperFx.Events.Projections;
 /// </summary>
 /// <remarks>
 ///     <para>
-///     A release is one decision for the whole store. Every database keeps a copy of it next to its own progression
-///     rows, and <b>one copy is enough</b>: a database that was unreachable during the release, or is added later,
-///     follows the others and gets its copy when the version first starts there.
+///     The state of a version is one decision for the whole store, stored in one place
+///     (<see cref="IProjectionRolloutStorage" />). Reading it is one query, however many databases the store has, and a
+///     database that is added later follows it without anything being stored for it.
 ///     </para>
 ///     <para>
-///     Only a release is stored. A version that is held has no row, so a held version that is replaced by a newer
-///     one leaves nothing behind. Nothing is read or written for a projection that does not opt in.
+///     Nothing is read or written for a projection that does not opt in, and nothing is stored for a version that was
+///     never released, so a held version that is replaced by a newer one leaves nothing behind.
 ///     </para>
 /// </remarks>
-public sealed class ProjectionRollouts
+public sealed partial class ProjectionRollouts
 {
-    private const int MaximumParallelDatabases = 8;
+    // How many databases to look at for a sign of an earlier version. The first one with any progress settles it
+    private const int MaximumSampledDatabases = 8;
 
     private readonly Func<ValueTask<IReadOnlyList<IEventDatabase>>> _databases;
+    private readonly IProjectionRolloutStorage _storage;
     private readonly ILogger _logger;
     private readonly Func<IReadOnlyList<RegisteredVersion>> _registered;
 
-    // A release is final, so what this process has once seen released never has to be read again
-    private readonly ConcurrentDictionary<VersionKey, ProjectionRollout> _released = new();
+    // What the storage said last. Replaced as a whole, so a reader always sees one moment
+    private volatile Snapshot _snapshot = Snapshot.Empty;
 
-    // The databases known to hold their own copy of a release
-    private readonly ConcurrentDictionary<(VersionKey Version, string Database), bool> _copies = new();
-
-    // Databases that were read at least once, successfully or not, and those whose progression was looked at too
-    private readonly ConcurrentDictionary<string, bool> _visited = new();
-    private readonly ConcurrentDictionary<string, bool> _inspected = new();
+    // The versions whose progress was looked at, which only matters while nothing is stored for them
+    private readonly ConcurrentDictionary<VersionKey, bool> _inspected = new();
 
     private readonly SemaphoreSlim _refreshing = new(1, 1);
+    private long _refreshedAt;
     private int _heldReported;
-    private int _rotation;
 
     internal ProjectionRollouts(Func<IReadOnlyList<RegisteredVersion>> registered,
-        Func<ValueTask<IReadOnlyList<IEventDatabase>>> databases, ILogger logger)
+        Func<ValueTask<IReadOnlyList<IEventDatabase>>> databases, IProjectionRolloutStorage storage, ILogger logger)
     {
         _registered = registered;
         _databases = databases;
+        _storage = storage;
         _logger = logger;
     }
 
@@ -56,9 +55,10 @@ public sealed class ProjectionRollouts
     ///     <see cref="IEventStore.ProjectionRollouts" />.
     /// </summary>
     public static ProjectionRollouts For<TOperations, TQuerySession>(IEventStore<TOperations, TQuerySession> store,
-        ILogger logger) where TOperations : TQuerySession, IStorageOperations
+        IProjectionRolloutStorage storage, ILogger logger) where TOperations : TQuerySession, IStorageOperations
     {
         ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(storage);
         ArgumentNullException.ThrowIfNull(logger);
 
         return new ProjectionRollouts(
@@ -67,8 +67,21 @@ public sealed class ProjectionRollouts
                 .Distinct()
                 .ToArray(),
             store.AllDatabases,
+            storage,
             logger);
     }
+
+    /// <summary>
+    ///     Where the states are stored. For the event store that implements it and for tools: releasing a version goes
+    ///     through <see cref="ReleaseAsync" />.
+    /// </summary>
+    public IProjectionRolloutStorage Storage => _storage;
+
+    /// <summary>
+    ///     How long an answer of the storage is good for. A node with hundreds of databases asks for the same thing for
+    ///     each of them when it starts, and that is one question.
+    /// </summary>
+    internal TimeSpan RefreshAtMostEvery { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
     ///     Release a held version, so that its agents start. Running applications pick the release up by themselves,
@@ -90,70 +103,32 @@ public sealed class ProjectionRollouts
 
         if (findWaiting(projectionName, version) is not { } waiting) return false;
 
-        var databases = await _databases().ConfigureAwait(false);
-        if (databases.Count == 0)
-        {
-            throw new InvalidOperationException(
-                $"The release of '{waiting.Name}' version {waiting.Version} can't be stored, because this event store has no databases yet.");
-        }
+        await readAsync(token).ConfigureAwait(false);
+        if (!isHeld(waiting)) return false;
 
-        await readAllAsync(databases, token).ConfigureAwait(false);
-        var alreadyReleased = _released.ContainsKey(waiting);
+        var stored = _snapshot.StateOf(waiting);
+        var record = (stored ?? new ProjectionRolloutRecord(waiting.Name, waiting.Version,
+            ProjectionRolloutRecord.StoreScope, "")) with { State = nameof(ProjectionRolloutState.Building) };
 
-        // Written everywhere even when it was released before: that puts back a copy an earlier release couldn't write
-        var stored = 0;
-        var failures = new ConcurrentBag<(string Database, Exception Exception)>();
-        await forEachAsync(databases, async database =>
-        {
-            try
-            {
-                if (await storeCopyAsync(waiting, database, token).ConfigureAwait(false))
-                {
-                    Interlocked.Increment(ref stored);
-                }
-            }
-            catch (Exception e) when (!token.IsCancellationRequested)
-            {
-                failures.Add((database.Identifier, e));
-            }
-        }, token).ConfigureAwait(false);
+        var released = await _storage.TryChangeStateAsync(record, stored?.State, token).ConfigureAwait(false);
 
-        if (failures.Count == databases.Count)
-        {
-            throw new AggregateException(
-                $"The release of '{waiting.Name}' version {waiting.Version} could not be stored in any database.",
-                failures.Select(x => x.Exception));
-        }
-
-        foreach (var (database, exception) in failures)
-        {
-            _logger.LogWarning(exception,
-                "The release of {Projection} version {Version} could not be stored in database {Database}. It is released there too: the database gets its copy when the version starts on it",
-                waiting.Name, waiting.Version, database);
-        }
-
-        markReleased(new ProjectionRollout(waiting.Name, waiting.Version, ProjectionRolloutState.Building,
-            DateTimeOffset.UtcNow));
-
-        return !alreadyReleased && stored > 0;
+        await readAsync(token).ConfigureAwait(false);
+        return released;
     }
 
     /// <summary>
     ///     The state of every registered version that waits, or waited, for a release: those registered with
-    ///     <see cref="AsyncOptions.StartWhenReleased" />. Read from the databases, not from what this process
-    ///     remembers.
+    ///     <see cref="AsyncOptions.StartWhenReleased" />. Read from the storage, not from what this process remembers.
     /// </summary>
     public async Task<IReadOnlyList<ProjectionRollout>> AllAsync(CancellationToken token = default)
     {
         var waiting = waitingVersions();
         if (waiting.Count == 0) return [];
 
-        await readAllAsync(await _databases().ConfigureAwait(false), token).ConfigureAwait(false);
+        await readAsync(token).ConfigureAwait(false);
 
         return waiting
-            .Select(x => _released.TryGetValue(x, out var rollout)
-                ? rollout
-                : new ProjectionRollout(x.Name, x.Version, ProjectionRolloutState.Held))
+            .Select(rolloutOf)
             .OrderBy(x => x.ProjectionName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(x => x.Version)
             .ToArray();
@@ -167,43 +142,34 @@ public sealed class ProjectionRollouts
     public bool IsHeld(ShardName name)
     {
         ArgumentNullException.ThrowIfNull(name);
-        return waitingVersions().Contains(new VersionKey(name.Name, name.Version)) && !IsReleased(name);
+        return isHeld(new VersionKey(name.Name, name.Version));
     }
 
     /// <summary>
     ///     Look for releases this process has not seen yet. Whatever starts agents calls this before it asks which
-    ///     shards there are. It never throws for an unreachable database: a version stays held until its release has
-    ///     been read.
+    ///     shards there are. It never throws for a database that can't be reached: a version stays held until its
+    ///     release has been read.
     /// </summary>
     /// <remarks>
-    ///     Costs nothing when no version waits for a release. While one does, the first call reads every database and
-    ///     each later call reads the next one in turn, because every database gets a copy of a release.
+    ///     Costs nothing when no version waits for a release, and one query for the whole store while one does.
     /// </remarks>
     public async Task RefreshAsync(CancellationToken token = default)
     {
-        if (!anyUndecided()) return;
+        if (!needsRefresh()) return;
 
         await _refreshing.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            // Somebody else may have read the release while this call was waiting
-            if (!anyUndecided()) return;
+            // Somebody else may have asked while this call was waiting
+            if (!needsRefresh() || Stopwatch.GetElapsedTime(_refreshedAt) < RefreshAtMostEvery) return;
 
-            var databases = await _databases().ConfigureAwait(false);
-            if (databases.Count == 0) return;
-
-            var unvisited = databases.Where(x => !_visited.ContainsKey(x.Identifier)).ToArray();
-            IReadOnlyList<IEventDatabase> next = unvisited.Length > 0
-                ? unvisited
-                : [databases[(int)((uint)_rotation++ % (uint)databases.Count)]];
-
-            await tryReadAsync(next, token).ConfigureAwait(false);
+            await readAsync(token).ConfigureAwait(false);
             reportHeld();
         }
         catch (Exception e) when (!token.IsCancellationRequested)
         {
             _logger.LogWarning(e,
-                "Could not look for released projection versions. A version that waits for its release stays held until this succeeds");
+                "Could not read the rollout state of the projection versions. A version that waits for its release stays held until this succeeds");
         }
         finally
         {
@@ -211,36 +177,15 @@ public sealed class ProjectionRollouts
         }
     }
 
-    internal bool IsReleased(ShardName name) => _released.ContainsKey(new VersionKey(name.Name, name.Version));
+    internal bool IsReleased(ShardName name) => !isHeld(new VersionKey(name.Name, name.Version));
 
     /// <summary>
-    ///     The daemon's question right before it runs a shard that waits for a release: may it run on
-    ///     <paramref name="database" />? Makes sure the database has its own copy of the release when it may.
+    ///     The daemon's question right before it runs a shard that waits for a release: may it run?
     /// </summary>
-    internal async Task<bool> TryStartAsync(ShardName name, IEventDatabase database, CancellationToken token)
+    internal async Task<bool> TryStartAsync(ShardName name, CancellationToken token)
     {
-        var key = new VersionKey(name.Name, name.Version);
-
-        if (!_released.ContainsKey(key)) await RefreshAsync(token).ConfigureAwait(false);
-
-        // The refresh reads one database at a time, and this may not have been its turn
-        if (!_released.ContainsKey(key)) await readAsync(database, token).ConfigureAwait(false);
-
-        if (!_released.ContainsKey(key)) return false;
-
-        try
-        {
-            await storeCopyAsync(key, database, token).ConfigureAwait(false);
-        }
-        catch (Exception e) when (!token.IsCancellationRequested)
-        {
-            // Another database holds the release, so this one can go without until the next start
-            _logger.LogWarning(e,
-                "Could not store the release of {Projection} version {Version} in database {Database}",
-                key.Name, key.Version, database.Identifier);
-        }
-
-        return true;
+        if (!IsReleased(name)) await RefreshAsync(token).ConfigureAwait(false);
+        return IsReleased(name);
     }
 
     /// <summary>
@@ -250,6 +195,17 @@ public sealed class ProjectionRollouts
         => $"Version {name.Version} of '{name.Name}' is registered with {nameof(AsyncOptions.StartWhenReleased)}() and has not been released. Release it with 'projections release {name.Name} --version {name.Version}' on the command line, or with {nameof(ProjectionRollouts)}.{nameof(ReleaseAsync)}(\"{name.Name}\", {name.Version}).";
 
     private VersionKey? findWaiting(string projectionName, uint? version)
+    {
+        var named = findRegistered(projectionName, version);
+
+        return named
+            .Where(x => x.WaitsForRelease && (version == null || x.Version == version))
+            .OrderByDescending(x => x.Version)
+            .Select(x => (VersionKey?)new VersionKey(x.Name, x.Version))
+            .FirstOrDefault();
+    }
+
+    private IReadOnlyList<RegisteredVersion> findRegistered(string projectionName, uint? version)
     {
         var registered = _registered();
         var named = registered.Where(x => x.Name.EqualsIgnoreCase(projectionName)).ToArray();
@@ -267,136 +223,124 @@ public sealed class ProjectionRollouts
                 nameof(version));
         }
 
-        return named
-            .Where(x => x.WaitsForRelease && (version == null || x.Version == version))
-            .OrderByDescending(x => x.Version)
-            .Select(x => (VersionKey?)new VersionKey(x.Name, x.Version))
-            .FirstOrDefault();
+        return named;
     }
 
     private HashSet<VersionKey> waitingVersions()
         => _registered().Where(x => x.WaitsForRelease).Select(x => new VersionKey(x.Name, x.Version)).ToHashSet();
 
-    private bool anyUndecided() => waitingVersions().Any(x => !_released.ContainsKey(x));
+    private bool isHeld(VersionKey key)
+        => _snapshot.StateOf(key) is { } stored
+            ? ProjectionRollout.ParseState(stored.State) == ProjectionRolloutState.Held
+            : waitingVersions().Contains(key);
 
-    // For an answer to a caller, so it fails when there is nothing to base the answer on
-    private async Task readAllAsync(IReadOnlyList<IEventDatabase> databases, CancellationToken token)
+    private bool needsRefresh() => waitingVersions().Any(isHeld);
+
+    private ProjectionRollout rolloutOf(VersionKey key)
+        => _snapshot.StateOf(key) is { } stored
+            ? new ProjectionRollout(key.Name, key.Version, ProjectionRollout.ParseState(stored.State),
+                stored.PriorVersion, stored.StateSince)
+            : new ProjectionRollout(key.Name, key.Version,
+                isHeld(key) ? ProjectionRolloutState.Held : ProjectionRolloutState.Building);
+
+    // Always asks the storage, and fails when it can't be reached: an answer to a caller has to be based on something
+    private async Task readAsync(CancellationToken token)
     {
-        var failures = await tryReadAsync(databases, token).ConfigureAwait(false);
-        if (databases.Count > 0 && failures.Count == databases.Count)
+        var before = _snapshot;
+        _snapshot = new Snapshot(await _storage.FetchAsync(token).ConfigureAwait(false));
+
+        foreach (var key in waitingVersions().Where(x => _snapshot.StateOf(x) == null && !_inspected.ContainsKey(x)))
         {
-            throw new AggregateException("The projection rollout state could not be read from any database.", failures);
+            await releaseIfItRunsAlreadyAsync(key, token).ConfigureAwait(false);
+        }
+
+        _refreshedAt = Stopwatch.GetTimestamp();
+
+        foreach (var key in waitingVersions().Where(x => before.StateOf(x) == null && !isHeld(x)))
+        {
+            _logger.LogInformation("Version {Version} of {Projection} is released", key.Version, key.Name);
         }
     }
 
-    private async Task<IReadOnlyCollection<Exception>> tryReadAsync(IReadOnlyList<IEventDatabase> databases,
+    // A version that has progress was running before it was asked to wait. Holding it now would stop a projection that
+    // may well be the serving one, so it counts as released. That is stored, because a rebuild deletes the progress it
+    // is concluded from.
+    private async Task releaseIfItRunsAlreadyAsync(VersionKey key, CancellationToken token)
+    {
+        if (await sampleProgressAsync(key.Name, token).ConfigureAwait(false) is not { } progress) return;
+
+        if (progress.Any(x => x.Name.Version == key.Version))
+        {
+            _logger.LogInformation(
+                "Version {Version} of {Projection} already has progress, so StartWhenReleased() does not hold it",
+                key.Version, key.Name);
+
+            await _storage.TryChangeStateAsync(
+                new ProjectionRolloutRecord(key.Name, key.Version, ProjectionRolloutRecord.StoreScope,
+                    nameof(ProjectionRolloutState.Building)), null, token).ConfigureAwait(false);
+            _snapshot = new Snapshot(await _storage.FetchAsync(token).ConfigureAwait(false));
+        }
+
+        _inspected.TryAdd(key, true);
+    }
+
+    /// <summary>
+    ///     How far the versions of a projection are in one database that has any progress for it, which is what tells the
+    ///     versions that ever ran in this store. Every version runs in every database, so the first database that knows
+    ///     the projection settles it, and a few that don't are enough to conclude that it never ran. Null when none of
+    ///     the databases that were tried could be reached.
+    /// </summary>
+    private async Task<IReadOnlyList<ProjectionPosition>?> sampleProgressAsync(string projectionName,
         CancellationToken token)
     {
-        var failures = new ConcurrentBag<Exception>();
-        await forEachAsync(databases, async database =>
+        var reached = false;
+        foreach (var database in (await _databases().ConfigureAwait(false)).Take(MaximumSampledDatabases))
         {
             try
             {
-                await readAsync(database, token).ConfigureAwait(false);
+                var positions = await database.FetchProjectionPositionsAsync(projectionName, token)
+                    .ConfigureAwait(false);
+                reached = true;
+
+                if (positions.Any(x => x.Sequence > 0)) return positions.Where(x => x.Sequence > 0).ToArray();
             }
             catch (Exception e) when (!token.IsCancellationRequested)
             {
-                failures.Add(e);
-                _logger.LogWarning(e, "Could not read the projection rollout state from database {Database}",
-                    database.Identifier);
-            }
-            finally
-            {
-                _visited.TryAdd(database.Identifier, true);
-            }
-        }, token).ConfigureAwait(false);
-
-        return failures;
-    }
-
-    private async Task readAsync(IEventDatabase database, CancellationToken token)
-    {
-        var waiting = waitingVersions();
-
-        foreach (var rollout in await database.FetchProjectionRolloutsAsync(token).ConfigureAwait(false))
-        {
-            var key = new VersionKey(rollout.ProjectionName, rollout.Version);
-            if (rollout.State == ProjectionRolloutState.Held || !waiting.Contains(key)) continue;
-
-            _copies.TryAdd((key, database.Identifier), true);
-            markReleased(rollout);
-        }
-
-        if (_inspected.ContainsKey(database.Identifier)) return;
-
-        // A version that has progress was running before it was asked to wait. Holding it now would stop a projection
-        // that may well be the serving one, so it counts as released. That is stored, because a rebuild deletes the
-        // progress it is concluded from.
-        if (waiting.Any(x => !_released.ContainsKey(x)))
-        {
-            var progress = await database.AllProjectionProgress(token).ConfigureAwait(false);
-            var started = progress
-                .Select(x => ShardName.TryParse(x.ShardName, out var name) ? name : null)
-                .Where(x => x != null)
-                .Select(x => new VersionKey(x!.Name, x.Version))
-                .Where(x => waiting.Contains(x) && !_released.ContainsKey(x))
-                .ToHashSet();
-
-            foreach (var key in started)
-            {
-                _logger.LogInformation(
-                    "Version {Version} of {Projection} already has progress in database {Database}, so StartWhenReleased() does not hold it",
-                    key.Version, key.Name, database.Identifier);
-
-                await storeCopyAsync(key, database, token).ConfigureAwait(false);
-                markReleased(new ProjectionRollout(key.Name, key.Version, ProjectionRolloutState.Building,
-                    DateTimeOffset.UtcNow));
+                _logger.LogWarning(e, "Could not read the progress of {Projection} from database {Database}",
+                    projectionName, database.Identifier);
             }
         }
 
-        _inspected.TryAdd(database.Identifier, true);
-    }
-
-    // True when this call stored it, false when the database already had its copy
-    private async Task<bool> storeCopyAsync(VersionKey key, IEventDatabase database, CancellationToken token)
-    {
-        if (_copies.ContainsKey((key, database.Identifier))) return false;
-
-        var stored = await database
-            .TryAddProjectionRolloutAsync(key.Name, key.Version, ProjectionRolloutState.Building, token)
-            .ConfigureAwait(false);
-
-        _copies.TryAdd((key, database.Identifier), true);
-        return stored;
-    }
-
-    private void markReleased(ProjectionRollout rollout)
-    {
-        if (_released.TryAdd(new VersionKey(rollout.ProjectionName, rollout.Version), rollout))
-        {
-            _logger.LogInformation("Version {Version} of {Projection} is released", rollout.Version,
-                rollout.ProjectionName);
-        }
+        return reached ? [] : null;
     }
 
     private void reportHeld()
     {
         if (Interlocked.Exchange(ref _heldReported, 1) == 1) return;
 
-        foreach (var key in waitingVersions().Where(x => !_released.ContainsKey(x)))
+        foreach (var key in waitingVersions().Where(isHeld))
         {
             _logger.LogInformation("Version {Version} of {Projection} is held and does not run until it is released",
                 key.Version, key.Name);
         }
     }
 
-    private static Task forEachAsync(IReadOnlyList<IEventDatabase> databases, Func<IEventDatabase, Task> action,
-        CancellationToken token)
-        => Parallel.ForEachAsync(databases,
-            new ParallelOptions { MaxDegreeOfParallelism = MaximumParallelDatabases, CancellationToken = token },
-            async (database, _) => await action(database).ConfigureAwait(false));
-
     internal readonly record struct RegisteredVersion(string Name, uint Version, bool WaitsForRelease);
 
     private readonly record struct VersionKey(string Name, uint Version);
+
+    private sealed class Snapshot
+    {
+        public static readonly Snapshot Empty = new(new ProjectionRolloutSnapshot(default, []));
+
+        private readonly Dictionary<VersionKey, ProjectionRolloutRecord> _states;
+
+        public Snapshot(ProjectionRolloutSnapshot stored)
+        {
+            _states = stored.Records.Where(x => x.IsStore)
+                .ToDictionary(x => new VersionKey(x.ProjectionName, x.Version));
+        }
+
+        public ProjectionRolloutRecord? StateOf(VersionKey key) => _states.GetValueOrDefault(key);
+    }
 }

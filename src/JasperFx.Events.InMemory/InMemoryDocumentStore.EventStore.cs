@@ -42,7 +42,8 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
     /// </summary>
     public ProjectionRollouts ProjectionRollouts =>
         LazyInitializer.EnsureInitialized(ref _rollouts, ref _rolloutsLock,
-            () => ProjectionRollouts.For(this, NullLogger.Instance));
+            () => ProjectionRollouts.For(this,
+                new InMemoryProjectionRolloutStorage(Events.TimeProvider), NullLogger.Instance));
 
     ProjectionRollouts? IEventStore.ProjectionRollouts => ProjectionRollouts;
 

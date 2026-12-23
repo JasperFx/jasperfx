@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using JasperFx.Events;
 using JasperFx.Events.Projections;
 using NSubstitute;
@@ -6,14 +5,12 @@ using NSubstitute;
 namespace EventTests.Projections;
 
 /// <summary>
-/// One database's stored rollouts and progression rows behind a substituted <see cref="IEventDatabase"/>.
+/// One database's progression rows behind a substituted <see cref="IEventDatabase"/>.
 /// </summary>
 public class RolloutDatabase
 {
-    public readonly ConcurrentDictionary<(string Name, uint Version), ProjectionRollout> Rollouts = new();
     public readonly List<ShardState> Progress = new();
     public int Reads;
-    public int Writes;
 
     public RolloutDatabase(string identifier) : this(identifier, Substitute.For<IEventDatabase>())
     {
@@ -24,33 +21,64 @@ public class RolloutDatabase
         Database = database;
         Database.Identifier.Returns(identifier);
 
-        Database.AllProjectionProgress(Arg.Any<CancellationToken>())
-            .Returns(_ => Task.FromResult<IReadOnlyList<ShardState>>(Progress.ToArray()));
-
-        Database.FetchProjectionRolloutsAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+        Database.FetchProjectionPositionsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
             Interlocked.Increment(ref Reads);
-            throwIfDown();
-            return Task.FromResult<IReadOnlyList<ProjectionRollout>>(Rollouts.Values.ToArray());
-        });
+            if (IsDown) throw new InvalidOperationException($"{Database.Identifier} is down");
 
-        Database.TryAddProjectionRolloutAsync(Arg.Any<string>(), Arg.Any<uint>(), Arg.Any<ProjectionRolloutState>(),
-            Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Interlocked.Increment(ref Writes);
-            throwIfDown();
-            var (name, version) = (call.ArgAt<string>(0), call.ArgAt<uint>(1));
-            return Task.FromResult(Rollouts.TryAdd((name, version),
-                new ProjectionRollout(name, version, call.ArgAt<ProjectionRolloutState>(2), DateTimeOffset.UtcNow)));
+            return Task.FromResult<IReadOnlyList<ProjectionPosition>>(Progress
+                .Select(x => ShardName.TryParse(x.ShardName, out var name) ? new ProjectionPosition(name!, x.Sequence) : null)
+                .OfType<ProjectionPosition>()
+                .Where(x => x.Name.Name == call.ArgAt<string>(0))
+                .ToArray());
         });
     }
 
     public IEventDatabase Database { get; }
 
     public bool IsDown { get; set; }
+}
 
-    private void throwIfDown()
+/// <summary>
+/// The one place of a store, with the number of round trips to it.
+/// </summary>
+public class RolloutStorage : IProjectionRolloutStorage
+{
+    private readonly InMemoryProjectionRolloutStorage _inner = new();
+    public int Reads;
+    public int Writes;
+
+    public bool IsDown { get; set; }
+
+    public IReadOnlyList<ProjectionRolloutRecord> Records => _inner.FetchAsync(default).Result.Records;
+
+    public Task<ProjectionRolloutSnapshot> FetchAsync(CancellationToken token)
     {
-        if (IsDown) throw new InvalidOperationException($"{Database.Identifier} is down");
+        count(ref Reads);
+        return _inner.FetchAsync(token);
+    }
+
+    public Task<bool> TryChangeStateAsync(ProjectionRolloutRecord record, string? expectedState, CancellationToken token)
+    {
+        count(ref Writes);
+        return _inner.TryChangeStateAsync(record, expectedState, token);
+    }
+
+    public Task WriteAsync(IReadOnlyList<ProjectionRolloutRecord> records, CancellationToken token)
+    {
+        count(ref Writes);
+        return _inner.WriteAsync(records, token);
+    }
+
+    public Task DeleteAsync(IReadOnlyList<ProjectionRolloutRecord> records, CancellationToken token)
+    {
+        count(ref Writes);
+        return _inner.DeleteAsync(records, token);
+    }
+
+    private void count(ref int calls)
+    {
+        Interlocked.Increment(ref calls);
+        if (IsDown) throw new InvalidOperationException("the rollout storage is down");
     }
 }
