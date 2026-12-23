@@ -157,6 +157,28 @@ refuses with a `ProjectionVersionNotServedException` when another version is sti
 of two versions is complete. It refuses with an `InvalidOperationException` when the storage could not be reached. That is
 final for the process, because its documents were configured without a prior version by then.
 
+A composite projection has the same line. When its members changed, `UpToVersion()` says up to which version something was
+different:
+
+```csharp
+composite.Version = 54;
+composite.KeepPriorVersion();
+
+// Version 54 does not have this member any more
+composite.UpToVersion(53, prior => prior.Add<OrderCountProjection>());
+
+// New in version 53
+composite.UpToVersion(52, prior => prior.Without<CustomerTotalProjection>());
+```
+
+Each of them holds for that version and for every version before it, and is about the members of the version right after it.
+They are applied from the newest to the oldest, whatever their order in the code. So one release fits an environment that
+serves version 53 and one that still serves version 52. They work next to `KeepPriorVersion(53, prior => ...)` as well. An
+`UpToVersion()` can go once no environment serves that version any more.
+
+What two versions can't have apart, such as the table of a member that isn't an aggregation, is refused as soon as the
+composite has `KeepPriorVersion()`, also where there is no prior version yet.
+
 ## For Event Store Authors
 
 Two versions need two sets of documents, so a store has to opt in. A store that does not refuses a projection with
@@ -182,8 +204,8 @@ Two versions need two sets of documents, so a store has to opt in. A store that 
    nothing of an epoch, can't update a row that has one.
 9. Resetting the progress of a shard for a rebuild must keep the right when `HandsOverSideEffectsAsync()` says that it may
    have one, and raise the epoch.
-9. For a composite, `ProjectionGraph.FindKeptDocument()` says which member writes a document in either version.
-   `KeptDocument` has no current member when the new version dropped it, and no prior one when the member is new.
-10. Implement `IProjectionVersionCleaner` on the event store to support `projections cleanup`. It finds and removes what one
-   version has in one database, and leaves the decision whether that is allowed to `ProjectionVersionCleanup`. Call
-   `RecordContentsAsync()` when the store starts, because a later release does not know the members that it dropped.
+10. For a composite, `ProjectionGraph.FindKeptDocument()` says which member writes a document in either version.
+    `KeptDocument` has no current member when the new version dropped it, and no prior one when the member is new.
+11. Implement `IProjectionVersionCleaner` on the event store to support `projections cleanup`. It finds and removes what one
+    version has in one database, and leaves the decision whether that is allowed to `ProjectionVersionCleanup`. Call
+    `RecordContentsAsync()` when the store starts, because a later release does not know the members that it dropped.
