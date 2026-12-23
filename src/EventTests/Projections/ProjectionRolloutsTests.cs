@@ -3,6 +3,7 @@ using JasperFx.Events;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
 using Shouldly;
 
 namespace EventTests.Projections;
@@ -39,6 +40,24 @@ public class ProjectionRolloutsTests
     }
 
     private ProjectionRolloutRecord theRecord => theStorage.Records.ShouldHaveSingleItem();
+
+    // The tables of a store are decided while it is being configured, before its shards exist
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void a_version_that_waits_is_known_before_the_shards_are_built(bool waits)
+    {
+        var options = new AsyncOptions();
+        if (waits) options.StartWhenReleased();
+
+        var source = Substitute.For<IProjectionSource<FakeOperations, FakeSession>>();
+        source.Name.Returns("claims");
+        source.Options.Returns(options);
+        var graph = new Daemon.CrossProductRebuildCapTests.FakeProjectionGraph();
+        graph.Add(source, ProjectionLifecycle.Async);
+
+        graph.HasAnyWaitingForRelease().ShouldBe(waits);
+    }
 
     [Fact]
     public async Task a_version_that_waits_is_held_and_nothing_is_stored_for_it()

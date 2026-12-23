@@ -142,6 +142,17 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         return All.Any(x => x.Lifecycle == ProjectionLifecycle.Async) || Volatile.Read(ref _subscriptions).Length > 0;
     }
 
+    /// <summary>
+    ///     Whether any projection or subscription is registered with <see cref="AsyncOptions.StartWhenReleased" />
+    ///     (marten#6420). Reads the registrations, so unlike <see cref="AllShards" /> it can be asked while the event
+    ///     store is still being configured, which is when its tables are decided.
+    /// </summary>
+    public bool HasAnyWaitingForRelease()
+    {
+        return All.Any(x => x.Options.WaitsForRelease) ||
+               Volatile.Read(ref _subscriptions).Any(x => x.Options.WaitsForRelease);
+    }
+
     public IEnumerable<Type> AllAggregateTypes()
     {
         var seen = new HashSet<Type>();
