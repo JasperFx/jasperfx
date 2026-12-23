@@ -142,7 +142,10 @@ public sealed partial class ProjectionRollouts
     public async Task<IReadOnlyList<ProjectionRollout>> AllAsync(CancellationToken token = default)
     {
         var all = _registeredInCode();
-        if (all.Count == 0) return [];
+
+        // A first version replaced nothing, so there is nothing to read about it. A later one can have an exemption that
+        // was made by a release that did keep the prior version.
+        if (!all.Any(x => x.WaitsForRelease || x.PriorVersion != null || x.KeepsServedVersion || x.Version > 1)) return [];
 
         await readAsync(token).ConfigureAwait(false);
 
