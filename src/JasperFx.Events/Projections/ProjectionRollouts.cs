@@ -24,7 +24,7 @@ namespace JasperFx.Events.Projections;
 public sealed partial class ProjectionRollouts
 {
     // How many databases to look at for a sign of an earlier version. The first one with any progress settles it
-    private const int MaximumSampledDatabases = 8;
+    internal const int MaximumSampledDatabases = 8;
 
     private readonly Func<ValueTask<IReadOnlyList<IEventDatabase>>> _databases;
     private readonly IProjectionRolloutStorage _storage;
@@ -62,7 +62,10 @@ public sealed partial class ProjectionRollouts
 
         return new ProjectionRollouts(
             () => store.AllShards()
-                .Select(x => new RegisteredVersion(x.Name.Name, x.Name.Version, x.WaitsForRelease, x.PriorVersion))
+                .Select(x => new RegisteredVersion(x.Name.Name, x.Name.Version, x.WaitsForRelease, x.PriorVersion)
+                {
+                    KeepsServedVersion = x.KeepsServedVersion, PriorVersionProblem = x.PriorVersionProblem
+                })
                 .Distinct()
                 .ToArray(),
             store.AllDatabases,
@@ -132,7 +135,7 @@ public sealed partial class ProjectionRollouts
     public async Task<IReadOnlyList<ProjectionRollout>> AllAsync(CancellationToken token = default)
     {
         var all = _registeredInCode();
-        if (!all.Any(x => x.WaitsForRelease || x.PriorVersion != null)) return [];
+        if (!all.Any(x => x.WaitsForRelease || x.PriorVersion != null || x.KeepsServedVersion)) return [];
 
         await readAsync(token).ConfigureAwait(false);
 
@@ -143,6 +146,8 @@ public sealed partial class ProjectionRollouts
 
         var rollouts = all.Where(x => x.WaitsForRelease || x.PriorVersion != null)
             .Select(x => new VersionKey(x.Name, x.Version))
+            .Concat(all.Where(x => x.KeepsServedVersion).Select(x => new VersionKey(x.Name, x.Version))
+                .Where(x => _snapshot.StateOf(x) != null))
             .Concat(elsewhere)
             .Distinct()
             .Select(rolloutOf)
@@ -385,7 +390,15 @@ public sealed partial class ProjectionRollouts
     }
 
     internal readonly record struct RegisteredVersion(string Name, uint Version, bool WaitsForRelease,
-        uint? PriorVersion = null);
+        uint? PriorVersion = null)
+    {
+        /// <summary>
+        ///     The prior version was looked up when the event store started, and there may be none to keep
+        /// </summary>
+        public bool KeepsServedVersion { get; init; }
+
+        public Exception? PriorVersionProblem { get; init; }
+    }
 
     private readonly record struct VersionKey(string Name, uint Version);
 

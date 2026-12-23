@@ -22,6 +22,18 @@ public record AsyncShard<TOperations, TQuerySession>(
     public uint? NextVersion { get; init; }
 
     /// <summary>
+    /// marten#6420: the prior version is the one that is served, and the event store looked for it. Null for
+    /// <see cref="PriorVersion" /> means that there is none to keep here, unless <see cref="PriorVersionProblem" /> says
+    /// that it could not be found.
+    /// </summary>
+    public bool KeepsServedVersion { get; init; }
+
+    /// <summary>
+    /// marten#6420: why the prior version could not be found, so that nothing may be served.
+    /// </summary>
+    internal Exception? PriorVersionProblem { get; init; }
+
+    /// <summary>
     /// marten#6420: whether this shard runs only after its release. A prior version that is kept never waits: it was
     /// running before, and it is what readers are served from.
     /// </summary>
