@@ -103,6 +103,14 @@ public interface IReadOnlyDaemonSettings
     int MaxConcurrentSideEffectGateWarmupsPerDatabase { get; }
 
     /// <summary>
+    ///     marten#6420: cap on how many shards may catch up with a prior version of their projection at the same time
+    ///     on all databases of one database server. Zero (the default) is unbounded. See
+    ///     <see cref="DaemonSettings.MaxConcurrentBuildsPerDatabaseServer"/>. A default interface member so an
+    ///     implementation compiled before it existed keeps loading.
+    /// </summary>
+    int MaxConcurrentBuildsPerDatabaseServer => 0;
+
+    /// <summary>
     ///     Under per-tenant agent distribution, build and commit each projection's tenant batches one at a
     ///     time per store on this node. False (the default) leaves every tenant agent building its own batch.
     ///     See <see cref="DaemonSettings.SerializeTenantProjectionBatches"/>. A default interface member so an
@@ -345,6 +353,24 @@ public class DaemonSettings: IReadOnlyDaemonSettings
     ///     </para>
     /// </summary>
     public int MaxConcurrentSideEffectGateWarmupsPerDatabase { get; set; } = 0;
+
+    /// <summary>
+    ///     marten#6420: the same cap as <see cref="MaxConcurrentSideEffectGateWarmupsPerDatabase" />, for all databases
+    ///     on one database server and over all nodes together. Zero or negative (the default) is unbounded.
+    ///
+    ///     <para>
+    ///     Many databases on one server share its processors and disks, so a limit per database lets a new version of a
+    ///     projection build on all of them at once. With this one the databases take turns. A shard that waits for its
+    ///     turn is started, assigned and observable, and the version that is served is not affected by either limit.
+    ///     </para>
+    ///
+    ///     <para>
+    ///     The nodes divide the slots through a table in one database. An event store without
+    ///     <see cref="IEventStore.ProjectionBuildSlots" /> applies the limit per node instead. Both limits can be changed
+    ///     while the application runs, see <see cref="IProjectionBuildSlotStorage.SetLimitsAsync" />.
+    ///     </para>
+    /// </summary>
+    public int MaxConcurrentBuildsPerDatabaseServer { get; set; }
 
     /// <summary>
     ///     Projection Daemon mode. The default is Disabled.

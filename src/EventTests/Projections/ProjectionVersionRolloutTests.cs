@@ -87,6 +87,28 @@ public class ProjectionVersionRolloutTests
         theStorage.Records.Single(x => x.Scope == ProjectionRolloutRecord.StoreScope).PriorVersion.ShouldBe(52u);
     }
 
+    // Whoever divides the agents over the nodes lets a build wait, so it has to know when it is not just a build anymore
+    [Fact]
+    public async Task a_version_builds_beside_the_prior_one_until_it_has_the_side_effects()
+    {
+        var shard = new AsyncShard<FakeOperations, FakeSession>(new AsyncOptions(), ShardRole.Projection, Claims53, null!,
+            new EventFilterable()) { PriorVersion = 52 };
+        var node = start(Both);
+
+        foreach (var state in new[] { ProjectionRolloutState.Building, ProjectionRolloutState.CaughtUp })
+        {
+            report(node, "one", state);
+            report(node, "two", state);
+            await node.BeatAsync(Token);
+            ShardVersionPair.FindAll([shard], node).ShouldBe([new ShardVersionPair(Claims53, Claims52)]);
+        }
+
+        report(node, "one", ProjectionRolloutState.Promoted);
+        report(node, "two", ProjectionRolloutState.Promoted);
+        await node.BeatAsync(Token);
+        ShardVersionPair.FindAll([shard], node).ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task nodes_that_each_have_some_of_the_databases_come_to_the_same_answer()
     {

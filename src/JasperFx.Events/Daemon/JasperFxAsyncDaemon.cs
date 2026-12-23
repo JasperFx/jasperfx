@@ -114,10 +114,28 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
     // jasperfx#598/#610: bounds how many shards are simultaneously loading inside the blue/green
     // side-effect gate's warm-up window. Reaches the agents through IDaemonRuntime. Null = unbounded.
-    private SemaphoreSlim? _warmupThrottle;
+    // The server the database is on has a limit as well, see ProjectionBuildGovernor.
+    private readonly ProjectionBuildGovernor _buildGovernor;
+    private readonly ProjectionBuildGovernor.DatabaseSlots _buildSlots;
     private int _maxConcurrentWarmups;
 
-    public SemaphoreSlim? SideEffectGateWarmupThrottle => _warmupThrottle;
+    /// <summary>
+    /// Always null: <see cref="BuildGateFor"/> took its place, because the limit of a semaphore can't be changed for the
+    /// shards that already use it (marten#6420)
+    /// </summary>
+    public SemaphoreSlim? SideEffectGateWarmupThrottle => null;
+
+    public IProjectionBuildGate BuildGateFor(ShardName name, bool besidePriorVersion)
+        => _buildSlots.GateFor(besidePriorVersion);
+
+    // marten#6420: one slot less than there are, so that a shard that builds a new version never keeps the version that
+    // is served from loading or writing. With a single slot they have to share it.
+    private SemaphoreSlim? _buildLoadThrottle;
+    private SemaphoreSlim? _buildWriteThrottle;
+
+    public SemaphoreSlim? BuildWriteThrottle => _buildWriteThrottle;
+
+    private static SemaphoreSlim? leaveOneSlotOf(int slots) => slots > 1 ? new SemaphoreSlim(slots - 1) : null;
 
     /// <summary>
     /// jasperfx#598/#610: the per-database cap on how many shards may be inside the blue/green
@@ -126,8 +144,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     /// need a gate — and an operator had no way to choose it. Null or a non-positive value is
     /// unbounded, which is the default now that a warm-up is ordinary catch-up work already paced by
     /// <see cref="MaxConcurrentEventLoadsPerDatabase"/> and <see cref="MaxConcurrentBatchWritesPerDatabase"/>.
-    /// Like the other governors here, the previous semaphore is deliberately not disposed, since agents
-    /// may still be waiting on it.
+    /// Reaches running and waiting shards alike: with a lower limit, shards give their slot back between two pages of
+    /// events. A limit that was set for the whole store with
+    /// <see cref="IProjectionBuildSlotStorage.SetLimitsAsync"/> takes precedence (marten#6420).
     /// </summary>
     public int MaxConcurrentSideEffectGateWarmupsPerDatabase
     {
@@ -135,7 +154,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         set
         {
             _maxConcurrentWarmups = value;
-            _warmupThrottle = value > 0 ? new SemaphoreSlim(value) : null;
+            _buildSlots.Configured = value > 0 ? value : null;
         }
     }
 
@@ -153,6 +172,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         {
             _maxConcurrentEventLoads = value;
             _loadThrottle = value > 0 ? new SemaphoreSlim(value) : null;
+            _buildLoadThrottle = leaveOneSlotOf(value);
         }
     }
 
@@ -170,6 +190,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         {
             _maxConcurrentBatchWrites = value;
             _batchWriteThrottle = value > 0 ? new SemaphoreSlim(value) : null;
+            _buildWriteThrottle = leaveOneSlotOf(value);
         }
     }
 
@@ -224,6 +245,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         // jasperfx#621: the extended progression writer is armed on the start path, NOT here
         _deadLetterBlock = buildDeadLetterBlock();
 
+        _buildGovernor = projections.BuildGovernorFor(store, Logger);
+        _buildSlots = _buildGovernor.ForDatabase(database);
         MaxConcurrentEventLoadsPerDatabase = _projections.MaxConcurrentEventLoadsPerDatabase;
         MaxConcurrentBatchWritesPerDatabase = _projections.MaxConcurrentBatchWritesPerDatabase;
         MaxConcurrentSideEffectGateWarmupsPerDatabase = _projections.MaxConcurrentSideEffectGateWarmupsPerDatabase;
@@ -258,6 +281,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         // jasperfx#621: the extended progression writer is armed on the start path, NOT here
         _deadLetterBlock = buildDeadLetterBlock();
 
+        _buildGovernor = projections.BuildGovernorFor(store, Logger);
+        _buildSlots = _buildGovernor.ForDatabase(database);
         MaxConcurrentEventLoadsPerDatabase = _projections.MaxConcurrentEventLoadsPerDatabase;
         MaxConcurrentBatchWritesPerDatabase = _projections.MaxConcurrentBatchWritesPerDatabase;
         MaxConcurrentSideEffectGateWarmupsPerDatabase = _projections.MaxConcurrentSideEffectGateWarmupsPerDatabase;
@@ -359,7 +384,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         _deadLetterBlock.Dispose();
         _loadThrottle?.Dispose();
         _batchWriteThrottle?.Dispose();
-        _warmupThrottle?.Dispose();
+        _buildLoadThrottle?.Dispose();
+        _buildWriteThrottle?.Dispose();
+        _buildSlots.Remove();
         _rebuildBudget?.Dispose();
     }
 
@@ -981,17 +1008,25 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var execution = _loggerFactory == null ? shard.Factory.BuildExecution(_store, Database, Logger, shard.Name) : shard.Factory.BuildExecution(_store, Database, _loggerFactory, shard.Name);
         var loader = _store.BuildEventLoader(Database, Logger, shard.Filters, shard.Options, shard.Name);
 
+        SubscriptionAgent? agent = null;
         if (_loadThrottle != null)
         {
             // jasperfx#494: all of this daemon's agents share one load throttle so the pool's
             // high-water mark stays bounded no matter how many (projection × tenant) agents run
-            loader = new ThrottledEventLoader(loader, _loadThrottle);
+            var buildThrottle = _buildLoadThrottle;
+            loader = new ThrottledEventLoader(loader, _loadThrottle,
+                shard.PriorVersion != null ? () => agent is { IsBuilding: true } ? buildThrottle : null : null);
         }
 
         var metrics = new SubscriptionMetrics(_store, shard.Name, Database);
         
-        var agent = new SubscriptionAgent(shard.Name, shard.Options, _store.TimeProvider, loader, execution,
-            Database.Tracker, metrics, _loggerFactory?.CreateLogger<SubscriptionAgent>() ?? Logger);
+        agent = new SubscriptionAgent(shard.Name, shard.Options, _store.TimeProvider, loader, execution,
+            Database.Tracker, metrics, _loggerFactory?.CreateLogger<SubscriptionAgent>() ?? Logger)
+        {
+            HasPriorVersion = shard.PriorVersion != null
+        };
+
+        if (shard.PriorVersion != null) _buildGovernor.Track(agent);
         
         return agent;
     }

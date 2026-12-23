@@ -767,11 +767,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
             .StartProjectionBatchAsync(flushRange, _database, ShardExecutionMode.Rebuild, Projection.Options,
                 cancellation).ConfigureAwait(false);
 
-        var writeThrottle = range.Agent.BatchWriteThrottle;
-        if (writeThrottle != null)
-        {
-            await writeThrottle.WaitAsync(cancellation).ConfigureAwait(false);
-        }
+        var writeSlot = await range.Agent.EnterBatchWriteAsync(cancellation).ConfigureAwait(false);
 
         try
         {
@@ -801,7 +797,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         }
         finally
         {
-            writeThrottle.SafeRelease();
+            writeSlot?.Dispose();
             await batch.DisposeAsync().ConfigureAwait(false);
         }
     }

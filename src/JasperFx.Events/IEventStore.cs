@@ -255,6 +255,20 @@ public interface IEventStore
     ProjectionRollouts? ProjectionRollouts => null;
 
     /// <summary>
+    ///     marten#6420: divides the slots of <see cref="DaemonSettings.MaxConcurrentBuildsPerDatabaseServer" /> over the
+    ///     nodes, and holds the limits that were set while the application runs. Null on an event store that can't store
+    ///     them; there a limit is for each node on its own.
+    /// </summary>
+    IProjectionBuildSlotStorage? ProjectionBuildSlots => null;
+
+    /// <summary>
+    ///     marten#6420: the shards of the projections that run a new version next to a prior one, by the new version.
+    ///     Empty when no projection keeps a prior version. For whoever distributes agents over nodes: the new version is
+    ///     work that can wait, and the prior version is what readers are served.
+    /// </summary>
+    IReadOnlyList<ShardVersionPair> ShardsBesidePriorVersion() => [];
+
+    /// <summary>
     ///     How far behind every registered projection/subscription cell is, on every database of this store:
     ///     <see cref="IEventDatabase.FetchProjectionLagAsync(IReadOnlyList{ShardName},CancellationToken)" /> run
     ///     against each of <see cref="AllDatabases" /> with the registry of
@@ -1374,6 +1388,13 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     /// </summary>
     IReadOnlyList<ShardName> IEventStore.RegisteredShardNames(bool includeCompositeMembers)
         => registeredShardNames(includeCompositeMembers);
+
+    /// <summary>
+    ///     marten#6420: satisfies the non-generic <see cref="IEventStore.ShardsBesidePriorVersion" /> from
+    ///     <see cref="AllShards" />
+    /// </summary>
+    IReadOnlyList<ShardVersionPair> IEventStore.ShardsBesidePriorVersion()
+        => ShardVersionPair.FindAll(AllShards(), ProjectionRollouts);
 
     /// <summary>
     ///     marten#6004: satisfies the non-generic <see cref="IEventStore.AsyncShardNamesFor" /> from

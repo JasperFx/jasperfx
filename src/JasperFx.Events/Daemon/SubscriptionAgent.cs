@@ -43,7 +43,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // jasperfx#598/#610: the daemon's warm-up governor and this agent's standing on it.
     // 0 = no slot wanted or held, 1 = a waiter is queued, 2 = a slot is held. Interlocked rather than
     // command-loop-only because the release has to be safe from DisposeAsync racing the waiter.
-    private SemaphoreSlim? _warmupThrottle;
+    private IProjectionBuildGate? _warmupGate;
     private int _warmupSlot;
 
     public SubscriptionAgent(ShardName name, AsyncOptions options, TimeProvider timeProvider, IEventLoader loader,
@@ -94,6 +94,18 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // executions (they only see this agent via EventRange.Agent). The runtime is the daemon
     // once StartAsync/ReplayAsync has run; the Nullo default yields null = unbounded.
     public SemaphoreSlim? BatchWriteThrottle => _runtime.BatchWriteThrottle;
+
+    public SemaphoreSlim? BuildWriteThrottle => IsBuilding ? _runtime.BuildWriteThrottle : null;
+
+    /// <summary>
+    /// marten#6420: this application keeps the version before this one running next to it
+    /// </summary>
+    internal bool HasPriorVersion { get; init; }
+
+    /// <summary>
+    /// marten#6420: this agent is still behind the prior version that runs next to it
+    /// </summary>
+    internal bool IsBuilding => HasPriorVersion && _sideEffectsSuppressed;
 
     public TenantBatchQueue? TenantBatchQueue => _runtime.TenantBatchQueueFor(Name);
 
@@ -379,7 +391,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         {
             _sideEffectGateMark = request.SideEffectGateMark;
             _sideEffectsSuppressed = true;
-            _warmupThrottle = request.Runtime.SideEffectGateWarmupThrottle;
+            _warmupGate = request.Runtime.SideEffectGateWarmupThrottle is { } throttle
+                ? new SemaphoreBuildGate(throttle)
+                : request.Runtime.BuildGateFor(Name, HasPriorVersion);
 
             _logger.LogInformation(
                 "Projection agent {Name} is starting inside the blue/green side-effect gate: it runs from {Floor} with side effects SUPPRESSED and enables them on reaching the prior version's mark of {Mark}",
@@ -526,25 +540,45 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // time, which at hundreds of gated shards is exactly the stall this issue exists to remove.
     private bool tryEnterWarmup()
     {
-        var throttle = _warmupThrottle;
-        if (throttle == null)
+        var gate = _warmupGate;
+        if (gate == null)
         {
             return true;
         }
 
         var standing = Interlocked.CompareExchange(ref _warmupSlot, 1, 0);
-        if (standing == 2) return true;   // already holding a slot
         if (standing == 1) return false;  // a waiter is already queued
+        if (standing == 2)
+        {
+            // marten#6420: already holding a slot, which a lower limit takes away between two pages. Taken out of the
+            // standing first, so that DisposeAsync can't give the same slot back
+            if (Interlocked.CompareExchange(ref _warmupSlot, 1, 2) != 2) return false;
+            if (!gate.ReleaseWhenOverLimit())
+            {
+                if (Interlocked.CompareExchange(ref _warmupSlot, 2, 1) == 1) return true;
 
-        _ = Task.Run(() => awaitWarmupSlotAsync(throttle));
+                // Disposed in between, and it left the slot to us
+                gate.Release();
+                return false;
+            }
+        }
+        else if (gate.TryEnter())
+        {
+            if (Interlocked.CompareExchange(ref _warmupSlot, 2, 1) == 1) return true;
+
+            gate.Release();
+            return false;
+        }
+
+        _ = Task.Run(() => awaitWarmupSlotAsync(gate));
         return false;
     }
 
-    private async Task awaitWarmupSlotAsync(SemaphoreSlim throttle)
+    private async Task awaitWarmupSlotAsync(IProjectionBuildGate gate)
     {
         try
         {
-            await throttle.WaitAsync(_cancellation.Token).ConfigureAwait(false);
+            await gate.WaitAsync(_cancellation.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -586,7 +620,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _warmupSlot, 0) == 2)
         {
-            _warmupThrottle.SafeRelease();
+            _warmupGate?.Release();
         }
     }
 

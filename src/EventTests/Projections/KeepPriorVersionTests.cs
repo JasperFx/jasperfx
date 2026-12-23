@@ -50,6 +50,17 @@ public class KeepPriorVersionTests
     }
 
     [Fact]
+    public void the_two_versions_are_known_as_a_pair()
+    {
+        _graph.Add(projection(3, 2), ProjectionLifecycle.Async);
+        _graph.AssertValidity("options");
+
+        var pair = ShardVersionPair.FindAll(_graph.AllShards(), null).ShouldHaveSingleItem();
+        pair.Current.Identity.ShouldBe("Counting:V3:All");
+        pair.Prior.Identity.ShouldBe("Counting:V2:All");
+    }
+
+    [Fact]
     public void readers_wait_for_the_prior_version()
     {
         _graph.Add(projection(2, 1), ProjectionLifecycle.Async);

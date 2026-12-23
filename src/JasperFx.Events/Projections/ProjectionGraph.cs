@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
@@ -71,6 +72,19 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             {
                 return _tenantLoadGovernor ??= new TenantLoadGovernor(TenantLoadBudget, TenantLoadMemoryThreshold);
             }
+        }
+    }
+
+    private readonly object _buildGovernorLock = new();
+    private ProjectionBuildGovernor? _buildGovernor;
+
+    // One per store per process as well: a database server is shared by the daemons of all databases on it
+    internal ProjectionBuildGovernor BuildGovernorFor(IEventStore<TOperations, TQuerySession> store, ILogger logger)
+    {
+        lock (_buildGovernorLock)
+        {
+            return _buildGovernor ??= new ProjectionBuildGovernor(this, () => store.ProjectionBuildSlots,
+                store.TimeProvider ?? TimeProvider.System, logger, store.Meter, store.MetricsPrefix);
         }
     }
 

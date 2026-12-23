@@ -458,6 +458,7 @@ public class BlueGreenSideEffectGateTests
                 PriorVersion = behindKeptPriorVersion ? shardName.Version - 1 : null
             };
             store.AllShards().Returns([shard]);
+            store.ProjectionBuildSlots.Returns((IProjectionBuildSlotStorage?)null);
 
             var database = Substitute.For<IEventDatabase>();
             database.Identifier.Returns("db1");
