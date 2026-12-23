@@ -7,7 +7,7 @@ public class FakeOperations : FakeSession, IStorageOperations
 {
     public ValueTask DisposeAsync()
     {
-        throw new NotImplementedException();
+        return ValueTask.CompletedTask;
     }
 
     // jasperfx#525: set this to have FetchProjectionStorageAsync hand back a stubbed storage (used by the

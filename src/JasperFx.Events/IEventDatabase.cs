@@ -13,6 +13,13 @@ public interface IEventDatabase
     string Identifier { get; }
     
     Uri DatabaseUri { get; }
+
+    /// <summary>
+    ///     marten#6420: the most connections this process can open to the database at once, which is the size of its
+    ///     connection pool. A new version of a projection that builds next to the version that is served uses at most half
+    ///     of them. Null when there is no pool, or its size isn't known: the build is not held back then.
+    /// </summary>
+    int? MaxConnections => null;
     
     /// <summary>
     ///     *If* a projection daemon has been started for this database, this

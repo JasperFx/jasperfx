@@ -190,6 +190,8 @@ public class GroupedProjectionExecution : ISubscriptionExecution
         {
             if (_runner.SliceBehavior == SliceBehavior.Preprocess)
             {
+                // A slicer may look things up in the database
+                using var connection = await range.Agent.EnterBatchBuildAsync(_cancellation.Token).ConfigureAwait(false);
                 await range.SliceAsync(_runner.Slicer);
 
                 if (_logger.IsEnabled(LogLevel.Debug) && Mode == ShardExecutionMode.Continuous)

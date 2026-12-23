@@ -97,6 +97,8 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
 
     public SemaphoreSlim? BuildWriteThrottle => IsBuilding ? _runtime.BuildWriteThrottle : null;
 
+    public SemaphoreSlim? BuildConnections => IsBuilding ? _runtime.BuildConnections : null;
+
     /// <summary>
     /// marten#6420: this application keeps the version before this one running next to it
     /// </summary>

@@ -43,6 +43,13 @@ public interface IDaemonRuntime
     SemaphoreSlim? BuildWriteThrottle => null;
 
     /// <summary>
+    /// marten#6420: the connections that shards may use while they catch up with a prior version that runs next to them,
+    /// for everything they do: loading events, reading documents and writing batches. Half of
+    /// <see cref="IEventDatabase.MaxConnections"/>. Null = as many as they want.
+    /// </summary>
+    SemaphoreSlim? BuildConnections => null;
+
+    /// <summary>
     /// The store-wide queue that the per-tenant shards of this projection build and commit their batches
     /// through one at a time, or null when they each build their own. See
     /// <see cref="DaemonSettings.SerializeTenantProjectionBatches"/>.

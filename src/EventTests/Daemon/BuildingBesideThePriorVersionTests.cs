@@ -77,6 +77,42 @@ public class BuildingBesideThePriorVersionTests
             "the served versions to keep up");
     }
 
+    [Theory]
+    [InlineData(3, 1)]
+    [InlineData(4, 2)]
+    [InlineData(1, 1)]
+    public async Task builds_use_at_most_half_of_the_connections_to_a_database(int connections, int expected)
+    {
+        // Fewer connections than the four loads and four writes that are allowed at once by default, so without this the
+        // builds could have all of them
+        await using var harness = new Harness(connections, "A", "B", "C");
+        harness.Daemon.MaxConcurrentEventLoadsPerDatabase = 4;
+        await harness.StartAsync();
+
+        await waitFor(() => harness.LoadingBuilds == expected, "the builds to load");
+        await Task.Delay(250, TestContext.Current.CancellationToken);
+        harness.LoadingBuilds.ShouldBe(expected);
+
+        harness.ReleaseAllPages();
+        await waitFor(() => harness.Builds.All(x => harness.ProgressFor(x) >= Harness.HighWater), "every shard to finish");
+    }
+
+    [Fact]
+    public async Task the_connections_bound_builds_without_a_limit_on_loads()
+    {
+        await using var harness = new Harness(3, "A", "B", "C");
+        await harness.StartAsync();
+
+        await waitFor(() => harness.LoadingBuilds > 0, "a shard to build");
+        await Task.Delay(250, TestContext.Current.CancellationToken);
+        harness.LoadingBuilds.ShouldBe(1);
+
+        // They are not counted for the version that is served
+        harness.Database.HighWater(Harness.HighWater + 10);
+        await waitFor(() => harness.Served.All(x => harness.ProgressFor(x) == Harness.HighWater + 10),
+            "the served versions to keep up");
+    }
+
     [Fact]
     public async Task the_work_a_build_still_has_to_do_is_measured_per_version_and_not_per_shard()
     {
@@ -135,7 +171,11 @@ public class BuildingBesideThePriorVersionTests
         private readonly ConcurrentDictionary<string, long> _progress = new();
         private readonly PagesOf _pages = new();
 
-        public Harness(params string[] names)
+        public Harness(params string[] names) : this(null, names)
+        {
+        }
+
+        public Harness(int? connections, params string[] names)
         {
             Served = names.Select(x => $"{x}:All").ToArray();
             Builds = names.Select(x => $"{x}:V2:All").ToArray();
@@ -159,6 +199,7 @@ public class BuildingBesideThePriorVersionTests
             database.Identifier.Returns("db1");
             database.DatabaseUri.Returns(new Uri("fake://server/db1"));
             database.Tracker.Returns(tracker);
+            database.MaxConnections.Returns(connections);
             database.ProjectionProgressFor(Arg.Any<ShardName>(), Arg.Any<CancellationToken>())
                 .Returns(x => Task.FromResult(ProgressFor(x.Arg<ShardName>().Identity)));
             database.AllProjectionProgress(Arg.Any<CancellationToken>()).Returns(_ =>

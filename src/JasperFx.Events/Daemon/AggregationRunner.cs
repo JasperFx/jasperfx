@@ -114,6 +114,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         // agent clamps its loading to the gate mark, so no range ever straddles the flip.
         var applyMode = range.Agent.SideEffectsSuppressed ? ShardExecutionMode.Rebuild : mode;
 
+        using var connection = await range.Agent.EnterBatchBuildAsync(cancellation).ConfigureAwait(false);
+
         var batch = range.ActiveBatch as IProjectionBatch<TOperations, TQuerySession> ?? await _store.StartProjectionBatchAsync(range, _database, mode, Projection.Options, cancellation);
 
         try

@@ -135,6 +135,16 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
     public SemaphoreSlim? BuildWriteThrottle => _buildWriteThrottle;
 
+    // marten#6420: the slots above are no use when the pool has fewer connections than there are slots, and reading
+    // documents takes a connection without a slot. The other half is for the versions that are served, and for whatever
+    // else the application does with this database. Not disposed: a shard that stops may still wait for it.
+    private readonly SemaphoreSlim? _buildConnections;
+
+    public SemaphoreSlim? BuildConnections => _buildConnections;
+
+    private static SemaphoreSlim? halfOf(int? connections)
+        => connections is > 0 and var max ? new SemaphoreSlim(Math.Max(1, max / 2)) : null;
+
     private static SemaphoreSlim? leaveOneSlotOf(int slots) => slots > 1 ? new SemaphoreSlim(slots - 1) : null;
 
     /// <summary>
@@ -247,6 +257,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         _buildGovernor = projections.BuildGovernorFor(store, Logger);
         _buildSlots = _buildGovernor.ForDatabase(database);
+        _buildConnections = halfOf(database.MaxConnections);
         MaxConcurrentEventLoadsPerDatabase = _projections.MaxConcurrentEventLoadsPerDatabase;
         MaxConcurrentBatchWritesPerDatabase = _projections.MaxConcurrentBatchWritesPerDatabase;
         MaxConcurrentSideEffectGateWarmupsPerDatabase = _projections.MaxConcurrentSideEffectGateWarmupsPerDatabase;
@@ -283,6 +294,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         _buildGovernor = projections.BuildGovernorFor(store, Logger);
         _buildSlots = _buildGovernor.ForDatabase(database);
+        _buildConnections = halfOf(database.MaxConnections);
         MaxConcurrentEventLoadsPerDatabase = _projections.MaxConcurrentEventLoadsPerDatabase;
         MaxConcurrentBatchWritesPerDatabase = _projections.MaxConcurrentBatchWritesPerDatabase;
         MaxConcurrentSideEffectGateWarmupsPerDatabase = _projections.MaxConcurrentSideEffectGateWarmupsPerDatabase;
@@ -1009,13 +1021,15 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var loader = _store.BuildEventLoader(Database, Logger, shard.Filters, shard.Options, shard.Name);
 
         SubscriptionAgent? agent = null;
-        if (_loadThrottle != null)
+        if (_loadThrottle != null || shard.PriorVersion != null)
         {
             // jasperfx#494: all of this daemon's agents share one load throttle so the pool's
             // high-water mark stays bounded no matter how many (projection × tenant) agents run
             var buildThrottle = _buildLoadThrottle;
             loader = new ThrottledEventLoader(loader, _loadThrottle,
-                shard.PriorVersion != null ? () => agent is { IsBuilding: true } ? buildThrottle : null : null);
+                shard.PriorVersion != null
+                    ? () => agent is { IsBuilding: true } ? (agent.BuildConnections, buildThrottle) : default
+                    : null);
         }
 
         var metrics = new SubscriptionMetrics(_store, shard.Name, Database);

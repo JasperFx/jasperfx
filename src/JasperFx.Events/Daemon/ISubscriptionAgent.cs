@@ -76,6 +76,12 @@ public interface ISubscriptionAgent : ISubscriptionController
     SemaphoreSlim? BuildWriteThrottle => null;
 
     /// <summary>
+    /// marten#6420: one for every connection that shards may use together while they catch up with a prior version that
+    /// runs next to them. Null for every other shard. See <see cref="IDaemonRuntime.BuildConnections"/>.
+    /// </summary>
+    SemaphoreSlim? BuildConnections => null;
+
+    /// <summary>
     /// The store-wide queue this per-tenant agent's projection batches are built and committed through, one
     /// at a time across every tenant of the projection on this node. Null = the agent builds its own. See
     /// <see cref="DaemonSettings.SerializeTenantProjectionBatches"/>.
