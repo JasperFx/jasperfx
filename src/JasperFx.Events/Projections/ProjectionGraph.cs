@@ -727,25 +727,14 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
     private IEnumerable<AsyncShard<TOperations, TQuerySession>> shardsOf(
         IProjectionSource<TOperations, TQuerySession> source)
     {
-        var shards = source.Shards();
-        if (source.KeepsServedVersion)
-        {
-            var problem = _priorVersionProblems.GetValueOrDefault(source.Name);
-            var release = ReleaseOf(source);
-            shards = shards.Select(x => x with
-            {
-                KeepsServedVersion = true, PriorVersionProblem = problem, Release = release
-            }).ToArray();
-        }
-
+        var shards = markedShardsOf(source, source);
         if (source.PriorVersion is not { } prior) return shards;
 
         // The prior version of a composite can have other members, so it is a composite of its own
         if (source is CompositeProjection<TOperations, TQuerySession> { Prior: { } priorComposite })
         {
             return shards.Select(x => x with { PriorVersion = prior })
-                .Concat(((ISubscriptionSource<TOperations, TQuerySession>)priorComposite).Shards()
-                    .Select(x => x with { NextVersion = source.Version }));
+                .Concat(markedShardsOf(priorComposite, source).Select(x => x with { NextVersion = source.Version }));
         }
 
         return shards.Select(x => x with { PriorVersion = prior })
@@ -754,6 +743,20 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
                 NextVersion = x.Name.Version,
                 Name = ShardName.Compose(x.Name.Name, x.Name.ShardKey, x.Name.TenantId, prior)
             }));
+    }
+
+    // What was found out about the served version is the same for both versions
+    private IReadOnlyList<AsyncShard<TOperations, TQuerySession>> markedShardsOf(
+        ISubscriptionSource<TOperations, TQuerySession> version, IProjectionSource<TOperations, TQuerySession> source)
+    {
+        if (!source.KeepsServedVersion) return version.Shards();
+
+        var problem = _priorVersionProblems.GetValueOrDefault(source.Name);
+        var release = ReleaseOf(source);
+        return version.Shards().Select(x => x with
+        {
+            KeepsServedVersion = true, PriorVersionProblem = problem, Release = release
+        }).ToArray();
     }
 
     /// <summary>

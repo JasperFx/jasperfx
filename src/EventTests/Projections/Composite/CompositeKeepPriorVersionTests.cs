@@ -167,6 +167,7 @@ public class CompositeKeepPriorVersionTests
         theComposite.KeepPriorVersion();
         theMembers();
         theComposite.StageFor(2).Add(elsewhere);
+        theGraph.AssertValidity("options");
 
         var release = theGraph.AllShards().Single().Release!;
         release.ShouldContain(typeof(ShouldAssertException).Module.ModuleVersionId.ToString("N"));
