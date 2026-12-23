@@ -17,6 +17,8 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     private volatile bool _runsAgents;
     private long _registeredAt;
     private long _probedAt;
+    private bool _settling;
+    private readonly SemaphoreSlim _beating = new(1, 1);
 
     /// <summary>
     ///     How often a process tells the storage that it is there, and repeats its reports.
@@ -57,7 +59,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         return _snapshot.LiveNodes(NodeExpiry)
             .Where(x => x.ProjectionName.EqualsIgnoreCase(projectionName))
             .Select(x => x.Version)
-            .Concat(_registered().Where(x => x.Name.EqualsIgnoreCase(projectionName)).Select(x => x.Version))
+            .Concat(registered().Where(x => x.Name.EqualsIgnoreCase(projectionName)).Select(x => x.Version))
             .Distinct().Order().ToArray();
     }
 
@@ -74,18 +76,20 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(projectionName);
 
-        var named = findRegistered(projectionName, version);
-        var pair = named.Where(x => x.PriorVersion != null && (version == null || x.Version == version))
-            .OrderByDescending(x => x.Version).FirstOrDefault();
-        if (pair.Name == null)
-        {
-            throw new InvalidOperationException(
-                $"'{named[0].Name}' keeps no prior version in this application, so there is no version to go back to.");
-        }
-
         await readAsync(token).ConfigureAwait(false);
 
-        var key = new VersionKey(pair.Name, pair.Version);
+        // Also a version of another release, such as the one that this application is waiting for to make room
+        var known = knownPairs(findRegistered(projectionName, null)[0].Name)
+            .Where(x => version == null || x.Pair.Next == version)
+            .OrderByDescending(x => x.Pair.Next).ToArray();
+        if (known.Length == 0)
+        {
+            throw new InvalidOperationException(
+                $"There is no version{(version == null ? "" : $" {version}")} of '{projectionName}' that keeps a prior version, so there is no version to go back to.");
+        }
+
+        var pair = known[0].Pair;
+        var key = new VersionKey(pair.ProjectionName, pair.Next);
         while (true)
         {
             var stored = _snapshot.StateOf(key);
@@ -95,10 +99,10 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
             if (state == ProjectionRolloutState.Retired)
             {
                 throw new InvalidOperationException(
-                    $"Version {pair.PriorVersion} of '{pair.Name}' was no longer kept up to date once version {pair.Version} replaced it, so version {pair.Version} can't be given up.");
+                    $"Version {pair.Prior} of '{pair.ProjectionName}' was no longer kept up to date once version {pair.Next} replaced it, so version {pair.Next} can't be given up.");
             }
 
-            var held = storeRecord(key, ProjectionRolloutState.Held, pair.PriorVersion);
+            var held = storeRecord(key, ProjectionRolloutState.Held, pair.Prior);
             var changed = await _storage.TryChangeStateAsync(held, stored?.State, token).ConfigureAwait(false);
             if (changed) await forgetReportsAsync(key, token).ConfigureAwait(false);
 
@@ -120,27 +124,35 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         => new(key.Name, key.Version, ProjectionRolloutRecord.StoreScope, state.ToString()) { PriorVersion = prior };
 
     /// <summary>
-    ///     The two versions between which the side effects of this shard are handed over, or null when its version is on
-    ///     its own. Not only for a process that registers both: the release before the one that introduced the new version
-    ///     and the one after it have to take part as well.
+    ///     Every two versions between which the side effects of this shard can be handed over, none when its version is on
+    ///     its own. Not only the ones this process registers: the release before the one that introduced a version and
+    ///     the one after it have to take part as well.
     /// </summary>
-    internal ProjectionVersionPair? PairOf(ShardName name)
-    {
-        var registered = _registered().Where(x => x.Name == name.Name).ToArray();
-        if (registered.FirstOrDefault(x => x.PriorVersion != null) is { Name: not null } both
-            && (both.Version == name.Version || both.PriorVersion == name.Version))
-        {
-            return new ProjectionVersionPair(name.Name, both.PriorVersion!.Value, both.Version, true, true);
-        }
+    internal IReadOnlyList<ProjectionVersionPair> PairsOf(ShardName name)
+        => knownPairs(name.Name).Select(x => x.Pair).Where(x => x.Prior == name.Version || x.Next == name.Version)
+            .ToArray();
 
-        // Of several, the last one that involved this version
-        return _snapshot.States
-            .Where(x => x.ProjectionName == name.Name && x.PriorVersion != null)
-            .Where(x => x.Version == name.Version || x.PriorVersion == name.Version)
-            .OrderByDescending(x => x.Version)
-            .Select(x => new ProjectionVersionPair(name.Name, x.PriorVersion!.Value, x.Version,
-                x.PriorVersion == name.Version, x.Version == name.Version))
-            .FirstOrDefault();
+    /// <summary>
+    ///     The version that performs the side effects of a shard, given the stored progress of its versions.
+    /// </summary>
+    internal uint OwnerOf(ShardName name, IReadOnlyList<ProjectionPosition> versions)
+        => ProjectionVersionPair.OwnerOf(name, knownPairs(name.Name), versions);
+
+    private IReadOnlyList<(ProjectionVersionPair Pair, ProjectionRolloutState? State)> knownPairs(string projectionName)
+    {
+        var registered = this.registered().Where(x => x.Name == projectionName).ToArray();
+        var stored = _snapshot.States.Where(x => x.ProjectionName == projectionName && x.PriorVersion != null)
+            .Select(x => (x.Version, Prior: x.PriorVersion!.Value, State: (ProjectionRolloutState?)ProjectionRollout.ParseState(x.State)))
+            .ToArray();
+
+        // What is stored about a version goes before what the code says about it
+        return registered.Where(x => x.PriorVersion != null && stored.All(y => y.Version != x.Version))
+            .Select(x => (x.Version, Prior: x.PriorVersion!.Value, State: (ProjectionRolloutState?)null))
+            .Concat(stored)
+            .Select(x => (new ProjectionVersionPair(projectionName, x.Prior, x.Version, registers(x.Prior), registers(x.Version)), x.State))
+            .ToArray();
+
+        bool registers(uint version) => registered.Any(x => x.Version == version);
     }
 
     /// <summary>
@@ -152,26 +164,67 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
             x.Scope != ProjectionRolloutRecord.NodeScope(_nodeId));
 
     /// <summary>
-    ///     Make sure this process has read the state at least once. A failure is not the end: whatever starts without
-    ///     knowing that it is one of two versions is stopped by the epoch in its progress row, and asks again.
+    ///     Make sure this process has read the state at least once.
     /// </summary>
-    internal async Task EnsureReadAsync(CancellationToken token)
+    /// <returns>False when the storage can't be reached.</returns>
+    internal async Task<bool> EnsureReadAsync(CancellationToken token)
     {
-        if (_readAt != 0) return;
+        if (_readAt != 0) return true;
 
         await _refreshing.WaitAsync(token).ConfigureAwait(false);
         try
         {
             if (_readAt == 0) await readAsync(token).ConfigureAwait(false);
+            return true;
         }
         catch (Exception e) when (!token.IsCancellationRequested)
         {
             _logger.LogWarning(e, "Could not read the rollout state of the projection versions");
+            return false;
         }
         finally
         {
             _refreshing.Release();
         }
+    }
+
+    /// <summary>
+    ///     Read the state, also when no version of this application waits for anything.
+    /// </summary>
+    internal async Task ReadAgainAsync(CancellationToken token)
+    {
+        await _refreshing.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            await readAsync(token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _refreshing.Release();
+        }
+    }
+
+    /// <summary>
+    ///     The new version is about to be built again in a database, so it is incomplete there from now on. Stored
+    ///     before anything is deleted.
+    /// </summary>
+    internal async Task StepBackAsync(ProjectionVersionPair pair, string database, CancellationToken token)
+    {
+        await readAsync(token).ConfigureAwait(false);
+
+        var key = new VersionKey(pair.ProjectionName, pair.Next);
+        if (_snapshot.StateOf(key) is not { State: not (nameof(ProjectionRolloutState.Held) or nameof(ProjectionRolloutState.Retired)) } stored) return;
+
+        ReportDatabase(pair.ProjectionName, pair.Next, pair.Prior, database, ProjectionRolloutState.Building, 0, "rebuilding");
+        await _storage.WriteAsync([_reports[(key, database)].Record], token).ConfigureAwait(false);
+
+        if (stored.State != nameof(ProjectionRolloutState.Building))
+        {
+            await _storage.TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Building, pair.Prior), stored.State,
+                token).ConfigureAwait(false);
+        }
+
+        await readAsync(token).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -266,13 +319,9 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
                 return;
             }
 
-            var undecided = _reports.Values.Any(x => x.IsNews) || pairs().Any(x => _snapshot.StateOf(x.Key) is not { } state ||
-                state.State is nameof(ProjectionRolloutState.Building) or nameof(ProjectionRolloutState.CaughtUp));
-
             try
             {
-                var pause = undecided && PollingInterval < HeartbeatInterval ? PollingInterval : HeartbeatInterval;
-                await Task.Delay(pause, token).ConfigureAwait(false);
+                await Task.Delay(PollingInterval, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -281,19 +330,16 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         }
     }
 
-    // Every version this process has a part in, with the one it follows up. Not only when it registers both.
-    private IReadOnlyList<(VersionKey Key, uint Prior, bool RunsNext)> pairs()
-        => _registered().Select(x => PairOf(ShardName.Compose(x.Name, version: x.Version)))
-            .OfType<ProjectionVersionPair>()
-            .Distinct()
-            .Select(x => (new VersionKey(x.ProjectionName, x.Next), x.Prior, x.RunsNext))
-            .ToArray();
+    // Also of versions that this process doesn't have, as long as it has the projection: nobody else may be left to
+    // conclude anything about those
+    private IEnumerable<ProjectionVersionPair> pairs()
+        => registered().Select(x => x.Name).Distinct().SelectMany(knownPairs).Select(x => x.Pair);
 
     private IReadOnlyList<ProjectionRolloutRecord> nodeRecords()
     {
         var state = _runsAgents ? "Runs" : "Reads";
-        return _registered().Select(x => ShardName.Compose(x.Name, version: x.Version))
-            .Where(x => PairOf(x) != null)
+        return registered().Select(x => ShardName.Compose(x.Name, version: x.Version))
+            .Where(x => PairsOf(x).Count > 0)
             .Select(x => new ProjectionRolloutRecord(x.Name, x.Version, ProjectionRolloutRecord.NodeScope(_nodeId), state))
             .Distinct()
             .ToArray();
@@ -306,6 +352,55 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     ///     One round of <see cref="Watch" />: at most one write and one read, and a change of state now and then.
     /// </summary>
     internal async Task BeatAsync(CancellationToken token)
+    {
+        await _beating.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            await beatAsync(token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _beating.Release();
+        }
+    }
+
+    /// <summary>
+    ///     Bring the reports of this process to the storage and draw the conclusions, for a caller that catches up and is
+    ///     done after that. It doesn't count as a process that runs.
+    /// </summary>
+    internal async Task SettleAsync(CancellationToken token)
+    {
+        await _beating.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (_readAt == 0) await readAsync(token).ConfigureAwait(false);
+            await _storage.WriteAsync(_reports.Values.Select(x => x.Record).ToArray(), token).ConfigureAwait(false);
+
+            _settling = true;
+            var goesOn = true;
+            for (var i = 0; goesOn && i < 5; i++)
+            {
+                await readAsync(token).ConfigureAwait(false);
+                goesOn = await concludeAsync(token).ConfigureAwait(false);
+            }
+
+            if (goesOn) await readAsync(token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _settling = false;
+            _beating.Release();
+        }
+    }
+
+    private async Task<bool> concludeAsync(CancellationToken token)
+    {
+        var changed = false;
+        foreach (var pair in pairs().ToArray()) changed |= await concludeAsync(pair, token).ConfigureAwait(false);
+        return changed;
+    }
+
+    private async Task beatAsync(CancellationToken token)
     {
         if (_readAt == 0) await readAsync(token).ConfigureAwait(false);
 
@@ -325,18 +420,14 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
 
         await readAsync(token).ConfigureAwait(false);
 
-        var changed = false;
-        foreach (var (key, prior, runsNext) in pairs())
-        {
-            changed |= await concludeAsync(key, prior, runsNext, token).ConfigureAwait(false);
-        }
-
-        if (changed) await readAsync(token).ConfigureAwait(false);
+        if (await concludeAsync(token).ConfigureAwait(false)) await readAsync(token).ConfigureAwait(false);
         if (heartbeat && isLeader()) await forgetGoneNodesAsync(token).ConfigureAwait(false);
     }
 
-    private async Task<bool> concludeAsync(VersionKey key, uint prior, bool runsNext, CancellationToken token)
+    private async Task<bool> concludeAsync(ProjectionVersionPair pair, CancellationToken token)
     {
+        var (prior, runsNext) = (pair.Prior, pair.RunsNext);
+        var key = new VersionKey(pair.ProjectionName, pair.Next);
         var stored = _snapshot.StateOf(key);
         if (stored == null)
         {
@@ -347,12 +438,23 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         }
 
         var state = ProjectionRollout.ParseState(stored.State);
+        if (state == ProjectionRolloutState.Retired && isServed(key.Name, prior))
+        {
+            // This process was out of reach for so long that the others thought it was gone, but it still serves the
+            // prior version, which has to be kept up to date for that
+            _logger.LogWarning(
+                "Version {Prior} of {Projection} was considered to be gone, but this process still uses it", prior, key.Name);
+            return await _storage
+                .TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Promoted, prior), stored.State, token)
+                .ConfigureAwait(false);
+        }
+
         if (state is ProjectionRolloutState.Held or ProjectionRolloutState.Retired) return false;
 
         var next = await stateOfAllDatabasesAsync(key, state, token).ConfigureAwait(false);
         if (next == ProjectionRolloutState.Promoted && state == ProjectionRolloutState.Promoted
             && stored.StateSince < _snapshot.Now - NodeExpiry
-            && !_registered().Any(x => x.Name == key.Name && x.Version == prior)
+            && !pair.RunsPrior
             && !IsAlive(key.Name, prior))
         {
             next = ProjectionRolloutState.Retired;
@@ -400,8 +502,8 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     // time, which is the only time a process looks into a database that isn't its own.
     private async Task probeAsync(VersionKey key, IReadOnlyList<IEventDatabase> silent, CancellationToken token)
     {
-        if (!_runsAgents || !isLeader()) return;
-        if (_probedAt != 0 && Stopwatch.GetElapsedTime(_probedAt) < PollingInterval) return;
+        if (!_settling && (!_runsAgents || !isLeader())) return;
+        if (!_settling && _probedAt != 0 && Stopwatch.GetElapsedTime(_probedAt) < PollingInterval) return;
 
         foreach (var database in silent.Take(MaximumSampledDatabases))
         {

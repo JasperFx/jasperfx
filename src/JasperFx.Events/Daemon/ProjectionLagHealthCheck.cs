@@ -130,6 +130,9 @@ public class ProjectionLagHealthCheck : IHealthCheck
     /// </summary>
     public ProjectionLagTracker Tracker { get; }
 
+    // marten#6420: which version of a projection is served
+    internal ProjectionRollouts? Rollouts { get; init; }
+
     /// <summary>
     ///     The name a store's own projection-lag check is registered under, <c>AsyncDaemonHealthCheck:{store type name}</c>,
     ///     for a store beside the primary one.
@@ -145,6 +148,14 @@ public class ProjectionLagHealthCheck : IHealthCheck
     ///     without a tenant.
     /// </summary>
     public static HashSet<string> AsyncShardIdentities(IEnumerable<ISubscriptionSource> projections)
+        => AsyncShardIdentities(projections, null);
+
+    /// <summary>
+    ///     The shard identities the check compares: every shard of every async projection, at the version that is served,
+    ///     without a tenant.
+    /// </summary>
+    public static HashSet<string> AsyncShardIdentities(IEnumerable<ISubscriptionSource> projections,
+        ProjectionRollouts? rollouts)
     {
         ArgumentNullException.ThrowIfNull(projections);
 
@@ -153,7 +164,8 @@ public class ProjectionLagHealthCheck : IHealthCheck
             // marten#6420: a version that is still building behind a kept prior version is expected to lag, and nothing
             // reads it, so the prior version is the one that has to be healthy
             .SelectMany(x => x.ShardNames(), (source, name) =>
-                ShardName.Compose(name.Name, name.ShardKey, version: source.PriorVersion ?? name.Version).Identity)
+                ShardName.Compose(name.Name, name.ShardKey,
+                    version: rollouts?.ServedVersionOf(name.Name) ?? source.PriorVersion ?? name.Version).Identity)
             .ToHashSet();
     }
 
@@ -191,7 +203,7 @@ public class ProjectionLagHealthCheck : IHealthCheck
             {
                 var store = services.GetRequiredService<TStore>();
                 return new ProjectionLagHealthCheck(projections(store), token => databases(store, token), settings,
-                    services.GetService<TimeProvider>(), tracker);
+                    services.GetService<TimeProvider>(), tracker) { Rollouts = (store as IEventStore)?.ProjectionRollouts };
             },
             failureStatus: null,
             tags: tags);
@@ -203,7 +215,7 @@ public class ProjectionLagHealthCheck : IHealthCheck
     {
         try
         {
-            var projectionsToCheck = AsyncShardIdentities(_projections);
+            var projectionsToCheck = AsyncShardIdentities(_projections, Rollouts);
 
             var databases = await _databases(cancellationToken).ConfigureAwait(false);
             foreach (var database in databases)

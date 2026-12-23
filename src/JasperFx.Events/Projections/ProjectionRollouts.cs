@@ -29,7 +29,6 @@ public sealed partial class ProjectionRollouts
     private readonly Func<ValueTask<IReadOnlyList<IEventDatabase>>> _databases;
     private readonly IProjectionRolloutStorage _storage;
     private readonly ILogger _logger;
-    private readonly Func<IReadOnlyList<RegisteredVersion>> _registered;
 
     // What the storage said last. Replaced as a whole, so a reader always sees one moment
     private volatile Snapshot _snapshot = Snapshot.Empty;
@@ -44,7 +43,7 @@ public sealed partial class ProjectionRollouts
     internal ProjectionRollouts(Func<IReadOnlyList<RegisteredVersion>> registered,
         Func<ValueTask<IReadOnlyList<IEventDatabase>>> databases, IProjectionRolloutStorage storage, ILogger logger)
     {
-        _registered = registered;
+        _registeredInCode = registered;
         _databases = databases;
         _storage = storage;
         _logger = logger;
@@ -112,7 +111,7 @@ public sealed partial class ProjectionRollouts
             ProjectionRolloutRecord.StoreScope, "")) with
         {
             State = nameof(ProjectionRolloutState.Building),
-            PriorVersion = _registered().FirstOrDefault(x => x.Name == waiting.Name && x.Version == waiting.Version)
+            PriorVersion = registered().FirstOrDefault(x => x.Name == waiting.Name && x.Version == waiting.Version)
                 .PriorVersion ?? stored?.PriorVersion
         };
 
@@ -131,11 +130,11 @@ public sealed partial class ProjectionRollouts
     /// </summary>
     public async Task<IReadOnlyList<ProjectionRollout>> AllAsync(CancellationToken token = default)
     {
-        if (!_registered().Any(x => x.WaitsForRelease || x.PriorVersion != null)) return [];
+        if (!registered().Any(x => x.WaitsForRelease || x.PriorVersion != null)) return [];
 
         await readAsync(token).ConfigureAwait(false);
 
-        return _registered().Where(x => x.WaitsForRelease || x.PriorVersion != null)
+        return registered().Where(x => x.WaitsForRelease || x.PriorVersion != null)
             .Select(x => new VersionKey(x.Name, x.Version))
             .Distinct()
             .Select(rolloutOf)
@@ -223,12 +222,12 @@ public sealed partial class ProjectionRollouts
 
     private IReadOnlyList<RegisteredVersion> findRegistered(string projectionName, uint? version)
     {
-        var registered = _registered();
-        var named = registered.Where(x => x.Name.EqualsIgnoreCase(projectionName)).ToArray();
+        var all = registered();
+        var named = all.Where(x => x.Name.EqualsIgnoreCase(projectionName)).ToArray();
         if (named.Length == 0)
         {
             throw new ArgumentException(
-                $"'{projectionName}' is not a registered asynchronous projection or subscription. Registered: [{registered.Select(x => x.Name).Distinct().Join(", ")}]",
+                $"'{projectionName}' is not a registered asynchronous projection or subscription. Registered: [{all.Select(x => x.Name).Distinct().Join(", ")}]",
                 nameof(projectionName));
         }
 
@@ -243,15 +242,15 @@ public sealed partial class ProjectionRollouts
     }
 
     private HashSet<VersionKey> waitingVersions()
-        => _registered().Where(x => x.WaitsForRelease).Select(x => new VersionKey(x.Name, x.Version)).ToHashSet();
+        => registered().Where(x => x.WaitsForRelease).Select(x => new VersionKey(x.Name, x.Version)).ToHashSet();
 
     private bool isHeld(VersionKey key)
-        => _snapshot.StateOf(key) is { } stored
-            ? ProjectionRollout.ParseState(stored.State) == ProjectionRolloutState.Held
-            : waitingVersions().Contains(key);
+        => _dropped.ContainsKey(key) || (_snapshot.StateOf(key) is { } stored
+                ? ProjectionRollout.ParseState(stored.State) == ProjectionRolloutState.Held
+                : waitingVersions().Contains(key));
 
     private bool needsRefresh()
-        => _registered().Any(x => (x.WaitsForRelease || x.PriorVersion != null) && isHeld(new VersionKey(x.Name, x.Version)));
+        => registered().Any(x => (x.WaitsForRelease || x.PriorVersion != null) && isHeld(new VersionKey(x.Name, x.Version)));
 
     private ProjectionRollout rolloutOf(VersionKey key)
         => _snapshot.StateOf(key) is { } stored
@@ -259,7 +258,7 @@ public sealed partial class ProjectionRollouts
                 stored.PriorVersion, stored.StateSince)
             : new ProjectionRollout(key.Name, key.Version,
                 isHeld(key) ? ProjectionRolloutState.Held : ProjectionRolloutState.Building,
-                _registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion);
+                registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion);
 
     // Always asks the storage, and fails when it can't be reached: an answer to a caller has to be based on something
     private async Task readAsync(CancellationToken token)
@@ -296,7 +295,7 @@ public sealed partial class ProjectionRollouts
 
             await _storage.TryChangeStateAsync(
                 storeRecord(key, ProjectionRolloutState.Building,
-                    _registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion),
+                    registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion),
                 null, token).ConfigureAwait(false);
             _snapshot = new Snapshot(await _storage.FetchAsync(token).ConfigureAwait(false));
         }
@@ -312,8 +311,12 @@ public sealed partial class ProjectionRollouts
     /// </summary>
     private async Task<IReadOnlyList<ProjectionPosition>?> sampleProgressAsync(string projectionName,
         CancellationToken token)
+        => (await sampleAsync(projectionName, token).ConfigureAwait(false)).Progress;
+
+    private async Task<(IReadOnlyList<ProjectionPosition>? Progress, bool HasEvents)> sampleAsync(string projectionName,
+        CancellationToken token)
     {
-        var reached = false;
+        var (reached, hasEvents) = (false, false);
         foreach (var database in (await _databases().ConfigureAwait(false)).Take(MaximumSampledDatabases))
         {
             try
@@ -322,7 +325,9 @@ public sealed partial class ProjectionRollouts
                     .ConfigureAwait(false);
                 reached = true;
 
-                if (positions.Any(x => x.Sequence > 0)) return positions.Where(x => x.Sequence > 0).ToArray();
+                if (positions.Any(x => x.Sequence > 0)) return (positions.Where(x => x.Sequence > 0).ToArray(), true);
+
+                hasEvents = hasEvents || await database.FetchHighestEventSequenceNumber(token).ConfigureAwait(false) > 0;
             }
             catch (Exception e) when (!token.IsCancellationRequested)
             {
@@ -331,7 +336,7 @@ public sealed partial class ProjectionRollouts
             }
         }
 
-        return reached ? [] : null;
+        return (reached ? [] : null, hasEvents);
     }
 
     private void reportHeld()

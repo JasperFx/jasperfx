@@ -2739,15 +2739,24 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             // up a tenant-scoped agent per (shard, tenant) pair to that tenant's
             // ceiling. Falls back to the global path below when no cross-tenant
             // source is available so single-tenant stores stay byte-for-byte.
-            await catchUpPerTenantAsync(crossTenantSource, recorder, cancellation).ConfigureAwait(false);
+            await catchUpVersionsAsync(
+                shards => catchUpPerTenantAsync(crossTenantSource, shards, recorder, cancellation), cancellation)
+                .ConfigureAwait(false);
             return;
         }
 
         await _highWater.CheckNowAsync();
 
+        await catchUpVersionsAsync(shards => catchUpAsync(shards, recorder, cancellation), cancellation)
+            .ConfigureAwait(false);
+    }
+
+    private async Task catchUpAsync(IReadOnlyList<AsyncShard<TOperations, TQuerySession>> shards, Recorder recorder,
+        CancellationToken cancellation)
+    {
         var progress = await Database.AllProjectionProgress(cancellation);
 
-        foreach (var asyncShard in inOrderOfSideEffects(await releasedShardsAsync(cancellation).ConfigureAwait(false)))
+        foreach (var asyncShard in shards)
         {
             var state = progress.FirstOrDefault(x => x.ShardName == asyncShard.Name.Identity)
                         ?? new ShardState(asyncShard.Name, 0);
@@ -2766,12 +2775,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // round-trip-per-shard against pg_sequences, not one per tenant.
     private async Task catchUpPerTenantAsync(
         ICrossTenantRebuildSource crossTenantSource,
+        IReadOnlyList<AsyncShard<TOperations, TQuerySession>> shards,
         Recorder recorder,
         CancellationToken cancellation)
     {
         var progress = await Database.AllProjectionProgress(cancellation).ConfigureAwait(false);
 
-        foreach (var asyncShard in inOrderOfSideEffects(await releasedShardsAsync(cancellation).ConfigureAwait(false)))
+        foreach (var asyncShard in shards)
         {
             if (cancellation.IsCancellationRequested) return;
 

@@ -8,7 +8,16 @@ public class SideEffectMoveTests
 {
     private static readonly ShardName Prior = ShardName.Compose("claims", version: 52);
     private static readonly ShardName Next = ShardName.Compose("claims", version: 53);
-    private static readonly ProjectionVersionPair Both = new("claims", 52, 53, true, true);
+    private static readonly ShardName Later = ShardName.Compose("claims", version: 54);
+
+    private static readonly (ProjectionVersionPair Pair, ProjectionRolloutState? State)[] Chain =
+    [
+        (new ProjectionVersionPair("claims", 52, 53, true, true), ProjectionRolloutState.Promoted),
+        (new ProjectionVersionPair("claims", 53, 54, true, true), ProjectionRolloutState.Building)
+    ];
+
+    private static SideEffectStanding standingOf(ShardName name, params ProjectionPosition[] versions)
+        => ProjectionVersionPair.StandingOf(name, ProjectionVersionPair.OwnerOf(name, Chain, versions), versions);
 
     private static ProjectionPosition at(ShardName name, long sequence, long? epoch = null, long? after = null)
         => new(name, sequence) { SideEffects = epoch == null ? null : new SideEffectRight(epoch.Value, after) };
@@ -63,21 +72,60 @@ public class SideEffectMoveTests
     [Fact]
     public void without_a_move_the_prior_version_performs_the_side_effects()
     {
-        Both.StandingOf(Prior, at(Prior, 1000), at(Next, 10)).ShouldBe(new SideEffectStanding(null, false, 0, 0));
-        Both.StandingOf(Next, at(Prior, 1000), at(Next, 10)).ShouldBe(new SideEffectStanding(null, true, 0, 1000));
-        Both.StandingOf(Next, null, null).ShouldBe(new SideEffectStanding(null, true, 0, 0));
+        standingOf(Prior, at(Prior, 1000), at(Next, 10)).ShouldBe(new SideEffectStanding(null, false, 0, 0));
+        standingOf(Next, at(Prior, 1000), at(Next, 10)).ShouldBe(new SideEffectStanding(null, true, 0, 1000));
+        standingOf(Next).ShouldBe(new SideEffectStanding(null, true, 0, 0));
     }
 
     [Fact]
     public void after_a_move_the_new_version_does()
     {
-        Both.StandingOf(Prior, at(Prior, 1000, 1), at(Next, 1200, 1, 1000)).ShouldBe(new SideEffectStanding(1, true, 0, 1200));
-        Both.StandingOf(Next, at(Prior, 1000, 1), at(Next, 1200, 1, 1000)).ShouldBe(new SideEffectStanding(1, false, 1000, 0));
+        standingOf(Prior, at(Prior, 1000, 1), at(Next, 1200, 1, 1000)).ShouldBe(new SideEffectStanding(1, true, 0, 1200));
+        standingOf(Next, at(Prior, 1000, 1), at(Next, 1200, 1, 1000)).ShouldBe(new SideEffectStanding(1, false, 1000, 0));
+    }
+
+    [Fact]
+    public void only_one_of_a_whole_chain_of_versions_does()
+    {
+        // 53 replaced 52 and 54 replaced 53. A release with 52 and 53 comes back, and neither of those has them
+        ProjectionPosition[] versions = [at(Prior, 1000, 1), at(Next, 1200, 2), at(Later, 1300, 2, 1200)];
+        standingOf(Prior, versions).ShouldBe(new SideEffectStanding(1, true, 0, 1300));
+        standingOf(Next, versions).ShouldBe(new SideEffectStanding(2, true, 0, 1300));
+        standingOf(Later, versions).ShouldBe(new SideEffectStanding(2, false, 1200, 0));
+    }
+
+    [Theory]
+    [InlineData(ProjectionRolloutState.Promoted, 52u)]
+    [InlineData(ProjectionRolloutState.Held, 52u)]
+    [InlineData(ProjectionRolloutState.Retired, 53u)]
+    public void every_version_agrees_on_who_starts_with_a_new_tenant(ProjectionRolloutState first, uint owner)
+    {
+        (ProjectionVersionPair Pair, ProjectionRolloutState? State)[] chain =
+            [(Chain[0].Pair, first), (Chain[1].Pair, ProjectionRolloutState.Building)];
+        foreach (var name in new[] { Prior, Next, Later })
+        {
+            ProjectionVersionPair.OwnerOf(name, chain, []).ShouldBe(owner);
+        }
+    }
+
+    [Fact]
+    public void a_version_that_was_given_up_does_not_confuse_the_next_one()
+    {
+        (ProjectionVersionPair Pair, ProjectionRolloutState? State)[] pairs =
+        [
+            (new ProjectionVersionPair("claims", 52, 53, true, false), ProjectionRolloutState.Held),
+            (new ProjectionVersionPair("claims", 52, 54, true, true), ProjectionRolloutState.Retired)
+        ];
+        foreach (var name in new[] { Prior, Next, Later })
+        {
+            ProjectionVersionPair.OwnerOf(name, pairs, []).ShouldBe(54u);
+        }
     }
 
     private static ProjectionVersionSituation situation(ProjectionRolloutState state, ProjectionPosition prior,
         ProjectionPosition next, bool runsPrior = true, bool runsNext = true)
-        => new(new ProjectionVersionPair("claims", 52, 53, runsPrior, runsNext), state, prior, next)
+        => new(new ProjectionVersionPair("claims", 52, 53, runsPrior, runsNext), state, prior, next,
+            ProjectionVersionPair.OwnerOf(prior.Name, [Chain[0]], [prior, next]))
         {
             PriorIsLocal = runsPrior, NextIsLocal = runsNext, NextHasCaughtUp = true, PriorIsAlive = true, NextIsAlive = true
         };
@@ -137,6 +185,15 @@ public class SideEffectMoveTests
         (back with { OwnerIsStuck = true }).Decide().ShouldNotBeNull().To.ShouldBe(Prior);
     }
 
+    [Fact]
+    public void a_later_version_hands_them_back_to_the_one_before_it_first()
+    {
+        // The release with 52 and 53 comes back after the one with 53 and 54
+        var promoted = situation(ProjectionRolloutState.Promoted, PriorSilent, at(Next, 1000, 2)) with { Owner = 54 };
+        promoted.Decide().ShouldBeNull();
+        (promoted with { OwnerIsStuck = true }).Decide().ShouldBeNull();
+    }
+
     // Nodes that come and go at any moment, that remember an old epoch or an old position of the other version, and
     // moves at the worst times. Every event has to get its side effects once, whatever the order.
     [Theory]
@@ -150,16 +207,19 @@ public class SideEffectMoveTests
 
     private static void simulate(Random random)
     {
-        var rows = new Dictionary<ShardName, ProjectionPosition> { [Prior] = at(Prior, 0), [Next] = at(Next, 0) };
+        ShardName[] names = [Prior, Next, Later];
+        var rows = names.ToDictionary(x => x, x => at(x, 0));
         var done = new List<long>();
         var agents = new List<(ShardName Name, SideEffectStanding Standing, long Floor, long Owner)>();
         long highWater = 0;
 
+        ShardName owner() => names[ProjectionVersionPair.OwnerOf(Prior, Chain, rows.Values.ToArray()) - 52];
+
         void commit(int index)
         {
-            var (name, standing, floor, owner) = agents[index];
+            var (name, standing, floor, ownerPosition) = agents[index];
             var ceiling = Math.Min(highWater, floor + random.Next(1, 8));
-            if (standing.Silent) ceiling = Math.Min(ceiling, owner);
+            if (standing.Silent) ceiling = Math.Min(ceiling, ownerPosition);
             else if (floor < standing.After) ceiling = Math.Min(ceiling, standing.After);
             if (ceiling <= floor) return;
 
@@ -172,7 +232,7 @@ public class SideEffectMoveTests
             }
 
             rows[name] = row with { Sequence = ceiling };
-            agents[index] = (name, standing, ceiling, owner);
+            agents[index] = (name, standing, ceiling, ownerPosition);
             if (!standing.Silent && floor >= standing.After)
             {
                 for (var sequence = floor + 1; sequence <= ceiling; sequence++) done.Add(sequence);
@@ -181,48 +241,47 @@ public class SideEffectMoveTests
 
         void start(ShardName name)
         {
-            var standing = Both.StandingOf(name, rows[Prior], rows[Next]);
+            var standing = standingOf(name, rows.Values.ToArray());
             agents.Add((name, standing, rows[name].Sequence, standing.OwnerPosition));
         }
 
-        void move(bool onlyWhenNotAhead)
+        void move()
         {
-            var (from, to) = ProjectionVersionPair.NextOwns(rows[Next]) ? (Next, Prior) : (Prior, Next);
+            var from = owner();
+            var to = from == Next ? random.Next(2) == 0 ? Prior : Later : Next;
             var result = new SideEffectMove(from, to, rows[from].SideEffects?.Epoch, rows[to].SideEffects?.Epoch)
-                { OnlyWhenNotAhead = onlyWhenNotAhead }.Apply(rows[from], rows[to]);
+                { OnlyWhenNotAhead = random.Next(2) == 0 }.Apply(rows[from], rows[to]);
             if (result == null) return;
             rows[from] = result.Value.From;
             rows[to] = result.Value.To;
         }
 
-        for (var step = 0; step < 150; step++)
+        for (var step = 0; step < 200; step++)
         {
             switch (random.Next(10))
             {
                 case 0 or 1: highWater += random.Next(1, 10); break;
-                case 2: start(random.Next(2) == 0 ? Prior : Next); break;
-                case 3 when agents.Count > 0: agents.RemoveAt(random.Next(agents.Count)); break;
-                case 4: move(random.Next(2) == 0); break;
-                case 5 when agents.Count > 0:
-                    // It hears how far the other version is, if that is still true for it
+                case 2 or 3: start(names[random.Next(3)]); break;
+                case 4 when agents.Count > 0: agents.RemoveAt(random.Next(agents.Count)); break;
+                case 5: move(); break;
+                case 6 when agents.Count > 0:
+                    // It hears how far the version with the side effects is, as long as that is true for it
                     var index = random.Next(agents.Count);
                     var agent = agents[index];
                     if (!agent.Standing.Silent || rows[agent.Name].SideEffects?.Epoch != agent.Standing.Epoch) break;
-                    var other = rows[agent.Name == Prior ? Next : Prior].Sequence;
-                    agents[index] = agent with { Owner = Math.Max(agent.Owner, other) };
+                    agents[index] = agent with { Owner = Math.Max(agent.Owner, rows[owner()].Sequence) };
                     break;
                 default:
                     if (agents.Count > 0) commit(random.Next(agents.Count));
                     break;
             }
 
-            var owner = ProjectionVersionPair.NextOwns(rows[Next]) ? rows[Next] : rows[Prior];
-            var silent = ProjectionVersionPair.NextOwns(rows[Next]) ? rows[Prior] : rows[Next];
-            silent.Sequence.ShouldBeLessThanOrEqualTo(Math.Max(owner.Sequence, owner.SideEffects?.After ?? 0));
+            var ahead = Math.Max(rows[owner()].Sequence, rows[owner()].SideEffects?.After ?? 0);
+            rows.Values.ShouldAllBe(x => x.Sequence <= ahead);
         }
 
         agents.Clear();
-        start(ProjectionVersionPair.NextOwns(rows[Next]) ? Next : Prior);
+        start(owner());
         while (agents.Count > 0 && rows[agents[0].Name].Sequence < highWater) commit(0);
 
         done.ShouldBe(Enumerable.Range(1, (int)highWater).Select(x => (long)x));

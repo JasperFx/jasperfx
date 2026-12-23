@@ -15,18 +15,50 @@ internal sealed record ProjectionVersionPair(string ProjectionName, uint Prior, 
     public ShardName NextOf(ShardName name) => ShardName.Compose(name.Name, name.ShardKey, name.TenantId, Next);
 
     /// <summary>
-    ///     The new version has the side effects only once they were handed to it
+    ///     The version that performs the side effects of a shard, given the progress of all its versions. A projection
+    ///     that changes often has more than two for a while: 52 to 53 is still going on in a previous release when 53 to
+    ///     54 begins.
     /// </summary>
-    public static bool NextOwns(ProjectionPosition? next) => next?.SideEffects?.After != null;
-
-    public SideEffectStanding StandingOf(ShardName name, ProjectionPosition? prior, ProjectionPosition? next)
+    /// <param name="name">Any of the versions of the shard.</param>
+    /// <param name="pairs">Every pair of the projection that is known, with its state.</param>
+    /// <param name="versions">The stored positions of this shard, at most one for each version.</param>
+    public static uint OwnerOf(ShardName name,
+        IReadOnlyList<(ProjectionVersionPair Pair, ProjectionRolloutState? State)> pairs,
+        IReadOnlyList<ProjectionPosition> versions)
     {
-        var isNext = name.Version == Next;
-        var (mine, other) = isNext ? (next, prior) : (prior, next);
+        // Once the right has moved it is written down who has it
+        if (versions.FirstOrDefault(x => x.SideEffects?.After != null) is { } owner) return owner.Name.Version;
 
-        return NextOwns(next) == isNext
-            ? new SideEffectStanding(mine?.SideEffects?.Epoch, false, mine?.SideEffects?.After ?? 0, 0)
-            : new SideEffectStanding(mine?.SideEffects?.Epoch, true, 0, other?.Sequence ?? 0);
+        // Until then it is the version that was there first, as long as anything can still run it
+        var version = name.Version;
+        for (var i = 0; i < pairs.Count * 2; i++)
+        {
+            if (pairs.FirstOrDefault(x => x.Pair.Next == version && x.State != ProjectionRolloutState.Retired).Pair is
+                { } replacing)
+            {
+                version = replacing.Prior;
+            }
+            else if (pairs.FirstOrDefault(x => x.Pair.Prior == version && x.State == ProjectionRolloutState.Retired).Pair
+                     is { } replaced)
+            {
+                version = replaced.Next;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return version;
+    }
+
+    public static SideEffectStanding StandingOf(ShardName name, uint owner, IReadOnlyList<ProjectionPosition> versions)
+    {
+        var mine = versions.FirstOrDefault(x => x.Name.Version == name.Version)?.SideEffects;
+        return owner == name.Version
+            ? new SideEffectStanding(mine?.Epoch, false, mine?.After ?? 0, 0)
+            : new SideEffectStanding(mine?.Epoch, true, 0,
+                versions.FirstOrDefault(x => x.Name.Version == owner)?.Sequence ?? 0);
     }
 }
 
@@ -34,7 +66,7 @@ internal sealed record ProjectionVersionPair(string ProjectionName, uint Prior, 
 ///     One shard of a <see cref="ProjectionVersionPair" />, as the daemon of its database sees it.
 /// </summary>
 internal sealed record ProjectionVersionSituation(ProjectionVersionPair Pair, ProjectionRolloutState State,
-    ProjectionPosition Prior, ProjectionPosition Next)
+    ProjectionPosition Prior, ProjectionPosition Next, uint Owner)
 {
     /// <summary>
     ///     This daemon runs the agent of the prior version, so what writes its progress knows about epochs.
@@ -62,7 +94,7 @@ internal sealed record ProjectionVersionSituation(ProjectionVersionPair Pair, Pr
     /// </summary>
     public bool NextHasCaughtUp { get; init; }
 
-    public bool NextOwns => ProjectionVersionPair.NextOwns(Next);
+    public bool NextOwns => Owner == Pair.Next;
 
     /// <summary>
     ///     Whether the side effects have to move now, and to which version. Wrong timing costs time, never a message:
@@ -86,6 +118,9 @@ internal sealed record ProjectionVersionSituation(ProjectionVersionPair Pair, Pr
             // The prior version may be what readers get, so it must not wait for one that gets nowhere
             return OwnerIsStuck ? back : null;
         }
+
+        // Neither of the two: a later version has them, and hands them back to the one before it first
+        if (Owner != Pair.Prior) return null;
 
         if (State == ProjectionRolloutState.Held || !Pair.RunsNext) return null;
 

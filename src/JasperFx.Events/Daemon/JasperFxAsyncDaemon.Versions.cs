@@ -16,18 +16,46 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // The shard that performs the side effects -> the one that follows it on this node
     private readonly ConcurrentDictionary<string, string> _followers = new();
 
-    // marten#6420: to catch up, the version with the side effects goes first, because the other one never passes it
-    private IEnumerable<AsyncShard<TOperations, TQuerySession>> inOrderOfSideEffects(
-        IReadOnlyList<AsyncShard<TOperations, TQuerySession>> shards)
-        => shards.OrderBy(x => x switch
-        {
-            { PriorVersion: null, NextVersion: null } => 0,
-            { PriorVersion: not null } => hasTakenOver(x.Name) ? 0 : 1,
-            _ => hasTakenOver(ShardName.Compose(x.Name.Name, version: x.NextVersion!.Value)) ? 1 : 0
-        });
+    // A caller that catches up runs every shard to the end by itself, without any agent that keeps running
+    private bool _catchingUp;
 
-    private bool hasTakenOver(ShardName next)
-        => _store.ProjectionRollouts?.StateOf(next) is ProjectionRolloutState.Promoted or ProjectionRolloutState.Retired;
+    // marten#6420: to catch up, the version with the side effects goes first, because the other one never passes it. It
+    // may hand them over at the end of that, and then the one that waited can go on.
+    private async Task catchUpVersionsAsync(Func<IReadOnlyList<AsyncShard<TOperations, TQuerySession>>, Task> catchUp,
+        CancellationToken token)
+    {
+        var shards = await releasedShardsAsync(token).ConfigureAwait(false);
+        if (_store.ProjectionRollouts is not { } rollouts)
+        {
+            await catchUp(shards).ConfigureAwait(false);
+            return;
+        }
+
+        await rollouts.EnsureReadAsync(token).ConfigureAwait(false);
+        await catchUp(shards.OrderBy(x => x.PriorVersion == null ? 0 : 1).ToArray()).ConfigureAwait(false);
+
+        var versions = shards.Where(x => rollouts.PairsOf(x.Name).Count > 0).ToArray();
+        if (versions.Length == 0) return;
+
+        _catchingUp = true;
+        try
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                // One that waited for the other, or one that has the side effects from now on
+                await compareOnceAsync(token).ConfigureAwait(false);
+                await rollouts.SettleAsync(token).ConfigureAwait(false);
+                await compareOnceAsync(token).ConfigureAwait(false);
+                await rollouts.SettleAsync(token).ConfigureAwait(false);
+
+                if (i == 0) await catchUp(versions).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _catchingUp = false;
+        }
+    }
 
     // Only touched by the loop
     private readonly Dictionary<string, WatchedShard> _watchedShards = new();
@@ -43,28 +71,41 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         if (_store.ProjectionRollouts is not { } rollouts) return null;
 
-        await rollouts.EnsureReadAsync(token).ConfigureAwait(false);
-        if (rollouts.PairOf(name) is not { } pair) return null;
-
-        var positions = await sharedPositionsAsync(name.Name).ConfigureAwait(false);
-        var standing = pair.StandingOf(name, find(positions, pair.PriorOf(name)), find(positions, pair.NextOf(name)));
-
-        var other = name.Version == pair.Next ? pair.PriorOf(name) : pair.NextOf(name);
-        if (standing.Silent)
+        if (!await rollouts.EnsureReadAsync(token).ConfigureAwait(false))
         {
-            _followers[other.Identity] = name.Identity;
-            _followers.TryRemove(name.Identity, out _);
+            // Whoever commits next to another version is stopped by the epoch in its progress row, and asks again. That
+            // needs a row. Without one it could be the version that everybody else has left behind.
+            var stored = await sharedPositionsAsync(name.Name).ConfigureAwait(false);
+            if (find(stored, name) is not { Sequence: > 0 })
+            {
+                throw new InvalidOperationException(
+                    $"{name.Identity} has no progress in database {Database.Identifier}, and the rollout state of the store, which tells whether another version has the side effects, can't be read");
+            }
         }
-        else
-        {
-            _followers.TryRemove(other.Identity, out _);
-        }
+
+        if (rollouts.PairsOf(name).Count == 0) return null;
+
+        if (_catchingUp) _positions.TryRemove(name.Name, out _);
+        var versions = versionsOf(name, await sharedPositionsAsync(name.Name).ConfigureAwait(false));
+        var owner = rollouts.OwnerOf(name, versions);
+        var standing = ProjectionVersionPair.StandingOf(name, owner, versions);
+
+        if (standing.Silent) _followers[at(name, owner).Identity] = name.Identity;
+        _followers.TryRemove(name.Identity, out var follower);
+        if (!standing.Silent && follower != null) _followers[name.Identity] = follower;
 
         return standing;
     }
 
+    private static ShardName at(ShardName name, uint version)
+        => ShardName.Compose(name.Name, name.ShardKey, name.TenantId, version);
+
     private static ProjectionPosition? find(IReadOnlyList<ProjectionPosition> positions, ShardName name)
         => positions.FirstOrDefault(x => x.Name.Identity == name.Identity);
+
+    // The same shard, in every version
+    private static IReadOnlyList<ProjectionPosition> versionsOf(ShardName name, IReadOnlyList<ProjectionPosition> positions)
+        => positions.Where(x => x.Name.ShardKey == name.ShardKey && x.Name.TenantId == name.TenantId).ToArray();
 
     // Being a moment old does no harm: the position of the other version only goes up, and an epoch that has changed
     // since makes the first commit fail
@@ -81,12 +122,36 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // The version with the side effects committed a page on this node, so the one that follows it hears it right away
     private void tellFollower(ShardState state)
     {
+        if (state.Action == ShardAction.Stopped && _comparing == null
+                                                && state.Failure?.Category == ShardFailureCategory.ProgressionOutOfOrder)
+        {
+            _ = noticeVersionsAsync();
+            return;
+        }
+
         if (_followers.IsEmpty || state.Action != ShardAction.Updated || state.Mode == ShardMode.rebuilding) return;
 
         if (_followers.TryGetValue(state.ShardName, out var follower)
             && _agents.TryFind(follower, out var agent) && agent is SubscriptionAgent silent)
         {
             silent.MarkOwnerPosition(state.Sequence);
+        }
+    }
+
+    // This application started when there was only one version. Another one came along since, and took over
+    private async Task noticeVersionsAsync()
+    {
+        if (_store.ProjectionRollouts is not { } rollouts) return;
+
+        try
+        {
+            await rollouts.ReadAgainAsync(_cancellation.Token).ConfigureAwait(false);
+            if (CurrentAgents().Any(x => rollouts.PairsOf(x.Name).Count > 0)) compareVersions();
+        }
+        catch (Exception e)
+        {
+            Logger.LogWarning(e, "Could not find out whether database {Database} has other versions of its projections",
+                Database.Identifier);
         }
     }
 
@@ -163,8 +228,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var slow = _projections.VersionComparisonTime * 6;
         var pause = slow;
 
-        var pairs = CurrentAgents().Select(x => rollouts.PairOf(x.Name)).OfType<ProjectionVersionPair>().Distinct()
-            .ToArray();
+        var running = _catchingUp ? _store.AllShards().Select(x => x.Name) : CurrentAgents().Select(x => x.Name);
+        var pairs = running.SelectMany(rollouts.PairsOf).Distinct().ToArray();
         foreach (var pair in pairs)
         {
             var state = rollouts.StateOf(ShardName.Compose(pair.ProjectionName, version: pair.Next)) ??
@@ -176,7 +241,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             var shards = new List<WatchedShard>();
             foreach (var (prior, next) in await shardsOfAsync(pair, positions, token).ConfigureAwait(false))
             {
-                var shard = observe(pair, state, prior, next, rollouts);
+                var owner = rollouts.OwnerOf(next.Name, versionsOf(next.Name, positions));
+                var shard = observe(pair, state, prior, next, owner, rollouts);
                 shards.Add(shard);
 
                 if (IsRebuilding(prior.Name) || IsRebuilding(next.Name)) continue;
@@ -190,7 +256,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 {
                     await restartIfOutdatedAsync(prior, state, token).ConfigureAwait(false);
                     await restartIfOutdatedAsync(next, state, token).ConfigureAwait(false);
-                    pause = min(pause, keepUp(shard));
+                    pause = min(pause, keepUp(shard, find(positions, at(next.Name, owner))?.Sequence ?? 0));
                 }
             }
 
@@ -207,20 +273,26 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     private static TimeSpan min(TimeSpan one, TimeSpan other) => one < other ? one : other;
 
     // The other version may run on another node, and then the progress row is the only thing that tells how far it is
-    private TimeSpan keepUp(WatchedShard shard)
+    private TimeSpan keepUp(WatchedShard shard, long ownerPosition)
     {
-        var (prior, next) = (shard.Situation.Prior, shard.Situation.Next);
-        var (owner, silent) = shard.Situation.NextOwns ? (next, prior) : (prior, next);
-
-        if (!_agents.TryFind(silent.Name.Identity, out var agent) || agent is not SubscriptionAgent follower)
+        var pause = TimeSpan.MaxValue;
+        foreach (var silent in new[] { shard.Situation.Prior, shard.Situation.Next })
         {
-            return TimeSpan.MaxValue;
+            if (silent.Name.Version == shard.Situation.Owner
+                || !_agents.TryFind(silent.Name.Identity, out var agent) || agent is not SubscriptionAgent follower)
+            {
+                continue;
+            }
+
+            follower.MarkOwnerPosition(ownerPosition);
+            if (!_agents.TryFind(at(silent.Name, shard.Situation.Owner).Identity, out _)
+                && silent.Sequence >= ownerPosition)
+            {
+                pause = min(1.Seconds(), _projections.VersionComparisonTime);
+            }
         }
 
-        follower.MarkOwnerPosition(owner.Sequence);
-        return _agents.TryFind(owner.Name.Identity, out _) || silent.Sequence < owner.Sequence
-            ? TimeSpan.MaxValue
-            : min(1.Seconds(), _projections.VersionComparisonTime);
+        return pause;
     }
 
     // What there is to compare: every shard with progress in one of the versions, and every one that runs here. The rows
@@ -250,21 +322,22 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 .ToArray();
         }
 
-        return names.Select(x => (at(pair.PriorOf(x)), at(x))).ToArray();
+        return names.Select(x => (positionOf(pair.PriorOf(x)), positionOf(x))).ToArray();
 
-        ProjectionPosition at(ShardName name) => stored.GetValueOrDefault(name.Identity) ?? new ProjectionPosition(name, 0);
+        ProjectionPosition positionOf(ShardName name) => stored.GetValueOrDefault(name.Identity) ?? new ProjectionPosition(name, 0);
     }
 
     private WatchedShard observe(ProjectionVersionPair pair, ProjectionRolloutState state, ProjectionPosition prior,
-        ProjectionPosition next, ProjectionRollouts rollouts)
+        ProjectionPosition next, uint ownerVersion, ProjectionRollouts rollouts)
     {
         var now = _store.TimeProvider.GetUtcNow();
-        if (!_watchedShards.TryGetValue(next.Name.Identity, out var shard))
+        var key = $"{prior.Name.Identity} {next.Name.Identity}";
+        if (!_watchedShards.TryGetValue(key, out var shard))
         {
-            _watchedShards[next.Name.Identity] = shard = new WatchedShard { PriorBefore = prior.Sequence, BehindSince = now };
+            _watchedShards[key] = shard = new WatchedShard { PriorBefore = prior.Sequence, BehindSince = now };
         }
 
-        var nextOwns = ProjectionVersionPair.NextOwns(next);
+        var nextOwns = ownerVersion == pair.Next;
         var owner = nextOwns ? next : prior;
         var highWater = highWaterOf(owner.Name);
         if (shard.Owner != owner.Name.Identity || shard.OwnerPosition != owner.Sequence || owner.Sequence >= highWater)
@@ -278,10 +351,10 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         if (!nextOwns || next.Sequence >= prior.Sequence) shard.BehindSince = now;
 
         var patience = now - _projections.VersionTakeoverTime;
-        shard.Situation = new ProjectionVersionSituation(pair, state, prior, next)
+        shard.Situation = new ProjectionVersionSituation(pair, state, prior, next, ownerVersion)
         {
-            PriorIsLocal = isRunning(prior.Name),
-            NextIsLocal = isRunning(next.Name),
+            PriorIsLocal = _catchingUp ? pair.RunsPrior : isRunning(prior.Name),
+            NextIsLocal = _catchingUp ? pair.RunsNext : isRunning(next.Name),
             PriorIsAlive = rollouts.IsAlive(pair.ProjectionName, pair.Prior),
             NextIsAlive = rollouts.IsAlive(pair.ProjectionName, pair.Next),
             OwnerIsStuck = shard.StuckSince <= patience || shard.BehindSince <= patience,
@@ -368,12 +441,19 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // the side effects back first and readers of it notice nothing. The new version gets them again when it is done.
     private async Task handBackBeforeRebuildAsync(ISubscriptionSource source, string? tenantId, CancellationToken token)
     {
-        if (source.PriorVersion is not { } prior || _store.ProjectionRollouts == null) return;
+        if (_store.ProjectionRollouts is not { } rollouts) return;
+
+        await rollouts.EnsureReadAsync(token).ConfigureAwait(false);
+        var pair = rollouts.PairsOf(ShardName.Compose(source.Name, version: source.Version))
+            .FirstOrDefault(x => x.Next == source.Version && x.RunsPrior);
+        if (pair == null) return;
+
+        // From here on nobody should start to read it
+        await rollouts.StepBackAsync(pair, Database.Identifier, token).ConfigureAwait(false);
 
         var positions = await Database.FetchProjectionPositionsAsync(source.Name, token).ConfigureAwait(false);
-        var pair = new ProjectionVersionPair(source.Name, prior, source.Version, true, true);
         foreach (var next in positions.Where(x => x.Name.Version == source.Version && x.Name.TenantId == tenantId)
-                     .Where(ProjectionVersionPair.NextOwns))
+                     .Where(x => x.SideEffects?.After != null))
         {
             var from = pair.PriorOf(next.Name);
             await Database.TryMoveSideEffectsAsync(new SideEffectMove(next.Name, from, next.SideEffects!.Epoch,

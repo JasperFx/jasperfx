@@ -3,6 +3,7 @@ using JasperFx.Events;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
 using Shouldly;
 
 namespace EventTests.Projections;
@@ -209,9 +210,9 @@ public class ProjectionVersionRolloutTests
         await previous.EnsureReadAsync(Token);
         await following.EnsureReadAsync(Token);
 
-        previous.PairOf(Claims52).ShouldBe(new ProjectionVersionPair("claims", 52, 53, true, false));
-        following.PairOf(Claims53).ShouldBe(new ProjectionVersionPair("claims", 52, 53, false, true));
-        following.PairOf(new ShardName("invoices")).ShouldBeNull();
+        previous.PairsOf(Claims52).ShouldBe([new ProjectionVersionPair("claims", 52, 53, true, false)]);
+        following.PairsOf(Claims53).ShouldBe([new ProjectionVersionPair("claims", 52, 53, false, true)]);
+        following.PairsOf(new ShardName("invoices")).ShouldBeEmpty();
     }
 
     [Fact]
@@ -272,5 +273,225 @@ public class ProjectionVersionRolloutTests
 
         await node.DisposeAsync();
         theStorage.Records.ShouldAllBe(x => !x.Scope.StartsWith("node:"));
+    }
+
+    // What a version is when the storage says nothing else about it
+    private Task stored(uint version, string state, uint prior) => theStorage.WriteAsync(
+        [new ProjectionRolloutRecord("claims", version, ProjectionRolloutRecord.StoreScope, state) { PriorVersion = prior }],
+        Token);
+
+    private void built(uint version, long sequence, string database = "one")
+    {
+        var progress = theDatabases.Single(x => x.Database.Identifier == database);
+        progress.Progress.Add(new ShardState(ShardName.Compose("claims", version: version).Identity, sequence));
+        progress.Database.FetchHighestEventSequenceNumber(Arg.Any<CancellationToken>()).Returns(sequence);
+    }
+
+    private static ProjectionRollouts.RegisteredVersion[] keeps(uint version, uint prior)
+        => [new("claims", version, false, prior), new("claims", prior, false)];
+
+    private static ProjectionRollouts.RegisteredVersion[] alone(uint version) => [new("claims", version, false)];
+
+    private async Task<ProjectionVersionNotServedException> refuses(ProjectionRollouts.RegisteredVersion[] registered)
+    {
+        await using var node = start(registered);
+        return await Should.ThrowAsync<ProjectionVersionNotServedException>(() => node.StartAsync(Token));
+    }
+
+    private async Task<uint?> serves(ProjectionRollouts.RegisteredVersion[] registered)
+    {
+        await using var node = start(registered);
+        await node.StartAsync(Token);
+        return node.ServedVersionOf("claims");
+    }
+
+    [Fact]
+    public async Task the_prior_version_is_served_when_it_is_what_ran_here()
+    {
+        built(52, 1000);
+        (await serves(Both)).ShouldBe(52u);
+
+        var record = theStorage.Records.Single(x => x.Scope == ProjectionRolloutRecord.StoreScope);
+        (record.State, record.PriorVersion).ShouldBe(("Building", 52u));
+    }
+
+    [Fact]
+    public async Task a_prior_version_that_was_never_built_here_is_refused()
+    {
+        // This environment skipped a few releases
+        built(51, 1000);
+        var e = await refuses(keeps(54, 53));
+        (e.Version, e.PriorVersion, e.ServedVersion).ShouldBe((54u, 53u, 51u));
+        e.Message.ShouldContain("Use KeepPriorVersion(51)");
+        theStorage.Records.ShouldNotContain(x => x.Scope == ProjectionRolloutRecord.StoreScope);
+
+        (await serves(keeps(54, 51))).ShouldBe(51u);
+    }
+
+    [Fact]
+    public async Task nor_is_it_built_where_nothing_was_ever_built()
+    {
+        theDatabases[0].Database.FetchHighestEventSequenceNumber(Arg.Any<CancellationToken>()).Returns(1000);
+
+        await using var node = start(Both);
+        await node.StartAsync(Token);
+        node.ServedVersionOf("claims").ShouldBe(53u);
+        node.IsHeld(Claims52).ShouldBeTrue();
+        node.IsHeld(Claims53).ShouldBeFalse();
+        (await node.LiveVersionsAsync("claims", Token)).ShouldBe([53u]);
+
+        // Neither by a process that starts when there is progress
+        built(53, 10);
+        (await serves(Both)).ShouldBe(53u);
+    }
+
+    [Fact]
+    public async Task an_empty_store_gets_both()
+    {
+        (await serves(Both)).ShouldBe(52u);
+        (await serves(BothOnRelease)).ShouldBe(52u);
+    }
+
+    [Fact]
+    public async Task in_an_empty_store_only_the_new_version_waits_for_its_release()
+    {
+        await using var node = start(BothOnRelease);
+        await node.StartAsync(Token);
+        node.IsHeld(Claims53).ShouldBeTrue();
+        node.IsHeld(Claims52).ShouldBeFalse();
+        node.ServedVersionOf("claims").ShouldBe(52u);
+    }
+
+    [Fact]
+    public async Task a_newer_version_waits_for_the_one_that_is_being_built()
+    {
+        await stored(53, "Building", 52);
+
+        var e = await refuses(keeps(54, 53));
+        e.ServedVersion.ShouldBe(52u);
+        e.Message.ShouldContain("projections abandon claims --version 53");
+        (await refuses(keeps(54, 52))).Message.ShouldContain("projections abandon claims --version 53");
+        (await refuses(alone(54))).ServedVersion.ShouldBe(52u);
+
+        // Given up from the build that has the newer one
+        await using (var node = start(keeps(54, 52)))
+        {
+            (await node.AbandonAsync("claims", 53, Token)).ShouldBeTrue();
+        }
+
+        (await serves(keeps(54, 52))).ShouldBe(52u);
+        (await refuses(keeps(54, 53))).ServedVersion.ShouldBe(52u);
+    }
+
+    [Theory]
+    [InlineData("Promoted")]
+    [InlineData("Retired")]
+    public async Task a_newer_version_follows_up_one_that_is_complete(string state)
+    {
+        await stored(53, state, 52);
+        (await serves(keeps(54, 53))).ShouldBe(53u);
+        (await refuses(keeps(55, 52))).Message.ShouldContain("projections abandon claims --version 54");
+    }
+
+    [Fact]
+    public async Task the_new_version_is_served_when_the_prior_one_is_gone()
+    {
+        built(52, 1000);
+        await stored(53, "Promoted", 52);
+        (await serves(Both)).ShouldBe(52u);
+
+        // This is a release that comes back
+        await stored(53, "Retired", 52);
+        (await serves(Both)).ShouldBe(53u);
+    }
+
+    [Theory]
+    [InlineData("Building", true)]
+    [InlineData("Held", true)]
+    [InlineData("CaughtUp", false)]
+    [InlineData("Promoted", false)]
+    [InlineData("Retired", false)]
+    public async Task the_prior_version_can_be_removed_once_the_new_one_has_caught_up(string state, bool refused)
+    {
+        await stored(53, state, 52);
+        if (refused)
+        {
+            (await refuses(OnlyNext)).Message.ShouldContain("Put KeepPriorVersion(52) back");
+        }
+        else
+        {
+            (await serves(OnlyNext)).ShouldBe(53u);
+        }
+
+        // Going back always works
+        (await serves(OnlyPrior)).ShouldBe(52u);
+    }
+
+    [Fact]
+    public async Task the_wrong_prior_version_is_refused()
+    {
+        await stored(54, "Building", 52);
+        (await refuses(keeps(54, 53))).ServedVersion.ShouldBe(52u);
+    }
+
+    [Fact]
+    public async Task a_store_that_cannot_be_reached_does_not_guess()
+    {
+        theStorage.IsDown = true;
+        await using var node = start(Both);
+        await Should.ThrowAsync<InvalidOperationException>(() => node.StartAsync(Token));
+
+        // And it is not the end of it
+        theStorage.IsDown = false;
+        built(52, 10);
+        await node.StartAsync(Token);
+        node.ServedVersionOf("claims").ShouldBe(52u);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(16)]
+    [InlineData(512)]
+    public async Task starting_takes_the_same_few_queries_for_any_number_of_databases(int databases)
+    {
+        theDatabases.Clear();
+        for (var i = 0; i < databases; i++) theDatabases.Add(new RolloutDatabase($"db{i}"));
+        built(52, 1000, "db0");
+
+        await serves(Both);
+        theDatabases.Sum(x => x.Reads).ShouldBe(1);
+        var (reads, writes) = (theStorage.Reads, theStorage.Writes);
+
+        // The second one, and all that follow
+        await serves(Both);
+        theDatabases.Sum(x => x.Reads).ShouldBe(1);
+        (theStorage.Reads - reads).ShouldBeLessThanOrEqualTo(4);
+        (theStorage.Writes - writes).ShouldBeLessThanOrEqualTo(4);
+    }
+
+    [Fact]
+    public async Task a_process_that_still_serves_the_prior_version_keeps_it_going()
+    {
+        built(52, 1000);
+        await using var node = start(Both);
+        await node.StartAsync(Token);
+
+        // It was out of reach for a while, and the others thought it was gone
+        await stored(53, "Retired", 52);
+        await node.BeatAsync(Token);
+        node.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Promoted);
+        node.ServedVersionOf("claims").ShouldBe(52u);
+    }
+
+    [Fact]
+    public async Task a_rebuild_makes_the_new_version_incomplete_right_away()
+    {
+        var node = await promotedAsync();
+        await node.StepBackAsync(node.PairsOf(Claims53).Single(), "two", Token);
+        node.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Building);
+
+        var other = start(Both);
+        await other.BeatAsync(Token);
+        other.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Building);
     }
 }
