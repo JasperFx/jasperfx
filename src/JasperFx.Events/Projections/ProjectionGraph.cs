@@ -157,7 +157,13 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
     // By projection name, for the ones that keep the served version
     private readonly Dictionary<string, Exception> _priorVersionProblems = new();
 
-    private string releaseOf(ISubscriptionSource source) => ReleaseName ?? ReleaseIdentity.Of(source.ImplementationType);
+    internal string ReleaseOf(ISubscriptionSource source) => ReleaseName ?? ReleaseIdentity.Of(codeOf(source));
+
+    // A snapshot is a type of the event store. The code is in the document
+    private static IEnumerable<Type> codeOf(ISubscriptionSource source)
+        => source is IAggregateProjection aggregate
+            ? [source.ImplementationType, aggregate.AggregateType]
+            : [source.ImplementationType];
 
     /// <summary>
     ///     Whether any projection keeps a prior version, with or without a number (marten#6420). Reads the registrations,
@@ -189,7 +195,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             _priorVersionProblems.Remove(source.Name);
             try
             {
-                prior = await finder.FindAsync(source.Name, source.Version, releaseOf(source), token).ConfigureAwait(false);
+                prior = await finder.FindAsync(source.Name, source.Version, ReleaseOf(source), token).ConfigureAwait(false);
             }
             catch (Exception e) when (!token.IsCancellationRequested)
             {
@@ -633,7 +639,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         if (source.KeepsServedVersion)
         {
             var problem = _priorVersionProblems.GetValueOrDefault(source.Name);
-            var release = releaseOf(source);
+            var release = ReleaseOf(source);
             shards = shards.Select(x => x with
             {
                 KeepsServedVersion = true, PriorVersionProblem = problem, Release = release
