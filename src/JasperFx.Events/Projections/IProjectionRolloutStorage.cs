@@ -85,7 +85,8 @@ public sealed record ProjectionRolloutRecord(string ProjectionName, uint Version
     public long? Behind { get; init; }
 
     /// <summary>
-    ///     For an operator: what a database is waiting for.
+    ///     For an operator: what a database is waiting for. For the state of the version: whether it ever replaced the prior
+    ///     version completely.
     /// </summary>
     public string? Detail { get; init; }
 
@@ -115,6 +116,12 @@ public sealed record ProjectionRolloutRecord(string ProjectionName, uint Version
     public string? Database => Scope.StartsWith(DatabasePrefix, StringComparison.Ordinal) ? Scope[DatabasePrefix.Length..] : null;
 
     internal bool IsStore => Scope.Length == 0;
+
+    /// <summary>
+    ///     The <see cref="Detail" /> of a version that was <see cref="ProjectionRolloutState.Retired" /> once, whatever its
+    ///     state is now.
+    /// </summary>
+    internal const string RanAlone = "ran on its own";
 
     internal bool IsNode => Scope.StartsWith(NodePrefix, StringComparison.Ordinal);
 }

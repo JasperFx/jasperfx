@@ -302,7 +302,7 @@ public sealed partial class ProjectionRollouts
 
     private bool isHeld(VersionKey key)
         => _dropped.ContainsKey(key) || (_snapshot.StateOf(key) is { } stored
-                ? ProjectionRollout.ParseState(stored.State) == ProjectionRolloutState.Held
+                ? ProjectionRollout.ParseState(stored.State) == ProjectionRolloutState.Held && !isServedAlone(key)
                 : waitingVersions().Contains(key) || waitsFor(key) != null);
 
     private static bool isComplete(ProjectionRolloutRecord record) => ProjectionRollout.ParseState(record.State) is
@@ -379,7 +379,7 @@ public sealed partial class ProjectionRollouts
 
             await _storage.TryChangeStateAsync(
                 storeRecord(key, ProjectionRolloutState.Building,
-                    registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion),
+                    registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion, null),
                 null, token).ConfigureAwait(false);
             _snapshot = new Snapshot(await _storage.FetchAsync(token).ConfigureAwait(false));
         }

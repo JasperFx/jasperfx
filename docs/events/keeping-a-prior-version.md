@@ -75,6 +75,26 @@ and how much they are behind, and the databases and tenants they wait for. For a
 | `--assert-deployable` | Fail when this build would refuse to start here, see below. It changes nothing. |
 | `--assert-not-waiting` | Fail when a new version in this build would have to wait for another one, see below. The build can be deployed. |
 
+## Going Back {#going-back}
+
+Version 3 can turn out to be wrong after it has taken over. Going back never does a side effect twice and never skips one:
+version 2 processes what it missed without side effects, up to the position where version 3 stopped, and performs them from
+there. What readers get depends on how far version 3 was:
+
+| Version 3 is | To go back | What readers get |
+| --- | --- | --- |
+| `Building`, `CaughtUp` or `Promoted` | `projections abandon Trip` | Version 2, as before. It never stopped. |
+| `Retired` | `projections abandon Trip --accept-behind`, and start the applications again | An application that is running still reads version 3. One that starts reads version 2, with old documents until that has caught up. |
+| Any of these | Deploy the release from before version 3 again | Version 2, with old documents only if version 3 was `Retired`. |
+
+- Without `--accept-behind` (`AbandonAsync(name, version, acceptBehind: true)`), giving up a `Retired` version is refused, and
+  the message says how far version 2 is behind. It is refused either way when version 2 isn't there any more.
+- A process decides which version it serves when it starts, so it keeps that one up to date for as long as it runs.
+- A release that has version 2 alone doesn't have to give anything up. As soon as no application has version 3 any more, that
+  is `Building` again: when it comes back it catches up first, and version 2 is served until then. The release that comes
+  back needs `KeepPriorVersion()` for that.
+- What version 3 has built stays. To build it again with corrected code, raise `Version` to 4, next to version 2.
+
 ## Which Version Is Served
 
 The same code goes to environments that may be a few releases apart, so the number in `KeepPriorVersion()` is an expectation.

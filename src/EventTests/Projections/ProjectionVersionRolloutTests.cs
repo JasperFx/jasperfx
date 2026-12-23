@@ -239,6 +239,7 @@ public class ProjectionVersionRolloutTests
     public async Task nothing_goes_back_to_a_version_that_is_no_longer_built()
     {
         var node = await promotedAsync();
+        built(52, 1000);
         await theStorage.TryChangeStateAsync(
             new ProjectionRolloutRecord("claims", 53, ProjectionRolloutRecord.StoreScope, "Retired") { PriorVersion = 52 },
             "Promoted", Token);
@@ -246,6 +247,79 @@ public class ProjectionVersionRolloutTests
         (await Should.ThrowAsync<InvalidOperationException>(() => node.AbandonAsync("claims", token: Token)))
             .Message.ShouldContain("no longer kept up to date");
         await Should.ThrowAsync<InvalidOperationException>(() => start(OnlyNext).AbandonAsync("claims", token: Token));
+    }
+
+    // Its content turned out to be wrong, and the documents of the prior version are still there
+    [Fact]
+    public async Task somebody_can_decide_to_go_back_to_a_version_that_is_behind()
+    {
+        built(52, 900);
+        built(53, 1000);
+        await stored(53, "Retired", 52);
+        await using var node = start(OnlyNext);
+        await node.StartAsync(Token);
+
+        (await Should.ThrowAsync<InvalidOperationException>(() => node.AbandonAsync("claims", 53, Token)))
+            .Message.ShouldContain("100 events behind");
+        (await node.AbandonAsync("claims", 53, true, Token)).ShouldBeTrue();
+        node.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Held);
+
+        // Whoever reads version 53 goes on doing so until it starts again, so it has to be kept up to date there
+        node.ServedVersionOf("claims").ShouldBe(53u);
+        node.IsHeld(Claims53).ShouldBeFalse();
+
+        await using var next = start(Both);
+        await next.StartAsync(Token);
+        next.ServedVersionOf("claims").ShouldBe(52u);
+        next.IsHeld(Claims53).ShouldBeTrue();
+        next.IsHeld(Claims52).ShouldBeFalse();
+        (await refuses(OnlyNext)).ServedVersion.ShouldBe(52u);
+    }
+
+    [Fact]
+    public async Task nothing_goes_back_to_a_version_that_is_not_there()
+    {
+        built(53, 1000);
+        await stored(53, "Retired", 52);
+        await using var node = start(OnlyNext);
+        (await Should.ThrowAsync<InvalidOperationException>(() => node.AbandonAsync("claims", 53, true, Token)))
+            .Message.ShouldContain("no longer there");
+        node.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Retired);
+    }
+
+    // Also while the state is Promoted, because the first process of the next release serves the new version on its own
+    [Fact]
+    public async Task a_version_that_is_given_up_goes_on_where_it_is_served()
+    {
+        await promotedAsync();
+        await using var node = start(OnlyNext);
+        await node.StartAsync(Token);
+
+        await start(Both).AbandonAsync("claims", 53, Token);
+        await node.BeatAsync(Token);
+        node.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Held);
+        node.IsHeld(Claims53).ShouldBeFalse();
+    }
+
+    // The release from before the new version is put back, and nothing runs the new version in the meantime
+    [Theory]
+    [InlineData("CaughtUp")]
+    [InlineData("Promoted")]
+    [InlineData("Retired")]
+    public async Task the_new_version_has_to_catch_up_again_after_going_back(string state)
+    {
+        built(52, 1000);
+        built(53, 1000);
+        await stored(53, state, 52);
+        await using (var previous = start(OnlyPrior))
+        {
+            await previous.StartAsync(Token);
+            await previous.BeatAsync(Token);
+            previous.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Building);
+        }
+
+        (await serves(Both)).ShouldBe(52u);
+        (await refuses(OnlyNext)).Message.ShouldContain("Put KeepPriorVersion(52) back");
     }
 
     [Fact]

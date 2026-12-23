@@ -10,6 +10,11 @@ namespace JasperFx.Events.Projections;
 /// <param name="RunsNext">This process registers <paramref name="Next" />.</param>
 internal sealed record ProjectionVersionPair(string ProjectionName, uint Prior, uint Next, bool RunsPrior, bool RunsNext)
 {
+    /// <summary>
+    ///     There was a time when nothing ran <see cref="Prior" />, whatever the state is now.
+    /// </summary>
+    public bool NextRanAlone { get; init; }
+
     public ShardName PriorOf(ShardName name) => ShardName.Compose(name.Name, name.ShardKey, name.TenantId, Prior);
 
     public ShardName NextOf(ShardName name) => ShardName.Compose(name.Name, name.ShardKey, name.TenantId, Next);
@@ -33,12 +38,12 @@ internal sealed record ProjectionVersionPair(string ProjectionName, uint Prior, 
         var version = name.Version;
         for (var i = 0; i < pairs.Count * 2; i++)
         {
-            if (pairs.FirstOrDefault(x => x.Pair.Next == version && x.State != ProjectionRolloutState.Retired).Pair is
+            if (pairs.FirstOrDefault(x => x.Pair.Next == version && !isReplaced(x)).Pair is
                 { } replacing)
             {
                 version = replacing.Prior;
             }
-            else if (pairs.FirstOrDefault(x => x.Pair.Prior == version && x.State == ProjectionRolloutState.Retired).Pair
+            else if (pairs.FirstOrDefault(x => x.Pair.Prior == version && isReplaced(x)).Pair
                      is { } replaced)
             {
                 version = replaced.Next;
@@ -50,6 +55,12 @@ internal sealed record ProjectionVersionPair(string ProjectionName, uint Prior, 
         }
 
         return version;
+
+        // A tenant that came when nothing ran the prior version any more started out with the new one. That stays so when
+        // the state goes back, until the side effects are moved in so many words. An epoch without them says that they were
+        bool isReplaced((ProjectionVersionPair Pair, ProjectionRolloutState? State) known)
+            => known.State == ProjectionRolloutState.Retired || (known.Pair.NextRanAlone &&
+                versions.All(x => x.Name.Version != known.Pair.Next || x.SideEffects == null));
     }
 
     public static SideEffectStanding StandingOf(ShardName name, uint owner, IReadOnlyList<ProjectionPosition> versions)

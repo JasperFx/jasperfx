@@ -274,6 +274,7 @@ public class ProjectionRolloutControllerTests
         await stored("Retired");
         (await executeAgainst([keeping()], "abandon", "claims")).ShouldBeFalse();
         theView.Errors.ShouldHaveSingleItem().ShouldContain("no longer kept up to date");
+        (await executeAgainst([keeping()], "abandon", "claims", "--accept-behind")).ShouldBeTrue();
     }
 
     private class RecordingView : IProjectionRolloutView

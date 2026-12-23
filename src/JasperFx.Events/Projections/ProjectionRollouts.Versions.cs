@@ -73,9 +73,30 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     /// </summary>
     /// <returns>True when this call gave the version up, false when it was held already.</returns>
     /// <exception cref="InvalidOperationException">
-    ///     The prior version is gone, so there is nothing to go back to.
+    ///     The prior version is gone or is not kept up to date any more, so there is nothing to go back to.
     /// </exception>
-    public async Task<bool> AbandonAsync(string projectionName, uint? version = null, CancellationToken token = default)
+    public Task<bool> AbandonAsync(string projectionName, uint? version = null, CancellationToken token = default)
+        => AbandonAsync(projectionName, version, false, token);
+
+    /// <summary>
+    ///     Give up on a version, also when it replaced the prior version already. Nothing has kept the prior version up to
+    ///     date since then, so whoever reads it after this gets old documents until it has caught up. It performs the side
+    ///     effects from where the version that is given up stopped, so none is done twice and none is skipped.
+    /// </summary>
+    /// <remarks>
+    ///     A process decides which version it serves when it starts. The ones that serve the version that is given up go on
+    ///     with that until they start again.
+    /// </remarks>
+    /// <param name="projectionName">The projection name, without its version.</param>
+    /// <param name="version">The version to give up, or null for the highest one that keeps a prior version.</param>
+    /// <param name="acceptBehind">Go back to a prior version that is behind.</param>
+    /// <param name="token">Cancels the call.</param>
+    /// <returns>True when this call gave the version up, false when it was held already.</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     The prior version is gone, or it is behind and <paramref name="acceptBehind" /> is false.
+    /// </exception>
+    public async Task<bool> AbandonAsync(string projectionName, uint? version, bool acceptBehind,
+        CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectionName);
 
@@ -99,19 +120,36 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
             var state = stored == null ? (ProjectionRolloutState?)null : ProjectionRollout.ParseState(stored.State);
 
             if (state == ProjectionRolloutState.Held) return false;
-            if (state == ProjectionRolloutState.Retired)
-            {
-                throw new InvalidOperationException(
-                    $"Version {pair.Prior} of '{pair.ProjectionName}' was no longer kept up to date once version {pair.Next} replaced it, so version {pair.Next} can't be given up.");
-            }
+            if (state == ProjectionRolloutState.Retired) await assertCanGoBackAsync(pair, acceptBehind, token).ConfigureAwait(false);
 
-            var held = storeRecord(key, ProjectionRolloutState.Held, pair.Prior);
+            var held = storeRecord(key, ProjectionRolloutState.Held, pair.Prior, stored);
             var changed = await _storage.TryChangeStateAsync(held, stored?.State, token).ConfigureAwait(false);
             if (changed) await forgetReportsAsync(key, token).ConfigureAwait(false);
 
             await readAsync(token).ConfigureAwait(false);
             if (changed) return true;
         }
+    }
+
+    private async Task assertCanGoBackAsync(ProjectionVersionPair pair, bool acceptBehind, CancellationToken token)
+    {
+        var (prior, name) = (pair.Prior, pair.ProjectionName);
+        var positions = await sampleProgressAsync(name, token).ConfigureAwait(false)
+                        ?? throw new InvalidOperationException(
+                            $"Can't find out whether version {prior} of '{name}' is still there, because no database could be reached.");
+
+        var stopped = positions.Where(x => x.Name.Version == prior).ToArray();
+        if (stopped.Length == 0)
+        {
+            throw new InvalidOperationException(
+                $"Version {prior} of '{name}' is no longer there, or it was never built here, so version {pair.Next} can't be given up. Build a version {pair.Next + 1} instead.");
+        }
+
+        if (acceptBehind) return;
+
+        var behind = stopped.Max(x => (positions.FirstOrDefault(y => y.Name.Identity == pair.NextOf(x.Name).Identity)?.Sequence ?? 0) - x.Sequence);
+        throw new InvalidOperationException(
+            $"Version {prior} of '{name}' was no longer kept up to date once version {pair.Next} replaced it. In one of the databases it is {Math.Max(0, behind)} events behind. To go back all the same, use 'projections abandon {name} --version {pair.Next} --accept-behind'. Applications that start after that read version {prior}, with old documents until it has caught up.");
     }
 
     // What was reported about an earlier attempt says nothing about the next one
@@ -123,8 +161,13 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         return records.Count == 0 ? Task.CompletedTask : _storage.DeleteAsync(records, token);
     }
 
-    private static ProjectionRolloutRecord storeRecord(VersionKey key, ProjectionRolloutState state, uint? prior)
-        => new(key.Name, key.Version, ProjectionRolloutRecord.StoreScope, state.ToString()) { PriorVersion = prior };
+    private static ProjectionRolloutRecord storeRecord(VersionKey key, ProjectionRolloutState state, uint? prior,
+        ProjectionRolloutRecord? before)
+        => new(key.Name, key.Version, ProjectionRolloutRecord.StoreScope, state.ToString())
+        {
+            PriorVersion = prior,
+            Detail = state == ProjectionRolloutState.Retired && prior != null ? ProjectionRolloutRecord.RanAlone : before?.Detail
+        };
 
     /// <summary>
     ///     Every two versions between which the side effects of this shard can be handed over, none when its version is on
@@ -158,7 +201,10 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         return registered.Where(x => x.PriorVersion != null && stored.All(y => y.Version != x.Version))
             .Select(x => (x.Version, Prior: x.PriorVersion!.Value, State: (ProjectionRolloutState?)null))
             .Concat(stored)
-            .Select(x => (new ProjectionVersionPair(projectionName, x.Prior, x.Version, registers(x.Prior), registers(x.Version)), x.State))
+            .Select(x => (new ProjectionVersionPair(projectionName, x.Prior, x.Version, registers(x.Prior), registers(x.Version))
+            {
+                NextRanAlone = _snapshot.StateOf(new VersionKey(projectionName, x.Version))?.Detail == ProjectionRolloutRecord.RanAlone
+            }, x.State))
             .ToArray();
 
         bool registers(uint version) => registered.Any(x => x.Version == version);
@@ -264,7 +310,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
 
         if (stored.State != nameof(ProjectionRolloutState.Building))
         {
-            await _storage.TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Building, pair.Prior), stored.State,
+            await _storage.TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Building, pair.Prior, stored), stored.State,
                 token).ConfigureAwait(false);
         }
 
@@ -483,7 +529,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         {
             // Nothing holds it, so it is being built from the moment it is there
             return runsNext && !isHeld(key) && await _storage
-                .TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Building, prior), null, token)
+                .TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Building, prior, null), null, token)
                 .ConfigureAwait(false);
         }
 
@@ -495,13 +541,13 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
             _logger.LogWarning(
                 "Version {Prior} of {Projection} was considered to be gone, but this process still uses it", prior, key.Name);
             return await _storage
-                .TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Promoted, prior), stored.State, token)
+                .TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Promoted, prior, stored), stored.State, token)
                 .ConfigureAwait(false);
         }
 
-        if (state is ProjectionRolloutState.Held or ProjectionRolloutState.Retired) return false;
-
+        if (state == ProjectionRolloutState.Held) return false;
         if (!runsNext && pair.RunsPrior && !IsAlive(key.Name, pair.Next)) return await pauseAsync(key, stored, token).ConfigureAwait(false);
+        if (state == ProjectionRolloutState.Retired) return false;
 
         var next = await stateOfAllDatabasesAsync(key, state, token).ConfigureAwait(false);
         if (next == ProjectionRolloutState.Promoted && state == ProjectionRolloutState.Promoted
@@ -514,7 +560,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         if (next == state) return false;
 
         var changed = await _storage
-            .TryChangeStateAsync(storeRecord(key, next, stored.PriorVersion ?? prior), stored.State, token)
+            .TryChangeStateAsync(storeRecord(key, next, stored.PriorVersion ?? prior, stored), stored.State, token)
             .ConfigureAwait(false);
         if (changed)
         {
@@ -532,7 +578,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         if (stored.State != nameof(ProjectionRolloutState.Building))
         {
             if (!await _storage
-                    .TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Building, stored.PriorVersion), stored.State, token)
+                    .TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Building, stored.PriorVersion, stored), stored.State, token)
                     .ConfigureAwait(false))
             {
                 return false;

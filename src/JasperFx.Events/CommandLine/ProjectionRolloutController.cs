@@ -167,7 +167,7 @@ public class ProjectionRolloutController
             {
                 _view.WriteMessage(input.Action == ProjectionAction.release
                     ? await releaseAsync(store, name, input.VersionFlag, token).ConfigureAwait(false)
-                    : await abandonAsync(store, name, input.VersionFlag, token).ConfigureAwait(false));
+                    : await abandonAsync(store, name, input, token).ConfigureAwait(false));
             }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException)
             {
@@ -184,9 +184,9 @@ public class ProjectionRolloutController
             ? $"Released {name} in {store.Subject}. Running applications start it by themselves."
             : $"{name} is not held in {store.Subject}, so there is nothing to release.";
 
-    private static async Task<string> abandonAsync(IEventStore store, string name, uint? version, CancellationToken token)
-        => await store.ProjectionRollouts!.AbandonAsync(name, version, token).ConfigureAwait(false)
-            ? $"Gave up the new version of {name} in {store.Subject}. Running applications stop it by themselves and go on with the prior version. What was built stays, and 'projections release {name}' goes on with it."
+    private static async Task<string> abandonAsync(IEventStore store, string name, ProjectionInput input, CancellationToken token)
+        => await store.ProjectionRollouts!.AbandonAsync(name, input.VersionFlag, input.AcceptBehindFlag, token).ConfigureAwait(false)
+            ? $"Gave up the new version of {name} in {store.Subject}. Running applications that read the prior version stop it by themselves and go on with the prior version. One that reads the new version already does so when it starts again. What was built stays, and 'projections release {name}' goes on with it."
             : $"The new version of {name} is held already in {store.Subject}, so there is nothing to give up.";
 }
 

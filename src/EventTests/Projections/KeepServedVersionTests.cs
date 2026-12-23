@@ -201,7 +201,8 @@ public class KeepServedVersionTests
         rollouts.IsHeld(ShardName.Compose("claims", version: 52)).ShouldBeFalse();
 
         // Version 53 is not given up, so the release that has it can come back and go on
-        stateOf(53)!.State.ShouldBe(state);
+        await rollouts.BeatAsync(Token);
+        stateOf(53)!.State.ShouldBe("Building");
         stateOf(54).ShouldBeNull();
         (await rollouts.FindConflictsAsync(Token)).ShouldBeEmpty();
 

@@ -119,6 +119,10 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("version", longAliasOnly: true)]
     public uint? VersionFlag { get; set; }
 
+    [Description("With the abandon action: also go back to a prior version that is not kept up to date any more. Readers get old documents until it has caught up")]
+    [FlagAlias("accept-behind", longAliasOnly: true)]
+    public bool AcceptBehindFlag { get; set; }
+
     [Description("With the rollouts action: write JSON, for a script or a pipeline")]
     [FlagAlias("json", longAliasOnly: true)]
     public bool JsonFlag { get; set; }

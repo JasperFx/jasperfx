@@ -122,6 +122,27 @@ public class SideEffectMoveTests
         }
     }
 
+    // Nothing ran the prior version when this tenant came. Two versions that both think that they start with it would do
+    // everything twice, so that doesn't change when the state goes back
+    [Theory]
+    [InlineData(ProjectionRolloutState.Retired)]
+    [InlineData(ProjectionRolloutState.Building)]
+    [InlineData(ProjectionRolloutState.Held)]
+    public void a_tenant_that_started_without_the_prior_version(ProjectionRolloutState state)
+    {
+        (ProjectionVersionPair Pair, ProjectionRolloutState? State)[] pairs =
+            [(Chain[0].Pair with { NextRanAlone = true }, state)];
+        foreach (var name in new[] { Prior, Next })
+        {
+            ProjectionVersionPair.OwnerOf(name, pairs, []).ShouldBe(53u);
+            ProjectionVersionPair.OwnerOf(name, pairs, [at(Next, 100)]).ShouldBe(53u);
+            ProjectionVersionPair.OwnerOf(name, pairs, [at(Prior, 0, 1, 100), at(Next, 100, 1)]).ShouldBe(52u);
+        }
+
+        // The prior version took them back and has forgotten about it
+        ProjectionVersionPair.OwnerOf(Prior, [(pairs[0].Pair, ProjectionRolloutState.Held)], [at(Prior, 120), at(Next, 100, 2)]).ShouldBe(52u);
+    }
+
     private static ProjectionVersionSituation situation(ProjectionRolloutState state, ProjectionPosition prior,
         ProjectionPosition next, bool runsPrior = true, bool runsNext = true)
         => new(new ProjectionVersionPair("claims", 52, 53, runsPrior, runsNext), state, prior, next,
@@ -261,10 +282,24 @@ public class SideEffectMoveTests
     [InlineData(3)]
     public void every_event_gets_its_side_effects_exactly_once_whatever_happens(int seed)
     {
-        for (var run = 0; run < 2000; run++) simulate(new Random(seed * 100_000 + run));
+        for (var run = 0; run < 2000; run++) simulate(new Random(seed * 100_000 + run), Chain);
     }
 
-    private static void simulate(Random random)
+    // The same, for a shard that started when nothing ran the first version, which was put back after that
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void also_after_going_back_to_a_version_that_was_not_run(int seed)
+    {
+        for (var run = 0; run < 2000; run++)
+        {
+            simulate(new Random(seed * 100_000 + run),
+                [(Chain[0].Pair with { NextRanAlone = true }, ProjectionRolloutState.Held), Chain[1]]);
+        }
+    }
+
+    private static void simulate(Random random, (ProjectionVersionPair Pair, ProjectionRolloutState? State)[] chain)
     {
         ShardName[] names = [Prior, Next, Later];
         var rows = names.ToDictionary(x => x, x => at(x, 0));
@@ -272,7 +307,7 @@ public class SideEffectMoveTests
         var agents = new List<(ShardName Name, SideEffectStanding Standing, long Floor, long Owner)>();
         long highWater = 0;
 
-        ShardName owner() => names[ProjectionVersionPair.OwnerOf(Prior, Chain, rows.Values.ToArray()) - 52];
+        ShardName owner() => names[ProjectionVersionPair.OwnerOf(Prior, chain, rows.Values.ToArray()) - 52];
 
         void commit(int index)
         {
@@ -300,7 +335,8 @@ public class SideEffectMoveTests
 
         void start(ShardName name)
         {
-            var standing = standingOf(name, rows.Values.ToArray());
+            var versions = rows.Values.ToArray();
+            var standing = ProjectionVersionPair.StandingOf(name, ProjectionVersionPair.OwnerOf(name, chain, versions), versions);
             agents.Add((name, standing, rows[name].Sequence, standing.OwnerPosition));
         }
 
@@ -340,7 +376,7 @@ public class SideEffectMoveTests
             }
 
             var ahead = Math.Max(rows[owner()].Sequence, rows[owner()].SideEffects?.After ?? 0);
-            rows.Values.ShouldAllBe(x => x.Sequence <= ahead);
+            rows.Values.Max(x => x.Sequence).ShouldBeLessThanOrEqualTo(ahead);
         }
 
         agents.Clear();

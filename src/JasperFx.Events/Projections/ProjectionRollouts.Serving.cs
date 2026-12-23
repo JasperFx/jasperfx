@@ -37,6 +37,12 @@ public sealed partial class ProjectionRollouts
         => _started is { IsCompletedSuccessfully: true }
            && registered().Any(x => x.Name == projectionName && x.PriorVersion == version);
 
+    // Without a prior version next to it. That can't change any more, so it has to be kept up to date here, also when it is
+    // given up. The next process serves the prior version
+    private bool isServedAlone(VersionKey key)
+        => _started is { IsCompletedSuccessfully: true }
+           && registered().Any(x => x.Name == key.Name && x.Version == key.Version && x is { PriorVersion: null, WaitsForRelease: false });
+
     /// <summary>
     ///     The version of a projection that this process serves: the prior version of a projection that keeps one, or
     ///     the version itself when the prior version is not needed in this environment. Null for a name that isn't
@@ -174,10 +180,10 @@ public sealed partial class ProjectionRollouts
         }
 
         // The prior version was found, and is on its own here
-        var isServedAlone = _snapshot.StateOf(new VersionKey(next.Name, prior)) is
+        var priorIsAlone = _snapshot.StateOf(new VersionKey(next.Name, prior)) is
             { PriorVersion: null, State: nameof(ProjectionRolloutState.Retired) };
 
-        if (lastBefore(next) is { } last && !(isServedAlone && last.Version < prior))
+        if (lastBefore(next) is { } last && !(priorIsAlone && last.Version < prior))
         {
             var state = ProjectionRollout.ParseState(last.State);
             if (state is ProjectionRolloutState.Building or ProjectionRolloutState.CaughtUp)
@@ -200,7 +206,7 @@ public sealed partial class ProjectionRollouts
                         : $"Use KeepPriorVersion({served}).");
             }
         }
-        else if (!isServedAlone && !await isNeededAsync(next, prior, token).ConfigureAwait(false) && !isHeld(key))
+        else if (!priorIsAlone && !await isNeededAsync(next, prior, token).ConfigureAwait(false) && !isHeld(key))
         {
             return new Decision(ProjectionRolloutState.Retired, "nothing was ever built for it here");
         }
@@ -229,7 +235,7 @@ public sealed partial class ProjectionRollouts
         var stored = _snapshot.StateOf(key);
         if (stored?.State != state.ToString())
         {
-            await _storage.TryChangeStateAsync(storeRecord(key, state, next.PriorVersion), stored?.State,
+            await _storage.TryChangeStateAsync(storeRecord(key, state, next.PriorVersion, stored), stored?.State,
                 CancellationToken.None).ConfigureAwait(false);
             await ReadAgainAsync(CancellationToken.None).ConfigureAwait(false);
         }
