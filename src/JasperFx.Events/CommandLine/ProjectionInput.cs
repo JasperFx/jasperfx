@@ -36,7 +36,13 @@ public enum ProjectionAction
     /// Give up on a version that is being built next to the prior one, so that another version can take its place
     /// (marten#6420)
     /// </summary>
-    abandon
+    abandon,
+
+    /// <summary>
+    /// Remove the tables, progression, dead letters and parked identities of a projection version that is not used any
+    /// more (marten#6420)
+    /// </summary>
+    cleanup
 }
 
 public class ProjectionInput: NetCoreInput
@@ -111,11 +117,11 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("wait", longAliasOnly: true)]
     public int? WaitFlag { get; set; }
 
-    [Description("With the floor or parked action: don't ask for confirmation before changing anything")]
+    [Description("With the floor, parked or cleanup action: don't ask for confirmation before changing anything")]
     [FlagAlias("yes", longAliasOnly: true)]
     public bool YesFlag { get; set; }
 
-    [Description("With the release, rollouts or abandon action: only this version of the projection")]
+    [Description("With the release, rollouts or abandon action: only this version of the projection. With the cleanup action: the version to remove")]
     [FlagAlias("version", longAliasOnly: true)]
     public uint? VersionFlag { get; set; }
 

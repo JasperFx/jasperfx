@@ -21,8 +21,49 @@ public TripProjection()
 - A rebuild rebuilds version 3. Version 2 keeps running.
 - The projection lag health check looks at version 2, because that is what everybody reads.
 
-The prior version has to be a lower version of an async projection that is registered on its own. A member of a composite
-projection can't keep one yet.
+The prior version has to be a lower version of an async projection that is registered on its own, or of a composite
+projection as a whole. A member of a composite can't keep one by itself.
+
+## Composite Projections
+
+`KeepPriorVersion()` on a composite runs every member in both versions. The members can differ:
+
+```csharp
+composite.Version = 53;
+composite.KeepPriorVersion(52, prior =>
+{
+    // New in version 53
+    prior.Without<InvoiceSearch>();
+
+    // The current code does not fit the documents of version 52
+    prior.Replace<InvoiceDetails>(new InvoiceDetailsBefore53());
+
+    // Not in version 53 any more
+    prior.Add(new InvoiceNotes(), stageNumber: 2);
+});
+```
+
+- There is one shard for each version, `Orders:V53:All` and `Orders:V52:All`. The members of a version run inside it and
+  commit together, so one state and one handover of the side effects covers all of them.
+- The prior version is a composite of its own, in `PriorProjections()`. Find a registration by name and version, and not
+  by comparing the projection object.
+- A member that was registered with a factory, such as `Add<T>()`, gets an object for each version. A member that was
+  registered as an object is shared.
+
+## Removing a Version
+
+Nothing removes the documents and progression of a version by itself, and a deployment never does. `projections cleanup`
+does that for one version, in every database, after it has shown what is there:
+
+```bash
+dotnet run -- projections cleanup Orders --version 52
+```
+
+`ProjectionVersionCleanup.For(store)` is the same in code: `PlanAsync()` changes nothing, and `ExecuteAsync()` removes what
+the plan says. Both check whether the version is still in use, by the current registration, by the rollout state of the
+version after it, by the applications that were seen in the last five minutes, and by recent progress in the database itself.
+Every database is checked again right before its turn. A database with a problem does not stop the others, and a second run
+does what is left.
 
 ## Side Effects
 
@@ -110,3 +151,8 @@ Two versions need two sets of documents, so a store has to opt in. A store that 
    nothing of an epoch, can't update a row that has one.
 8. Resetting the progress of a shard for a rebuild must keep the right when `HandsOverSideEffectsAsync()` says that it may
    have one, and raise the epoch.
+9. For a composite, `ProjectionGraph.FindKeptDocument()` says which member writes a document in either version.
+   `KeptDocument` has no current member when the new version dropped it, and no prior one when the member is new.
+10. Implement `IProjectionVersionCleaner` on the event store to support `projections cleanup`. It finds and removes what one
+   version has in one database, and leaves the decision whether that is allowed to `ProjectionVersionCleanup`. Call
+   `RecordContentsAsync()` when the store starts, because a later release does not know the members that it dropped.

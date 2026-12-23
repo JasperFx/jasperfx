@@ -11,6 +11,8 @@
   * **New store members, all with defaults**: `ProjectionGraph.CanKeepPriorVersions`, `ProjectionPosition.SideEffects` and `IEventDatabase.TryMoveSideEffectsAsync`.
   * `projections abandon <name>` gives a version up, and `projections rollouts` has `--json`, `--assert-promoted` and `--assert-deployable`.
 
+* **`KeepPriorVersion()` works on a composite projection** ([marten#6420](https://github.com/JasperFx/marten/issues/6420)), with `Without`, `Replace` and `Add` for members that differ between the versions. `projections cleanup <name> --version <n>` removes what a retired version left behind, on a store that implements `IProjectionVersionCleaner`. `DeadLetterEvent.ProjectionVersion` is new, and null for what was stored before. See [Keeping a Prior Version](/events/keeping-a-prior-version).
+
 * **`projections <action> <name>`** is the same as `projections <action> --projection <name>`, for every action.
 
 ## Key Changes in 3.35.0

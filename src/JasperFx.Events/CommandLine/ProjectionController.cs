@@ -40,6 +40,13 @@ public class ProjectionController
             return false;
         }
 
+        if (input.Action == ProjectionAction.cleanup)
+        {
+            // ProjectionsCommand hands this to ProjectionCleanupController; it never runs a daemon
+            AnsiConsole.MarkupLine("[red]The cleanup action is run by ProjectionCleanupController[/]");
+            return false;
+        }
+
         TimeSpan? shardTimeout = null;
         try
         {

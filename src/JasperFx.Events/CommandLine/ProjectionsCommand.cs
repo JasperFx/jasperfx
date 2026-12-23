@@ -64,6 +64,14 @@ public class ProjectionsCommand: JasperFxAsyncCommand<ProjectionInput>
                 .ConfigureAwait(false);
         }
 
+        // marten#6420: remove what is left of a projection version. No daemon involved.
+        if (input.Action == ProjectionAction.cleanup)
+        {
+            var stores = host.Services.GetServices<IEventStore>().ToArray();
+            return await new ProjectionCleanupController(stores, new ProjectionCleanupView()).ExecuteAsync(input)
+                .ConfigureAwait(false);
+        }
+
         var controller = new ProjectionController(new ProjectionHost(host), new ConsoleView());
 
         return await controller.Execute(input).ConfigureAwait(false);
