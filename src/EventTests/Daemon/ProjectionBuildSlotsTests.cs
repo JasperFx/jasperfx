@@ -1,7 +1,9 @@
 using JasperFx.Events;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
 using Shouldly;
 
 namespace EventTests.Daemon;
@@ -20,9 +22,9 @@ public class ProjectionBuildSlotsTests
     private readonly InMemorySlots _storage = new();
     private static CancellationToken token => TestContext.Current.CancellationToken;
 
-    private ProjectionBuildGovernor node(int limit, IProjectionBuildSlotStorage? storage) =>
+    private ProjectionBuildGovernor node(int limit, IProjectionBuildSlotStorage? storage, ILogger? logger = null) =>
         new(new DaemonSettings { MaxConcurrentBuildsPerDatabaseServer = limit }, () => storage, TimeProvider.System,
-            NullLogger.Instance)
+            logger ?? NullLogger.Instance)
         {
             WaitingInterval = TimeSpan.FromMilliseconds(20), RenewalInterval = TimeSpan.FromMilliseconds(50)
         };
@@ -197,6 +199,27 @@ public class ProjectionBuildSlotsTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task storage_that_is_gone_is_only_worth_a_warning_when_something_waits_for_it(bool waits)
+    {
+        var logger = Substitute.For<ILogger>();
+        var slots = node(1, _storage, logger).ForDatabase(() => FirstDatabase);
+        var building = slots.GateFor(true);
+        await building.WaitAsync(token).WaitAsync(Timeout, token);
+
+        // A node that stops gives its slots back when its database connections are closed already
+        _storage.Fails = true;
+        if (waits) _ = slots.GateFor(true).WaitAsync(token);
+        building.Release();
+
+        await waitFor(() => _storage.Failures > 0, "the claim to fail");
+        await Task.Delay(100, token);
+        logger.ReceivedCalls().Any(x => x.GetMethodInfo().Name == nameof(ILogger.Log)).ShouldBe(waits);
+        if (!waits) _storage.Failures.ShouldBe(1);
+    }
+
     private static void InterlockedMax(ref int target, int value)
     {
         int current;
@@ -222,6 +245,7 @@ public class ProjectionBuildSlotsTests
         private ProjectionBuildLimits _limits = new(null, null);
 
         public volatile bool Fails;
+        public volatile int Failures;
 
         public ProjectionBuildClaim[] Claims
         {
@@ -231,7 +255,11 @@ public class ProjectionBuildSlotsTests
         public Task<ProjectionBuildGrant> ClaimAsync(ProjectionBuildClaim claim, int? defaultLimit, TimeSpan lease,
             CancellationToken token)
         {
-            if (Fails) throw new InvalidOperationException("The database is not there");
+            if (Fails)
+            {
+                Failures++;
+                throw new InvalidOperationException("The database is not there");
+            }
 
             lock (_claims)
             {

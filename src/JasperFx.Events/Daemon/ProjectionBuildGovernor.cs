@@ -289,8 +289,9 @@ internal sealed class ProjectionBuildGovernor
                 catch (Exception e)
                 {
                     // What runs keeps running. What waits goes on waiting: a build is never urgent enough to take a
-                    // database server beyond its limit
-                    if (failures++ % 30 == 0)
+                    // database server beyond its limit. Nobody misses a claim for nothing: that is how a node that stops
+                    // gives its slots back, and its lease does so too
+                    if (wanted > 0 && failures++ % 30 == 0)
                     {
                         _governor._logger.LogWarning(e,
                             "Can't ask for room to build new projection versions on database server {Server}. {Waiting} shard(s) wait for it, and this is tried again",
