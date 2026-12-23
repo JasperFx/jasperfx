@@ -130,8 +130,8 @@ Each node publishes two gauges on the meter of the event store, prefixed with it
 
 | Metric | Unit | Meaning |
 | --- | --- | --- |
-| `{store}.projection.build.events_behind` | events | What the new versions on this node still have to process, over all of their shards |
-| `{store}.projection.build.shards` | shards | How many shards of the new versions on this node are behind, including the ones that wait for a slot |
+| `{store}.projection.build.events_behind` | `{event}` | What the new versions on this node still have to process, over all of their shards |
+| `{store}.projection.build.shards` | `{shard}` | How many shards of the new versions on this node are behind, including the ones that wait for a slot |
 
 They are tagged with `projection` and `version`, and with nothing else: a series for each tenant or database would be too
 many. Sum them over the nodes to see how much work is left, or to scale on it. A shard that no node runs is in neither;

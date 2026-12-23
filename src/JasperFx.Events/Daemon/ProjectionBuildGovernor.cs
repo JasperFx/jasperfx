@@ -30,9 +30,11 @@ internal sealed class ProjectionBuildGovernor
         _time = time;
         _logger = logger;
 
-        meter?.CreateObservableGauge($"{metricsPrefix}.projection.build.events_behind", () => measure(sumOfGaps), "events",
+        // In braces, as OpenTelemetry writes a count. Otherwise one exporter to Prometheus adds the unit to the name and
+        // the other doesn't, and what scales on the metric has to know which it is
+        meter?.CreateObservableGauge($"{metricsPrefix}.projection.build.events_behind", () => measure(sumOfGaps), "{event}",
             "Events that the new versions of projections on this node still have to process");
-        meter?.CreateObservableGauge($"{metricsPrefix}.projection.build.shards", () => measure(x => x.LongCount()), "shards",
+        meter?.CreateObservableGauge($"{metricsPrefix}.projection.build.shards", () => measure(x => x.LongCount()), "{shard}",
             "Shards on this node that build a new version of a projection and are behind");
     }
 
