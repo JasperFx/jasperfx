@@ -63,7 +63,7 @@ public sealed partial class ProjectionRollouts
 
         return new ProjectionRollouts(
             () => store.AllShards()
-                .Select(x => new RegisteredVersion(x.Name.Name, x.Name.Version, x.Options.WaitsForRelease))
+                .Select(x => new RegisteredVersion(x.Name.Name, x.Name.Version, x.WaitsForRelease, x.PriorVersion))
                 .Distinct()
                 .ToArray(),
             store.AllDatabases,
@@ -101,14 +101,23 @@ public sealed partial class ProjectionRollouts
     {
         ArgumentException.ThrowIfNullOrEmpty(projectionName);
 
-        if (findWaiting(projectionName, version) is not { } waiting) return false;
+        // An unknown name or version is a mistake, also when the storage can't be reached
+        findRegistered(projectionName, version);
 
         await readAsync(token).ConfigureAwait(false);
-        if (!isHeld(waiting)) return false;
+        if (findHeld(projectionName, version) is not { } waiting) return false;
 
         var stored = _snapshot.StateOf(waiting);
         var record = (stored ?? new ProjectionRolloutRecord(waiting.Name, waiting.Version,
-            ProjectionRolloutRecord.StoreScope, "")) with { State = nameof(ProjectionRolloutState.Building) };
+            ProjectionRolloutRecord.StoreScope, "")) with
+        {
+            State = nameof(ProjectionRolloutState.Building),
+            PriorVersion = _registered().FirstOrDefault(x => x.Name == waiting.Name && x.Version == waiting.Version)
+                .PriorVersion ?? stored?.PriorVersion
+        };
+
+        // From an earlier attempt, if there was one
+        await forgetReportsAsync(waiting, token).ConfigureAwait(false);
 
         var released = await _storage.TryChangeStateAsync(record, stored?.State, token).ConfigureAwait(false);
 
@@ -117,17 +126,18 @@ public sealed partial class ProjectionRollouts
     }
 
     /// <summary>
-    ///     The state of every registered version that waits, or waited, for a release: those registered with
-    ///     <see cref="AsyncOptions.StartWhenReleased" />. Read from the storage, not from what this process remembers.
+    ///     The state of every registered version that waits, or waited, for a release, and of every one that keeps a prior
+    ///     version. Read from the storage, not from what this process remembers.
     /// </summary>
     public async Task<IReadOnlyList<ProjectionRollout>> AllAsync(CancellationToken token = default)
     {
-        var waiting = waitingVersions();
-        if (waiting.Count == 0) return [];
+        if (!_registered().Any(x => x.WaitsForRelease || x.PriorVersion != null)) return [];
 
         await readAsync(token).ConfigureAwait(false);
 
-        return waiting
+        return _registered().Where(x => x.WaitsForRelease || x.PriorVersion != null)
+            .Select(x => new VersionKey(x.Name, x.Version))
+            .Distinct()
             .Select(rolloutOf)
             .OrderBy(x => x.ProjectionName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(x => x.Version)
@@ -198,14 +208,16 @@ public sealed partial class ProjectionRollouts
     internal static string DescribeHeld(ShardName name)
         => $"Version {name.Version} of '{name.Name}' is registered with {nameof(AsyncOptions.StartWhenReleased)}() and has not been released. Release it with 'projections release {name.Name} --version {name.Version}' on the command line, or with {nameof(ProjectionRollouts)}.{nameof(ReleaseAsync)}(\"{name.Name}\", {name.Version}).";
 
-    private VersionKey? findWaiting(string projectionName, uint? version)
+    private VersionKey? findHeld(string projectionName, uint? version)
     {
         var named = findRegistered(projectionName, version);
 
         return named
-            .Where(x => x.WaitsForRelease && (version == null || x.Version == version))
+            .Where(x => version == null || x.Version == version)
             .OrderByDescending(x => x.Version)
-            .Select(x => (VersionKey?)new VersionKey(x.Name, x.Version))
+            .Select(x => new VersionKey(x.Name, x.Version))
+            .Where(isHeld)
+            .Select(x => (VersionKey?)x)
             .FirstOrDefault();
     }
 
@@ -238,14 +250,16 @@ public sealed partial class ProjectionRollouts
             ? ProjectionRollout.ParseState(stored.State) == ProjectionRolloutState.Held
             : waitingVersions().Contains(key);
 
-    private bool needsRefresh() => waitingVersions().Any(isHeld);
+    private bool needsRefresh()
+        => _registered().Any(x => (x.WaitsForRelease || x.PriorVersion != null) && isHeld(new VersionKey(x.Name, x.Version)));
 
     private ProjectionRollout rolloutOf(VersionKey key)
         => _snapshot.StateOf(key) is { } stored
             ? new ProjectionRollout(key.Name, key.Version, ProjectionRollout.ParseState(stored.State),
                 stored.PriorVersion, stored.StateSince)
             : new ProjectionRollout(key.Name, key.Version,
-                isHeld(key) ? ProjectionRolloutState.Held : ProjectionRolloutState.Building);
+                isHeld(key) ? ProjectionRolloutState.Held : ProjectionRolloutState.Building,
+                _registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion);
 
     // Always asks the storage, and fails when it can't be reached: an answer to a caller has to be based on something
     private async Task readAsync(CancellationToken token)
@@ -281,8 +295,9 @@ public sealed partial class ProjectionRollouts
                 key.Version, key.Name);
 
             await _storage.TryChangeStateAsync(
-                new ProjectionRolloutRecord(key.Name, key.Version, ProjectionRolloutRecord.StoreScope,
-                    nameof(ProjectionRolloutState.Building)), null, token).ConfigureAwait(false);
+                storeRecord(key, ProjectionRolloutState.Building,
+                    _registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion),
+                null, token).ConfigureAwait(false);
             _snapshot = new Snapshot(await _storage.FetchAsync(token).ConfigureAwait(false));
         }
 
@@ -330,7 +345,8 @@ public sealed partial class ProjectionRollouts
         }
     }
 
-    internal readonly record struct RegisteredVersion(string Name, uint Version, bool WaitsForRelease);
+    internal readonly record struct RegisteredVersion(string Name, uint Version, bool WaitsForRelease,
+        uint? PriorVersion = null);
 
     private readonly record struct VersionKey(string Name, uint Version);
 
@@ -339,13 +355,29 @@ public sealed partial class ProjectionRollouts
         public static readonly Snapshot Empty = new(new ProjectionRolloutSnapshot(default, []));
 
         private readonly Dictionary<VersionKey, ProjectionRolloutRecord> _states;
+        private readonly ProjectionRolloutSnapshot _stored;
 
         public Snapshot(ProjectionRolloutSnapshot stored)
         {
+            _stored = stored;
             _states = stored.Records.Where(x => x.IsStore)
                 .ToDictionary(x => new VersionKey(x.ProjectionName, x.Version));
         }
 
+        public DateTimeOffset Now => _stored.Now;
+
+        public IReadOnlyCollection<ProjectionRolloutRecord> States => _states.Values;
+
         public ProjectionRolloutRecord? StateOf(VersionKey key) => _states.GetValueOrDefault(key);
+
+        public IReadOnlyList<ProjectionRolloutRecord> ReportsOf(VersionKey key)
+            => _stored.Records.Where(x => x.Database != null && x.ProjectionName == key.Name && x.Version == key.Version)
+                .ToArray();
+
+        public IEnumerable<ProjectionRolloutRecord> LiveNodes(TimeSpan expiry)
+            => _stored.Records.Where(x => x.IsNode && x.LastUpdated >= _stored.Now - expiry);
+
+        public IReadOnlyList<ProjectionRolloutRecord> GoneNodes(TimeSpan expiry)
+            => _stored.Records.Where(x => x.IsNode && x.LastUpdated < _stored.Now - expiry).ToArray();
     }
 }

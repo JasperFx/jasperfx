@@ -1340,7 +1340,7 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     ///     <see cref="Projections.ProjectionRollouts.RefreshAsync" /> first to see releases made by another process.
     /// </summary>
     IReadOnlyList<AsyncShard<TOperations, TQuerySession>> StartableShards()
-        => AllShards().Where(x => !x.Options.WaitsForRelease || ProjectionRollouts?.IsReleased(x.Name) == true)
+        => AllShards().Where(x => ProjectionRollouts == null ? !x.WaitsForRelease : !ProjectionRollouts.IsHeld(x.Name))
             .ToList();
 
     /// <summary>

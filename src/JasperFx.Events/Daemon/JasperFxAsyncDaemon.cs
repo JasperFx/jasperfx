@@ -343,6 +343,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             _ = disposeAgentAsync(agent);
         }
 
+        _ = stopComparingVersionsAsync();
         _cancellation?.Dispose();
         _highWater?.Dispose();
         _tenantHighWaterTimer?.Stop();
@@ -377,7 +378,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
 
     private async Task<bool> tryStartAgentAsync(ISubscriptionAgent agent, ShardExecutionMode mode,
-        long sideEffectGateMark = 0, bool followInRebuildMode = false)
+        long sideEffectGateMark = 0, bool followInRebuildMode = false, SideEffectStanding? sideEffects = null)
     {
         // jasperfx#621: this daemon is about to own a running agent, so it owns that agent's telemetry.
         // Every continuous start path funnels through here; a daemon built only to read state does not.
@@ -458,7 +459,10 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 ? _store.ContinuousErrors
                 : _store.RebuildErrors;
 
-            var request = new SubscriptionExecutionRequest(position.Floor, mode, errorOptions, this);
+            var request = new SubscriptionExecutionRequest(position.Floor, mode, errorOptions, this)
+            {
+                SideEffects = sideEffects
+            };
             if (_tenantHighWater != null && agent.Name.TenantId != null)
             {
                 // marten#4717: seed the tenant agent's ceiling from its own high-water. The agent's
@@ -579,7 +583,10 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             // marten#6003: teardown cleared the projection's slice index, and this rebuild writes it again from here
             await markSliceIndexStartAsync(agent, floor).ConfigureAwait(false);
 
-            var request = new SubscriptionExecutionRequest(floor, ShardExecutionMode.Rebuild, errorOptions, this);
+            var request = new SubscriptionExecutionRequest(floor, ShardExecutionMode.Rebuild, errorOptions, this)
+            {
+                SideEffects = await findSideEffectsAsync(agent.Name, _cancellation.Token).ConfigureAwait(false)
+            };
             await agent.ReplayAsync(request, highWaterMark, shardTimeout).ConfigureAwait(false);
 
             await _semaphore.WaitAsync(_cancellation.Token).ConfigureAwait(false);
@@ -619,7 +626,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         // wolverine#4569: no side-effect gate to resolve -- Rebuild mode publishes no side effects at all
         var agent = buildAgentForShard(shard);
-        var started = await tryStartAgentAsync(agent, ShardExecutionMode.Rebuild, followInRebuildMode: true)
+        var sideEffects = await findSideEffectsAsync(shard.Name, _cancellation.Token).ConfigureAwait(false);
+        var started = await tryStartAgentAsync(agent, ShardExecutionMode.Rebuild, followInRebuildMode: true, sideEffects: sideEffects)
             .ConfigureAwait(false);
 
         if (!started && agent is IAsyncDisposable d)
@@ -657,9 +665,15 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     private async Task<bool> startContinuousShardAsync(AsyncShard<TOperations, TQuerySession> shard)
     {
         long gateMark;
+        SideEffectStanding? sideEffects;
         try
         {
-            gateMark = await resolveSideEffectGateMarkAsync(shard).ConfigureAwait(false);
+            sideEffects = await findSideEffectsAsync(shard.Name, _cancellation.Token).ConfigureAwait(false);
+
+            // marten#6420: when the side effects were handed over, where that happened is known exactly
+            gateMark = sideEffects is { Silent: false, Epoch: not null }
+                ? sideEffects.After
+                : await resolveSideEffectGateMarkAsync(shard).ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -675,8 +689,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
 
         var agent = buildAgentForShard(shard);
-        var started = await tryStartAgentAsync(agent, ShardExecutionMode.Continuous, gateMark)
+        var started = await tryStartAgentAsync(agent, ShardExecutionMode.Continuous, gateMark, sideEffects: sideEffects)
             .ConfigureAwait(false);
+        if (started && sideEffects != null) compareVersions();
 
         if (!started && agent is IAsyncDisposable d)
         {
@@ -724,14 +739,14 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
 
     // marten#6420: a version registered with StartWhenReleased() runs on this database only after its release
-    private async Task<bool> isReleasedAsync(ShardName name, AsyncOptions options, CancellationToken token)
-        => !options.WaitsForRelease
-           || (_store.ProjectionRollouts is { } rollouts
-               && await rollouts.TryStartAsync(name, token).ConfigureAwait(false));
+    private async Task<bool> isReleasedAsync(ShardName name, bool waitsForRelease, CancellationToken token)
+        => _store.ProjectionRollouts is { } rollouts
+            ? (!waitsForRelease && !rollouts.IsHeld(name)) || await rollouts.TryStartAsync(name, token).ConfigureAwait(false)
+            : !waitsForRelease;
 
-    private async Task assertReleasedAsync(ShardName name, AsyncOptions options, CancellationToken token)
+    private async Task assertReleasedAsync(ShardName name, bool waitsForRelease, CancellationToken token)
     {
-        if (await isReleasedAsync(name, options, token).ConfigureAwait(false)) return;
+        if (await isReleasedAsync(name, waitsForRelease, token).ConfigureAwait(false)) return;
 
         throw new ShardStartException(name.Identity, describeHeld(name), ShardStartFailureReason.Held);
     }
@@ -748,7 +763,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var shards = new List<AsyncShard<TOperations, TQuerySession>>();
         foreach (var shard in _store.AllShards())
         {
-            if (await isReleasedAsync(shard.Name, shard.Options, token).ConfigureAwait(false))
+            if (await isReleasedAsync(shard.Name, shard.WaitsForRelease, token).ConfigureAwait(false))
             {
                 shards.Add(shard);
             }
@@ -796,7 +811,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var shard = _store.AllShards().FirstOrDefault(x => x.Name.Identity == shardName);
         if (shard != null)
         {
-            await assertReleasedAsync(shard.Name, shard.Options, token).ConfigureAwait(false);
+            await assertReleasedAsync(shard.Name, shard.WaitsForRelease, token).ConfigureAwait(false);
             await startShardAsync(shard, followInRebuildMode).ConfigureAwait(false);
             return;
         }
@@ -827,7 +842,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                     $"Unknown shard name '{shardName}'. Value options are {_store.AllShards().Select(x => x.Name.Identity).Join(", ")}");
             }
 
-            await assertReleasedAsync(baseShard.Name, baseShard.Options, token).ConfigureAwait(false);
+            await assertReleasedAsync(baseShard.Name, baseShard.WaitsForRelease, token).ConfigureAwait(false);
 
             // Prime the tenant's ceiling BEFORE starting the agent, mirroring StartAllAsync's
             // prime-then-start order. tryStartAgentAsync seeds the agent from CeilingFor(tenant) and the
@@ -957,10 +972,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var metrics = new SubscriptionMetrics(_store, shard.Name, Database);
         
         var agent = new SubscriptionAgent(shard.Name, shard.Options, _store.TimeProvider, loader, execution,
-            Database.Tracker, metrics, _loggerFactory?.CreateLogger<SubscriptionAgent>() ?? Logger)
-        {
-            SilentBehindPriorVersion = shard.SuppressSideEffects
-        };
+            Database.Tracker, metrics, _loggerFactory?.CreateLogger<SubscriptionAgent>() ?? Logger);
         
         return agent;
     }
@@ -1154,6 +1166,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         // Wolverine quiesce + host stop) hits _cancellation.Token on a disposed source and throws
         // ObjectDisposedException, which the coordinator then logs as an Error per daemon.
         if (_disposed) return;
+
+        await stopComparingVersionsAsync().ConfigureAwait(false);
 
         try
         {
@@ -1683,6 +1697,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         // this daemon-level default and so multi-daemon scenarios attached
         // to a shared per-database Tracker don't fight.
         StoreUriStampingObserver.StampIfMissing(value, StoreUri);
+        tellFollower(value);
 
         if (value.ShardName == ShardState.HighWaterMark)
         {
@@ -2064,7 +2079,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         foreach (var shard in source.Shards())
         {
-            await assertReleasedAsync(shard.Name, shard.Options, token).ConfigureAwait(false);
+            await assertReleasedAsync(shard.Name, shard.WaitsForRelease, token).ConfigureAwait(false);
         }
     }
 
@@ -2165,6 +2180,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             subscriptionName, Database.Identifier);
 
         await stopRunningAgents(subscriptionName, source.PriorVersion).ConfigureAwait(false);
+        await handBackBeforeRebuildAsync(source, null, token).ConfigureAwait(false);
 
         if (token.IsCancellationRequested) return;
 
@@ -2257,6 +2273,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         // Stop ONLY this tenant's shards for this projection; every other tenant keeps running.
         await stopRunningAgentsForTenant(subscriptionName, tenantId, source.PriorVersion).ConfigureAwait(false);
+        await handBackBeforeRebuildAsync(source, tenantId, token).ConfigureAwait(false);
 
         if (token.IsCancellationRequested) return;
 
@@ -2504,8 +2521,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         {
             Tracker.MarkAsRestarted(agent.Name);
             var errorOptions = _store.RebuildErrors;
+            var sideEffects = await findSideEffectsAsync(agent.Name, token).ConfigureAwait(false);
             await agent.StartAsync(new SubscriptionExecutionRequest(sequenceFloor!.Value, ShardExecutionMode.Continuous,
-                errorOptions, this)).ConfigureAwait(false);
+                errorOptions, this) { SideEffects = sideEffects }).ConfigureAwait(false);
             agent.MarkHighWater(HighWaterMark());
 
             // wolverine#3520: register the restarted agent in the running set. Before this, rewind started
@@ -2543,7 +2561,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         foreach (var shard in _store.AllShards().Where(x => x.Name.Name.EqualsIgnoreCase(subscriptionName)))
         {
-            await assertReleasedAsync(shard.Name, shard.Options, token).ConfigureAwait(false);
+            await assertReleasedAsync(shard.Name, shard.WaitsForRelease, token).ConfigureAwait(false);
         }
     }
 
@@ -2641,7 +2659,11 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 var agent = buildAgentForShard(shard);
                 Tracker.MarkAsRestarted(agent.Name);
                 await agent.StartAsync(new SubscriptionExecutionRequest(floor, ShardExecutionMode.Continuous,
-                    _store.RebuildErrors, this) { StartingHighWater = ceiling }).ConfigureAwait(false);
+                    _store.RebuildErrors, this)
+                {
+                    StartingHighWater = ceiling,
+                    SideEffects = await findSideEffectsAsync(shard.Name, token).ConfigureAwait(false)
+                }).ConfigureAwait(false);
                 agent.MarkHighWater(ceiling);
 
                 await registerStartedAgentAsync(agent).ConfigureAwait(false);
@@ -2725,12 +2747,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         var progress = await Database.AllProjectionProgress(cancellation);
 
-        foreach (var asyncShard in await releasedShardsAsync(cancellation).ConfigureAwait(false))
+        foreach (var asyncShard in inOrderOfSideEffects(await releasedShardsAsync(cancellation).ConfigureAwait(false)))
         {
             var state = progress.FirstOrDefault(x => x.ShardName == asyncShard.Name.Identity)
                         ?? new ShardState(asyncShard.Name, 0);
             var agent = buildAgentForShard(asyncShard);
 
+            agent.SideEffects = await findSideEffectsAsync(asyncShard.Name, cancellation).ConfigureAwait(false);
             await agent.CatchUpAsync(HighWaterMark(), state, cancellation);
             throwIfRecordedExceptions(recorder, agent, cancellation);
         }
@@ -2748,7 +2771,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         var progress = await Database.AllProjectionProgress(cancellation).ConfigureAwait(false);
 
-        foreach (var asyncShard in await releasedShardsAsync(cancellation).ConfigureAwait(false))
+        foreach (var asyncShard in inOrderOfSideEffects(await releasedShardsAsync(cancellation).ConfigureAwait(false)))
         {
             if (cancellation.IsCancellationRequested) return;
 
@@ -2806,6 +2829,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                                 ?? new ShardState(tenantShard.Name, 0);
                     var agent = buildAgentForShard(tenantShard);
 
+                    agent.SideEffects = await findSideEffectsAsync(tenantShard.Name, cancellation).ConfigureAwait(false);
                     await agent.CatchUpAsync(ceiling, state, cancellation).ConfigureAwait(false);
                     throwIfRecordedExceptions(recorder, agent, cancellation);
                 }

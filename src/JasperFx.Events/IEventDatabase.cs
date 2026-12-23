@@ -517,6 +517,21 @@ public interface IEventDatabase
             .ToArray();
 
     /// <summary>
+    ///     marten#6420: move the right to perform side effects from one version of a shard to another. In one
+    ///     transaction: lock the progress of both shards in the order of their names, creating it at 0 where there is
+    ///     none, ask <see cref="SideEffectMove.Apply" /> what they become, and store that. Progress itself never changes.
+    /// </summary>
+    /// <remarks>
+    ///     A store that lets a projection keep a prior version implements this, returns
+    ///     <see cref="ProjectionPosition.SideEffects" /> from <see cref="FetchProjectionPositionsAsync" />, and requires
+    ///     the <see cref="SideEffectStanding.Epoch" /> of <c>EventRange.Agent.SideEffects</c> in every update of the
+    ///     progress of that agent's shard.
+    /// </remarks>
+    /// <returns>False when the move no longer applies, and nothing was changed.</returns>
+    Task<bool> TryMoveSideEffectsAsync(SideEffectMove move, CancellationToken token = default)
+        => throw new NotSupportedException($"{GetType().Name} does not hand side effects over between two versions of a projection");
+
+    /// <summary>
     ///     Persist the extended progression telemetry for a single projection/subscription shard —
     ///     heartbeat, agent status, pause reason, running node — onto the store's progression row for
     ///     <see cref="ShardState.ShardName" /> (the raw shard identity). This is the write half of the

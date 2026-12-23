@@ -28,14 +28,25 @@ public class KeepPriorVersionTests
     }
 
     [Fact]
-    public void both_versions_run_and_only_the_prior_version_has_side_effects()
+    public void both_versions_run_and_know_each_other()
     {
         _graph.Add(projection(3, 2), ProjectionLifecycle.Async);
         _graph.AssertValidity("options");
 
-        _graph.AllShards().ToDictionary(x => x.Name.Identity, x => x.SuppressSideEffects)
-            .ShouldBe(new Dictionary<string, bool> { ["Counting:V3:All"] = true, ["Counting:V2:All"] = false },
-                ignoreOrder: true);
+        _graph.AllShards().Select(x => (x.Name.Identity, x.PriorVersion, x.NextVersion)).ShouldBe(
+            [("Counting:V3:All", 2u, null), ("Counting:V2:All", null, 3u)], ignoreOrder: true);
+    }
+
+    [Fact]
+    public void only_the_new_version_waits_for_a_release()
+    {
+        var waiting = projection(3, 2);
+        waiting.Options.StartWhenReleased();
+        _graph.Add(waiting, ProjectionLifecycle.Async);
+        _graph.AssertValidity("options");
+
+        _graph.AllShards().Select(x => (x.Name.Version, x.WaitsForRelease)).ShouldBe([(3u, true), (2u, false)],
+            ignoreOrder: true);
     }
 
     [Fact]
@@ -55,7 +66,8 @@ public class KeepPriorVersionTests
 
         var shard = _graph.AllShards().ShouldHaveSingleItem();
         shard.Name.Identity.ShouldBe("Counting:V2:All");
-        shard.SuppressSideEffects.ShouldBeFalse();
+        shard.PriorVersion.ShouldBeNull();
+        shard.NextVersion.ShouldBeNull();
         _graph.AsyncShardsPublishingType(typeof(Counting)).ShouldBe([shard.Name]);
     }
 

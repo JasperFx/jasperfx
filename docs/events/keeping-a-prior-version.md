@@ -16,13 +16,52 @@ public TripProjection()
 
 - The same projection object runs both versions, each with its own shards and progression: `Trip:V3:All` and `Trip:V2:All`.
   Only version 3 processes history again. Version 2 goes on where it was, with the current code.
-- Version 2 performs the side effects. Version 3 is silent for as long as version 2 is registered, also after it has caught
-  up.
+- One of the two versions performs the side effects at any time. That starts out as version 2, and goes over to version 3
+  by itself once version 3 has caught up, see below.
 - A rebuild rebuilds version 3. Version 2 keeps running.
 - The projection lag health check looks at version 2, because that is what everybody reads.
 
 The prior version has to be a lower version of an async projection that is registered on its own. A member of a composite
 projection can't keep one yet.
+
+## Side Effects
+
+Only one of the two versions raises events and publishes messages. Which one is stored with the progress of both, for each
+shard (so for each tenant, when tenants have shards of their own):
+
+- Version 2 has the side effects while version 3 is being built. Version 3 is silent, and stays behind version 2.
+- When version 3 has caught up in every database of the store, the side effects go over to it. Version 2 keeps running, so
+  it can still be served, and is the silent one from then on. That is before the deployment that removes version 2.
+- When version 3 gets stuck after that, for longer than `VersionTakeoverTime` (30 seconds), version 2 takes them back. The
+  same happens when the previous deployment, the one without version 3, comes back.
+
+The silent version never gets past the one that has the side effects. That is what makes the hand-over exact: everything up
+to the position where it happens was done by the one, and everything after it is done by the other. The update of the
+progress repeats the *epoch* of the hand-over the agent knows about, so a node that missed it can't commit another page.
+It means that version 2 is a moment behind version 3 after the hand-over, instead of the other way around.
+
+The guarantee is that of the event store for one version: a side effect is stored in the transaction that stores the
+progress. It covers what is part of that transaction, such as raised events and messages that go through a transactional
+outbox.
+
+## The State of a Version
+
+A version that keeps a prior one has a state for the whole store, in the same record that
+[releases a version](/events/projection-rollouts):
+
+| State | Meaning |
+| --- | --- |
+| `Held` | It waits for a release, or was given up. Nothing of it runs. Version 2 is not affected. |
+| `Building` | It processes history. |
+| `CaughtUp` | It has caught up in every database, and the side effects are going over. |
+| `Promoted` | It has the side effects everywhere. |
+| `Retired` | No running application registers version 2 anymore. |
+
+The node that runs the agents of a database compares the two versions there and reports it. Everybody else reads that one
+record, so neither starting up nor looking at the state depends on the number of databases.
+
+`ProjectionRollouts.AbandonAsync("Trip")` gives a version up: it goes back to `Held`, and version 2 takes the side effects
+back if version 3 had them already.
 
 ## For Event Store Authors
 
@@ -36,3 +75,12 @@ Two versions need two sets of documents, so a store has to opt in. A store that 
 3. Let every other session use the documents of `PriorVersion`. `AsyncShardsPublishingType()` already returns the shards of
    that version.
 4. Tear down only the documents and the progression of `Version` for a rebuild.
+5. Return `ProjectionRollouts` from the event store, and call `Watch()` on it when the store runs or reads one of two
+   versions. Dispose it with the store.
+6. Store a `SideEffectRight` with the progress of a shard, and return it from
+   `IEventDatabase.FetchProjectionPositionsAsync()`. Implement `IEventDatabase.TryMoveSideEffectsAsync()`: lock both rows,
+   call `SideEffectMove.Apply()` and store the answer, in one transaction.
+7. When `EventRange.Agent.SideEffects` is set, make the update of the progress of that agent's own shard fail unless the row
+   has that `Epoch`. Do so for a first insert too. Make sure a node with an older version of the event store, which knows
+   nothing of an epoch, can't update a row that has one.
+8. Resetting the progress for a rebuild must keep the right, with a higher epoch.

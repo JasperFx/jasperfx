@@ -553,7 +553,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
     /// <summary>
     ///     marten#6420: the shards of a projection, and of the prior version it keeps. One registration runs both, so the
-    ///     prior version is the same projection object under another version. Only the prior version performs side effects.
+    ///     prior version is the same projection object under another version.
     /// </summary>
     private static IEnumerable<AsyncShard<TOperations, TQuerySession>> shardsOf(
         IProjectionSource<TOperations, TQuerySession> source)
@@ -561,9 +561,10 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         var shards = source.Shards();
         if (source.PriorVersion is not { } prior) return shards;
 
-        return shards.Select(x => x with { SuppressSideEffects = true })
+        return shards.Select(x => x with { PriorVersion = prior })
             .Concat(shards.Select(x => x with
             {
+                NextVersion = x.Name.Version,
                 Name = ShardName.Compose(x.Name.Name, x.Name.ShardKey, x.Name.TenantId, prior)
             }));
     }

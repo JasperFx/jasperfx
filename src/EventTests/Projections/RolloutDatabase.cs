@@ -42,9 +42,9 @@ public class RolloutDatabase
 /// <summary>
 /// The one place of a store, with the number of round trips to it.
 /// </summary>
-public class RolloutStorage : IProjectionRolloutStorage
+public class RolloutStorage(TimeProvider? time = null) : IProjectionRolloutStorage
 {
-    private readonly InMemoryProjectionRolloutStorage _inner = new();
+    private readonly InMemoryProjectionRolloutStorage _inner = new(time);
     public int Reads;
     public int Writes;
 
