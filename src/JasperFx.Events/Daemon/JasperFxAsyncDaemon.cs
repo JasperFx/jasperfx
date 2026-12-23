@@ -33,7 +33,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // meaning every tenant. A rebuild's replay agent is not registered in _agents while it replays, so this
     // is the only record that the shard is busy. Guarded by its own lock, not _semaphore: rebuilds claim
     // it before stopping agents and release it in a finally, and neither should wait on the registry lock.
-    private readonly List<(string ProjectionName, string? TenantId)> _rebuilding = new();
+    // marten#6420: PriorVersion is the version that keeps running, and keeps being read, while the current one is rebuilt
+    private readonly List<(string ProjectionName, string? TenantId, uint? PriorVersion)> _rebuilding = new();
     private CancellationTokenSource _cancellation = new();
     private readonly HighWaterAgent _highWater;
     private readonly IDisposable _breakSubscription;
@@ -956,7 +957,10 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var metrics = new SubscriptionMetrics(_store, shard.Name, Database);
         
         var agent = new SubscriptionAgent(shard.Name, shard.Options, _store.TimeProvider, loader, execution,
-            Database.Tracker, metrics, _loggerFactory?.CreateLogger<SubscriptionAgent>() ?? Logger);
+            Database.Tracker, metrics, _loggerFactory?.CreateLogger<SubscriptionAgent>() ?? Logger)
+        {
+            SilentBehindPriorVersion = shard.SuppressSideEffects
+        };
         
         return agent;
     }
@@ -2082,7 +2086,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         // jasperfx#1009: one claim on every tenant covers the whole fan-out, so the per-tenant cells below
         // call the unclaimed cores rather than claiming (and colliding with) a tenant each.
-        using var claim = claimRebuild(source.Name, null);
+        using var claim = claimRebuild(source, null);
 
         var tenants = await crossTenantSource
             .FindRebuildTenantsAsync(source.Name, token).ConfigureAwait(false);
@@ -2148,7 +2152,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // RebuildAsync. Restarting here unconditionally would double-start against a store coordinator.
     private async Task rebuildProjection(IProjectionSource<TOperations, TQuerySession> source, TimeSpan shardTimeout, CancellationToken token)
     {
-        using var claim = claimRebuild(source.Name, null);
+        using var claim = claimRebuild(source, null);
         await rebuildProjectionCore(source, shardTimeout, token).ConfigureAwait(false);
     }
 
@@ -2160,7 +2164,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         Logger.LogInformation("Starting to rebuild Projection {ProjectionName}@{DatabaseIdentifier}",
             subscriptionName, Database.Identifier);
 
-        await stopRunningAgents(subscriptionName).ConfigureAwait(false);
+        await stopRunningAgents(subscriptionName, source.PriorVersion).ConfigureAwait(false);
 
         if (token.IsCancellationRequested) return;
 
@@ -2238,7 +2242,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         await assertReleasedAsync(source, token).ConfigureAwait(false);
 
-        using var claim = claimRebuild(source.Name, tenantId);
+        using var claim = claimRebuild(source, tenantId);
         await rebuildProjectionForTenantCore(source, tenantId, shardTimeout, token).ConfigureAwait(false);
     }
 
@@ -2252,7 +2256,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             subscriptionName, tenantId, Database.Identifier);
 
         // Stop ONLY this tenant's shards for this projection; every other tenant keeps running.
-        await stopRunningAgentsForTenant(subscriptionName, tenantId).ConfigureAwait(false);
+        await stopRunningAgentsForTenant(subscriptionName, tenantId, source.PriorVersion).ConfigureAwait(false);
 
         if (token.IsCancellationRequested) return;
 
@@ -2358,8 +2362,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // jasperfx#1009: record a rebuild as in flight from before it stops anything until it ends, however it
     // ends. A rebuild that overlaps one already running (the same projection and tenant, or either one
     // covering every tenant) fails fast here, before it can stop agents or tear down state under it.
-    private RebuildClaim claimRebuild(string projectionName, string? tenantId)
+    private RebuildClaim claimRebuild(ISubscriptionSource source, string? tenantId)
     {
+        var projectionName = source.Name;
         lock (_rebuilding)
         {
             if (_rebuilding.Any(x => x.ProjectionName == projectionName
@@ -2368,10 +2373,10 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 throw new ProjectionAlreadyRebuildingException(projectionName, tenantId);
             }
 
-            _rebuilding.Add((projectionName, tenantId));
+            _rebuilding.Add((projectionName, tenantId, source.PriorVersion));
         }
 
-        return new RebuildClaim(this, projectionName, tenantId);
+        return new RebuildClaim(this, projectionName, tenantId, source.PriorVersion);
     }
 
     public bool IsRebuilding(ShardName shardName)
@@ -2379,6 +2384,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         lock (_rebuilding)
         {
             return _rebuilding.Any(x => x.ProjectionName == shardName.Name
+                                        && (x.PriorVersion == null || x.PriorVersion != shardName.Version)
                                         && (x.TenantId == null || x.TenantId == shardName.TenantId));
         }
     }
@@ -2386,13 +2392,14 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     private sealed class RebuildClaim(
         JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection> daemon,
         string projectionName,
-        string? tenantId) : IDisposable
+        string? tenantId,
+        uint? priorVersion) : IDisposable
     {
         public void Dispose()
         {
             lock (daemon._rebuilding)
             {
-                daemon._rebuilding.Remove((projectionName, tenantId));
+                daemon._rebuilding.Remove((projectionName, tenantId, priorVersion));
             }
         }
     }
@@ -2401,7 +2408,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // its IsRebuilding check holds _semaphore until it registers its agent, so a snapshot taken before the wait
     // missed that agent: it survived the rebuild, and committed a page after the teardown. Under the lock the
     // snapshot sees every start that got past the check, and every later start sees the rebuild claim and refuses.
-    private async Task stopRunningAgentsForTenant(string subscriptionName, string tenantId)
+    private async Task stopRunningAgentsForTenant(string subscriptionName, string tenantId, uint? exceptVersion = null)
     {
         await _semaphore.WaitAsync(_cancellation.Token).ConfigureAwait(false);
 
@@ -2409,6 +2416,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         {
             var running = CurrentAgents()
                 .Where(x => x.Name.Name == subscriptionName && x.Name.TenantId == tenantId)
+                .Where(x => exceptVersion == null || x.Name.Version != exceptVersion)
                 .ToArray();
 
             foreach (var agent in running)
@@ -2422,13 +2430,16 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
     }
 
-    private async Task stopRunningAgents(string subscriptionName)
+    private async Task stopRunningAgents(string subscriptionName, uint? exceptVersion = null)
     {
         await _semaphore.WaitAsync(_cancellation.Token).ConfigureAwait(false);
 
         try
         {
-            var running = CurrentAgents().Where(x => x.Name.Name == subscriptionName).ToArray();
+            var running = CurrentAgents()
+                .Where(x => x.Name.Name == subscriptionName)
+                .Where(x => exceptVersion == null || x.Name.Version != exceptVersion)
+                .ToArray();
 
             foreach (var agent in running)
             {

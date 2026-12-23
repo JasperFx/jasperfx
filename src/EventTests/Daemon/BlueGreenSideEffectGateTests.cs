@@ -82,6 +82,28 @@ public class BlueGreenSideEffectGateTests
         harness.ProgressFor("Trips:V3:All").ShouldBe(HighWater);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task a_version_behind_a_kept_prior_version_stays_silent_past_the_mark(bool gated)
+    {
+        // marten#6420: V2 still runs and performs the side effects, so there is no mark from which V3 may perform them.
+        // That holds without the opt-in gate too
+        await using var harness = new GateHarness(ShardName.Compose("Trips", version: 3),
+            options => options.GateSideEffectsBehindPriorVersion = gated, behindKeptPriorVersion: true);
+        harness.SetProgress("Trips:V2:All", 1000);
+
+        await harness.Daemon.StartAllAsync().WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
+
+        while (harness.ProgressFor("Trips:V3:All") < HighWater)
+        {
+            (await harness.Execution.NextPageAsync()).Suppressed.ShouldBeTrue();
+        }
+
+        var started = await harness.NextStateAsync("Trips:V3:All", x => x.Action == ShardAction.Started);
+        started.SideEffectsSuppressed.ShouldBeTrue();
+    }
+
     [Fact]
     public async Task no_page_ever_straddles_the_prior_version_mark()
     {
@@ -398,7 +420,7 @@ public class BlueGreenSideEffectGateTests
         private volatile bool _failPriorVersionLookup;
 
         public GateHarness(ShardName shardName, Action<AsyncOptions>? configureOptions = null,
-            bool withReplayExecutor = false)
+            bool withReplayExecutor = false, bool behindKeptPriorVersion = false)
         {
             Loader = new StubPageLoader();
 
@@ -419,7 +441,10 @@ public class BlueGreenSideEffectGateTests
 
             Execution = new RecordingExecution(this, shardName, withReplayExecutor);
             var shard = new AsyncShard<FakeOperations, FakeSession>(options, ShardRole.Projection, shardName,
-                new SingleExecutionFactory(Execution), new EventFilterable());
+                new SingleExecutionFactory(Execution), new EventFilterable())
+            {
+                SuppressSideEffects = behindKeptPriorVersion
+            };
             store.AllShards().Returns([shard]);
 
             var database = Substitute.For<IEventDatabase>();

@@ -150,8 +150,10 @@ public class ProjectionLagHealthCheck : IHealthCheck
 
         return projections
             .Where(x => x.Lifecycle == ProjectionLifecycle.Async)
-            .SelectMany(x => x.ShardNames())
-            .Select(x => ShardName.Compose(x.Name, x.ShardKey, version: x.Version).Identity)
+            // marten#6420: a version that is still building behind a kept prior version is expected to lag, and nothing
+            // reads it, so the prior version is the one that has to be healthy
+            .SelectMany(x => x.ShardNames(), (source, name) =>
+                ShardName.Compose(name.Name, name.ShardKey, version: source.PriorVersion ?? name.Version).Identity)
             .ToHashSet();
     }
 

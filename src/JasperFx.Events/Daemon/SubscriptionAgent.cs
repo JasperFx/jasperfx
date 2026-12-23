@@ -409,7 +409,14 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     /// projection already processed, so <c>RaiseSideEffects</c> must not fire for them. Read by the
     /// executions off their own threads via <see cref="EventRange.Agent"/>.
     /// </summary>
-    public bool SideEffectsSuppressed => _sideEffectsSuppressed;
+    public bool SideEffectsSuppressed => _sideEffectsSuppressed || SilentBehindPriorVersion;
+
+    /// <summary>
+    /// marten#6420: this agent builds a version whose prior version is still registered. The prior version owns the side
+    /// effects, so this agent never raises any, however far it gets. Unlike the gate, no mark ends it: it ends when a
+    /// deployment no longer registers the prior version.
+    /// </summary>
+    public bool SilentBehindPriorVersion { get; init; }
 
     // Stamp what this agent knows about itself onto every state it publishes. EVERY publish in this
     // class goes through here — a publish that skips it reports the agent's defaults rather than its
@@ -435,6 +442,10 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         {
             state.SideEffectsSuppressed = true;
             state.SideEffectGateMark = mark;
+        }
+        else if (SilentBehindPriorVersion)
+        {
+            state.SideEffectsSuppressed = true;
         }
 
         // marten#6003: null for a shard that doesn't park, so a consumer can tell it from one with nothing parked
@@ -465,9 +476,18 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         var mark = Interlocked.Exchange(ref _sideEffectGateMark, 0);
         releaseWarmupSlot();
 
-        _logger.LogInformation(
-            "Projection agent {Name} finished its side-effect-suppressed warm-up at {Mark}; side effects are enabled from here on",
-            ProjectionShardIdentity, mark);
+        if (SilentBehindPriorVersion)
+        {
+            _logger.LogInformation(
+                "Projection agent {Name} caught up to the prior version's mark of {Mark}; it stays silent, because the prior version is still registered and performs the side effects",
+                ProjectionShardIdentity, mark);
+        }
+        else
+        {
+            _logger.LogInformation(
+                "Projection agent {Name} finished its side-effect-suppressed warm-up at {Mark}; side effects are enabled from here on",
+                ProjectionShardIdentity, mark);
+        }
 
         await _tracker.PublishAsync(stamp(new ShardState(Name, LastCommitted)
         {

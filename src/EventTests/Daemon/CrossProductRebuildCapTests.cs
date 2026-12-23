@@ -232,7 +232,7 @@ public class CrossProductRebuildCapTests
     internal sealed class RebuildHarness : IAsyncDisposable
     {
         public RebuildHarness(string[] tenants, string[] projectionNames,
-            Action<DaemonSettings>? configureSettings = null, bool gated = true)
+            Action<DaemonSettings>? configureSettings = null, bool gated = true, uint? priorVersion = null)
         {
             Loader = new GatedInstrumentedLoader(gated);
 
@@ -279,12 +279,18 @@ public class CrossProductRebuildCapTests
             {
                 var factory = new CompletingSubscriptionFactory();
                 var shard = new AsyncShard<FakeOperations, FakeSession>(new AsyncOptions(), ShardRole.Projection,
-                    new ShardName(name), factory, new EventFilterable());
+                    new ShardName(name, ShardName.All, (priorVersion ?? 0) + 1), factory, new EventFilterable());
 
                 var source = Substitute.For<IProjectionSource<FakeOperations, FakeSession>>();
                 source.Name.Returns(name);
                 source.Shards().Returns([shard]);
                 shards.Add(shard);
+
+                if (priorVersion is { } prior)
+                {
+                    source.PriorVersion.Returns(prior);
+                    shards.Add(shard with { Name = new ShardName(name, ShardName.All, prior) });
+                }
 
                 projections.All.Add(source);
             }

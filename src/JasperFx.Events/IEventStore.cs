@@ -1478,6 +1478,15 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
 
     TOperations OpenSession(IEventDatabase database);
     TOperations OpenSession(IEventDatabase database, string tenantId);
+
+    /// <summary>
+    /// marten#6420: open a session for work on <paramref name="shardName" />, for one tenant or, with a null
+    /// <paramref name="tenantId" />, for none in particular. A store that keeps the documents of two versions of a
+    /// projection apart binds the session to the documents of the shard's version. The default ignores the version.
+    /// </summary>
+    TOperations OpenSession(IEventDatabase database, string? tenantId, ShardName shardName)
+        => tenantId == null ? OpenSession(database) : OpenSession(database, tenantId);
+
     ErrorHandlingOptions ErrorHandlingOptions(ShardExecutionMode mode);
 
     /// <summary>
