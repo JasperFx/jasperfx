@@ -24,13 +24,13 @@ public class KeepServedVersionTests
         => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>(theDatabases.Select(x => x.Database).ToArray());
 
     // What a process does before it runs anything
-    private async Task<ProjectionRollouts> configure(uint version, bool waitsForRelease = false)
+    private async Task<ProjectionRollouts> configure(uint version, bool waitsForRelease = false, string? release = null)
     {
         var projection = new ClaimsProjection { Version = version };
         projection.KeepPriorVersion();
         if (waitsForRelease) projection.Options.StartWhenReleased();
 
-        var graph = new FakeGraph();
+        var graph = new FakeGraph { ReleaseName = release };
         graph.Add(projection, ProjectionLifecycle.Async);
         await graph.FindPriorVersionsAsync(theStorage, databases, NullLogger.Instance, Token);
         return rolloutsOf(graph);
@@ -42,7 +42,7 @@ public class KeepServedVersionTests
         return new ProjectionRollouts(() => graph.AllShards().Select(x =>
                 new ProjectionRollouts.RegisteredVersion(x.Name.Name, x.Name.Version, x.WaitsForRelease, x.PriorVersion)
                 {
-                    KeepsServedVersion = x.KeepsServedVersion, PriorVersionProblem = x.PriorVersionProblem
+                    KeepsServedVersion = x.KeepsServedVersion, PriorVersionProblem = x.PriorVersionProblem, Release = x.Release
                 }).ToArray(),
             databases, theStorage, NullLogger.Instance);
     }
@@ -106,6 +106,63 @@ public class KeepServedVersionTests
         var (served, runs) = await start(53);
         served.ShouldBe(expected);
         runs.ShouldBe(expected == 52 ? [52u, 53u] : [53u]);
+    }
+
+    // A pod that restarts by accident. In a store with several databases one process runs everything of a database, so the
+    // prior version would stand still wherever this one gets to do that, while the others still read it
+    [Fact]
+    public async Task what_is_served_changes_with_a_release_and_not_with_a_restart()
+    {
+        ran(52, 1000);
+        await using var others = await configure(53, release: "2026.1");
+        await others.StartAsync(Token);
+        await stored(53, "Promoted", 52);
+
+        await using var restarted = await configure(53, release: "2026.1");
+        await restarted.StartAsync(Token);
+        restarted.ServedVersionOf("claims").ShouldBe(52u);
+        restarted.Registers("claims", 52).ShouldBeTrue();
+
+        // Every process of the next release comes to the same answer, whatever else is still there
+        await using var next = await configure(53, release: "2026.2");
+        await next.StartAsync(Token);
+        next.ServedVersionOf("claims").ShouldBe(53u);
+        await using var nextToo = await configure(53, release: "2026.2");
+        await nextToo.StartAsync(Token);
+        nextToo.ServedVersionOf("claims").ShouldBe(53u);
+    }
+
+    [Fact]
+    public async Task a_release_that_starts_before_the_new_version_takes_over_stays_with_the_prior_one()
+    {
+        await stored(53, "CaughtUp", 52);
+        await using var first = await configure(53, release: "2026.2");
+        await first.StartAsync(Token);
+        await stored(53, "Promoted", 52);
+
+        await using var second = await configure(53, release: "2026.2");
+        await second.StartAsync(Token);
+        second.ServedVersionOf("claims").ShouldBe(52u);
+    }
+
+    [Fact]
+    public async Task nobody_has_to_name_a_release()
+    {
+        ran(52, 1000);
+        await using (var others = await configure(53))
+        {
+            await others.StartAsync(Token);
+            await stored(53, "Promoted", 52);
+            theStorage.Records.Where(x => x.IsNode).ShouldAllBe(x => x.Detail!.Length > 0);
+
+            // The same build
+            await using var restarted = await configure(53);
+            await restarted.StartAsync(Token);
+            restarted.ServedVersionOf("claims").ShouldBe(52u);
+        }
+
+        // All of them stopped, so nobody reads the prior version anymore
+        (await start(53)).Served.ShouldBe(53u);
     }
 
     [Theory]

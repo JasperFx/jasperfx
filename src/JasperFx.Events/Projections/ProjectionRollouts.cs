@@ -64,7 +64,8 @@ public sealed partial class ProjectionRollouts
             () => store.AllShards()
                 .Select(x => new RegisteredVersion(x.Name.Name, x.Name.Version, x.WaitsForRelease, x.PriorVersion)
                 {
-                    KeepsServedVersion = x.KeepsServedVersion, PriorVersionProblem = x.PriorVersionProblem
+                    KeepsServedVersion = x.KeepsServedVersion, PriorVersionProblem = x.PriorVersionProblem,
+                    Release = x.Release
                 })
                 .Distinct()
                 .ToArray(),
@@ -398,6 +399,8 @@ public sealed partial class ProjectionRollouts
         public bool KeepsServedVersion { get; init; }
 
         public Exception? PriorVersionProblem { get; init; }
+
+        public string? Release { get; init; }
     }
 
     private readonly record struct VersionKey(string Name, uint Version);
@@ -426,8 +429,7 @@ public sealed partial class ProjectionRollouts
             => _stored.Records.Where(x => x.Database != null && x.ProjectionName == key.Name && x.Version == key.Version)
                 .ToArray();
 
-        public IEnumerable<ProjectionRolloutRecord> LiveNodes(TimeSpan expiry)
-            => _stored.Records.Where(x => x.IsNode && x.LastUpdated >= _stored.Now - expiry);
+        public IEnumerable<ProjectionRolloutRecord> LiveNodes(TimeSpan expiry) => _stored.LiveNodes(expiry);
 
         public IReadOnlyList<ProjectionRolloutRecord> GoneNodes(TimeSpan expiry)
             => _stored.Records.Where(x => x.IsNode && x.LastUpdated < _stored.Now - expiry).ToArray();

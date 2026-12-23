@@ -34,6 +34,11 @@ public record AsyncShard<TOperations, TQuerySession>(
     internal Exception? PriorVersionProblem { get; init; }
 
     /// <summary>
+    /// marten#6420: the release this process is of, for a projection with <see cref="KeepsServedVersion" />.
+    /// </summary>
+    internal string? Release { get; init; }
+
+    /// <summary>
     /// marten#6420: whether this shard runs only after its release. A prior version that is kept never waits: it was
     /// running before, and it is what readers are served from.
     /// </summary>

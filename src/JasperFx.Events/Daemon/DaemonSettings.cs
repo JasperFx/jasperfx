@@ -308,6 +308,15 @@ public class DaemonSettings: IReadOnlyDaemonSettings
     public TimeSpan VersionTakeoverTime { get; set; } = 30.Seconds();
 
     /// <summary>
+    ///     marten#6420: what tells this release of the application from the next one, for a projection with
+    ///     <c>KeepPriorVersion()</c> without a number. Which version is read changes with a release, and not with a process
+    ///     that happens to restart. Null, the default, takes the builds of the application and of the assembly with the
+    ///     projection. Set it, for example to the tag of the image, when a release can have the same builds as the one
+    ///     before it, or when several applications that are released together use the same event store.
+    /// </summary>
+    public string? ReleaseName { get; set; }
+
+    /// <summary>
     ///     jasperfx#594, retired by jasperfx#598/#610 and now IGNORED. It bounded the side-effect gate's
     ///     warm-up replay while that replay still ran synchronously inside the agent start path. The
     ///     warm-up now runs as ordinary continuous catch-up on an already-started, already-assignable

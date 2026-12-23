@@ -157,6 +157,8 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
     // By projection name, for the ones that keep the served version
     private readonly Dictionary<string, Exception> _priorVersionProblems = new();
 
+    private string releaseOf(ISubscriptionSource source) => ReleaseName ?? ReleaseIdentity.Of(source.ImplementationType);
+
     /// <summary>
     ///     Whether any projection keeps a prior version, with or without a number (marten#6420). Reads the registrations,
     ///     like <see cref="HasAnyWaitingForRelease" />.
@@ -166,8 +168,8 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
     /// <summary>
     ///     Find the version that is served here for every projection with <c>KeepPriorVersion()</c> without a number, so
     ///     that from here on it is a projection with that number (marten#6420). An event store calls this once, before
-    ///     <see cref="AssertValidity" /> and before it configures any storage. It costs one query, and one for each of
-    ///     at most eight databases while nothing is stored about the version yet.
+    ///     <see cref="AssertValidity" /> and before it configures any storage. It costs one query, and
+    ///     for each projection one for at most eight databases while nothing is stored about its version yet.
     /// </summary>
     /// <remarks>
     ///     Never throws for what it finds: a tool that only needs the configuration goes on, and
@@ -187,7 +189,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             _priorVersionProblems.Remove(source.Name);
             try
             {
-                prior = await finder.FindAsync(source.Name, source.Version, token).ConfigureAwait(false);
+                prior = await finder.FindAsync(source.Name, source.Version, releaseOf(source), token).ConfigureAwait(false);
             }
             catch (Exception e) when (!token.IsCancellationRequested)
             {
@@ -631,7 +633,11 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         if (source.KeepsServedVersion)
         {
             var problem = _priorVersionProblems.GetValueOrDefault(source.Name);
-            shards = shards.Select(x => x with { KeepsServedVersion = true, PriorVersionProblem = problem }).ToArray();
+            var release = releaseOf(source);
+            shards = shards.Select(x => x with
+            {
+                KeepsServedVersion = true, PriorVersionProblem = problem, Release = release
+            }).ToArray();
         }
 
         if (source.PriorVersion is not { } prior) return shards;
