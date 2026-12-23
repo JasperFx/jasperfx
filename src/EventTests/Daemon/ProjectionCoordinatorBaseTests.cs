@@ -92,7 +92,7 @@ public class ProjectionCoordinatorBaseTests
         var storage = new RolloutStorage();
         var rollouts = new ProjectionRollouts(() => [new(TheShard.Name, TheShard.Version, true)],
             () => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([database.Database]), storage,
-            NullLogger.Instance) { RefreshAtMostEvery = TimeSpan.Zero };
+            NullLogger.Instance);
 
         var distributor = new FakeDistributor([]) { LockHeld = true };
         var coordinator = new TestCoordinator(distributor, new FakeDaemon(),

@@ -35,7 +35,7 @@ public class ProjectionRolloutsTests
 
         return new ProjectionRollouts(() => registered,
             () => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>(theDatabases.Select(x => x.Database).ToArray()),
-            theStorage, NullLogger.Instance) { RefreshAtMostEvery = TimeSpan.Zero };
+            theStorage, NullLogger.Instance) { MaximumAgeAtStart = TimeSpan.Zero };
     }
 
     private ProjectionRolloutRecord theRecord => theStorage.Records.ShouldHaveSingleItem();
@@ -179,11 +179,16 @@ public class ProjectionRolloutsTests
     public async Task many_daemons_that_start_at_once_ask_once()
     {
         var rollouts = start();
-        rollouts.RefreshAtMostEvery = TimeSpan.FromMinutes(1);
+        rollouts.MaximumAgeAtStart = TimeSpan.FromMinutes(1);
 
         await Task.WhenAll(Enumerable.Range(0, 512).Select(_ => rollouts.TryStartAsync(Claims53, Token)));
 
         theStorage.Reads.ShouldBe(1);
+
+        // But somebody who asks for news gets it
+        await start().ReleaseAsync("claims", 53, Token);
+        await rollouts.RefreshAsync(Token);
+        rollouts.IsHeld(Claims53).ShouldBeFalse();
     }
 
     [Fact]

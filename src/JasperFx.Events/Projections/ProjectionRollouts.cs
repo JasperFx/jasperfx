@@ -38,7 +38,7 @@ public sealed partial class ProjectionRollouts
     private readonly ConcurrentDictionary<VersionKey, bool> _inspected = new();
 
     private readonly SemaphoreSlim _refreshing = new(1, 1);
-    private long _refreshedAt;
+    private long _readAt;
     private int _heldReported;
 
     internal ProjectionRollouts(Func<IReadOnlyList<RegisteredVersion>> registered,
@@ -78,10 +78,10 @@ public sealed partial class ProjectionRollouts
     public IProjectionRolloutStorage Storage => _storage;
 
     /// <summary>
-    ///     How long an answer of the storage is good for. A node with hundreds of databases asks for the same thing for
-    ///     each of them when it starts, and that is one question.
+    ///     How old an answer of the storage may be for the start of a shard. A node with hundreds of databases and
+    ///     tenants asks the same thing for each of them, and that is one question.
     /// </summary>
-    internal TimeSpan RefreshAtMostEvery { get; set; } = TimeSpan.FromSeconds(1);
+    internal TimeSpan MaximumAgeAtStart { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
     ///     Release a held version, so that its agents start. Running applications pick the release up by themselves,
@@ -153,15 +153,19 @@ public sealed partial class ProjectionRollouts
     /// <remarks>
     ///     Costs nothing when no version waits for a release, and one query for the whole store while one does.
     /// </remarks>
-    public async Task RefreshAsync(CancellationToken token = default)
+    public Task RefreshAsync(CancellationToken token = default) => refreshAsync(TimeSpan.Zero, token);
+
+    // Callers that arrive together share a read, as long as it began after they asked
+    private async Task refreshAsync(TimeSpan maximumAge, CancellationToken token)
     {
         if (!needsRefresh()) return;
+
+        var oldest = Stopwatch.GetTimestamp() - (long)(maximumAge.TotalSeconds * Stopwatch.Frequency);
 
         await _refreshing.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            // Somebody else may have asked while this call was waiting
-            if (!needsRefresh() || Stopwatch.GetElapsedTime(_refreshedAt) < RefreshAtMostEvery) return;
+            if (!needsRefresh() || (_readAt != 0 && _readAt >= oldest)) return;
 
             await readAsync(token).ConfigureAwait(false);
             reportHeld();
@@ -184,7 +188,7 @@ public sealed partial class ProjectionRollouts
     /// </summary>
     internal async Task<bool> TryStartAsync(ShardName name, CancellationToken token)
     {
-        if (!IsReleased(name)) await RefreshAsync(token).ConfigureAwait(false);
+        if (!IsReleased(name)) await refreshAsync(MaximumAgeAtStart, token).ConfigureAwait(false);
         return IsReleased(name);
     }
 
@@ -247,6 +251,7 @@ public sealed partial class ProjectionRollouts
     private async Task readAsync(CancellationToken token)
     {
         var before = _snapshot;
+        var startedAt = Stopwatch.GetTimestamp();
         _snapshot = new Snapshot(await _storage.FetchAsync(token).ConfigureAwait(false));
 
         foreach (var key in waitingVersions().Where(x => _snapshot.StateOf(x) == null && !_inspected.ContainsKey(x)))
@@ -254,7 +259,7 @@ public sealed partial class ProjectionRollouts
             await releaseIfItRunsAlreadyAsync(key, token).ConfigureAwait(false);
         }
 
-        _refreshedAt = Stopwatch.GetTimestamp();
+        _readAt = startedAt;
 
         foreach (var key in waitingVersions().Where(x => before.StateOf(x) == null && !isHeld(x)))
         {
