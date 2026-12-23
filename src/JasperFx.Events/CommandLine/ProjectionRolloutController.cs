@@ -34,7 +34,8 @@ public interface IProjectionRolloutView
     void WriteRollouts(IReadOnlyList<ProjectionRolloutRow> rows);
 
     /// <summary>Everything the rollouts action found, for a script. Nothing else is written to the standard output.</summary>
-    void WriteReport(ProjectionRolloutReport report);
+    void WriteReport(ProjectionRolloutReport report)
+        => throw new NotSupportedException($"{GetType().Name} can't write a report for a script");
 
     void WriteMessage(string message);
     void WriteError(string message);
