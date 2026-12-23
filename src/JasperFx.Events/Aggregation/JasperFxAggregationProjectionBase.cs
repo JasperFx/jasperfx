@@ -202,6 +202,23 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     public void KeepPriorVersion(uint version)
     {
         PriorVersion = version;
+        KeepsServedVersion = false;
+    }
+
+    /// <summary>
+    /// The same as <see cref="KeepPriorVersion(uint)" />, for whichever version is being served when the application
+    /// starts. The store knows which one that is, so this line can stay when <see cref="ProjectionBase.Version" /> is
+    /// raised again, and does nothing for as long as it is not raised.
+    /// </summary>
+    /// <remarks>
+    /// The first release that starts after the current version has taken over serves the current version, and doesn't run
+    /// the prior one anymore. Until then every start gives the prior version, and nothing changes while the application runs.
+    /// See <see cref="DaemonSettings.ReleaseName" /> for what a release is.
+    /// </remarks>
+    public void KeepPriorVersion()
+    {
+        PriorVersion = null;
+        KeepsServedVersion = true;
     }
     public ShardName[] ShardNames() => [ShardName.Compose(Name, version: Version)];
 

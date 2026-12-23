@@ -25,6 +25,20 @@ public interface ISubscriptionSource
     /// </summary>
     uint? PriorVersion => null;
 
+    /// <summary>
+    /// The event store finds <see cref="PriorVersion" /> when it starts, see
+    /// <see cref="ProjectionBase.KeepsServedVersion" /> (marten#6420).
+    /// </summary>
+    bool KeepsServedVersion => false;
+
+    /// <summary>
+    /// Tells a source with <see cref="KeepsServedVersion" /> what its <see cref="PriorVersion" /> is.
+    /// </summary>
+    void UsePriorVersion(uint? version)
+    {
+        // Do nothing.
+    }
+
     SubscriptionType Type { get; }
     
     ProjectionLifecycle Lifecycle { get; }

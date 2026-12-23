@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using JasperFx.Core;
 using Microsoft.Extensions.Logging;
 
@@ -73,6 +74,9 @@ public sealed partial class ProjectionRollouts
         var all = _registeredInCode();
         if (all.Count == 0) return;
 
+        // Before the storage is read, because that is likely to fail for the same reason and says less about it
+        foreach (var version in newest()) assertIsKnown(version);
+
         // Before the state is read, so that nobody concludes that these versions are gone right after that
         var keeps = all.Any(x => x.PriorVersion != null);
         if (keeps) await _storage.WriteAsync(nodeRecords(Starts), CancellationToken.None).ConfigureAwait(false);
@@ -133,14 +137,20 @@ public sealed partial class ProjectionRollouts
     // Only reads
     private async Task<Decision> decideAsync(RegisteredVersion next, CancellationToken token)
     {
-        if (next.PriorVersion is not { } prior)
-        {
-            assertNothingIsDropped(next);
-            return default;
-        }
+        assertIsKnown(next);
 
         var key = new VersionKey(next.Name, next.Version);
         var stored = _snapshot.StateOf(key);
+
+        if (next.PriorVersion is not { } prior)
+        {
+            assertNothingIsDropped(next);
+
+            // So that the next version finds this one, also in a store where most databases have no events
+            return next.KeepsServedVersion && stored == null && !isHeld(key)
+                ? new Decision(ProjectionRolloutState.Retired)
+                : default;
+        }
 
         if (stored is { PriorVersion: { } servedNext } && stored.State != nameof(ProjectionRolloutState.Held))
         {
@@ -163,7 +173,11 @@ public sealed partial class ProjectionRollouts
                 : default;
         }
 
-        if (lastBefore(next) is { } last)
+        // The prior version was found, and is on its own here
+        var isServedAlone = _snapshot.StateOf(new VersionKey(next.Name, prior)) is
+            { PriorVersion: null, State: nameof(ProjectionRolloutState.Retired) };
+
+        if (lastBefore(next) is { } last && !(isServedAlone && last.Version < prior))
         {
             var state = ProjectionRollout.ParseState(last.State);
             if (state is ProjectionRolloutState.Building or ProjectionRolloutState.CaughtUp)
@@ -179,13 +193,23 @@ public sealed partial class ProjectionRollouts
                     $"Use KeepPriorVersion({served}).");
             }
         }
-        else if (!await isNeededAsync(next, prior, token).ConfigureAwait(false) && !isHeld(key))
+        else if (!isServedAlone && !await isNeededAsync(next, prior, token).ConfigureAwait(false) && !isHeld(key))
         {
             return new Decision(ProjectionRolloutState.Retired, "nothing was ever built for it here");
         }
 
         // From now on it is known what is served next to this version
         return isHeld(key) ? default : new Decision(ProjectionRolloutState.Building);
+    }
+
+    private static void assertIsKnown(RegisteredVersion version)
+    {
+        if (version.PriorVersionProblem is not { } problem) return;
+
+        if (problem is ProjectionVersionNotServedException) ExceptionDispatchInfo.Throw(problem);
+        throw new InvalidOperationException(
+            $"It is not known which version of projection '{version.Name}' is served here, so this application can't start. That is looked up once, when the event store is built, so start the application again. {problem.Message}",
+            problem);
     }
 
     // Stored so that every other process, and every one after this, comes to the same answer. Whoever stores something
@@ -203,9 +227,9 @@ public sealed partial class ProjectionRollouts
             await ReadAgainAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
-        if (_snapshot.StateOf(key)?.State == nameof(ProjectionRolloutState.Retired))
+        if (next.PriorVersion is { } prior && _snapshot.StateOf(key)?.State == nameof(ProjectionRolloutState.Retired))
         {
-            drop(next.Name, next.PriorVersion!.Value, decision.Reason ?? $"version {next.Version} replaced it");
+            drop(next.Name, prior, decision.Reason ?? $"version {next.Version} replaced it");
         }
     }
 
@@ -272,7 +296,9 @@ public sealed partial class ProjectionRollouts
         {
             throw new ProjectionVersionNotServedException(version.Name, version.Version, null,
                 incomplete.PriorVersion!.Value,
-                $"Version {incomplete.Version} has not caught up with it yet. Put KeepPriorVersion({incomplete.PriorVersion}) back until 'projections rollouts' says that version {incomplete.Version} is {ProjectionRolloutState.Promoted}.");
+                version.KeepsServedVersion
+                    ? $"Version {incomplete.Version} went back to being built while this application started. Start it again."
+                    : $"Version {incomplete.Version} has not caught up with it yet. Put KeepPriorVersion({incomplete.PriorVersion}) back until 'projections rollouts' says that version {incomplete.Version} is {ProjectionRolloutState.Promoted}.");
         }
     }
 }

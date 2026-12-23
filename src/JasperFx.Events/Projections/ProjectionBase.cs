@@ -72,6 +72,23 @@ public abstract class ProjectionBase : EventFilterable, IHasLogger
     /// </remarks>
     public uint? PriorVersion { get; protected set; }
 
+    /// <summary>
+    /// <see cref="PriorVersion" /> is not in the code: it is whichever version is being served when the event store starts,
+    /// and null once <see cref="Version" /> is that version. Set it with <c>KeepPriorVersion()</c> without a number
+    /// (marten#6420).
+    /// </summary>
+    public bool KeepsServedVersion { get; protected set; }
+
+    /// <summary>
+    /// The event store found the prior version of a projection with <see cref="KeepsServedVersion" />. It does that once,
+    /// before it looks at anything else of the projection.
+    /// </summary>
+    /// <param name="version">The version to keep, or null when there is none to keep here</param>
+    public virtual void UsePriorVersion(uint? version)
+    {
+        PriorVersion = version;
+    }
+
     public void OverwriteVersion(uint version)
     {
         Version = version;

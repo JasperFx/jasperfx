@@ -34,7 +34,9 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     /// <summary>
     ///     A process that was not heard of for this long is gone.
     /// </summary>
-    internal TimeSpan NodeExpiry { get; set; } = TimeSpan.FromSeconds(100);
+    internal TimeSpan NodeExpiry { get; set; } = DefaultNodeExpiry;
+
+    internal static readonly TimeSpan DefaultNodeExpiry = TimeSpan.FromSeconds(100);
 
     /// <summary>
     ///     The state of the version of <paramref name="name" /> as this process last read it, or null when nothing is
@@ -384,9 +386,11 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
 
     private IReadOnlyList<ProjectionRolloutRecord> nodeRecords(string state)
     {
-        return registered().Select(x => ShardName.Compose(x.Name, version: x.Version))
-            .Where(x => PairsOf(x).Count > 0)
-            .Select(x => new ProjectionRolloutRecord(x.Name, x.Version, ProjectionRolloutRecord.NodeScope(_nodeId), state))
+        return registered().Where(x => PairsOf(ShardName.Compose(x.Name, version: x.Version)).Count > 0)
+            .Select(x => new ProjectionRolloutRecord(x.Name, x.Version, ProjectionRolloutRecord.NodeScope(_nodeId), state)
+            {
+                Detail = x.Release
+            })
             .Distinct()
             .ToArray();
     }

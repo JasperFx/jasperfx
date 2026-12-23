@@ -129,27 +129,58 @@ nothing is stored yet, and settles for the rest of the life of the process which
 
 When the storage of the state can't be reached, a store that keeps a prior version does not start.
 
+## Without a Number
+
+`KeepPriorVersion()` without a number keeps whichever version is being served, so the line never has to change:
+
+```csharp
+public TripProjection()
+{
+    Version = 3;
+    KeepPriorVersion();
+}
+```
+
+The event store looks the number up when it is built, and it is an ordinary `KeepPriorVersion(2)` after that:
+
+| What is stored about version 3 | The prior version |
+| --- | --- |
+| `Held`, `Building` or `CaughtUp` | The one that is stored with it. |
+| `Promoted` | None. This process serves version 3 and doesn't run another one. Unless a process of the same release still runs the prior version: then it is that one. |
+| `Retired` | None. |
+| Nothing | The version that was served last, from what is stored about earlier versions and the progress in at most eight databases. None if version 3 is the one that runs already, or if there is nothing. |
+
+So the first release after version 3 was promoted reads version 3, and nobody has to remove anything. A process that restarts
+by accident goes along with the others of its release, which it recognizes by `DaemonSettings.ReleaseName` or else by the
+builds of the application and of the assemblies with the projection and its document. `StartAsync()`
+refuses with a `ProjectionVersionNotServedException` when another version is still being built, or when it can't be told which
+of two versions is complete. It refuses with an `InvalidOperationException` when the storage could not be reached. That is
+final for the process, because its documents were configured without a prior version by then.
+
 ## For Event Store Authors
 
 Two versions need two sets of documents, so a store has to opt in. A store that does not refuses a projection with
 `KeepPriorVersion()` when it validates its configuration.
 
 1. Override `CanKeepPriorVersions` on your `ProjectionGraph`.
-2. Implement `IEventStore<TOperations, TQuerySession>.OpenSession(database, tenantId, shardName)`, and bind the session to
+2. Await `ProjectionGraph.FindPriorVersionsAsync()` when the store is built, before anything looks at the projections. This is
+   for `KeepPriorVersion()` without a number, and reads nothing if there is no such projection. Call `SkipPriorVersions()`
+   instead for a tool that has no database.
+3. Implement `IEventStore<TOperations, TQuerySession>.OpenSession(database, tenantId, shardName)`, and bind the session to
    the documents of `shardName.Version`. Do the same for the batch you start for an `EventRange`, whose `ShardName` has the
    version too.
-3. Let every other session use the documents of `PriorVersion`. `AsyncShardsPublishingType()` already returns the shards of
+4. Let every other session use the documents of `PriorVersion`. `AsyncShardsPublishingType()` already returns the shards of
    that version.
-4. Tear down only the documents and the progression of `Version` for a rebuild.
-5. Return `ProjectionRollouts` from the event store. Await its `StartAsync()` before the first session and the first daemon,
+5. Tear down only the documents and the progression of `Version` for a rebuild.
+6. Return `ProjectionRollouts` from the event store. Await its `StartAsync()` before the first session and the first daemon,
    and use `ServedVersionOf()` for what a session reads. Dispose it with the store.
-6. Store a `SideEffectRight` with the progress of a shard, and return it from
+7. Store a `SideEffectRight` with the progress of a shard, and return it from
    `IEventDatabase.FetchProjectionPositionsAsync()`. Implement `IEventDatabase.TryMoveSideEffectsAsync()`: lock both rows,
    call `SideEffectMove.Apply()` and store the answer, in one transaction.
-7. When `EventRange.Agent.SideEffects` is set, make the update of the progress of that agent's own shard fail unless the row
+8. When `EventRange.Agent.SideEffects` is set, make the update of the progress of that agent's own shard fail unless the row
    has that `Epoch`. Do so for a first insert too. Make sure a node with an older version of the event store, which knows
    nothing of an epoch, can't update a row that has one.
-8. Resetting the progress of a shard for a rebuild must keep the right when `HandsOverSideEffectsAsync()` says that it may
+9. Resetting the progress of a shard for a rebuild must keep the right when `HandsOverSideEffectsAsync()` says that it may
    have one, and raise the epoch.
 9. For a composite, `ProjectionGraph.FindKeptDocument()` says which member writes a document in either version.
    `KeptDocument` has no current member when the new version dropped it, and no prior one when the member is new.

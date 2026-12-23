@@ -44,7 +44,12 @@ public interface IProjectionRolloutStorage
 
 /// <param name="Now">The time of the storage, which is the clock the times in the records are from.</param>
 /// <param name="Records">Every record that is stored.</param>
-public sealed record ProjectionRolloutSnapshot(DateTimeOffset Now, IReadOnlyList<ProjectionRolloutRecord> Records);
+public sealed record ProjectionRolloutSnapshot(DateTimeOffset Now, IReadOnlyList<ProjectionRolloutRecord> Records)
+{
+    // The processes that said recently that they are there
+    internal IEnumerable<ProjectionRolloutRecord> LiveNodes(TimeSpan expiry)
+        => Records.Where(x => x.IsNode && x.LastUpdated >= Now - expiry);
+}
 
 /// <summary>
 ///     One stored record about a projection version (marten#6420).
