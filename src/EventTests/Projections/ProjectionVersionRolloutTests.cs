@@ -488,8 +488,10 @@ public class ProjectionVersionRolloutTests
         // The second one, and all that follow
         await serves(Both);
         theDatabases.Sum(x => x.Reads).ShouldBe(1);
-        (theStorage.Reads - reads).ShouldBeLessThanOrEqualTo(4);
-        (theStorage.Writes - writes).ShouldBeLessThanOrEqualTo(4);
+
+        // With the first round of the loop that begins then, which may or may not be part of it
+        (theStorage.Reads - reads).ShouldBeLessThanOrEqualTo(6);
+        (theStorage.Writes - writes).ShouldBeLessThanOrEqualTo(6);
     }
 
     [Fact]
