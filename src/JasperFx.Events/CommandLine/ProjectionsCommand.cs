@@ -64,6 +64,14 @@ public class ProjectionsCommand: JasperFxAsyncCommand<ProjectionInput>
                 .ConfigureAwait(false);
         }
 
+        // marten#6420: how many new versions build at the same time. No daemon involved either.
+        if (input.Action is ProjectionAction.limits)
+        {
+            var stores = host.Services.GetServices<IEventStore>().ToArray();
+            return await new ProjectionBuildLimitController(stores, new ProjectionRolloutView()).ExecuteAsync(input)
+                .ConfigureAwait(false);
+        }
+
         var controller = new ProjectionController(new ProjectionHost(host), new ConsoleView());
 
         return await controller.Execute(input).ConfigureAwait(false);

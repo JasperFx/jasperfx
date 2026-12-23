@@ -33,10 +33,10 @@ public class ProjectionController
             return false;
         }
 
-        if (input.Action is ProjectionAction.release or ProjectionAction.rollouts)
+        if (input.Action is ProjectionAction.release or ProjectionAction.rollouts or ProjectionAction.limits)
         {
-            // ProjectionsCommand hands these to ProjectionRolloutController; they never run a daemon
-            AnsiConsole.MarkupLine("[red]The release and rollouts actions are run by ProjectionRolloutController[/]");
+            // ProjectionsCommand hands these to a controller of their own; they never run a daemon
+            AnsiConsole.MarkupLine("[red]The release, rollouts and limits actions are run by ProjectionsCommand[/]");
             return false;
         }
 

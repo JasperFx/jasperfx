@@ -36,7 +36,12 @@ public enum ProjectionAction
     /// Give up on a version that is being built next to the prior one, so that another version can take its place
     /// (marten#6420)
     /// </summary>
-    abandon
+    abandon,
+
+    /// <summary>
+    /// Show or change how many shards build a new version of a projection at the same time (marten#6420)
+    /// </summary>
+    limits
 }
 
 public class ProjectionInput: NetCoreInput
@@ -130,6 +135,18 @@ public class ProjectionInput: NetCoreInput
     [Description("With the rollouts action: fail when this application would refuse to start here, because its versions don't follow up what is served. Ask this before a deployment")]
     [FlagAlias("assert-deployable", longAliasOnly: true)]
     public bool AssertDeployableFlag { get; set; }
+
+    [Description("With the limits action: how many shards may build a new version of a projection at the same time per database. 0 is no limit")]
+    [FlagAlias("per-database", longAliasOnly: true)]
+    public int? PerDatabaseFlag { get; set; }
+
+    [Description("With the limits action: the same per database server, over all of its databases and all nodes. 0 is no limit")]
+    [FlagAlias("per-server", longAliasOnly: true)]
+    public int? PerServerFlag { get; set; }
+
+    [Description("With the limits action: go back to the limits in the configuration of the application")]
+    [FlagAlias("reset", longAliasOnly: true)]
+    public bool ResetFlag { get; set; }
 
     [Description("Maximum number of projections to rebuild concurrently within a single database. Caps the per-database rebuild fan-out for one-off operational rebuilds. Default is unbounded.")]
     [FlagAlias("max-concurrent", longAliasOnly: true)]
