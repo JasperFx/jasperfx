@@ -43,6 +43,137 @@ public class CompositeKeepPriorVersionTests
     // The name of an aggregate projection is the name of its document
     private static string shortened(ShardName name) => name.Identity.Replace("CompositeKeepPriorVersionTests.", "");
 
+    // What a store does when it starts
+    private void theStoreServes(uint? version) => theGraph.All.Single(x => x.KeepsServedVersion).UsePriorVersion(version);
+
+    [Fact]
+    public void whichever_version_is_served()
+    {
+        theComposite.KeepPriorVersion();
+        theMembers();
+
+        // Looked at while it is still being configured, as the mapping of a document does
+        theComposite.PriorProjections().ShouldBeEmpty();
+
+        theStoreServes(2);
+        var rows = theProgressionRows();
+        rows["Claims:V3:All"].ShouldBe(["1 A:V3:All", "1 B:V3:All"]);
+        rows["Claims:V2:All"].ShouldBe(["1 A:V2:All", "1 B:V2:All"]);
+        theGraph.AllShards().ShouldAllBe(x => x.KeepsServedVersion);
+    }
+
+    [Fact]
+    public void whichever_version_is_served_when_that_is_the_current_one()
+    {
+        theComposite.KeepPriorVersion();
+        theMembers();
+        theStoreServes(null);
+
+        theProgressionRows().Keys.ShouldBe(["Claims:V3:All"]);
+        theComposite.PriorProjections().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void the_last_call_counts()
+    {
+        theMembers();
+        theComposite.KeepPriorVersion(2, prior => prior.Without("A"));
+        theComposite.KeepPriorVersion();
+        (theComposite.PriorVersion, theComposite.KeepsServedVersion).ShouldBe((null, true));
+
+        // The difference was about version 2, and is gone with it
+        theStoreServes(1);
+        theComposite.PriorProjections().Count.ShouldBe(2);
+
+        theComposite.KeepPriorVersion(2);
+        (theComposite.PriorVersion, theComposite.KeepsServedVersion).ShouldBe((2u, false));
+    }
+
+    // One release, and environments that got to another version. A and B are in version 1, C came in 2 and B went in 3
+    [Theory]
+    [InlineData(1u, "A B")]
+    [InlineData(2u, "A B C")]
+    public void one_release_for_environments_that_serve_another_version(uint served, string expected)
+    {
+        add(1, new AProjection(), new CProjection());
+        theComposite.KeepPriorVersion();
+        theComposite.UpToVersion(1, prior => prior.Without<CProjection>());
+        theComposite.UpToVersion(2, prior => prior.Add<OldBProjection>());
+        theGraph.AssertValidity("options");
+
+        theStoreServes(served);
+        theGraph.AssertValidity("options");
+        theComposite.PriorProjections().Select(x => x.Name.Replace("CompositeKeepPriorVersionTests.", "")).Order()
+            .ShouldBe(expected.Split(' '));
+        theComposite.PriorProjections().OfType<OldBProjection>().Single().Version.ShouldBe(served);
+    }
+
+    [Fact]
+    public void each_difference_is_about_the_version_right_after_it()
+    {
+        // The document of B was written by other code twice
+        theMembers();
+        theComposite.KeepPriorVersion();
+        theComposite.UpToVersion(2, prior => prior.Replace<BProjection, OldBProjection>());
+        theComposite.UpToVersion(1, prior => prior.Replace<OldBProjection>(new FormerBProjection()));
+        theGraph.AssertValidity("options");
+
+        theStoreServes(2);
+        theGraph.FindKeptDocument(typeof(B))!.Prior.ShouldBeOfType<OldBProjection>();
+
+        theStoreServes(1);
+        theComposite.PriorProjections()[1].ShouldBeOfType<FormerBProjection>();
+        theGraph.FindKeptDocument(typeof(B))!.Replacement.ShouldBeOfType<FormerBProjection>();
+    }
+
+    // Not for the first time in the environment that serves version 1
+    [Fact]
+    public void what_is_wrong_about_a_version_that_is_not_kept_here_is_an_error_too()
+    {
+        theMembers();
+        theComposite.KeepPriorVersion();
+        theComposite.UpToVersion(1, prior => prior.Without<CProjection>());
+        theComposite.UpToVersion(3, prior => prior.Without<AProjection>());
+        theStoreServes(null);
+
+        var problem = theProblem();
+        problem.ShouldContain("Without() names EventTests.Projections.Composite.CompositeKeepPriorVersionTests.CProjection, which is not a member");
+        problem.ShouldContain("up to version 3, and that is not a version before 3");
+    }
+
+    // It would be refused as soon as the version is raised, and only where there is a version to keep. So it is refused
+    // right away, everywhere
+    [Fact]
+    public void what_can_not_have_two_versions_is_refused_before_there_are_two()
+    {
+        theComposite.KeepPriorVersion();
+        theMembers();
+        theComposite.StageFor(1).Add(new CProjection());
+        theStoreServes(null);
+
+        theProblem().ShouldContain("keeps its prior version, but its member");
+    }
+
+    // The composite itself is a type of JasperFx or of the event store, and so is a snapshot. Neither changes when somebody
+    // changes a projection
+    [Fact]
+    public void a_release_is_recognized_by_the_code_of_the_members()
+    {
+        var elsewhere = Substitute.For<IProjectionSource<FakeOperations, FakeSession>, ICompositeMember>();
+        elsewhere.Name.Returns("elsewhere");
+        elsewhere.Version.Returns(3u);
+        ((ICompositeMember)elsewhere).ProjectionType.Returns(typeof(ShouldAssertException));
+
+        theComposite.KeepPriorVersion();
+        theMembers();
+        theComposite.StageFor(2).Add(elsewhere);
+
+        var release = theGraph.AllShards().Single().Release!;
+        release.ShouldContain(typeof(ShouldAssertException).Module.ModuleVersionId.ToString("N"));
+        release.ShouldContain(GetType().Module.ModuleVersionId.ToString("N"));
+        release.ShouldNotContain(typeof(ProjectionBase).Module.ModuleVersionId.ToString("N"));
+    }
+
     [Fact]
     public void every_member_runs_in_both_versions()
     {

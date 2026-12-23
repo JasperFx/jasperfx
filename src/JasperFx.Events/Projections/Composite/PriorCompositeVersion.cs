@@ -105,76 +105,64 @@ public class PriorCompositeVersion<TOperations, TQuerySession> where TOperations
         member is ICompositeMember declared ? declared.ProjectionType : member.ImplementationType;
 
     /// <summary>
-    /// The stages of the prior version, from the stages of the version the code is moving to
+    /// Every projection that is mentioned here
     /// </summary>
-    /// <param name="current"></param>
-    /// <param name="version">The prior version</param>
-    /// <param name="problems">What is wrong with this configuration</param>
-    /// <param name="replacements">The projection in the prior version, by the member it is replaced by now</param>
-    internal IEnumerable<ProjectionStage<TOperations, TQuerySession>> BuildStages(
-        IReadOnlyList<ProjectionStage<TOperations, TQuerySession>> current, uint version, List<string> problems,
-        out IReadOnlyDictionary<IProjectionSource<TOperations, TQuerySession>, IProjectionSource<TOperations, TQuerySession>> replacements)
-    {
-        var members = current.SelectMany(x => x.Projections).ToArray();
-        var removed = new HashSet<IProjectionSource<TOperations, TQuerySession>>(ReferenceEqualityComparer.Instance);
-        var replaced = new Dictionary<IProjectionSource<TOperations, TQuerySession>, IProjectionSource<TOperations, TQuerySession>>(ReferenceEqualityComparer.Instance);
+    internal IEnumerable<IProjectionSource<TOperations, TQuerySession>> Projections =>
+        _replacements.Select(x => x.Prior).Concat(_added.Select(x => x.Projection));
 
-        replacements = replaced;
+    /// <summary>
+    /// From the members of a version to the members of the version before it
+    /// </summary>
+    /// <param name="members"></param>
+    /// <param name="problems">What is wrong with this configuration</param>
+    internal void ApplyTo(List<PriorCompositeMember<TOperations, TQuerySession>> members, List<string> problems)
+    {
+        var before = members.ToArray();
+        var removed = new HashSet<PriorCompositeMember<TOperations, TQuerySession>>(ReferenceEqualityComparer.Instance);
+        var replaced = new HashSet<PriorCompositeMember<TOperations, TQuerySession>>(ReferenceEqualityComparer.Instance);
 
         foreach (var member in _left.Select(x => find(x, "Without"))) if (member != null) removed.Add(member);
-        foreach (var member in members.Where(x => _abandoned.Contains(x.Name))) removed.Add(member);
+        foreach (var member in before.Where(x => _abandoned.Contains(x.Projection.Name))) removed.Add(member);
 
         foreach (var replacement in _replacements)
         {
             if (find(replacement.Member, "Replace") is not { } member) continue;
 
-            if (removed.Contains(member) || !replaced.TryAdd(member, replacement.Prior))
+            if (removed.Contains(member) || !replaced.Add(member))
             {
-                problems.Add($"the prior version is told more than once what to do with member '{member.Name}'");
+                problems.Add($"the prior version is told more than once what to do with member '{member.Projection.Name}'");
                 continue;
             }
 
             // The progression of the prior version is under the name the member had, which is the name it still has
             // unless the old projection says otherwise
-            if (replacement.Prior is ProjectionBase prior && hasDefaultName(prior)) prior.Name = member.Name;
+            if (replacement.Prior is ProjectionBase prior && hasDefaultName(prior)) prior.Name = member.Projection.Name;
+            members[members.IndexOf(member)] = member with { Projection = replacement.Prior };
         }
 
-        var stages = new List<ProjectionStage<TOperations, TQuerySession>>();
-        foreach (var stage in current)
+        members.RemoveAll(removed.Contains);
+        foreach (var (stage, projection) in _added) members.Add(new(stage, null, projection));
+
+        PriorCompositeMember<TOperations, TQuerySession>? find(MemberReference reference, string method)
         {
-            var priorStage = stageFor(stage.Order);
-            foreach (var member in stage.Projections.Where(x => !removed.Contains(x)))
-            {
-                priorStage.Add(replaced.GetValueOrDefault(member) ?? stage.AnotherInstanceOf(member) ?? member);
-            }
-        }
-
-        foreach (var (stage, projection) in _added) stageFor(stage).Add(projection);
-
-        // A projection that both versions share keeps the version of the code, see ProjectionStage.RunsAsOneVersion
-        foreach (var projection in stages.SelectMany(x => x.Projections).Except(members)) projection.OverwriteVersion(version);
-
-        return stages.OrderBy(x => x.Order).ToArray();
-
-        ProjectionStage<TOperations, TQuerySession> stageFor(int order)
-        {
-            var stage = stages.FirstOrDefault(x => x.Order == order);
-            if (stage == null) stages.Add(stage = new ProjectionStage<TOperations, TQuerySession>(order) { RunsAsOneVersion = true });
-            return stage;
-        }
-
-        IProjectionSource<TOperations, TQuerySession>? find(MemberReference reference, string method)
-        {
-            var found = members.Where(reference.Matches).ToArray();
+            var found = before.Where(x => reference.Matches(x.Projection)).ToArray();
             if (found.Length == 1) return found[0];
 
             problems.Add(found.Length == 0
-                ? $"{method}() names {reference.Description}, which is not a member of the version the code is moving to. The members are {members.Select(x => $"'{x.Name}'").Join(", ")}"
-                : $"{method}() names {reference.Description}, and more than one member is that: {found.Select(x => $"'{x.Name}'").Join(", ")}. Use the name of the member instead");
+                ? $"{method}() names {reference.Description}, which is not a member of the version the code is moving to. The members are {before.Select(x => $"'{x.Projection.Name}'").Join(", ")}"
+                : $"{method}() names {reference.Description}, and more than one member is that: {found.Select(x => $"'{x.Projection.Name}'").Join(", ")}. Use the name of the member instead");
             return null;
         }
     }
 }
+
+/// <summary>
+/// A member of a prior version of a composite, and the member of the current version that it was or that replaced it
+/// </summary>
+internal sealed record PriorCompositeMember<TOperations, TQuerySession>(
+    int Stage,
+    IProjectionSource<TOperations, TQuerySession>? Current,
+    IProjectionSource<TOperations, TQuerySession> Projection) where TOperations : TQuerySession, IStorageOperations;
 
 /// <summary>
 /// marten#6420: a member of a composite projection that stands in for the projection it runs, like one that is resolved

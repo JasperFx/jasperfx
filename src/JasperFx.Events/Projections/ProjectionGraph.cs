@@ -159,11 +159,16 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
     internal string ReleaseOf(ISubscriptionSource source) => ReleaseName ?? ReleaseIdentity.Of(codeOf(source));
 
-    // A snapshot is a type of the event store. The code is in the document
+    // A snapshot is a type of the event store. The code is in the document. That of a composite is in its members, and
+    // one of those that is resolved from a container is known before it can be resolved
     private static IEnumerable<Type> codeOf(ISubscriptionSource source)
-        => source is IAggregateProjection aggregate
-            ? [source.ImplementationType, aggregate.AggregateType]
-            : [source.ImplementationType];
+    {
+        var types = source is CompositeProjection<TOperations, TQuerySession> composite
+            ? composite.AllProjections().SelectMany(codeOf)
+            : [source is ICompositeMember member ? member.ProjectionType : source.ImplementationType];
+
+        return source is IAggregateProjection aggregate ? types.Append(aggregate.AggregateType) : types;
+    }
 
     /// <summary>
     ///     Whether any projection keeps a prior version, with or without a number (marten#6420). Reads the registrations,
@@ -789,30 +794,34 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
                     $"Projection '{member.Name}' keeps {describe(member)}, but it is a member of the composite projection '{composite.Name}'. The members of a composite move to another version together, so call KeepPriorVersion() on the composite.";
             }
 
-            if (composite.PriorVersion == null) continue;
+            if (composite.PriorVersion == null && !composite.KeepsServedVersion) continue;
+
+            // Without a number too, and before there is a version to keep: otherwise the next version would be refused
+            // only where one is
+            var kept = describe(composite);
 
             foreach (var problem in composite.PriorProblems)
             {
-                yield return $"Composite projection '{composite.Name}' keeps prior version {composite.PriorVersion}, but {problem}.";
+                yield return $"Composite projection '{composite.Name}' keeps {kept}, but {problem}.";
             }
 
             foreach (var member in composite.AllProjections().Where(x => x.Version != composite.Version))
             {
                 yield return
-                    $"Composite projection '{composite.Name}' keeps prior version {composite.PriorVersion}, but its member '{member.Name}' is version {member.Version} and the composite is version {composite.Version}. Both versions of a member need progress of their own, so they have to have the version of the composite.";
+                    $"Composite projection '{composite.Name}' keeps {kept}, but its member '{member.Name}' is version {member.Version} and the composite is version {composite.Version}. Both versions of a member need progress of their own, so they have to have the version of the composite.";
             }
 
             foreach (var nested in composite.AllProjections().Concat(composite.PriorProjections()).Distinct()
                          .OfType<CompositeProjection<TOperations, TQuerySession>>())
             {
                 yield return
-                    $"Composite projection '{composite.Name}' keeps prior version {composite.PriorVersion}, but its member '{nested.Name}' is a composite projection too. KeepPriorVersion() is not supported with a composite in a composite.";
+                    $"Composite projection '{composite.Name}' keeps {kept}, but its member '{nested.Name}' is a composite projection too. KeepPriorVersion() is not supported with a composite in a composite.";
             }
 
             foreach (var name in composite.PriorProjections().GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Where(x => x.Count() > 1))
             {
                 yield return
-                    $"Composite projection '{composite.Name}' keeps prior version {composite.PriorVersion}, and more than one member of that version is named '{name.Key}'.";
+                    $"Composite projection '{composite.Name}' keeps {kept}, and more than one member of that version is named '{name.Key}'.";
             }
         }
 

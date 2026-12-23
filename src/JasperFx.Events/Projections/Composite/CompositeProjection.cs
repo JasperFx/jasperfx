@@ -128,15 +128,19 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
     }
 
     private readonly Lock _priorLock = new();
-    private PriorCompositeVersion<TOperations, TQuerySession>? _priorConfiguration;
+
+    // What the members were up to and including a version. One of these comes with the number in KeepPriorVersion()
+    private readonly List<Difference> _differences = [];
+
+    private sealed record Difference(uint Version, PriorCompositeVersion<TOperations, TQuerySession> Members, bool IsOfKeptVersion);
+
     private PriorComposite? _prior;
 
     private sealed record PriorComposite(
         uint Version,
         IReadOnlyList<IProjectionSource<TOperations, TQuerySession>> BuiltFrom,
         CompositeProjection<TOperations, TQuerySession> Composite,
-        IReadOnlyDictionary<IProjectionSource<TOperations, TQuerySession>, IProjectionSource<TOperations, TQuerySession>> Replacements,
-        IReadOnlyList<string> Problems);
+        IReadOnlyList<PriorCompositeMember<TOperations, TQuerySession>> Members);
 
     /// <summary>
     /// Keep running <paramref name="version" /> of this composite next to the current <see cref="ProjectionBase.Version" />,
@@ -171,7 +175,68 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
         lock (_priorLock)
         {
             PriorVersion = version;
-            _priorConfiguration = configuration;
+            KeepsServedVersion = false;
+            _differences.RemoveAll(x => x.IsOfKeptVersion);
+            _differences.Add(new Difference(version, configuration, true));
+            _prior = null;
+        }
+    }
+
+    /// <summary>
+    /// The same as <see cref="KeepPriorVersion(uint,Action{PriorCompositeVersion{TOperations,TQuerySession}})" />, for
+    /// whichever version is being served when the application starts. The store knows which one that is, so this line can
+    /// stay when <see cref="ProjectionBase.Version" /> is raised again, and does nothing for as long as it is not raised.
+    /// </summary>
+    /// <remarks>
+    /// When a member is new, gone or replaced, say so with <see cref="UpToVersion" />.
+    /// </remarks>
+    public void KeepPriorVersion()
+    {
+        lock (_priorLock)
+        {
+            PriorVersion = null;
+            KeepsServedVersion = true;
+            _differences.RemoveAll(x => x.IsOfKeptVersion);
+            _prior = null;
+        }
+    }
+
+    /// <summary>
+    /// The members of this composite changed after <paramref name="version" />. It says what was different in that version
+    /// and in every version before it, so one release fits environments that serve different versions. Use it once for each
+    /// version after which something changed, and remove it when nothing serves that version anymore.
+    /// </summary>
+    /// <remarks>
+    /// It is about the members as they were in the version right after it. It only matters while a prior version is kept,
+    /// see <see cref="KeepPriorVersion()" />.
+    /// </remarks>
+    /// <param name="version">The last version with these differences</param>
+    /// <param name="configure">What was different about the members</param>
+    public void UpToVersion(uint version, Action<PriorCompositeVersion<TOperations, TQuerySession>> configure)
+    {
+        var prior = new PriorCompositeVersion<TOperations, TQuerySession>();
+        configure(prior);
+        upToVersion(version, prior);
+    }
+
+    /// <summary>
+    /// For a store that has its own ways to add a member to a prior version
+    /// </summary>
+    protected void upToVersion(uint version, PriorCompositeVersion<TOperations, TQuerySession> configuration)
+    {
+        lock (_priorLock)
+        {
+            _differences.Add(new Difference(version, configuration, false));
+            _prior = null;
+        }
+    }
+
+    /// <inheritdoc />
+    public override void UsePriorVersion(uint? version)
+    {
+        lock (_priorLock)
+        {
+            PriorVersion = version;
             _prior = null;
         }
     }
@@ -184,12 +249,34 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
         Prior?.AllProjections() ?? [];
 
     /// <summary>
+    /// The members that a version had according to the configuration, whether that version is kept here or not. A member
+    /// that has not changed since is the one that is in <see cref="AllProjections" />.
+    /// </summary>
+    public IReadOnlyList<IProjectionSource<TOperations, TQuerySession>> PriorProjectionsOf(uint version) =>
+        membersOf(version, []).Select(x => x.Projection).ToArray();
+
+    /// <summary>
     /// The names of members of the prior version that nothing keeps up to date any more, because the configuration says so
     /// </summary>
-    public IReadOnlyCollection<string> AbandonedPriorMembers =>
-        PriorVersion == null || _priorConfiguration == null
-            ? []
-            : _priorConfiguration.Abandoned.Where(x => AllProjections().All(member => !member.Name.EqualsIgnoreCase(x))).ToArray();
+    public IReadOnlyCollection<string> AbandonedPriorMembers
+    {
+        get
+        {
+            if (PriorVersion is not { } version) return [];
+
+            var names = AllProjections().Concat(PriorProjections()).Select(x => x.Name);
+            return differencesSince(version).SelectMany(x => x.Members.Abandoned)
+                .Except(names, StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+    }
+
+    /// <summary>
+    /// The projections of every version that the configuration says something about, whether that version is kept or not
+    /// </summary>
+    protected IEnumerable<IProjectionSource<TOperations, TQuerySession>> DescribedPriorProjections()
+    {
+        lock (_priorLock) return _differences.SelectMany(x => x.Members.Projections).ToArray();
+    }
 
     /// <summary>
     /// marten#6420: the prior version as a composite of its own, with the same name. It runs the shard of the prior
@@ -199,11 +286,39 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
 
     // The projection that Replace() paired with this one, in the other version
     internal IProjectionSource<TOperations, TQuerySession>? CounterpartOf(
-        IProjectionSource<TOperations, TQuerySession> member) => assemblePrior()?.Replacements
-        .Where(x => ReferenceEquals(x.Key, member) || ReferenceEquals(x.Value, member))
-        .Select(x => ReferenceEquals(x.Key, member) ? x.Value : x.Key).FirstOrDefault();
+        IProjectionSource<TOperations, TQuerySession> member) => assemblePrior()?.Members
+        .Where(x => x.Current != null && !ReferenceEquals(x.Current, x.Projection) &&
+                    (ReferenceEquals(x.Current, member) || ReferenceEquals(x.Projection, member)))
+        .Select(x => ReferenceEquals(x.Current, member) ? x.Projection : x.Current).FirstOrDefault();
 
-    internal IReadOnlyList<string> PriorProblems => assemblePrior()?.Problems ?? [];
+    /// <summary>
+    /// What is wrong with what the configuration says about any version, also one that is not kept here
+    /// </summary>
+    internal IReadOnlyList<string> PriorProblems
+    {
+        get
+        {
+            var problems = differencesSince(0).Where(x => x.Version >= Version)
+                .Select(x => $"it says what is different up to version {x.Version}, and that is not a version before {Version}")
+                .ToList();
+            membersOf(0, problems);
+            return problems;
+        }
+    }
+
+    // From the newest to the oldest, because each is about the members of the version after it
+    private IReadOnlyList<Difference> differencesSince(uint version)
+    {
+        lock (_priorLock) return _differences.Where(x => x.Version >= version).OrderByDescending(x => x.Version).ToArray();
+    }
+
+    private List<PriorCompositeMember<TOperations, TQuerySession>> membersOf(uint version, List<string> problems)
+    {
+        var members = Stages.SelectMany(stage => stage.Projections.Select(x =>
+            new PriorCompositeMember<TOperations, TQuerySession>(stage.Order, x, x))).ToList();
+        foreach (var difference in differencesSince(version)) difference.Members.ApplyTo(members, problems);
+        return members;
+    }
 
     /// <summary>
     /// The configuration is complete, so anything that asked for the prior version before that asks again
@@ -225,7 +340,6 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
         {
             if (_prior != null && isUpToDate(_prior)) return _prior;
 
-            var problems = new List<string>();
             var prior = new CompositeProjection<TOperations, TQuerySession>(Name)
             {
                 Version = version, Lifecycle = Lifecycle, Logger = Logger,
@@ -234,9 +348,29 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
             prior.replaceOptions(Options);
             prior.IncludedEventTypes.AddRange(IncludedEventTypes);
             prior.Stages.Clear();
-            prior.Stages.AddRange((_priorConfiguration ?? new()).BuildStages(Stages, version, problems, out var replacements));
 
-            return _prior = new PriorComposite(version, AllProjections(), prior, replacements, problems);
+            var now = AllProjections();
+            var members = membersOf(version, []).Select(ownInstance).ToArray();
+            foreach (var stage in members.GroupBy(x => x.Stage).OrderBy(x => x.Key))
+            {
+                var priorStage = new ProjectionStage<TOperations, TQuerySession>(stage.Key) { RunsAsOneVersion = true };
+                foreach (var member in stage) priorStage.Add(member.Projection);
+                prior.Stages.Add(priorStage);
+            }
+
+            // A projection that both versions share keeps the version of the code, see ProjectionStage.RunsAsOneVersion
+            foreach (var projection in prior.AllProjections().Except(now)) projection.OverwriteVersion(version);
+
+            return _prior = new PriorComposite(version, now, prior, members);
+        }
+
+        // Of a member that is the same in both versions. It has no counterpart then, because it is the same projection
+        PriorCompositeMember<TOperations, TQuerySession> ownInstance(PriorCompositeMember<TOperations, TQuerySession> member)
+        {
+            if (member.Current == null || !ReferenceEquals(member.Current, member.Projection)) return member;
+
+            var another = Stages.Single(x => x.Order == member.Stage).AnotherInstanceOf(member.Projection);
+            return another == null ? member : member with { Current = another, Projection = another };
         }
 
         bool isUpToDate(PriorComposite candidate) => candidate.Version == version && candidate.BuiltFrom.SequenceEqual(AllProjections());
