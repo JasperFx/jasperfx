@@ -256,6 +256,13 @@ public sealed class ProjectionVersionCleanup
             }
         }
 
+        // It may be paused: no application runs it, and it goes on with what is there as soon as one does
+        var own = records.FirstOrDefault(x => x.IsStore && x.Version == version);
+        if (own != null && ProjectionRollout.ParseState(own.State) is ProjectionRolloutState.Building or ProjectionRolloutState.CaughtUp)
+        {
+            objections.Add($"Version {version} is still being built. Give it up first, with 'projections abandon {name} --version {version}'.");
+        }
+
         var nodes = records.Count(x => x.IsNode && x.Version == version && stored.Now - x.LastUpdated < QuietPeriod);
         if (nodes > 0)
         {
