@@ -88,6 +88,55 @@ nothing is stored yet, and settles for the rest of the life of the process which
 
 When the storage of the state can't be reached, a store that keeps a prior version does not start.
 
+## Building Without Getting in the Way
+
+Building version 3 means loading and storing the whole history, on the same database servers that serve version 2. Two
+limits keep that in hand:
+
+```csharp
+// At most 2 shards per database build a new version at the same time...
+settings.MaxConcurrentSideEffectGateWarmupsPerDatabase = 2;
+
+// ...and at most 8 on all databases of one database server, over all nodes together
+settings.MaxConcurrentBuildsPerDatabaseServer = 8;
+```
+
+Neither is set by default. A shard that waits for its turn is started and has its agent, but loads nothing. It waits
+again after every page when the limit was lowered in the meantime. The first limit is the one that already applied to a
+version that catches up behind the [blue/green side effect gate](/events/); both ways of building share it.
+
+Version 2 is never limited by either. Where loading events or writing batches is throttled, a version that is being built
+can only use a part of the slots, and the rest stays free for what is served.
+
+The limits can be changed while the application runs, with the build that runs or any other of the same store:
+
+```bash
+dotnet run -- projections limits                                   # what is set
+dotnet run -- projections limits --per-server 16 --per-database 4
+dotnet run -- projections limits --per-server 0                    # no limit
+dotnet run -- projections limits --reset                           # back to the configuration
+```
+
+The nodes that build something follow within ten seconds or so. What was set this way is stored for the whole store and
+wins from the configuration until `--reset`.
+
+The nodes divide the slots of a server among themselves. Each gets an equal share, and what one doesn't use goes to the
+others. A node that disappears frees its slots after 30 seconds. When that record can't be reached, what is building goes
+on, and what waits keeps waiting.
+
+## Watching the Build
+
+Each node publishes two gauges on the meter of the event store, prefixed with its name (`marten` for Marten):
+
+| Metric | Unit | Meaning |
+| --- | --- | --- |
+| `{store}.projection.build.events_behind` | events | What the new versions on this node still have to process, over all of their shards |
+| `{store}.projection.build.shards` | shards | How many shards of the new versions on this node are behind, including the ones that wait for a slot |
+
+They are tagged with `projection` and `version`, and with nothing else: a series for each tenant or database would be too
+many. Sum them over the nodes to see how much work is left, or to scale on it. A shard that no node runs is in neither;
+the host that distributes the agents knows about those.
+
 ## For Event Store Authors
 
 Two versions need two sets of documents, so a store has to opt in. A store that does not refuses a projection with
@@ -110,3 +159,7 @@ Two versions need two sets of documents, so a store has to opt in. A store that 
    nothing of an epoch, can't update a row that has one.
 8. Resetting the progress of a shard for a rebuild must keep the right when `HandsOverSideEffectsAsync()` says that it may
    have one, and raise the epoch.
+9. To make the limit per database server hold for all nodes together, and to let it be changed at runtime, implement
+   `IProjectionBuildSlotStorage` and return it from `IEventStore.ProjectionBuildSlots`. Answer a claim with
+   `ProjectionBuildGrant.SlotsFor()`, one at a time per server, by the clock of the database. Like the state of a version
+   it lives in one database. Without it, the limit is for each node on its own.
