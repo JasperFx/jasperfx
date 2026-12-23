@@ -132,6 +132,36 @@ public class ProjectionVersionCleanupTests
         theRemoved.ShouldBeEmpty();
     }
 
+    // No application runs it at the moment, and what was built of it is all that is needed to go on
+    [Theory]
+    [InlineData("Building")]
+    [InlineData("CaughtUp")]
+    public async Task not_while_it_is_being_built(string state)
+    {
+        registers(55, 53);
+        await theStorage.WriteAsync([
+            new("claims", 54, ProjectionRolloutRecord.StoreScope, state) { PriorVersion = 53 }
+        ], Token);
+
+        (await execute("cleanup", "claims", "--version", "54", "--yes")).ShouldBeFalse();
+
+        theView.Plans.ShouldHaveSingleItem().Objections.ShouldHaveSingleItem().ShouldContain("projections abandon claims --version 54");
+        theRemoved.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task a_version_that_was_given_up()
+    {
+        registers(55, 53);
+        await theStorage.WriteAsync([
+            new("claims", 54, ProjectionRolloutRecord.StoreScope, "Held") { PriorVersion = 53 }
+        ], Token);
+
+        (await execute("cleanup", "claims", "--version", "54", "--yes")).ShouldBeTrue();
+
+        theRemoved.ShouldBe(["one", "two"]);
+    }
+
     [Fact]
     public async Task not_while_a_node_has_it()
     {
