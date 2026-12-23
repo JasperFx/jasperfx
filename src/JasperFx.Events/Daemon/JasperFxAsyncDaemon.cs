@@ -583,11 +583,20 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             // marten#6003: teardown cleared the projection's slice index, and this rebuild writes it again from here
             await markSliceIndexStartAsync(agent, floor).ConfigureAwait(false);
 
-            var request = new SubscriptionExecutionRequest(floor, ShardExecutionMode.Rebuild, errorOptions, this)
+            // marten#6420: a version without the side effects never gets past the one that has them, or the events in
+            // between would never get any when it takes over. The rest follows when it runs again.
+            var sideEffects = await findSideEffectsAsync(agent.Name, _cancellation.Token).ConfigureAwait(false);
+            var isLimited = sideEffects is { Silent: true } && sideEffects.OwnerPosition < highWaterMark;
+            if (isLimited) highWaterMark = sideEffects!.OwnerPosition;
+
+            if (highWaterMark > floor || !isLimited)
             {
-                SideEffects = await findSideEffectsAsync(agent.Name, _cancellation.Token).ConfigureAwait(false)
-            };
-            await agent.ReplayAsync(request, highWaterMark, shardTimeout).ConfigureAwait(false);
+                var request = new SubscriptionExecutionRequest(floor, ShardExecutionMode.Rebuild, errorOptions, this)
+                {
+                    SideEffects = sideEffects, DisableOptimizedReplay = isLimited
+                };
+                await agent.ReplayAsync(request, highWaterMark, shardTimeout).ConfigureAwait(false);
+            }
 
             await _semaphore.WaitAsync(_cancellation.Token).ConfigureAwait(false);
 
@@ -668,7 +677,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         SideEffectStanding? sideEffects;
         try
         {
-            sideEffects = await findSideEffectsAsync(shard.Name, _cancellation.Token).ConfigureAwait(false);
+            sideEffects = await findSideEffectsAsync(shard.Name, _cancellation.Token, mayShare: true)
+                .ConfigureAwait(false);
 
             // marten#6420: when the side effects were handed over, where that happened is known exactly
             gateMark = sideEffects is { Silent: false, Epoch: not null }

@@ -67,7 +67,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // One read serves all the tenant shards that start together
     private readonly ConcurrentDictionary<string, (long ReadAt, Task<IReadOnlyList<ProjectionPosition>> Positions)> _positions = new();
 
-    private async Task<SideEffectStanding?> findSideEffectsAsync(ShardName name, CancellationToken token)
+    private async Task<SideEffectStanding?> findSideEffectsAsync(ShardName name, CancellationToken token,
+        bool mayShare = false)
     {
         if (_store.ProjectionRollouts is not { } rollouts) return null;
 
@@ -85,7 +86,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         if (rollouts.PairsOf(name).Count == 0) return null;
 
-        if (_catchingUp) _positions.TryRemove(name.Name, out _);
+        if (!mayShare) _positions.TryRemove(name.Name, out _);
         var versions = versionsOf(name, await sharedPositionsAsync(name.Name).ConfigureAwait(false));
         var owner = rollouts.OwnerOf(name, versions);
         var standing = ProjectionVersionPair.StandingOf(name, owner, versions);

@@ -189,6 +189,30 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     }
 
     /// <summary>
+    ///     The state of a version as it is stored right now, or null when nothing is stored for it. One query.
+    /// </summary>
+    public async Task<ProjectionRolloutState?> FetchStateAsync(string projectionName, uint version,
+        CancellationToken token = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectionName);
+
+        await ReadAgainAsync(token).ConfigureAwait(false);
+        return StateOf(ShardName.Compose(projectionName, version: version));
+    }
+
+    /// <summary>
+    ///     Whether the side effects of this shard are, or were, handed over between versions. The right to perform them
+    ///     is stored with the progress of the shard then, and has to outlive a reset of that progress.
+    /// </summary>
+    public async Task<bool> HandsOverSideEffectsAsync(ShardName name, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        if (_readAt == 0) await ReadAgainAsync(token).ConfigureAwait(false);
+        return PairsOf(name).Count > 0;
+    }
+
+    /// <summary>
     ///     Read the state, also when no version of this application waits for anything.
     /// </summary>
     internal async Task ReadAgainAsync(CancellationToken token)
