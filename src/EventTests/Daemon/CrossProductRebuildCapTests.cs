@@ -9,6 +9,7 @@ using JasperFx.Events.Aggregation;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Daemon.HighWater;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 using JasperFx.Events.Subscriptions;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
@@ -229,17 +230,36 @@ public class CrossProductRebuildCapTests
         harness.Loader.CellsLoaded.OrderBy(x => x).ShouldBe(expectedCells(["ProjA", "ProjB"], tenants));
     }
 
+    [Fact]
+    public async Task a_composite_is_rebuilt_up_to_the_mark_of_its_own_tenant()
+    {
+        // Each tenant numbers its events from 1, and the highest number in the database is another tenant's. A
+        // composite replay that runs up to that one records it as this tenant's progress, and the next events of this
+        // tenant, which get lower numbers, are never applied.
+        var tenants = tenantsNamed(2);
+        await using var harness = new RebuildHarness(tenants, ["Composite"], gated: false, composite: true);
+        harness.Detector.SetTenantMark("t1", 42);
+        harness.Detector.SetTenantMark("t2", 77);
+        harness.Database.FetchHighestEventSequenceNumber(Arg.Any<CancellationToken>()).Returns(Task.FromResult(77L));
+
+        await harness.Daemon.RebuildProjectionAsync("Composite", TestTimeout, TestContext.Current.CancellationToken)
+            .WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
+
+        harness.Loader.HighWaters["Composite:All:t1"].ShouldBe(42);
+        harness.Loader.HighWaters["Composite:All:t2"].ShouldBe(77);
+    }
+
     internal sealed class RebuildHarness : IAsyncDisposable
     {
         public RebuildHarness(string[] tenants, string[] projectionNames,
-            Action<DaemonSettings>? configureSettings = null, bool gated = true)
+            Action<DaemonSettings>? configureSettings = null, bool gated = true, bool composite = false)
         {
             Loader = new GatedInstrumentedLoader(gated);
 
-            var detector = new StubPartitionedDetector();
+            Detector = new StubPartitionedDetector();
             foreach (var tenantId in tenants)
             {
-                detector.SetTenantMark(tenantId, 42);
+                Detector.SetTenantMark(tenantId, 42);
             }
 
             Store = Substitute.For<IEventStore<FakeOperations, FakeSession>>();
@@ -277,7 +297,7 @@ public class CrossProductRebuildCapTests
 
             foreach (var name in projectionNames)
             {
-                var factory = new CompletingSubscriptionFactory();
+                var factory = new CompletingSubscriptionFactory(composite ? Loader : null);
                 var shard = new AsyncShard<FakeOperations, FakeSession>(new AsyncOptions(), ShardRole.Projection,
                     new ShardName(name), factory, new EventFilterable());
 
@@ -290,12 +310,13 @@ public class CrossProductRebuildCapTests
             }
 
             Daemon = new JasperFxAsyncDaemon<FakeOperations, FakeSession, IJasperFxProjection<FakeOperations>>(
-                Store, Database, new NulloLogger(), detector, projections);
+                Store, Database, new NulloLogger(), Detector, projections);
         }
 
         public IEventStore<FakeOperations, FakeSession> Store { get; }
         public IEventDatabase Database { get; }
         public GatedInstrumentedLoader Loader { get; }
+        public StubPartitionedDetector Detector { get; }
         public JasperFxAsyncDaemon<FakeOperations, FakeSession, IJasperFxProjection<FakeOperations>> Daemon { get; }
 
         public async ValueTask DisposeAsync()
@@ -339,6 +360,8 @@ public class CrossProductRebuildCapTests
 
         public ConcurrentBag<string> CellsLoaded { get; } = new();
 
+        public ConcurrentDictionary<string, long> HighWaters { get; } = new();
+
         public int PeakConcurrency => Volatile.Read(ref _peak);
 
         public int CurrentlyLoading => Volatile.Read(ref _current);
@@ -359,6 +382,7 @@ public class CrossProductRebuildCapTests
             }
 
             CellsLoaded.Add(request.Name.Identity);
+            HighWaters[request.Name.Identity] = request.HighWater;
 
             if (_gated)
             {
@@ -377,23 +401,29 @@ public class CrossProductRebuildCapTests
         }
     }
 
-    internal sealed class CompletingSubscriptionFactory : ISubscriptionFactory<FakeOperations, FakeSession>
+    internal sealed class CompletingSubscriptionFactory(IEventLoader? compositeLoader = null) : ISubscriptionFactory<FakeOperations, FakeSession>
     {
         public ISubscriptionExecution BuildExecution(IEventStore<FakeOperations, FakeSession> store,
             IEventDatabase database, ILoggerFactory loggerFactory, ShardName shardName)
-            => new CompletingExecution(shardName);
+            => new CompletingExecution(shardName, database, compositeLoader);
 
         public ISubscriptionExecution BuildExecution(IEventStore<FakeOperations, FakeSession> store,
             IEventDatabase database, ILogger logger, ShardName shardName)
-            => new CompletingExecution(shardName);
+            => new CompletingExecution(shardName, database, compositeLoader);
     }
 
     // Acknowledges every enqueued page immediately, which posts RangeCompleted back to the agent and
     // completes the rebuild replay once the page ceiling reaches the cell's high-water ceiling.
     internal sealed class CompletingExecution : ISubscriptionExecution
     {
-        public CompletingExecution(ShardName shardName)
+        private readonly IEventDatabase _database;
+        private readonly IEventLoader? _compositeLoader;
+
+        // With a loader, this replays the way a composite does
+        public CompletingExecution(ShardName shardName, IEventDatabase database, IEventLoader? compositeLoader)
         {
+            _database = database;
+            _compositeLoader = compositeLoader;
             ShardName = shardName;
         }
 
@@ -410,8 +440,11 @@ public class CrossProductRebuildCapTests
 
         public bool TryBuildReplayExecutor([NotNullWhen(true)] out IReplayExecutor? executor)
         {
-            executor = null;
-            return false;
+            executor = _compositeLoader == null
+                ? null
+                : new CompositeReplayExecutor(ShardName, _compositeLoader, this, _database, new AsyncOptions(),
+                    new NulloLogger());
+            return executor != null;
         }
 
         public Task ProcessImmediatelyAsync(SubscriptionAgent subscriptionAgent, EventPage events,

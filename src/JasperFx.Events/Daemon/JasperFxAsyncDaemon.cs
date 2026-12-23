@@ -579,6 +579,15 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             await markSliceIndexStartAsync(agent, floor).ConfigureAwait(false);
 
             var request = new SubscriptionExecutionRequest(floor, ShardExecutionMode.Rebuild, errorOptions, this);
+
+            // A composite replays itself up to the highest sequence in the database, unless the request says otherwise
+            // (marten#4705). Under per-tenant partitioning that is the highest of all tenants. Recorded as the progress
+            // of a tenant that is not that far, it hides that tenant's next events from the projection for good.
+            if (agent.Name.TenantId != null)
+            {
+                request = request with { StartingHighWater = highWaterMark };
+            }
+
             await agent.ReplayAsync(request, highWaterMark, shardTimeout).ConfigureAwait(false);
 
             await _semaphore.WaitAsync(_cancellation.Token).ConfigureAwait(false);
