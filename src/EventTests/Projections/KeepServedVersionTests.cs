@@ -475,6 +475,16 @@ public class KeepServedVersionTests
             .Message.ShouldContain("keeps its prior version, but it is a member of the composite projection 'Everything'");
     }
 
+    // The projection of a snapshot is a type of the event store itself, and then a release that only changes the document
+    // would look like the one before it
+    [Fact]
+    public void a_release_is_told_by_the_document_too()
+    {
+        var release = new FakeGraph().ReleaseOf(new SingleStreamProjection<ShouldAssertException, Guid>());
+        release.ShouldContain(typeof(ShouldAssertException).Module.ModuleVersionId.ToString("N"));
+        release.ShouldContain(GetType().Module.ModuleVersionId.ToString("N"));
+    }
+
     public record Claims(Guid Id, int Count);
 
     private sealed class ClaimsProjection : SingleStreamProjection<Claims, Guid>

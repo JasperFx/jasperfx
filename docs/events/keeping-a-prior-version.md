@@ -129,8 +129,9 @@ The event store looks the number up when it is built, and it is an ordinary `Kee
 
 So the first release after version 3 was promoted reads version 3, and nobody has to remove anything. A process that restarts
 by accident goes along with the others of its release, which it recognizes by `DaemonSettings.ReleaseName` or else by the
-builds of the application and of the projection's assembly. `StartAsync()`
-refuses with a `ProjectionVersionNotServedException` when it can't be told which of two versions is complete. It refuses with an `InvalidOperationException` when the storage could not be reached. That is
+builds of the application and of the assemblies with the projection and its document. `StartAsync()`
+refuses with a `ProjectionVersionNotServedException` when it can't be told which of two versions is complete. It refuses with
+an `InvalidOperationException` when the storage could not be reached. That is
 final for the process, because its documents were configured without a prior version by then.
 
 ## For Event Store Authors

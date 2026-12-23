@@ -1,4 +1,5 @@
 using System.Reflection;
+using JasperFx.Core;
 
 namespace JasperFx.Events.Projections;
 
@@ -8,14 +9,14 @@ namespace JasperFx.Events.Projections;
 internal static class ReleaseIdentity
 {
     /// <summary>
-    ///     The builds of the application and of the assembly that <paramref name="projectionType" /> is in.
+    ///     The builds of the application and of every assembly that the code of a projection is in.
     /// </summary>
-    public static string Of(Type projectionType)
+    public static string Of(IEnumerable<Type> code)
     {
-        var application = Assembly.GetEntryAssembly();
-        return application == null || application == projectionType.Assembly
-            ? buildOf(projectionType.Assembly)
-            : $"{buildOf(application)}+{buildOf(projectionType.Assembly)}";
+        var assemblies = code.Select(x => x.Assembly);
+        if (Assembly.GetEntryAssembly() is { } application) assemblies = assemblies.Append(application);
+
+        return assemblies.Select(buildOf).Distinct().Order(StringComparer.Ordinal).Join("+");
     }
 
     private static string buildOf(Assembly assembly)
