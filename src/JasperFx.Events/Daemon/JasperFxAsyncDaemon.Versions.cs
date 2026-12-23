@@ -372,7 +372,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             NextIsLocal = _catchingUp ? pair.RunsNext : isRunning(next.Name),
             PriorIsAlive = rollouts.IsAlive(pair.ProjectionName, pair.Prior),
             NextIsAlive = rollouts.IsAlive(pair.ProjectionName, pair.Next),
-            OwnerIsAlive = rollouts.IsAlive(pair.ProjectionName, owner.Name.Version),
+            OwnerIsAlive = rollouts.Registers(pair.ProjectionName, owner.Name.Version) ||
+                           rollouts.IsAlive(pair.ProjectionName, owner.Name.Version),
             OwnerIsStuck = shard.StuckSince <= patience || shard.BehindSince <= patience,
             NextHasCaughtUp = next.Sequence >= Math.Min(shard.PriorBefore, prior.Sequence)
         };

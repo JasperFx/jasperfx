@@ -82,6 +82,9 @@ internal sealed record ProjectionVersionSituation(ProjectionVersionPair Pair, Pr
 
     public bool NextIsAlive { get; init; }
 
+    /// <summary>
+    ///     This or another running application registers the version with the side effects, whichever that is.
+    /// </summary>
     public bool OwnerIsAlive { get; init; }
 
     /// <summary>

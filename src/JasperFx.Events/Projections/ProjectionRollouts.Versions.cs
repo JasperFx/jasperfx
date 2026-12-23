@@ -157,6 +157,12 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     }
 
     /// <summary>
+    ///     This process has the version.
+    /// </summary>
+    internal bool Registers(string projectionName, uint version)
+        => registered().Any(x => x.Name == projectionName && x.Version == version);
+
+    /// <summary>
     ///     Another process that is running registers this version.
     /// </summary>
     /// <param name="projectionName">The projection name, without a version.</param>
