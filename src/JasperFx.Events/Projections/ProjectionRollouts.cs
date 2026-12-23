@@ -136,17 +136,19 @@ public sealed partial class ProjectionRollouts
     /// <summary>
     ///     The state of every registered version that waits, or waited, for a release, and of every one that keeps a prior
     ///     version. Also of a version of the same projection that another release is still building, because this
-    ///     application may have to wait for that one. Read from the storage, not from what this process remembers.
+    ///     application may have to wait for that one, and of one that is not complete for everybody. Read from the storage,
+    ///     not from what this process remembers.
     /// </summary>
     public async Task<IReadOnlyList<ProjectionRollout>> AllAsync(CancellationToken token = default)
     {
         var all = _registeredInCode();
-        if (!all.Any(x => x.WaitsForRelease || x.PriorVersion != null || x.KeepsServedVersion)) return [];
+        if (all.Count == 0) return [];
 
         await readAsync(token).ConfigureAwait(false);
 
         var elsewhere = _snapshot.States
-            .Where(x => x.PriorVersion != null && ProjectionRollout.ParseState(x.State) != ProjectionRolloutState.Retired)
+            .Where(x => x.PriorVersion != null && (ProjectionRollout.ParseState(x.State) != ProjectionRolloutState.Retired ||
+                                                   _snapshot.ExemptionsOf(new VersionKey(x.ProjectionName, x.Version)).Any()))
             .Where(x => all.Any(y => y.Name == x.ProjectionName))
             .Select(x => new VersionKey(x.ProjectionName, x.Version));
 

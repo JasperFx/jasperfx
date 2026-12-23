@@ -295,6 +295,9 @@ public class ProjectionVersionRolloutTests
         var reported = (await exemption()).ShouldNotBeNull();
         (reported.TenantId, reported.Database, reported.Behind).ShouldBe(("acme", "two", 700L));
 
+        // Also seen from a release that has nothing but the new version
+        (await start(OnlyNext).AllAsync(Token)).ShouldHaveSingleItem().Exemptions.ShouldHaveSingleItem().Behind.ShouldBe(700);
+
         node.ReportExemptTenant("claims", 53, "acme", "two", 0, true);
         await node.BeatAsync(Token);
         (await exemption()).ShouldBeNull();
