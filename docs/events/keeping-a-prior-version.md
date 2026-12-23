@@ -105,10 +105,13 @@ The event store looks the number up when it is built, and it is an ordinary `Kee
 | What is stored about version 3 | The prior version |
 | --- | --- |
 | `Held`, `Building` or `CaughtUp` | The one that is stored with it. |
-| `Promoted` or `Retired` | None. This process serves version 3 and doesn't run another one. |
+| `Promoted` | None. This process serves version 3 and doesn't run another one. Unless a process of the same release still runs the prior version: then it is that one. |
+| `Retired` | None. |
 | Nothing | The version that was served last, from what is stored about earlier versions and the progress in at most eight databases. None if version 3 is the one that runs already, or if there is nothing. |
 
-So a process that starts after version 3 was promoted reads version 3, and nobody has to remove anything. `StartAsync()`
+So the first release after version 3 was promoted reads version 3, and nobody has to remove anything. A process that restarts
+by accident goes along with the others of its release, which it recognizes by `DaemonSettings.ReleaseName` or else by the
+builds of the application and of the projection's assembly. `StartAsync()`
 refuses with a `ProjectionVersionNotServedException` when another version is still being built, or when it can't be told which
 of two versions is complete. It refuses with an `InvalidOperationException` when the storage could not be reached. That is
 final for the process, because its documents were configured without a prior version by then.

@@ -211,8 +211,9 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     /// raised again, and does nothing for as long as it is not raised.
     /// </summary>
     /// <remarks>
-    /// An application that starts after the current version has taken over serves the current version, and doesn't run the
-    /// prior one anymore. Until then every start gives the prior version. Nothing changes while the application runs.
+    /// The first release that starts after the current version has taken over serves the current version, and doesn't run
+    /// the prior one anymore. Until then every start gives the prior version, and nothing changes while the application runs.
+    /// See <see cref="DaemonSettings.ReleaseName" /> for what a release is.
     /// </remarks>
     public void KeepPriorVersion()
     {
