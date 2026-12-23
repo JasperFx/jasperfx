@@ -126,20 +126,54 @@ public sealed partial class ProjectionRollouts
 
     /// <summary>
     ///     The state of every registered version that waits, or waited, for a release, and of every one that keeps a prior
-    ///     version. Read from the storage, not from what this process remembers.
+    ///     version. Also of a version of the same projection that another release is still building, because this
+    ///     application may have to wait for that one. Read from the storage, not from what this process remembers.
     /// </summary>
     public async Task<IReadOnlyList<ProjectionRollout>> AllAsync(CancellationToken token = default)
     {
-        if (!registered().Any(x => x.WaitsForRelease || x.PriorVersion != null)) return [];
+        var all = _registeredInCode();
+        if (!all.Any(x => x.WaitsForRelease || x.PriorVersion != null)) return [];
 
         await readAsync(token).ConfigureAwait(false);
 
-        return registered().Where(x => x.WaitsForRelease || x.PriorVersion != null)
+        var elsewhere = _snapshot.States
+            .Where(x => x.PriorVersion != null && ProjectionRollout.ParseState(x.State) != ProjectionRolloutState.Retired)
+            .Where(x => all.Any(y => y.Name == x.ProjectionName))
+            .Select(x => new VersionKey(x.ProjectionName, x.Version));
+
+        var rollouts = all.Where(x => x.WaitsForRelease || x.PriorVersion != null)
             .Select(x => new VersionKey(x.Name, x.Version))
+            .Concat(elsewhere)
             .Distinct()
             .Select(rolloutOf)
             .OrderBy(x => x.ProjectionName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(x => x.Version)
+            .ToArray();
+
+        // The names of the databases, not a look into them
+        var databases = rollouts.Any(isUnderway) ? await _databases().ConfigureAwait(false) : [];
+        return rollouts.Select(x => isUnderway(x) ? x with { WaitingFor = waitingFor(x, databases) } : x).ToArray();
+
+        static bool isUnderway(ProjectionRollout rollout) => rollout is
+        {
+            PriorVersion: not null, State: ProjectionRolloutState.Building or ProjectionRolloutState.CaughtUp
+        };
+    }
+
+    private IReadOnlyList<ProjectionRolloutDatabase> waitingFor(ProjectionRollout rollout,
+        IReadOnlyList<IEventDatabase> databases)
+    {
+        var reports = _snapshot.ReportsOf(new VersionKey(rollout.ProjectionName, rollout.Version))
+            .ToDictionary(x => x.Database!, StringComparer.Ordinal);
+
+        return databases.Select(x => reports.TryGetValue(x.Identifier, out var report)
+                ? new ProjectionRolloutDatabase(x.Identifier, ProjectionRollout.ParseState(report.State), report.Behind,
+                    report.Detail, report.LastUpdated)
+                : new ProjectionRolloutDatabase(x.Identifier, ProjectionRolloutState.Building, null,
+                    "nothing reported yet", null))
+            .Where(x => x.State <= rollout.State)
+            .OrderByDescending(x => x.Behind ?? long.MaxValue)
+            .ThenBy(x => x.Database, StringComparer.Ordinal)
             .ToArray();
     }
 

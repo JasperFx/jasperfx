@@ -56,8 +56,8 @@ public class ProjectionsCommand: JasperFxAsyncCommand<ProjectionInput>
                 .ConfigureAwait(false);
         }
 
-        // marten#6420: release a held projection version, or list them. No daemon involved.
-        if (input.Action is ProjectionAction.release or ProjectionAction.rollouts)
+        // marten#6420: release a held projection version, give one up, or list them. No daemon involved.
+        if (input.Action is ProjectionAction.release or ProjectionAction.rollouts or ProjectionAction.abandon)
         {
             var stores = host.Services.GetServices<IEventStore>().ToArray();
             return await new ProjectionRolloutController(stores, new ProjectionRolloutView()).ExecuteAsync(input)

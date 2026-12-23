@@ -49,6 +49,18 @@ public record ProjectionRollout(
     DateTimeOffset? Since = null)
 {
     /// <summary>
+    ///     The databases that are in the way of the next state, the one that is furthest behind first. Empty for a version
+    ///     that is <see cref="ProjectionRolloutState.Promoted" /> and for one that keeps no prior version.
+    /// </summary>
+    public IReadOnlyList<ProjectionRolloutDatabase> WaitingFor { get; init; } = [];
+
+    /// <summary>
+    ///     How many events the database that is the least far is behind on the prior version. Null when no database
+    ///     has reported anything.
+    /// </summary>
+    public long? Behind => WaitingFor.Max(x => x.Behind);
+
+    /// <summary>
     ///     Read a state as an event store wrote it, which is by its name. A name this version of JasperFx does not
     ///     know was written by a newer one, and every state after <see cref="ProjectionRolloutState.Held" /> means
     ///     the version was released, so it reads as <see cref="ProjectionRolloutState.Building" />.
@@ -58,3 +70,14 @@ public record ProjectionRollout(
             ? known
             : ProjectionRolloutState.Building;
 }
+
+/// <summary>
+///     How far a version is in one database (marten#6420), as the daemon of that database last reported it.
+/// </summary>
+/// <param name="Database">The identifier of the database.</param>
+/// <param name="State">How far the version is there.</param>
+/// <param name="Behind">How many events the shard that is the least far is behind on the prior version. Null when nothing was reported.</param>
+/// <param name="Detail">Which shards or tenants it is about.</param>
+/// <param name="ReportedAt">When the daemon said so. Null when it never did.</param>
+public record ProjectionRolloutDatabase(string Database, ProjectionRolloutState State, long? Behind, string? Detail,
+    DateTimeOffset? ReportedAt);

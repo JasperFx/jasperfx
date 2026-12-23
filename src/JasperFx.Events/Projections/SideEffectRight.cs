@@ -39,6 +39,13 @@ public sealed record SideEffectMove(ShardName From, ShardName To, long? FromEpoc
     public bool OnlyWhenNotAhead { get; init; }
 
     /// <summary>
+    ///     <see cref="From" /> was given up and <see cref="To" /> has the right already. Forget that it ever moved, so that
+    ///     nothing in the progress of <see cref="To" /> is in the way of a node that knows nothing about it, such as one of
+    ///     the release before. Refused until <see cref="To" /> is past everything that <see cref="From" /> has done.
+    /// </summary>
+    public bool Settle { get; init; }
+
+    /// <summary>
     ///     What both have to become, or null when the move no longer applies. Call this with the positions as they are
     ///     under a lock on both, and store the answer in the same transaction.
     /// </summary>
@@ -51,12 +58,19 @@ public sealed record SideEffectMove(ShardName From, ShardName To, long? FromEpoc
 
         if (source.SideEffects?.Epoch != FromEpoch || target.SideEffects?.Epoch != ToEpoch) return null;
 
+        var epoch = Math.Max(FromEpoch ?? 0, ToEpoch ?? 0) + 1;
+
+        if (Settle)
+        {
+            return source.SideEffects is not { After: not null } && target.SideEffects?.After <= target.Sequence
+                ? (source with { SideEffects = new SideEffectRight(epoch, null) }, target with { SideEffects = null })
+                : null;
+        }
+
         // Silent already, so somebody else moved it
         if (source.SideEffects is { After: null } || target.SideEffects is { After: not null }) return null;
 
         if (OnlyWhenNotAhead && target.Sequence > source.Sequence) return null;
-
-        var epoch = Math.Max(FromEpoch ?? 0, ToEpoch ?? 0) + 1;
 
         // Normally the position of the one that had the right. A rebuild sets that back, but not what was done before it
         var after = Math.Max(Math.Max(source.Sequence, target.Sequence), source.SideEffects?.After ?? 0);

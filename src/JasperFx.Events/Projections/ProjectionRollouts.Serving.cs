@@ -78,16 +78,10 @@ public sealed partial class ProjectionRollouts
         if (keeps) await _storage.WriteAsync(nodeRecords(Starts), CancellationToken.None).ConfigureAwait(false);
 
         await ReadAgainAsync(CancellationToken.None).ConfigureAwait(false);
-        foreach (var version in all.Where(x => all.All(y => y.Name != x.Name || y.PriorVersion != x.Version)))
+        foreach (var version in newest())
         {
-            if (version.PriorVersion is { } prior)
-            {
-                await decideAsync(version, prior).ConfigureAwait(false);
-            }
-            else
-            {
-                assertNothingIsDropped(version);
-            }
+            await applyAsync(version, await decideAsync(version, CancellationToken.None).ConfigureAwait(false))
+                .ConfigureAwait(false);
         }
 
         if (!_dropped.IsEmpty)
@@ -100,36 +94,73 @@ public sealed partial class ProjectionRollouts
         if (nodeRecords(Starts).Count > 0) Watch(false);
     }
 
-    private async Task decideAsync(RegisteredVersion next, uint prior)
+    /// <summary>
+    ///     What <see cref="StartAsync" /> would refuse, without starting anything and without storing anything. This is how
+    ///     a pipeline asks beforehand whether a release fits the environment it is about to go to.
+    /// </summary>
+    /// <returns>One exception for each projection that doesn't fit, none when this application can be deployed.</returns>
+    public async Task<IReadOnlyList<ProjectionVersionNotServedException>> FindConflictsAsync(
+        CancellationToken token = default)
     {
+        await ReadAgainAsync(token).ConfigureAwait(false);
+
+        var conflicts = new List<ProjectionVersionNotServedException>();
+        foreach (var version in newest())
+        {
+            try
+            {
+                await decideAsync(version, token).ConfigureAwait(false);
+            }
+            catch (ProjectionVersionNotServedException e)
+            {
+                conflicts.Add(e);
+            }
+        }
+
+        return conflicts;
+    }
+
+    // Every projection once, with the version that the code moves to
+    private IReadOnlyList<RegisteredVersion> newest()
+    {
+        var all = _registeredInCode();
+        return all.Where(x => all.All(y => y.Name != x.Name || y.PriorVersion != x.Version)).ToArray();
+    }
+
+    // What to store about the new version, and why the prior one is not needed if that is Retired
+    private readonly record struct Decision(ProjectionRolloutState? Store, string? Reason = null);
+
+    // Only reads
+    private async Task<Decision> decideAsync(RegisteredVersion next, CancellationToken token)
+    {
+        if (next.PriorVersion is not { } prior)
+        {
+            assertNothingIsDropped(next);
+            return default;
+        }
+
         var key = new VersionKey(next.Name, next.Version);
         var stored = _snapshot.StateOf(key);
-
-        // A release that comes back, while the one after it is still running. Nothing has kept the prior version up to
-        // date since that one took over, and the new version is complete
-        if (stored?.State == nameof(ProjectionRolloutState.Promoted) && stored.PriorVersion == prior
-                                                                     && IsAlive(next.Name, next.Version, true)
-                                                                     && !IsAlive(next.Name, prior, true))
-        {
-            await _storage.TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Retired, prior), stored.State,
-                CancellationToken.None).ConfigureAwait(false);
-            await ReadAgainAsync(CancellationToken.None).ConfigureAwait(false);
-            stored = _snapshot.StateOf(key);
-        }
 
         if (stored is { PriorVersion: { } servedNext } && stored.State != nameof(ProjectionRolloutState.Held))
         {
             if (stored.State == nameof(ProjectionRolloutState.Retired))
             {
-                drop(next.Name, prior, $"version {next.Version} replaced it");
+                return new Decision(ProjectionRolloutState.Retired, $"version {next.Version} replaced it");
             }
-            else if (servedNext != prior)
+
+            if (servedNext != prior)
             {
                 throw new ProjectionVersionNotServedException(next.Name, next.Version, prior, servedNext,
                     $"Use KeepPriorVersion({servedNext}).");
             }
 
-            return;
+            // A release that comes back, while the one after it is still running. Nothing has kept the prior version up
+            // to date since that one took over, and the new version is complete
+            return stored.State == nameof(ProjectionRolloutState.Promoted)
+                   && IsAlive(next.Name, next.Version, true) && !IsAlive(next.Name, prior, true)
+                ? new Decision(ProjectionRolloutState.Retired, $"version {next.Version} has gone on without it")
+                : default;
         }
 
         if (lastBefore(next) is { } last)
@@ -142,32 +173,40 @@ public sealed partial class ProjectionRollouts
             }
 
             var served = state == ProjectionRolloutState.Held ? last.PriorVersion!.Value : last.Version;
-            if (served != prior && !await runsAsync(next.Name, prior, served).ConfigureAwait(false))
+            if (served != prior && !await runsAsync(next.Name, prior, served, token).ConfigureAwait(false))
             {
                 throw new ProjectionVersionNotServedException(next.Name, next.Version, prior, served,
                     $"Use KeepPriorVersion({served}).");
             }
         }
-        else if (!await isNeededAsync(next, prior).ConfigureAwait(false) && !isHeld(key))
+        else if (!await isNeededAsync(next, prior, token).ConfigureAwait(false) && !isHeld(key))
         {
-            // So that every other process, and every one after this, comes to the same answer
-            await _storage.TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Retired, prior), stored?.State,
-                CancellationToken.None).ConfigureAwait(false);
-            await ReadAgainAsync(CancellationToken.None).ConfigureAwait(false);
-            if (_snapshot.StateOf(key)?.State == nameof(ProjectionRolloutState.Retired))
-            {
-                drop(next.Name, prior, "nothing was ever built for it here");
-            }
-
-            return;
+            return new Decision(ProjectionRolloutState.Retired, "nothing was ever built for it here");
         }
 
-        if (isHeld(key)) return;
-
         // From now on it is known what is served next to this version
-        await _storage.TryChangeStateAsync(storeRecord(key, ProjectionRolloutState.Building, prior), stored?.State,
-            CancellationToken.None).ConfigureAwait(false);
-        await ReadAgainAsync(CancellationToken.None).ConfigureAwait(false);
+        return isHeld(key) ? default : new Decision(ProjectionRolloutState.Building);
+    }
+
+    // Stored so that every other process, and every one after this, comes to the same answer. Whoever stores something
+    // else in the meantime is right, and what is stored after that is what counts.
+    private async Task applyAsync(RegisteredVersion next, Decision decision)
+    {
+        if (decision.Store is not { } state) return;
+
+        var key = new VersionKey(next.Name, next.Version);
+        var stored = _snapshot.StateOf(key);
+        if (stored?.State != state.ToString())
+        {
+            await _storage.TryChangeStateAsync(storeRecord(key, state, next.PriorVersion), stored?.State,
+                CancellationToken.None).ConfigureAwait(false);
+            await ReadAgainAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (_snapshot.StateOf(key)?.State == nameof(ProjectionRolloutState.Retired))
+        {
+            drop(next.Name, next.PriorVersion!.Value, decision.Reason ?? $"version {next.Version} replaced it");
+        }
     }
 
     private void drop(string projectionName, uint version, string reason)
@@ -186,15 +225,16 @@ public sealed partial class ProjectionRollouts
             .MaxBy(x => x.Version);
 
     // The version in the code was replaced once without KeepPriorVersion(), which leaves no trace but its progress
-    private async Task<bool> runsAsync(string projectionName, uint version, uint after)
-        => version > after && await sampleProgressAsync(projectionName, CancellationToken.None).ConfigureAwait(false) is
+    private async Task<bool> runsAsync(string projectionName, uint version, uint after,
+        CancellationToken token)
+        => version > after && await sampleProgressAsync(projectionName, token).ConfigureAwait(false) is
             { } progress && progress.Any(x => x.Name.Version == version);
 
     // Nothing is known about any version of the projection. A few databases tell whether the prior version is the one
     // that was running here until now
-    private async Task<bool> isNeededAsync(RegisteredVersion next, uint prior)
+    private async Task<bool> isNeededAsync(RegisteredVersion next, uint prior, CancellationToken token)
     {
-        var (progress, hasEvents) = await sampleAsync(next.Name, CancellationToken.None).ConfigureAwait(false);
+        var (progress, hasEvents) = await sampleAsync(next.Name, token).ConfigureAwait(false);
         if (progress == null)
         {
             throw new InvalidOperationException(

@@ -27,9 +27,16 @@ public enum ProjectionAction
     release,
 
     /// <summary>
-    /// List the projection versions registered with StartWhenReleased() and whether they are held (marten#6420)
+    /// List the projection versions that wait for a release or keep a prior version, with their state and what they
+    /// are waiting for (marten#6420)
     /// </summary>
-    rollouts
+    rollouts,
+
+    /// <summary>
+    /// Give up on a version that is being built next to the prior one, so that another version can take its place
+    /// (marten#6420)
+    /// </summary>
+    abandon
 }
 
 public class ProjectionInput: NetCoreInput
@@ -108,9 +115,21 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("yes", longAliasOnly: true)]
     public bool YesFlag { get; set; }
 
-    [Description("With the release or rollouts action: only this version of the projection")]
+    [Description("With the release, rollouts or abandon action: only this version of the projection")]
     [FlagAlias("version", longAliasOnly: true)]
     public uint? VersionFlag { get; set; }
+
+    [Description("With the rollouts action: write JSON, for a script or a pipeline")]
+    [FlagAlias("json", longAliasOnly: true)]
+    public bool JsonFlag { get; set; }
+
+    [Description("With the rollouts action: fail as long as a new version is not promoted in every database, which is when the prior version can be removed")]
+    [FlagAlias("assert-promoted", longAliasOnly: true)]
+    public bool AssertPromotedFlag { get; set; }
+
+    [Description("With the rollouts action: fail when this application would refuse to start here, because its versions don't follow up what is served. Ask this before a deployment")]
+    [FlagAlias("assert-deployable", longAliasOnly: true)]
+    public bool AssertDeployableFlag { get; set; }
 
     [Description("Maximum number of projections to rebuild concurrently within a single database. Caps the per-database rebuild fan-out for one-off operational rebuilds. Default is unbounded.")]
     [FlagAlias("max-concurrent", longAliasOnly: true)]

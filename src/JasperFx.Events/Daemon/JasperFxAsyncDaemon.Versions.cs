@@ -372,6 +372,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             NextIsLocal = _catchingUp ? pair.RunsNext : isRunning(next.Name),
             PriorIsAlive = rollouts.IsAlive(pair.ProjectionName, pair.Prior),
             NextIsAlive = rollouts.IsAlive(pair.ProjectionName, pair.Next),
+            PriorIsFirst = rollouts.IsFirst(pair.ProjectionName, pair.Prior),
             OwnerIsAlive = rollouts.Registers(pair.ProjectionName, owner.Name.Version) ||
                            rollouts.IsAlive(pair.ProjectionName, owner.Name.Version),
             OwnerIsStuck = shard.StuckSince <= patience || shard.BehindSince <= patience,
@@ -423,7 +424,12 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             _semaphore.Release();
         }
 
-        if (moved)
+        if (moved && move.Settle)
+        {
+            Logger.LogInformation("{Name} in database {Database} goes on as if {Next} was never there",
+                move.To.Identity, Database.Identifier, move.From.Identity);
+        }
+        else if (moved)
         {
             Logger.LogInformation("The side effects of {From} in database {Database} are handed over to {To}",
                 move.From.Identity, Database.Identifier, move.To.Identity);

@@ -139,6 +139,12 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     internal uint OwnerOf(ShardName name, IReadOnlyList<ProjectionPosition> versions)
         => ProjectionVersionPair.OwnerOf(name, knownPairs(name.Name), versions);
 
+    /// <summary>
+    ///     The version doesn't replace another one, or is done with that.
+    /// </summary>
+    internal bool IsFirst(string projectionName, uint version)
+        => knownPairs(projectionName).All(x => x.Pair.Next != version || x.State == ProjectionRolloutState.Retired);
+
     private IReadOnlyList<(ProjectionVersionPair Pair, ProjectionRolloutState? State)> knownPairs(string projectionName)
     {
         var registered = this.registered().Where(x => x.Name == projectionName).ToArray();

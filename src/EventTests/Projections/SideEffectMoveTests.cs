@@ -186,6 +186,33 @@ public class SideEffectMoveTests
     }
 
     [Fact]
+    public void once_a_version_is_given_up_the_prior_one_forgets_about_it()
+    {
+        // It is still behind what the other one has done
+        var back = situation(ProjectionRolloutState.Held, at(Prior, 900, 2, 1000), at(Next, 1000, 2)) with { PriorIsFirst = true };
+        back.Decide().ShouldBeNull();
+
+        var done = back with { Prior = at(Prior, 1000, 2, 1000), Owner = at(Prior, 1000, 2, 1000) };
+        var move = done.Decide().ShouldNotBeNull();
+        move.Settle.ShouldBeTrue();
+        var (from, to) = move.Apply(done.Next, done.Prior).ShouldNotBeNull();
+        from.SideEffects.ShouldBe(new SideEffectRight(3, null));
+        to.ShouldBe(at(Prior, 1000));
+
+        // It is still the one that has them, and may lose them again later
+        standingOf(Prior, from, to).ShouldBe(new SideEffectStanding(null, false, 0, 0));
+        standingOf(Next, from, to).Silent.ShouldBeTrue();
+        new SideEffectMove(Prior, Next, null, 3).Apply(to, from).ShouldNotBeNull().To.SideEffects.ShouldBe(new SideEffectRight(4, 1000));
+
+        // Once is enough, and not while the version before it could be mistaken for the one that has them
+        (done with { Prior = to, Owner = to, Next = from }).Decide().ShouldBeNull();
+        (done with { PriorIsFirst = false }).Decide().ShouldBeNull();
+        move.Apply(done.Next, at(Prior, 999, 2, 1000)).ShouldBeNull();
+        move.Apply(at(Next, 1000, 2, 900), done.Prior).ShouldBeNull();
+        situation(ProjectionRolloutState.Building, done.Prior, done.Next).Decide().ShouldBeNull();
+    }
+
+    [Fact]
     public void a_later_version_hands_them_back_to_the_one_before_it_first()
     {
         // The release with 52 and 53 comes back after the one with 53 and 54
@@ -281,8 +308,12 @@ public class SideEffectMoveTests
         {
             var from = owner();
             var to = from == Next ? random.Next(2) == 0 ? Prior : Later : Next;
+
+            // The first version may forget that it ever lost them
+            var settle = from == Prior && random.Next(3) == 0;
+            if (settle) (from, to) = (to, from);
             var result = new SideEffectMove(from, to, rows[from].SideEffects?.Epoch, rows[to].SideEffects?.Epoch)
-                { OnlyWhenNotAhead = random.Next(2) == 0 }.Apply(rows[from], rows[to]);
+                { OnlyWhenNotAhead = random.Next(2) == 0, Settle = settle }.Apply(rows[from], rows[to]);
             if (result == null) return;
             rows[from] = result.Value.From;
             rows[to] = result.Value.To;

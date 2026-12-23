@@ -83,6 +83,12 @@ internal sealed record ProjectionVersionSituation(ProjectionVersionPair Pair, Pr
     public bool NextIsAlive { get; init; }
 
     /// <summary>
+    ///     The prior version doesn't replace another one itself any more, so without an epoch it is still the one that has
+    ///     the side effects.
+    /// </summary>
+    public bool PriorIsFirst { get; init; }
+
+    /// <summary>
     ///     This or another running application registers the version with the side effects, whichever that is.
     /// </summary>
     public bool OwnerIsAlive { get; init; }
@@ -126,7 +132,16 @@ internal sealed record ProjectionVersionSituation(ProjectionVersionPair Pair, Pr
 
         if (Owner.Name.Version != Pair.Prior) return takeFromOutside();
 
-        if (State == ProjectionRolloutState.Held || !Pair.RunsNext) return null;
+        if (State == ProjectionRolloutState.Held)
+        {
+            // The release before this one may be of an older version of the event store, which can only go on with the
+            // prior version when there is no epoch
+            return PriorIsLocal && PriorIsFirst && Prior.SideEffects?.After <= Prior.Sequence
+                ? new SideEffectMove(Next.Name, Prior.Name, Next.SideEffects?.Epoch, Prior.SideEffects?.Epoch) { Settle = true }
+                : null;
+        }
+
+        if (!Pair.RunsNext) return null;
 
         var forward = new SideEffectMove(Prior.Name, Next.Name, Prior.SideEffects?.Epoch, Next.SideEffects?.Epoch);
 
