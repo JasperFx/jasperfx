@@ -106,7 +106,9 @@ again after every page when the limit was lowered in the meantime. The first lim
 version that catches up behind the [blue/green side effect gate](/events/); both ways of building share it.
 
 Version 2 is never limited by either. Where loading events or writing batches is throttled, a version that is being built
-can only use a part of the slots, and the rest stays free for what is served.
+can only use a part of the slots, and the rest stays free for what is served. All builds on a node together also use at
+most half of the connections in the pool of a database, for everything they do there. With a pool of 3 that is one
+connection, which leaves two for version 2 and for the rest of the application.
 
 The limits can be changed while the application runs, with the build that runs or any other of the same store:
 
@@ -163,3 +165,5 @@ Two versions need two sets of documents, so a store has to opt in. A store that 
    `IProjectionBuildSlotStorage` and return it from `IEventStore.ProjectionBuildSlots`. Answer a claim with
    `ProjectionBuildGrant.SlotsFor()`, one at a time per server, by the clock of the database. Like the state of a version
    it lives in one database. Without it, the limit is for each node on its own.
+10. Return the size of the connection pool from `IEventDatabase.MaxConnections`. Without it a build isn't held back when the
+    pool is small.
