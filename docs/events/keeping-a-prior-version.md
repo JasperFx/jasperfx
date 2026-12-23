@@ -33,7 +33,7 @@ shard (so for each tenant, when tenants have shards of their own):
 - When version 3 has caught up in every database of the store, the side effects go over to it. Version 2 keeps running, so
   it can still be served, and is the silent one from then on. That is before the deployment that removes version 2.
 - When version 3 gets stuck after that, for longer than `VersionTakeoverTime` (30 seconds), version 2 takes them back. The
-  same happens when the previous deployment, the one without version 3, comes back.
+  same happens when version 3 is rebuilt or given up, and when the previous deployment, the one without version 3, comes back.
 
 The silent version never gets past the one that has the side effects. That is what makes the hand-over exact: everything up
 to the position where it happens was done by the one, and everything after it is done by the other. The update of the
@@ -55,13 +55,38 @@ A version that keeps a prior one has a state for the whole store, in the same re
 | `Building` | It processes history. |
 | `CaughtUp` | It has caught up in every database, and the side effects are going over. |
 | `Promoted` | It has the side effects everywhere. |
-| `Retired` | No running application registers version 2 anymore. |
+| `Retired` | No running application registers version 2 anymore, or it was never needed here. |
 
 The node that runs the agents of a database compares the two versions there and reports it. Everybody else reads that one
 record, so neither starting up nor looking at the state depends on the number of databases.
 
 `ProjectionRollouts.AbandonAsync("Trip")` gives a version up: it goes back to `Held`, and version 2 takes the side effects
-back if version 3 had them already.
+back if version 3 had them already. Once version 2 is past everything that version 3 has done, nothing in its progress tells
+that there ever was a hand-over. That matters for a previous deployment with a version of the event store that knows nothing
+about it.
+
+From the command line, `projections abandon Trip` does the same. `projections rollouts` lists the versions with their state
+and how much they are behind, and the databases and tenants they wait for. For a deployment pipeline it has:
+
+| Option | |
+| --- | --- |
+| `--json` | Write everything as JSON to the standard output. Errors go to the standard error. |
+| `--assert-promoted` | Fail as long as a new version is not `Promoted`. This tells when `KeepPriorVersion()` can be removed. |
+| `--assert-deployable` | Fail when this build would refuse to start here, see below. It changes nothing. |
+
+## Which Version Is Served
+
+The same code goes to environments that may be a few releases apart, so the number in `KeepPriorVersion()` is an expectation.
+`ProjectionRollouts.StartAsync()` compares it with the state that is stored, or with the progress in a few databases when
+nothing is stored yet, and settles for the rest of the life of the process which version it serves (`ServedVersionOf()`).
+
+- A prior version that is replaced already does not run, nor does one that would have to be built from nothing in a store that
+  has events. The new version is served then.
+- `ProjectionVersionNotServedException` stops an application that would serve something incomplete: another version than the
+  prior one is served here, a newer version is still being built, or `KeepPriorVersion()` was removed too early. The message
+  says which version to keep. `ProjectionRollouts.FindConflictsAsync()` gives the same answer beforehand.
+
+When the storage of the state can't be reached, a store that keeps a prior version does not start.
 
 ## For Event Store Authors
 
@@ -75,12 +100,13 @@ Two versions need two sets of documents, so a store has to opt in. A store that 
 3. Let every other session use the documents of `PriorVersion`. `AsyncShardsPublishingType()` already returns the shards of
    that version.
 4. Tear down only the documents and the progression of `Version` for a rebuild.
-5. Return `ProjectionRollouts` from the event store, and call `Watch()` on it when the store runs or reads one of two
-   versions. Dispose it with the store.
+5. Return `ProjectionRollouts` from the event store. Await its `StartAsync()` before the first session and the first daemon,
+   and use `ServedVersionOf()` for what a session reads. Dispose it with the store.
 6. Store a `SideEffectRight` with the progress of a shard, and return it from
    `IEventDatabase.FetchProjectionPositionsAsync()`. Implement `IEventDatabase.TryMoveSideEffectsAsync()`: lock both rows,
    call `SideEffectMove.Apply()` and store the answer, in one transaction.
 7. When `EventRange.Agent.SideEffects` is set, make the update of the progress of that agent's own shard fail unless the row
    has that `Epoch`. Do so for a first insert too. Make sure a node with an older version of the event store, which knows
    nothing of an epoch, can't update a row that has one.
-8. Resetting the progress for a rebuild must keep the right, with a higher epoch.
+8. Resetting the progress of a shard for a rebuild must keep the right when `HandsOverSideEffectsAsync()` says that it may
+   have one, and raise the epoch.

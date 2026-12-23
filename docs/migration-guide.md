@@ -7,6 +7,10 @@
   * `IEventStore.RegisteredShardNames()` leaves held versions out, because a daemon doesn't start them. `RegisteredShardNames(true)` lists them.
   * `ShardStartFailureReason.Held` is new. It isn't transient.
 
+* **A projection can keep its prior version while a new one is built** ([marten#6420](https://github.com/JasperFx/marten/issues/6420)). `KeepPriorVersion(2)` runs both versions from one registration, hands the side effects over once the new version has caught up, and refuses to serve a version that is not complete. A store has to support it, see [Keeping a Prior Version of a Projection](/events/keeping-a-prior-version). Nothing changes for a projection that doesn't use it.
+  * **New store members, all with defaults**: `ProjectionGraph.CanKeepPriorVersions`, `ProjectionPosition.SideEffects` and `IEventDatabase.TryMoveSideEffectsAsync`.
+  * `projections abandon <name>` gives a version up, and `projections rollouts` has `--json`, `--assert-promoted` and `--assert-deployable`.
+
 * **`projections <action> <name>`** is the same as `projections <action> --projection <name>`, for every action.
 
 ## Key Changes in 3.35.0

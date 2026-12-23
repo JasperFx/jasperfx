@@ -53,10 +53,11 @@ To see what is held:
 dotnet run -- projections rollouts
 ```
 
-`ProjectionRollouts.AllAsync()` returns the same list, with the state of each version and since when it has it.
+`ProjectionRollouts.AllAsync()` returns the same list, with the state of each version and since when it has it. For a version that [keeps the prior one](/events/keeping-a-prior-version) it also has the databases it still waits for.
 
 ## Good to know
 
+- **It goes together with `KeepPriorVersion()`.** Only the new version waits then, and the [prior version](/events/keeping-a-prior-version) goes on.
 - **Replacing a held version is free.** Deploy version 3 while version 2 is still held, and version 2 is simply gone. Nothing was stored for it, and nothing has to be cleaned up.
 - **A version that already runs is not stopped.** Adding `StartWhenReleased()` to a version that already has progress has no effect: it counts as released. Only a version that never started can be held.
 - **A manually built daemon doesn't look for releases while it runs.** The hosted daemon does so continuously. A daemon you build yourself, and `projections run`, look when they start a shard.
