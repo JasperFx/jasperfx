@@ -375,6 +375,9 @@ public class ProjectionVersionRolloutTests
     private async Task<uint?> serves(ProjectionRollouts.RegisteredVersion[] registered)
     {
         await using var node = start(registered);
+
+        // Nobody drives this one, and its own loop would go round as often as it can until the process is gone
+        node.PollingInterval = TimeSpan.FromMinutes(1);
         await node.StartAsync(Token);
         return node.ServedVersionOf("claims");
     }
