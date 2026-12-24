@@ -118,8 +118,17 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 ? readPositions(name)
                 : last).Positions;
 
+    // A shard that is about to start with what was read before has to ask again
+    private void forgetPositions(string projectionName)
+    {
+        _positions.TryRemove(projectionName, out _);
+        Interlocked.Increment(ref _sideEffectMoves);
+    }
+
     private (long, Task<IReadOnlyList<ProjectionPosition>>) readPositions(string projectionName)
         => (Stopwatch.GetTimestamp(), Database.FetchProjectionPositionsAsync(projectionName, _cancellation.Token));
+
+    private int _sideEffectMoves;
 
     // The version with the side effects committed a page on this node, so the one that follows it hears it right away
     private void tellFollower(ShardState state)
@@ -421,6 +430,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
         finally
         {
+            // Also when it failed, because then it is anybody's guess
+            forgetPositions(move.From.Name);
             _semaphore.Release();
         }
 
@@ -484,7 +495,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 find(positions, from)?.SideEffects?.Epoch), token).ConfigureAwait(false);
         }
 
-        _positions.TryRemove(source.Name, out _);
+        forgetPositions(source.Name);
         lock (_versionsLock) _compareNow.TrySetResult();
     }
 

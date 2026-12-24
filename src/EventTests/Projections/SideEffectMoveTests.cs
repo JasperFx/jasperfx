@@ -340,7 +340,7 @@ public class SideEffectMoveTests
             }
 
             var ahead = Math.Max(rows[owner()].Sequence, rows[owner()].SideEffects?.After ?? 0);
-            rows.Values.ShouldAllBe(x => x.Sequence <= ahead);
+            rows.Values.Max(x => x.Sequence).ShouldBeLessThanOrEqualTo(ahead);
         }
 
         agents.Clear();
