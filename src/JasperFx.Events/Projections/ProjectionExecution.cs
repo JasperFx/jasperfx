@@ -115,7 +115,7 @@ public class ProjectionExecution<TOperations, TQuerySession> : ISubscriptionExec
         }
     }
 
-    public async Task HardStopAsync()
+    public virtual async Task HardStopAsync()
     {
         await _cancellation.CancelAsync().ConfigureAwait(false);
         _building.Complete();
@@ -352,9 +352,12 @@ public class ProjectionExecution<TOperations, TQuerySession> : ISubscriptionExec
         }
         catch (Exception e)
         {
-            _logger.LogError(e,
-                "Subscription {Name} failed while creating a SQL batch for updates for events from {Floor} to {Ceiling}",
-                _shardName.Identity, range.SequenceFloor, range.SequenceCeiling);
+            if (!CancellationExceptions.IsShardStopping(e, cancellationToken))
+            {
+                _logger.LogError(e,
+                    "Subscription {Name} failed while creating a SQL batch for updates for events from {Floor} to {Ceiling}",
+                    _shardName.Identity, range.SequenceFloor, range.SequenceCeiling);
+            }
 
             if (batch != null)
             {

@@ -144,6 +144,7 @@ public class BuildingBesideThePriorVersionTests
             Store = Substitute.For<IEventStore<FakeOperations, FakeSession>>();
             Store.Meter.Returns(new Meter("tests"));
             Store.MetricsPrefix.Returns("store");
+            Store.ActivitySource.Returns(new System.Diagnostics.ActivitySource("tests"));
             Store.TimeProvider.Returns(TimeProvider.System);
             Store.AutoCreateSchemaObjects.Returns(AutoCreate.None);
             Store.ContinuousErrors.Returns(new ErrorHandlingOptions());
@@ -175,6 +176,9 @@ public class BuildingBesideThePriorVersionTests
         public string[] Served { get; }
         public string[] Builds { get; }
 
+        /// <summary>What runs the shards, when it matters. By default a page is done as soon as it is handed over</summary>
+        public Func<ShardName, ISubscriptionExecution>? Executions { get; init; }
+
         public int LoadingBuilds => _pages.Held;
 
         public long ProgressFor(string identity) => _progress.GetValueOrDefault(identity);
@@ -204,10 +208,10 @@ public class BuildingBesideThePriorVersionTests
         private sealed class Factory(Harness harness, ShardName name) : ISubscriptionFactory<FakeOperations, FakeSession>
         {
             public ISubscriptionExecution BuildExecution(IEventStore<FakeOperations, FakeSession> store,
-                IEventDatabase database, ILoggerFactory loggerFactory, ShardName shardName) => new Execution(harness, name);
+                IEventDatabase database, ILoggerFactory loggerFactory, ShardName shardName) => harness.Executions?.Invoke(name) ?? new Execution(harness, name);
 
             public ISubscriptionExecution BuildExecution(IEventStore<FakeOperations, FakeSession> store,
-                IEventDatabase database, ILogger logger, ShardName shardName) => new Execution(harness, name);
+                IEventDatabase database, ILogger logger, ShardName shardName) => harness.Executions?.Invoke(name) ?? new Execution(harness, name);
         }
 
         private sealed class Execution(Harness harness, ShardName name) : ISubscriptionExecution

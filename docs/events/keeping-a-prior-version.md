@@ -108,6 +108,9 @@ version that catches up behind the [blue/green side effect gate](/events/); both
 Version 2 is never limited by either. Where loading events or writing batches is throttled, a version that is being built
 can only use a part of the slots, and the rest stays free for what is served.
 
+A node that stops while it builds drops the page it is working on, and the next node does that page again. So the version
+that is served never waits for that page before it moves to another node.
+
 The limits can be changed while the application runs, with the build that runs or any other of the same store:
 
 ```bash

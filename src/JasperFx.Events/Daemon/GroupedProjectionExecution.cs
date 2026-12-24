@@ -478,9 +478,12 @@ public class GroupedProjectionExecution : ISubscriptionExecution
         }
         catch (Exception e)
         {
-            _logger.LogError(e,
-                "Subscription {Name} failed while creating a SQL batch for updates for events from {Floor} to {Ceiling}",
-                ShardName.Identity, range.SequenceFloor, range.SequenceCeiling);
+            if (!CancellationExceptions.IsShardStopping(e, cancellationToken))
+            {
+                _logger.LogError(e,
+                    "Subscription {Name} failed while creating a SQL batch for updates for events from {Floor} to {Ceiling}",
+                    ShardName.Identity, range.SequenceFloor, range.SequenceCeiling);
+            }
 
             if (batch != null)
             {

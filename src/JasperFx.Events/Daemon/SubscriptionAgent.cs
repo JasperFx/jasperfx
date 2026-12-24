@@ -289,6 +289,12 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             // CatchUpAsync that had stopped the agent itself.
             await waitForCommandLoopAsync(token).ConfigureAwait(false);
 
+            // marten#6420: a build doesn't finish its page. Nothing is lost by that: the page is one transaction and
+            // has no side effects yet, so whoever builds on does it again. Finishing it would hold up the version that is
+            // served, because a node only gives its shards to another one when all of them have stopped. The drain below
+            // still waits until the page is really gone.
+            if (IsBuilding) await _execution.HardStopAsync().ConfigureAwait(false);
+
             await _execution.StopAndDrainAsync(token).ConfigureAwait(false);
         }
         catch (TaskCanceledException)
