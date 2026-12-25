@@ -1141,7 +1141,9 @@ from.
 - `EventAppendCompliance`: what `StartStream`, `AppendOptimistic` and `AppendExclusive` refuse (an existing stream, no
   events, a missing string-keyed stream, a lost optimistic race) and several streams in one unit of work. It is the first
   suite to assert `ComplianceExceptionKind.ExistingStreamIdCollision`. The Guid-keyed missing-stream pair is in
-  `EventFailureCategoryCompliance` (jasperfx#1469). No new seam.
+  `EventFailureCategoryCompliance` (jasperfx#1469). No new seam. Its two `a_refused_append_at_an_expected_version_*`
+  facts pin that an `Append(stream, expectedVersion, events)` refused for a version below the event count leaves nothing
+  in the session to save (jasperfx#1519).
 - `StreamIdentityGuardCompliance`: `Guid.Empty`, `""` and `null` name no stream, so a read, a live fold, `FetchLatest`
   or `CompactStreamAsync` never treats them as a wildcard (marten#6283). No new seam.
 - `EventTypeMappingCompliance`: the event type name, not the CLR type, is what a store resolves. A "new build" of the

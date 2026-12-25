@@ -421,6 +421,76 @@ public abstract class EventOperationsBaseContract
             .ParamName.ShouldBe("expectedVersion");
     }
 
+    // jasperfx#1519: the refusal used to come after the events had joined the stream's pending action, so they stayed
+    // in the unit of work with no expected version and the next save stored them unchecked.
+
+    [Fact]
+    public void a_refused_append_by_guid_leaves_nothing_in_the_unit_of_work()
+    {
+        var (store, seams) = guidKeyed();
+
+        Should.Throw<ArgumentOutOfRangeException>(() => store.Append(Guid.NewGuid(), 1, Started, Joined));
+
+        seams.Streams.ShouldBeEmpty();
+        seams.Calls.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void a_refused_append_by_key_leaves_nothing_in_the_unit_of_work()
+    {
+        var (store, seams) = stringKeyed();
+
+        Should.Throw<ArgumentOutOfRangeException>(() => store.Append("quest-1", 1, Started, Joined));
+
+        seams.Streams.ShouldBeEmpty();
+        seams.Calls.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void a_negative_expected_version_is_refused_before_the_store_sees_the_append()
+    {
+        var (byId, idSeams) = guidKeyed();
+        var (byKey, keySeams) = stringKeyed();
+
+        Should.Throw<ArgumentOutOfRangeException>(() => byId.Append(Guid.NewGuid(), -1, Started))
+            .ParamName.ShouldBe("expectedVersion");
+        Should.Throw<ArgumentOutOfRangeException>(() => byKey.Append("quest-1", -1))
+            .ParamName.ShouldBe("expectedVersion");
+
+        idSeams.Streams.ShouldBeEmpty();
+        keySeams.Streams.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void a_refused_append_by_guid_leaves_the_pending_action_as_it_was()
+    {
+        var (store, seams) = guidKeyed();
+        var id = Guid.NewGuid();
+        var pending = store.Append(id, Started);
+
+        // Two events pending after this call, so an expected version of 1 is refused
+        Should.Throw<ArgumentOutOfRangeException>(() => store.Append(id, 1, Joined))
+            .ParamName.ShouldBe("expectedVersion");
+
+        seams.Streams.ShouldHaveSingleItem().ShouldBeSameAs(pending);
+        pending.Events.Select(x => x.Data).ShouldBe([Started]);
+        pending.ExpectedVersionOnServer.ShouldBeNull();
+    }
+
+    [Fact]
+    public void a_refused_append_by_key_leaves_the_pending_action_as_it_was()
+    {
+        var (store, seams) = stringKeyed();
+        var pending = store.Append("quest-1", 4, Started);
+
+        Should.Throw<ArgumentOutOfRangeException>(() => store.Append("quest-1", 2, Joined, Joined))
+            .ParamName.ShouldBe("expectedVersion");
+
+        seams.Streams.ShouldHaveSingleItem().ShouldBeSameAs(pending);
+        pending.Events.Select(x => x.Data).ShouldBe([Started]);
+        pending.ExpectedVersionOnServer.ShouldBe(3);
+    }
+
     // ---- AppendOptimistic and AppendExclusive ----
 
     [Fact]
