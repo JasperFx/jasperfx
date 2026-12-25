@@ -140,21 +140,37 @@ public abstract class EventOperationsBase : IEventOperations
     ///     pending event count, and its string overload let a negative expected version through to the
     ///     database.
     ///     </para>
+    ///     <para>
+    ///     <b>A refused call leaves the unit of work as it found it (jasperfx#1519).</b> The guard used to run
+    ///     after the events had joined the stream's pending action, so a caught refusal left them there with
+    ///     no expected version, and the next save stored them unchecked. The events of the call alone are
+    ///     checked before any seam runs; if events already pending on the stream are what push the starting
+    ///     version below zero, this call's events are taken back out before the refusal is thrown.
+    ///     </para>
     /// </remarks>
     /// <param name="expectedVersion">The caller's expected version.</param>
     /// <param name="stream">The stream action, with the events of this call already added.</param>
-    private static long expectedStartingVersion(long expectedVersion, StreamAction stream)
+    /// <param name="appended">How many events this call added to <paramref name="stream" />.</param>
+    private static long expectedStartingVersion(long expectedVersion, StreamAction stream, int appended)
     {
         var starting = expectedVersion - stream.Events.Count;
 
         if (starting < 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(expectedVersion),
-                "The expected version cannot be less than the number of events being appended");
+            stream.RemoveLastEvents(appended);
+            throw expectedVersionTooLow();
         }
 
         return starting;
     }
+
+    private static void assertExpectedVersionCovers(long expectedVersion, object[] events)
+    {
+        if (expectedVersion < events.Length) throw expectedVersionTooLow();
+    }
+
+    private static ArgumentOutOfRangeException expectedVersionTooLow()
+        => new("expectedVersion", "The expected version cannot be less than the number of events being appended");
 
     // ---- StartStream ----
 
@@ -257,7 +273,13 @@ public abstract class EventOperationsBase : IEventOperations
 
     /// <inheritdoc />
     public StreamAction Append(Guid stream, long expectedVersion, params object[] events)
-        => expecting(Append(stream, events), expectedVersion);
+    {
+        assertStream(stream);
+        ArgumentNullException.ThrowIfNull(events);
+        assertExpectedVersionCovers(expectedVersion, events);
+
+        return expecting(AppendCore(stream, events), expectedVersion, events.Length);
+    }
 
     /// <inheritdoc />
     public StreamAction Append(string stream, long expectedVersion, IEnumerable<object> events)
@@ -265,7 +287,13 @@ public abstract class EventOperationsBase : IEventOperations
 
     /// <inheritdoc />
     public StreamAction Append(string stream, long expectedVersion, params object[] events)
-        => expecting(Append(stream, events), expectedVersion);
+    {
+        assertStream(stream);
+        ArgumentNullException.ThrowIfNull(events);
+        assertExpectedVersionCovers(expectedVersion, events);
+
+        return expecting(AppendCore(stream, events), expectedVersion, events.Length);
+    }
 
     // ---- AppendOptimistic ----
 
@@ -476,9 +504,9 @@ public abstract class EventOperationsBase : IEventOperations
             ? startStream(aggregateType, StreamIdGenerator.NewGuid(), events)
             : startStream(aggregateType, Guid.NewGuid().ToString(), events);
 
-    private StreamAction expecting(StreamAction stream, long expectedVersion)
+    private StreamAction expecting(StreamAction stream, long expectedVersion, int appended)
     {
-        stream.ExpectedVersionOnServer = expectedStartingVersion(expectedVersion, stream);
+        stream.ExpectedVersionOnServer = expectedStartingVersion(expectedVersion, stream, appended);
         return stream;
     }
 

@@ -138,6 +138,14 @@ public class StreamAction
         return this;
     }
 
+    // jasperfx#1519: takes back the events a refused Append(stream, expectedVersion, events) had just added to an
+    // action that was already pending, so the refusal leaves the unit of work as it was
+    internal void RemoveLastEvents(int count)
+    {
+        if (count <= 0) return;
+        _events.RemoveRange(_events.Count - count, count);
+    }
+
     public StreamAction AddEvent(IEvent @event)
     {
         if (@event.Id == Guid.Empty)

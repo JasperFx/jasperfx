@@ -488,7 +488,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             _agents = _agents.AddOrUpdate(agent.Name.Identity, agent);
 
             // jasperfx#534: a prior failed start for this identity has now been superseded by a success.
-            _lastStartFailures = _lastStartFailures.Remove(agent.Name.Identity);
+            _lastStartFailures = _lastStartFailures.RebuiltWithout(agent.Name.Identity);
             syncTenantPolling();
         }
         catch (Exception ex)
@@ -981,7 +981,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             }
             finally
             {
-                _agents = _agents.Remove(shardIdentity);
+                _agents = _agents.RebuiltWithout(shardIdentity);
                 syncTenantPolling();
                 await disposeAgentAsync(agent).ConfigureAwait(false);
             }
@@ -1027,7 +1027,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 }
                 finally
                 {
-                    _agents = _agents.Remove(shardName);
+                    _agents = _agents.RebuiltWithout(shardName);
                     syncTenantPolling();
                     await disposeAgentAsync(agent).ConfigureAwait(false);
 
@@ -1563,7 +1563,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         {
             if (_agents.TryFind(shardName, out var agent) && agent.Status == AgentStatus.Paused)
             {
-                _agents = _agents.Remove(shardName);
+                _agents = _agents.RebuiltWithout(shardName);
                 syncTenantPolling();
                 ejected = agent;
             }

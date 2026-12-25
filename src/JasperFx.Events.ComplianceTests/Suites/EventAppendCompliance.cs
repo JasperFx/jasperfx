@@ -298,6 +298,63 @@ public abstract class EventAppendCompliance<TFixture, TOperations, TQuerySession
         secondState.Version.ShouldBe(3);
     }
 
+    // ---- Append at an expected version ----
+
+    // jasperfx#1519: Append(stream, expectedVersion, events) refused a version below the event count only after the
+    // events had joined the session's pending action, so an application that caught the refusal and saved the session
+    // for its other work stored them with no version check.
+    [Fact]
+    public async Task a_refused_append_at_an_expected_version_leaves_nothing_to_save()
+    {
+        var streamId = Guid.NewGuid();
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).StartStream(streamId, new AppendLedgerOpened("Ada"), new AppendLedgerCredited(5));
+            await SaveChangesAsync(session);
+        }
+
+        await using (var session = OpenSession())
+        {
+            Should.Throw<ArgumentOutOfRangeException>(() => EventsFor(session).Append(streamId, 1,
+                new AppendLedgerCredited(10), new AppendLedgerCredited(20)));
+
+            // An earlier append on the same session keeps its events, and only the refused call's are dropped
+            EventsFor(session).Append(streamId, new AppendLedgerNoted("kept"));
+            Should.Throw<ArgumentOutOfRangeException>(() =>
+                EventsFor(session).Append(streamId, 1, new AppendLedgerCredited(30)));
+
+            await SaveChangesAsync(session);
+        }
+
+        await using var query = OpenSession();
+        var events = await EventsFor(query).FetchStreamAsync(streamId, token: Cancellation);
+        events.Select(x => x.Data).ShouldBe(new object[]
+        {
+            new AppendLedgerOpened("Ada"), new AppendLedgerCredited(5), new AppendLedgerNoted("kept")
+        });
+    }
+
+    // The string-keyed twin, on a stream that does not exist yet
+    [Fact]
+    public async Task a_refused_append_at_an_expected_version_to_a_string_key_leaves_nothing_to_save()
+    {
+        await useAsync(_stringConfiguration);
+        var key = newKey();
+
+        await using (var session = OpenSession())
+        {
+            Should.Throw<ArgumentOutOfRangeException>(() => EventsFor(session).Append(key, 1,
+                new AppendLedgerOpened("Ada"), new AppendLedgerCredited(5)));
+            Should.Throw<ArgumentOutOfRangeException>(() =>
+                EventsFor(session).Append(key, -1, new AppendLedgerCredited(10)));
+
+            await SaveChangesAsync(session);
+        }
+
+        await using var query = OpenSession();
+        (await EventsFor(query).FetchStreamStateAsync(key, Cancellation)).ShouldBeNull();
+    }
+
     // The Guid twin of store_on_multiple_streams_at_a_time, mixing a started stream with appends to an existing one
     [Fact]
     public async Task several_streams_commit_in_one_unit_of_work()
