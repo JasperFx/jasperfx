@@ -1,8 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using JasperFx.Events.Aggregation;
+using JasperFx.Events.Projections;
 using JasperFx.Events.Tags;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 using Xunit;
 
@@ -29,6 +32,15 @@ public record LifecycleEnrolleeId(Guid Value);
 
 /// <summary>Registered only through the explicit, AOT safe overload, over a string.</summary>
 public record LifecycleCohortId(string Value);
+
+/// <summary>jasperfx#1526: wraps a <see cref="DateTime" />, which no tag table holds, so every registration refuses it.</summary>
+public record struct LifecycleMoment(DateTime Value);
+
+/// <summary>jasperfx#1526: wraps a <see cref="DateOnly" />, the newest supported tag value.</summary>
+public record struct LifecycleDay(DateOnly Value);
+
+/// <summary>jasperfx#1526: wraps a <see cref="short" />.</summary>
+public record struct LifecycleShelf(short Value);
 
 /// <summary>
 /// The boundary every fact here decides through: a count of the events its query matched, so a fact can see what a
@@ -129,6 +141,23 @@ public abstract class DcbTagLifecycleCompliance<TFixture, TOperations, TQuerySes
 
         config.RegisterTagType<LifecycleEnrolleeId, Guid>(x => x.Value, "lifecycle_enrollee");
         config.RegisterTagType<LifecycleCohortId, string>(x => x.Value, "lifecycle_cohort");
+    };
+
+    // jasperfx#1526: a store asked to register a tag type it can't store, through its own registration member
+    private static readonly Action<ComplianceStoreConfig> _unsupportedTagConfiguration = config =>
+    {
+        config.SchemaName = "compliance_dcb_lifecycle_unsupported";
+
+        config.AddEventType<LifecycleHappened>();
+        config.RegisterTagType<LifecycleMoment>("lifecycle_moment");
+    };
+
+    private static readonly Action<ComplianceStoreConfig> _unsupportedExplicitTagConfiguration = config =>
+    {
+        config.SchemaName = "compliance_dcb_lifecycle_unsupported";
+
+        config.AddEventType<LifecycleHappened>();
+        config.RegisterTagType<LifecycleMoment, DateTime>(x => x.Value, "lifecycle_moment");
     };
 
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
@@ -908,6 +937,186 @@ public abstract class DcbTagLifecycleCompliance<TFixture, TOperations, TQuerySes
             var state = await EventsFor(session).AggregateByTagsAsync<LifecycleBoundary>(
                 new EventTagQuery().Or(enrollee), Cancellation);
             state!.Count.ShouldBe(2);
+        }
+    }
+
+    // ---- jasperfx#1526: a tag type wrapping a value the store can't keep in a tag table is refused where it is
+    // registered. Lifted from Marten's Bug_6331, Polecat's Bug_1237 and Fisher's
+    // unsupported_tag_value_types_are_refused_at_registration, which carried the same facts. They run on a new registry
+    // of the store's own kind, so the configured store is never changed. ----
+
+    private void skipUnlessTagValueTypeValidation()
+        => Assert.SkipUnless(theFixture.SupportsTagValueTypeValidation,
+            "This store's fixture does not implement CreateUnconfiguredEventRegistry (jasperfx#1526).");
+
+    private const string UnsupportedDateTime = "Unsupported tag value type 'DateTime'";
+
+    private static void shouldBeRefused(EventRegistry registry, Func<ITagTypeRegistration> register)
+    {
+        var message = Should.Throw<InvalidOperationException>(() => register()).Message;
+
+        message.ShouldContain(UnsupportedDateTime);
+        message.ShouldContain(nameof(LifecycleMoment));
+        message.ShouldContain("Supported types: " + string.Join(", ", registry.StorableTagValueTypes.Select(x => x.Name)));
+
+        // A refusal leaves nothing behind for a later read or schema build to trip over
+        registry.FindTagType(typeof(LifecycleMoment)).ShouldBeNull();
+        registry.TagTypes.ShouldNotContain(x => x.TagType == typeof(LifecycleMoment));
+    }
+
+    // Marten/Polecat/Fisher register_tag_type_refuses_a_date_time_tag, ..._with_a_table_suffix_..., the explicit
+    // unwrapper overload and a_refused_registration_leaves_nothing_registered
+    [Fact]
+    public void a_date_time_tag_is_refused_by_each_registration_overload_and_leaves_nothing_registered()
+    {
+        skipUnlessTagValueTypeValidation();
+        var registry = theFixture.CreateUnconfiguredEventRegistry();
+
+        // TagValueCodec leaves DateTime out on purpose: its text form is not a stable key
+        registry.CanStoreTagValueType(typeof(DateTime)).ShouldBeFalse();
+
+        shouldBeRefused(registry, () => registry.RegisterTagType<LifecycleMoment>());
+        shouldBeRefused(registry, () => registry.RegisterTagType<LifecycleMoment>("lifecycle_moment"));
+        shouldBeRefused(registry, () => registry.RegisterTagType<LifecycleMoment, DateTime>(x => x.Value, "lifecycle_moment"));
+        shouldBeRefused(registry, () => registry.RegisterTagType<LifecycleMoment, DateTime>(x => x.Value));
+    }
+
+    // Marten/Polecat/Fisher supported_inner_types_still_register and register_tag_type_accepts_a_date_only_tag
+    [Fact]
+    public void each_supported_inner_type_registers_date_only_included()
+    {
+        skipUnlessTagValueTypeValidation();
+        var registry = theFixture.CreateUnconfiguredEventRegistry();
+
+        foreach (var type in TagValueCodec.SupportedValueTypes)
+        {
+            registry.CanStoreTagValueType(type).ShouldBeTrue($"{type.Name} is a supported tag value");
+        }
+
+        registry.RegisterTagType<LifecycleTagId>().SimpleType.ShouldBe(typeof(Guid));
+        registry.RegisterTagType<LifecycleEmail>("lifecycle_email").SimpleType.ShouldBe(typeof(string));
+        registry.RegisterTagType<LifecycleNumber>().SimpleType.ShouldBe(typeof(int));
+        registry.RegisterTagType<LifecycleAccount>().SimpleType.ShouldBe(typeof(long));
+        registry.RegisterTagType<LifecycleShelf>().SimpleType.ShouldBe(typeof(short));
+        registry.RegisterTagType<LifecycleDay>().SimpleType.ShouldBe(typeof(DateOnly));
+        registry.RegisterTagType<LifecycleCohortId, string>(x => x.Value, "lifecycle_cohort").SimpleType
+            .ShouldBe(typeof(string));
+
+        Should.NotThrow(() => registry.AssertTagTypesAreSupported());
+    }
+
+    // Marten/Polecat/Fisher a_registration_made_around_the_store_options_is_refused_when_the_store_is_built. Since
+    // 3.39 EventRegistry refuses it itself, so whichever member registers it, the store never finishes building.
+    [Fact]
+    public async Task a_store_configured_with_a_tag_type_it_cannot_store_is_refused_when_it_is_built()
+    {
+        skipUnlessTagValueTypeValidation();
+
+        await shouldRefuseToBuildAsync(_unsupportedTagConfiguration);
+
+        if (theFixture.SupportsExplicitTagTypeRegistration)
+        {
+            await shouldRefuseToBuildAsync(_unsupportedExplicitTagConfiguration);
+        }
+    }
+
+    private async Task shouldRefuseToBuildAsync(Action<ComplianceStoreConfig> configuration)
+    {
+        var ex = await Should.ThrowAsync<Exception>(() => theFixture.ConfigureAsync(configuration));
+
+        // A store may wrap the refusal in its own startup exception
+        var messages = new List<string>();
+        for (Exception? current = ex; current != null; current = current.InnerException)
+        {
+            messages.Add(current.Message);
+        }
+
+        messages.ShouldContain(x => x.Contains(UnsupportedDateTime) && x.Contains(nameof(LifecycleMoment)));
+    }
+
+    // Marten/Polecat/Fisher discovery_passes_over_an_identity_wrapping_an_unsupported_type_and_says_why. Marten refuses
+    // such a projection on its own (its document has no usable id), so the stores' copies exercise discovery directly,
+    // and so does this one, with a projection that is nothing but an identity.
+    [Fact]
+    public void discovery_passes_over_an_identity_wrapping_an_unsupported_type_and_says_why()
+    {
+        skipUnlessTagValueTypeValidation();
+        var registry = theFixture.CreateUnconfiguredEventRegistry();
+        registry.AutoDiscoverTagTypes = true;
+        var projection = new IdentityOnlyProjection(typeof(LifecycleMoment));
+
+        var filtering = new WarningLogger();
+        registry.ProjectionsForTagDiscovery([projection], filtering).ShouldBeEmpty();
+        filtering.WarningsAbout(nameof(LifecycleMoment)).ShouldHaveSingleItem().ShouldContain(UnsupportedDateTime);
+
+        var discovering = new WarningLogger();
+        registry.DiscoverTagTypesFrom([projection], discovering)
+            .ShouldNotContain(x => x.TagType == typeof(LifecycleMoment));
+        discovering.WarningsAbout(nameof(LifecycleMoment)).ShouldHaveSingleItem().ShouldContain(UnsupportedDateTime);
+
+        // Passed over, not registered and then refused when the store is built
+        registry.FindTagType(typeof(LifecycleMoment)).ShouldBeNull();
+        Should.NotThrow(() => registry.AssertTagTypesAreSupported());
+    }
+
+    // Marten/Polecat/Fisher discovery_keeps_an_identity_it_can_store
+    [Fact]
+    public void discovery_keeps_an_identity_it_can_store()
+    {
+        skipUnlessTagValueTypeValidation();
+        var registry = theFixture.CreateUnconfiguredEventRegistry();
+        registry.AutoDiscoverTagTypes = true;
+        var projection = new IdentityOnlyProjection(typeof(LifecycleTagId));
+        var logger = new WarningLogger();
+
+        registry.ProjectionsForTagDiscovery([projection], logger).ShouldHaveSingleItem().ShouldBeSameAs(projection);
+
+        registry.DiscoverTagTypesFrom([projection], logger).ShouldContain(x => x.TagType == typeof(LifecycleTagId));
+        registry.FindTagType(typeof(LifecycleTagId)).ShouldNotBeNull().SimpleType.ShouldBe(typeof(Guid));
+
+        logger.WarningsAbout(nameof(LifecycleTagId)).ShouldBeEmpty();
+    }
+
+    /// <summary>
+    /// An aggregate projection reduced to what tag discovery reads: its identity type. Discovery never runs it.
+    /// </summary>
+    private sealed class IdentityOnlyProjection(Type identityType) : IAggregateProjection
+    {
+        public Type IdentityType { get; } = identityType;
+        public Type AggregateType => typeof(LifecycleBoundary);
+        public ProjectionLifecycle Lifecycle => ProjectionLifecycle.Live;
+        public Daemon.AggregationScope Scope => Daemon.AggregationScope.SingleStream;
+        public uint Version => 1;
+        public Type[] AllEventTypes => [];
+        public AsyncOptions Options { get; } = new();
+        public NaturalKeyDefinition? NaturalKeyDefinition => null;
+    }
+
+    private sealed class WarningLogger : ILogger
+    {
+        private readonly List<string> _warnings = new();
+
+        public IReadOnlyList<string> WarningsAbout(string text)
+        {
+            lock (_warnings)
+            {
+                return _warnings.Where(x => x.Contains(text)).ToList();
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel < LogLevel.Warning) return;
+
+            lock (_warnings)
+            {
+                _warnings.Add(formatter(state, exception));
+            }
         }
     }
 

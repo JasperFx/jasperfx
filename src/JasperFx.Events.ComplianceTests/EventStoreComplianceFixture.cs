@@ -61,6 +61,10 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
             return;
         }
 
+        // jasperfx#1526: forgotten until the new store is built, so a configuration a store refuses (a fact that
+        // expects the build to fail) is followed by a real rebuild, never by the half-replaced store it left behind
+        _lastConfiguration = null;
+
         var config = new ComplianceStoreConfig();
         configure(config);
 

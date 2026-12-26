@@ -131,6 +131,11 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // jasperfx#1472: the registrar forwards RegisterTagType<TTag, TInner> to the store's EventRegistry
     public override bool SupportsExplicitTagTypeRegistration => true;
 
+    // jasperfx#1526: the store's registry is the shared EventRegistry's check, unchanged
+    public override bool SupportsTagValueTypeValidation => true;
+
+    public override EventRegistry CreateUnconfiguredEventRegistry() => new InMemoryEventRegistry();
+
     // jasperfx#1472: no CompactStreamAsync, which is why StreamCompactingCompliance is not enrolled here either
     public override bool SupportsStreamCompacting => false;
 

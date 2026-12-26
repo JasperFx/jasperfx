@@ -1246,6 +1246,26 @@ Marten's copies of them run the same code twice.
 event keeps the tags of the event it replaced: four tagged events, three on the compacted stream, leave two in a tag
 read.
 
+**Tag value types (jasperfx#1526).** Five facts pin that a tag type wrapping a value the store can't keep in a tag
+table (a `DateTime`) is refused where it is registered: by each `RegisterTagType` overload, leaving nothing
+registered; that each supported inner type registers, `DateOnly` included; that a store configured with one never
+finishes building; and that tag type discovery passes over a projection identity wrapping one, with a warning that
+says why, while keeping one it can store. They replace Marten's `Bug_6331_unsupported_tag_value_types_are_refused_at_registration`,
+Polecat's `Bug_1237_...` and Fisher's `unsupported_tag_value_types_are_refused_at_registration`, which carried the
+same nine tests. The check itself moved from the three stores' `EventGraph.TagTypes.cs` into `EventRegistry` in the
+same release (`CanStoreTagValueType`, `StorableTagValueTypes`, `UnsupportedTagValueTypeMessage`,
+`AssertTagTypesAreSupported`, `ProjectionsForTagDiscovery`), so the facts hold any store on JasperFx.Events 3.39 to
+it, including one that narrows the set.
+
+All but the build fact run on a new registry of the store's own kind, so the configured store is never changed. That
+is the one new seam, `CreateUnconfiguredEventRegistry()` (throwing default; Marten, Polecat and Fisher return
+`new StoreOptions().EventGraph`), gated by `SupportsTagValueTypeValidation` (default false). The discovery facts hand
+their own logger to `DiscoverTagTypesFrom` and `ProjectionsForTagDiscovery`, so no log capture is needed from the
+fixture. Marten's extra copy through `IEventStoreOptions` stays local, since that interface is Marten's own.
+
+`EventStoreComplianceFixture.ConfigureAsync` now forgets the last configuration until the new store is built, so a
+configuration a store refuses is followed by a real rebuild rather than by the store it left behind.
+
 ### DCB under conjoined tenancy (jasperfx#1472)
 
 `DcbConjoinedTenancyCompliance` scopes every DCB surface to the session's tenant: tag reads, `EventsExistAsync`,
