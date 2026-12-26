@@ -111,6 +111,76 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override IDocumentStoreDiagnostics DocumentDiagnostics => _store;
 
+    // jasperfx#1522. The in-memory store has no batch or bulk-insert API of its own, but both have an observable
+    // contract small enough to give it honestly here: a batch answers nothing until it executes, and a bulk insert
+    // writes outside any caller's session, overwriting only when asked. That is all the facts read, so they run here
+    // rather than shipping unexecuted. Identity-map and dirty-tracked sessions, Include and patching stay off: this
+    // store has none of them, and faking them would assert the fake.
+    public override bool SupportsBatchedDocumentQueries => true;
+
+    public override IComplianceDocumentBatch CreateDocumentBatch(IDocumentReadOperations session)
+        => new InMemoryDocumentBatch(session);
+
+    public override bool SupportsBulkInsert => true;
+
+    public override async Task BulkInsertAsync<T>(IReadOnlyCollection<T> documents, bool overwriteExisting,
+        string? tenantId, CancellationToken token)
+    {
+        await using var session = tenantId == null ? _store.LightweightSession() : _store.LightweightSession(tenantId);
+        foreach (var document in documents)
+        {
+            if (overwriteExisting)
+            {
+                session.Store(document);
+            }
+            else
+            {
+                session.Insert(document);
+            }
+        }
+
+        await session.SaveChangesAsync(token);
+    }
+
+    private sealed class InMemoryDocumentBatch(IDocumentReadOperations session) : IComplianceDocumentBatch
+    {
+        private readonly List<Func<CancellationToken, Task>> _reads = new();
+
+        private Task<TResult> queue<TResult>(Func<CancellationToken, Task<TResult>> read)
+        {
+            var completion = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _reads.Add(async token => completion.SetResult(await read(token)));
+            return completion.Task;
+        }
+
+        public Task<T?> Load<T>(object id) where T : class
+            => queue(token => session.LoadAsync<T>(id, token));
+
+        public Task<IReadOnlyList<T>> LoadMany<T>(params object[] ids) where T : class
+            => queue<IReadOnlyList<T>>(async token =>
+            {
+                var loaded = new List<T>();
+                foreach (var id in ids)
+                {
+                    if (await session.LoadAsync<T>(id, token) is { } document) loaded.Add(document);
+                }
+
+                return loaded;
+            });
+
+        public Task<IReadOnlyList<T>> Query<T>(Expression<Func<T, bool>> filter) where T : class
+            => queue(token => session.Query<T>().Where(filter).ToListAsync(token));
+
+        public Task<T?> FirstOrDefault<T>(Expression<Func<T, bool>> filter) where T : class
+            => queue(token => session.Query<T>().Where(filter).FirstOrDefaultAsync(token));
+
+        public async Task ExecuteAsync(CancellationToken token)
+        {
+            foreach (var read in _reads) await read(token);
+            _reads.Clear();
+        }
+    }
+
     public override bool SupportsDocumentDiagnosticWrites => true;
 
     public override IDocumentStoreDiagnosticsWriter DocumentDiagnosticsWriter => _store;

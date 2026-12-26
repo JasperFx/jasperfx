@@ -1454,6 +1454,42 @@ appends and the compaction. The multi-stream projection is `ComplianceShardTally
 open high water skip half (`stream_compacting_and_open_high_water_skips`) stays with Marten and Polecat: it depends on
 their skipped-range ledger, and Fisher has no equivalent.
 
+### Binary documents, extended (jasperfx#1522)
+
+`BinaryDocumentCompliance` gained the binary-document tests all three stores carried as near copies. Every fact
+observes the payload through the document, never through a column, so each store keeps its storage tests (the
+column's name and type, adding it by migration, the mapping's column list, the serializers' JSON, a metadata
+projection's SQL, compiled queries).
+
+| Fact | Gate | What a fixture supplies |
+|---|---|---|
+| `insert_update_and_store_all_write_the_payload`, `a_paged_query_carries_the_payload`, `linq_can_filter_on_whether_there_is_a_payload`, `works_with_a_string_identity` | `SupportsBinaryDocuments` only | nothing |
+| `linq_refuses_to_compare_the_payload_to_anything_but_null` | `RefusesBinaryPayloadComparisons` | nothing. Polecat and Fisher flip it; Marten translates the comparison against its search-only `bytea` field, so it leaves it off |
+| `batched_queries_carry_the_payload` | `SupportsBatchedDocumentQueries` | `CreateDocumentBatch(session)`, an `IComplianceDocumentBatch` forwarding to the store's own `session.CreateBatchQuery()` |
+| `bulk_insert_writes_the_payload` (and the third-tenant half of the conjoined fact) | `SupportsBulkInsert` | `BulkInsertAsync(documents, overwriteExisting, tenantId, token)`, forwarding to the store's own bulk insert, `BulkInsertMode.OverwriteExisting` when asked |
+| `patching_leaves_the_payload_alone` | `SupportsPatching` | `Patch<T>(session, id)`, as for `PatchingCompliance` |
+| `identity_map_returns_the_same_instance_with_the_payload` | `SupportsIdentityMapSessions` | `IdentitySession()`, the store's own |
+| `dirty_tracking_saves_a_change_to_the_payload_alone`, `dirty_tracking_follows_the_payload_after_a_save` | `SupportsDirtyTrackedSessions` | `DirtyTrackedSession()`, the store's own |
+| `dirty_tracking_writes_nothing_when_nothing_changed` | `SupportsDirtyTrackedSessions` and `SupportsOptimisticConcurrency` | as above; the fact reads the `IVersioned` version instead of a last-modified column |
+| `include_carries_the_payload_of_the_included_document` | `SupportsInclude` | `QueryWithIncludeAsync<T, TIncluded>(session, idSource, callback, token)`, forwarding to `Query<T>().Include<TIncluded>(idSource, callback).ToListAsync()` |
+| `soft_deleted_binary_documents_keep_their_payload` | `SupportsSoftDeleteOperators` | the soft-delete seam, as for `SoftDeleteCompliance` |
+| `conjoined_tenancy_keeps_each_tenants_payload` | `SupportsConjoinedDocuments` | replay `ConjoinedDocuments`, as for the tenancy suite |
+| `works_with_numeric_revisions` | `SupportsNumericRevisions` | nothing |
+| `works_with_optimistic_concurrency` | `SupportsOptimisticConcurrency` | replay `OptimisticConcurrencyTypes` |
+
+`DocumentHierarchyCompliance` gained the two hierarchy facts, gated on `SupportsDocumentHierarchies` and
+`SupportsBinaryDocuments`: the payload round trips through the root and the sub-class, and a binary sub-class under a
+root that is not binary is refused. The stores refuse that at different moments (building the store, or resolving the
+root's storage) and with different exception types, so the fact accepts any of those moments and reads the message,
+which must name the sub-class and `IBinaryDocument`.
+
+The six new flags (`RefusesBinaryPayloadComparisons`, `SupportsBatchedDocumentQueries`, `SupportsBulkInsert`,
+`SupportsIdentityMapSessions`, `SupportsDirtyTrackedSessions`, `SupportsInclude`) default to false and their hooks
+throw, so a store that takes the package stays green and opts in one feature at a time. None of the hooks is
+binary-specific; a later suite that needs batches, bulk inserts or tracked sessions reuses them. The facts each feature
+gates use their own document type and configuration, so a store without the feature never declares it. The in-memory
+reference store runs the batch and bulk-insert facts; it has no identity map, dirty tracking, Include or patching.
+
 ## The duplication rule (jasperfx#1465)
 
 Decided by the Critter Stack owner on 2026-12-21: **any test that is logically duplicated in Marten,
