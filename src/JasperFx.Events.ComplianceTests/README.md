@@ -374,6 +374,46 @@ writing: a snapshot reader answers, a lock-based one blocks, and a probe that bl
 commit deadlocks against the hook holding the commit open. Hook order alone does not prove the
 boundary — the two would fire in that order even if both ran before the commit.
 
+### Version-checked deletes and expected-version assertions (jasperfx#1503)
+
+`DeleteExpectedVersion` / `DeleteExpectedRevision` (marten#6285) and `AssertExpectedVersion` /
+`AssertExpectedRevision` (marten#6379) are on each store's own session interface, not the shared document contract,
+so their facts sit behind two fixture flags, both default **false**, and seven hooks with throwing defaults
+(`DocumentStorageComplianceFixture.VersionChecks.cs`):
+
+| Flag | Hooks | Who has it |
+| --- | --- | --- |
+| `SupportsVersionCheckedDeletes` | `DeleteExpectedVersion<T>(session, object id, Guid)`, `DeleteEntityExpectedVersion<T>(session, T, Guid)`, `DeleteExpectedRevision<T>(session, object id, long)`, `DeleteEntityExpectedRevision<T>(session, T, long)` | Marten, Polecat, Fisher |
+| `SupportsExpectedVersionAssertions` | `AssertExpectedVersion<T>(session, object id, Guid)`, `AssertEntityExpectedVersion<T>(session, T, Guid)`, `AssertExpectedRevision<T>(session, object id, long)` | Marten, Polecat |
+
+Each hook is one line: cast `session` to your own document operations interface (not your session class: the
+tenancy facts pass the scope `ForTenant` returned) and forward to the `object` id overload or the entity overload.
+The refusal of a type that does not carry the version is part of the contract, so let your own
+`InvalidOperationException` through.
+
+```csharp
+public override bool SupportsVersionCheckedDeletes => true;
+
+public override void DeleteExpectedVersion<T>(IDocumentWriteOperations session, object id, Guid version)
+    => ((IDocumentOperations)session).DeleteExpectedVersion<T>(id, version);
+```
+
+The Guid facts are on `GuidOptimisticConcurrencyCompliance` and the revision facts on `NumericRevisionCompliance`, so
+an existing enrollment gains them and no new suite needs enrolling. Together they pin the contract Jeremy set on
+2026-12-22: the write happens only at the expected version, otherwise the whole unit of work fails with
+`ConcurrencyException` and rolls back; a missing or already-deleted row is a concurrency failure; a revision matches
+on equality only (neither 0 nor a later revision deletes a row at 1); a soft delete marks the row deleted without
+changing its version, and only matches a row that is not deleted yet; the check reads only the session's tenant on a
+conjoined table, through `ForTenant` where `SupportsTenantScopedWrites` is on; an assertion writes nothing; and a
+version-checked delete or an assertion shares one save with a revisioned write. Facts that need soft deletes, conjoined
+tenancy or Guid concurrency beside revisions also check those existing flags. The suites declare three more document
+types for this (`ComplianceArchivedShipment`, `ComplianceTenantShipment`, `ComplianceArchivedLedgerEntry`), so a store
+creating schema per suite gets those tables.
+
+What stays in each store: the overloads by identity type (`string`, `int`, `long`, strong-typed ids), which the hooks
+erase; the "new interface members have default bodies" facts; pending-changes and identity-map facts; session options
+such as Marten's disabled concurrency checks; and SQL-shape facts (Polecat's full-text trigger).
+
 ## Capability gates
 
 Where a store genuinely cannot support a behavior, override the `virtual bool Supports...` flags on

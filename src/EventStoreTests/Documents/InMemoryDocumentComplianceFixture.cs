@@ -189,6 +189,34 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
     /// </summary>
     public override bool SupportsMappedConcurrencyMember => true;
 
+    // jasperfx#1503: version-checked deletes and expected-version assertions, Guid versions only. This store has
+    // no numeric revisions (SupportsNumericRevisions stays false), so the revision facts skip, and a revision check
+    // is refused the way a real store refuses one on a type that is not revisioned.
+    public override bool SupportsVersionCheckedDeletes => true;
+
+    public override bool SupportsExpectedVersionAssertions => true;
+
+    public override void DeleteExpectedVersion<T>(IDocumentWriteOperations session, object id, Guid version)
+        => ((InMemoryDocumentSession)session).DeleteExpectedVersion<T>(id, version);
+
+    public override void DeleteEntityExpectedVersion<T>(IDocumentWriteOperations session, T entity, Guid version)
+        => ((InMemoryDocumentSession)session).DeleteExpectedVersion<T>(InMemoryDocumentStore.IdentityOf(entity), version);
+
+    public override void DeleteExpectedRevision<T>(IDocumentWriteOperations session, object id, long revision)
+        => InMemoryDocumentSession.RefuseRevisionCheck<T>("DeleteExpectedRevision");
+
+    public override void DeleteEntityExpectedRevision<T>(IDocumentWriteOperations session, T entity, long revision)
+        => InMemoryDocumentSession.RefuseRevisionCheck<T>("DeleteExpectedRevision");
+
+    public override void AssertExpectedVersion<T>(IDocumentWriteOperations session, object id, Guid version)
+        => ((InMemoryDocumentSession)session).AssertExpectedVersion<T>(id, version);
+
+    public override void AssertEntityExpectedVersion<T>(IDocumentWriteOperations session, T entity, Guid version)
+        => ((InMemoryDocumentSession)session).AssertExpectedVersion<T>(InMemoryDocumentStore.IdentityOf(entity), version);
+
+    public override void AssertExpectedRevision<T>(IDocumentWriteOperations session, object id, long revision)
+        => InMemoryDocumentSession.RefuseRevisionCheck<T>("AssertExpectedRevision");
+
     // jasperfx#1473. The in-memory store answers LINQ through LINQ to Objects, which is the oracle the LINQ suites
     // compare against, so it claims every operator. RefusesUntranslatableLinqExpressions stays false: nothing is
     // untranslatable here, so there is nothing to refuse.

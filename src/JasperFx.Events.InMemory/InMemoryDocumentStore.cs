@@ -377,7 +377,7 @@ public partial class InMemoryDocumentStore : IDocumentSessionFactory<InMemoryDoc
 /// read-only session, which is legal — the contract's tiers are about what a caller may do, not about
 /// how many classes a store needs.
 /// </summary>
-public class InMemoryDocumentSession : IInMemoryDocumentSession, IMetadataContext, IEventTenancySource
+public partial class InMemoryDocumentSession : IInMemoryDocumentSession, IMetadataContext, IEventTenancySource
 {
     private readonly InMemoryDocumentStore _store;
     private readonly string _tenantId;
