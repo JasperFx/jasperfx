@@ -636,6 +636,17 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
         config.AddProjection(new ComplianceExplicitEvolveDepartmentProjection(), ProjectionLifecycle.Inline);
     };
 
+    private static readonly Action<ComplianceStoreConfig> _asyncExplicitEvolveConfiguration = config =>
+    {
+        config.SchemaName = "compliance_multi_stream_explicit_evolve";
+
+        config.AddEventType<EmployeeHired>();
+        config.AddEventType<EmployeeDeparted>();
+        config.AddEventType<DepartmentDissolved>();
+
+        config.AddProjection(new ComplianceExplicitEvolveDepartmentProjection(), ProjectionLifecycle.Async);
+    };
+
     /// <summary>
     /// jasperfx#1536: with an explicit <c>Evolve</c>, a <c>DeleteEvent&lt;T&gt;()</c> event drops the document at
     /// that event, and a later event in the same save creates it again, exactly as conventional methods have it.
@@ -684,6 +695,47 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
         await appendAsync(new DepartmentDissolved(dept), new EmployeeHired(dept, "Grace"), new DepartmentDissolved(dept));
 
         (await departmentAsync(dept)).ShouldBeNull();
+    }
+
+    /// <summary>
+    /// jasperfx#1536, the async half: the daemon used to delete a document whenever its slice held a
+    /// <c>DeleteEvent&lt;T&gt;()</c> event, before the projection saw the events after it. A delete and a later event
+    /// that creates the document again, appended in one save and so normally in one page, must end with the
+    /// document, as inline does and as two pages do; and a rebuild must reproduce it.
+    /// </summary>
+    [Fact]
+    public async Task the_async_daemon_creates_the_document_again_after_a_delete_event_in_the_same_page()
+    {
+        Assert.SkipUnless(theFixture.SupportsAsyncDaemon,
+            "This event store does not support the async projection daemon under test");
+
+        await theFixture.ConfigureAsync(_asyncExplicitEvolveConfiguration);
+
+        var recreated = department("async-dissolved-recreated");
+        var dissolved = department("async-dissolved-last");
+
+        await appendAsync(new EmployeeHired(recreated, "Ada"), new EmployeeHired(dissolved, "Ada"));
+        await appendAsync(new DepartmentDissolved(recreated), new EmployeeHired(recreated, "Grace"),
+            new DepartmentDissolved(dissolved));
+
+        var daemon = await StartDaemonAsync();
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+
+        await theDepartmentWasCreatedAgainAsync(recreated);
+        (await departmentAsync(dissolved)).ShouldBeNull();
+
+        await daemon.RebuildProjectionAsync<ComplianceDepartment>(Cancellation);
+
+        await theDepartmentWasCreatedAgainAsync(recreated);
+        (await departmentAsync(dissolved)).ShouldBeNull();
+    }
+
+    private async Task theDepartmentWasCreatedAgainAsync(string id)
+    {
+        var doc = await departmentAsync(id);
+        doc.ShouldNotBeNull($"department {id} should have been created again after it was dissolved");
+        doc.HeadCount.ShouldBe(1);
+        doc.Names.ShouldBe(new[] { "Grace" });
     }
 
     #endregion

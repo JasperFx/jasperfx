@@ -1555,7 +1555,7 @@ What is the same as before:
 - The delete event itself is never handed to `Evolve`. Nor is anything ahead of the last delete, since it cannot change
   the outcome.
 
-Two facts in `MultiStreamProjectionCompliance` pin this, both ungated:
+Two facts in `MultiStreamProjectionCompliance` pin the inline side, both ungated:
 
 - `an_explicit_evolve_creates_the_document_again_after_a_delete_event_in_one_save_or_two`
 - `an_explicit_evolve_still_deletes_when_the_delete_event_comes_last`
@@ -1565,11 +1565,27 @@ They use `ComplianceExplicitEvolveDepartmentProjection`, an inline multi-stream 
 generated dispatcher is involved. The path they cover lives entirely in JasperFx.Events: no store has its own copy, so
 a store needs no flag and no hook, and runs both facts on its next package update.
 
-**Not changed: the async daemon.** It still checks a slice for a delete type before it folds anything, in
-`AggregationRunner.ApplyChangesAsync` and the per-identity rebuild's fold. So for both the explicit and the
-conventional form, an async projection deletes the document when a delete event and a later recreating event land in
-the same page. This is left for a follow-up: changing it touches stream archiving, side effects and the
-`ProjectionDeleted` fan-out to composite stages.
+**The async daemon folds in order too.** `AggregationRunner.ApplyChangesAsync` and the per-identity rebuild's fold used
+to delete a document whenever its slice held a delete event, before the projection saw anything, for the explicit and
+the conventional form alike. So an async projection deleted the document when a delete event and a later recreating
+event landed in one page, and kept it when they landed in two. Now, when anything other than an `Archived` marker
+follows the last delete event in a slice, the daemon asks the projection, which folds in order as above. Only a
+verdict that ends with a document (`Store` or `UnDeleteAndStore`) takes the slice down the ordinary write path. In
+every other case, including a delete that comes last, the delete short-circuit runs exactly as before, with its stream
+archiving, side effects, cache eviction and `ProjectionDeleted` fan-out to composite stages unchanged.
+
+**An explicit `Evolve` now loads every event in the async daemon.** The event types an aggregation projection reports
+are each store's async loader allow list, and an empty list means every event. An explicit `Evolve`, `EvolveAsync` or
+`DetermineAction` handles every event, so its list is empty, but `DeleteEvent<T>()` and `TransformsEvent<T>()` were
+concatenated onto it, which narrowed the loader to exactly those types. An async projection of that kind loaded the
+delete events and nothing else, so it never built a document. Inline was not affected, because it applies no loader
+filter. Those registrations now only extend an allow list that already exists, from `IncludeType<T>()` or the
+aggregate's own methods; with none, the list stays empty.
+
+One more fact covers both, gated only by the existing `SupportsAsyncDaemon`:
+
+- `the_async_daemon_creates_the_document_again_after_a_delete_event_in_the_same_page`, which also rebuilds the
+  projection and checks the result again.
 
 ## The duplication rule (jasperfx#1465)
 

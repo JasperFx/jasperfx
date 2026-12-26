@@ -46,6 +46,39 @@ public class ExplicitEvolveDeleteEventTests
 
     private static MyAggregate existing() => new() { ACount = 5, BCount = 5 };
 
+    // jasperfx#1536: the event types are the async loader's allow list in every store. An explicit Evolve handles
+    // every event, which the empty list says; the DeleteEvent<T>() registration used to narrow it to CEvent alone,
+    // so an async shard loaded only the delete events and never built a document.
+    [Theory]
+    [InlineData("Evolve")]
+    [InlineData("EvolveAsync")]
+    public void a_delete_event_does_not_narrow_an_explicit_evolve_to_the_delete_events(string form)
+    {
+        projectionFor(form).AllEventTypes.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void a_delete_event_still_extends_an_allow_list_declared_with_include_type()
+    {
+        var projection = new ExplicitEvolveWithDeleteEvent();
+        projection.IncludeType<AEvent>();
+        projection.AssembleAndAssertValidity();
+
+        projection.AllEventTypes.ShouldContain(typeof(AEvent));
+        projection.AllEventTypes.ShouldContain(typeof(CEvent));
+        projection.AllEventTypes.ShouldNotContain(typeof(BEvent));
+    }
+
+    [Fact]
+    public void conventional_methods_still_list_their_events_and_the_delete_event()
+    {
+        var types = projectionFor("Conventional").AllEventTypes;
+
+        types.ShouldContain(typeof(AEvent));
+        types.ShouldContain(typeof(BEvent));
+        types.ShouldContain(typeof(CEvent));
+    }
+
     [Theory]
     [MemberData(nameof(Forms))]
     public async Task a_later_event_in_the_same_batch_creates_the_document_again(string form)
