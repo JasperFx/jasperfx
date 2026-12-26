@@ -424,23 +424,34 @@ public class Block<T> : BlockBase<T>
         }
     }
 
-    public override void Post(T item)
+    public override void Post(T item) => TryPost(item);
+
+    /// <summary>
+    /// True once <see cref="WaitForCompletionAsync"/> has started draining this block (jasperfx#1540)
+    /// </summary>
+    internal bool IsDraining => Volatile.Read(ref _draining) == 1;
+
+    /// <summary>
+    /// <see cref="Post"/>, saying whether the block took the item. False when the block was completed, and the
+    /// item dropped as <see cref="Post"/> drops it quietly (jasperfx#1540)
+    /// </summary>
+    internal bool TryPost(T item)
     {
         assertNotFaulted();
 
-        if (_latched) return;
+        if (_latched) return false;
 
         Interlocked.Increment(ref _count);
 
         if (_queue != null)
         {
             _queue.Enqueue(item);
-            return;
+            return true;
         }
 
         if (_channel.Writer.TryWrite(item))
         {
-            return;
+            return true;
         }
 
         // The channel is bounded and currently full. Rather than silently dropping the item (the old
@@ -450,6 +461,7 @@ public class Block<T> : BlockBase<T>
         try
         {
             _channel.Writer.WriteAsync(item, _cancellation.Token).AsTask().GetAwaiter().GetResult();
+            return true;
         }
         catch (Exception e)
         {
@@ -460,7 +472,7 @@ public class Block<T> : BlockBase<T>
             assertNotFaulted();
 
             // jasperfx#1231: Complete() landed after the _latched check above. Same as posting after Complete()
-            if (completedWhileWriting(e)) return;
+            if (completedWhileWriting(e)) return false;
 
             try
             {
@@ -470,6 +482,8 @@ public class Block<T> : BlockBase<T>
             {
                 Trace.WriteLine($"Was not able to write {item} to the queue synchronously!");
             }
+
+            return false;
         }
     }
 

@@ -90,6 +90,20 @@ public class RetryBlock<T> : IRetryBlock<T>, IDisposable
     /// </remarks>
     public Func<T, Exception, Task>? OnTerminalFailure { get; set; }
 
+    /// <summary>
+    /// Whether an item that fails while <see cref="DrainAsync"/> is draining the block still gets the attempts it has
+    /// left. The draining block takes no more posts, so those attempts are made in place, one item at a time, each
+    /// after its pause, and <see cref="DrainAsync"/> waits for them. Off by default: the item is then given up and
+    /// logged as discarded (jasperfx#1540).
+    /// </summary>
+    /// <remarks>
+    /// Off by default because a block with a very large <see cref="MaximumAttempts"/> (Wolverine's "keep trying until
+    /// the store comes back or the host shuts down" blocks use <see cref="int.MaxValue"/>) would then keep its
+    /// <see cref="DrainAsync"/> waiting through a whole outage. Turn it on for a block whose drain should finish the
+    /// work, with a <see cref="MaximumAttempts"/> that keeps the drain short.
+    /// </remarks>
+    public bool RetryWhileDraining { get; set; }
+
     public void Dispose()
     {
         _block.Complete();
@@ -100,7 +114,11 @@ public class RetryBlock<T> : IRetryBlock<T>, IDisposable
         if (_cancellationToken.IsCancellationRequested) return;
 
         var item = new Item(message);
-        _block.Post(item);
+        if (!_block.TryPost(item))
+        {
+            // jasperfx#1540: the block was completed and took nothing more. Giving an item up is always logged
+            logDiscarded(item);
+        }
     }
 
     public async Task PostAsync(T message)
@@ -120,7 +138,9 @@ public class RetryBlock<T> : IRetryBlock<T>, IDisposable
             }
 
             _logger.LogError(e, "Error while trying to retry {Item}", message);
-            Post(message);
+
+            // The first attempt does not count against MaximumAttempts, as it never has
+            await retryOrDiscardAsync(new Item(message)).ConfigureAwait(false);
         }
     }
 
@@ -174,7 +194,18 @@ public class RetryBlock<T> : IRetryBlock<T>, IDisposable
 
     private async Task executeAsync(Item item, CancellationToken _)
     {
-        if (_cancellationToken.IsCancellationRequested) return;
+        if (await attemptAsync(item).ConfigureAwait(false)) return;
+
+        await retryOrDiscardAsync(item).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// One attempt. True when the item is finished with: delivered, abandoned as terminal, or cancelled. False when
+    /// it failed and may be tried again
+    /// </summary>
+    private async Task<bool> attemptAsync(Item item)
+    {
+        if (_cancellationToken.IsCancellationRequested) return true;
 
         try
         {
@@ -186,29 +217,50 @@ public class RetryBlock<T> : IRetryBlock<T>, IDisposable
             await _handler.ExecuteAsync(item.Message, _cancellationToken);
 
             _logger.LogDebug("Completed {Item}", item.Message);
+            return true;
         }
         catch (Exception e)
         {
             if (!_cancellationToken.IsCancellationRequested && isTerminal(e))
             {
                 await abandonAsync(item.Message, e, item.Attempts).ConfigureAwait(false);
-                return;
+                return true;
             }
 
             _logger.LogError(e, "Error while trying to retry {Item}", item.Message);
 
-            if (_cancellationToken.IsCancellationRequested) return;
-
-            if (item.Attempts < MaximumAttempts)
-            {
-                _block.Post(item);
-            }
-            else
-            {
-                _logger.LogInformation("Discarding message {Message} after {Attempts} attempts", item.Message,
-                    item.Attempts);
-            }
+            return _cancellationToken.IsCancellationRequested;
         }
+    }
+
+    /// <summary>
+    /// After a failed attempt: hand the item back to the block for another, or give it up, logged, when no attempts
+    /// are left
+    /// </summary>
+    private async Task retryOrDiscardAsync(Item item)
+    {
+        if (_cancellationToken.IsCancellationRequested) return;
+
+        while (item.Attempts < MaximumAttempts)
+        {
+            if (_block.TryPost(item)) return;
+
+            // jasperfx#1540: the block takes nothing more once it is completed, and the retry used to be dropped there
+            // in silence. Disposed is "stop now", so the item is given up, logged. While DrainAsync drains the block,
+            // and the owner asked for it, the next attempt is made here instead, holding up the items behind it
+            // during its pause.
+            if (!_block.IsDraining || !RetryWhileDraining) break;
+
+            if (await attemptAsync(item).ConfigureAwait(false)) return;
+        }
+
+        logDiscarded(item);
+    }
+
+    private void logDiscarded(Item item)
+    {
+        _logger.LogInformation("Discarding message {Message} after {Attempts} attempts", item.Message,
+            item.Attempts);
     }
 
     public Task DrainAsync()
