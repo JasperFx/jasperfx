@@ -17,7 +17,34 @@ public interface ISubscriptionSource
     /// into the event store's parallel blue/green deployment of this projection.
     /// </summary>
     uint Version { get; }
-    
+
+    /// <summary>
+    /// The version of this projection that still runs next to <see cref="Version" /> and that readers are served
+    /// from, or null when only <see cref="Version" /> runs. See
+    /// <see cref="ProjectionBase.PriorVersion" /> (marten#6420).
+    /// </summary>
+    uint? PriorVersion => null;
+
+    /// <summary>
+    /// The event store finds <see cref="PriorVersion" /> when it starts, see
+    /// <see cref="ProjectionBase.KeepsServedVersion" /> (marten#6420).
+    /// </summary>
+    bool KeepsServedVersion => false;
+
+    /// <summary>
+    /// The number in the code, see <see cref="ProjectionBase.ExpectedPriorVersion" /> (marten#6420).
+    /// </summary>
+    uint? ExpectedPriorVersion => null;
+
+    /// <summary>
+    /// Tells a source with <see cref="KeepsServedVersion" /> or an <see cref="ExpectedPriorVersion" /> what its
+    /// <see cref="PriorVersion" /> is.
+    /// </summary>
+    void UsePriorVersion(uint? version)
+    {
+        // Do nothing.
+    }
+
     SubscriptionType Type { get; }
     
     ProjectionLifecycle Lifecycle { get; }

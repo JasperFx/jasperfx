@@ -21,6 +21,9 @@ internal enum CommandType
     // arrives as a command and the loop resumes loading from there.
     WarmupSlotGranted,
 
+    // marten#6420: the version that performs the side effects got further, so a silent agent may follow it
+    OwnerAdvanced,
+
     // Posted once the store's tenant load budget has reserved this agent's next page. Like the warm-up slot, the
     // wait happens off the command loop, so the grant arrives as a command and the loop resumes loading from there.
     LoadGranted,
