@@ -235,6 +235,10 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override bool SupportsTenantScopedWrites => true;
 
+    // jasperfx#1502: a tenant scope reads its tenant's committed documents. The identity-map tenant-view facts still
+    // skip, because the store opens lightweight sessions only (SupportsIdentityMapSessions stays false).
+    public override bool SupportsTenantScopedReads => true;
+
     // jasperfx#1469: the store runs the shared save listeners, and refuses shared transaction participants because it
     // has no transaction for one to write in
     public override bool SupportsSharedSaveListeners => true;

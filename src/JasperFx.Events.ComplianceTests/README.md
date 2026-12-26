@@ -1110,6 +1110,26 @@ second tenant through `IDocumentWriteOperations.ForTenant` and commit with the s
 scope. All three stores have a `ForTenant` already; flip the flag once their sessions forward the
 contract member to it with an explicit implementation, because the return types differ.
 
+**Reads through a tenant view (jasperfx#1502).** Five more facts cover what one session shows through its
+`ForTenant()` views before it commits. They are lifted from Marten's `Bug_4801_identity_map_cross_tenant_load` and
+`Bug_4956_for_tenant_conjoined_isolation`, which stayed local while no shared fact read through a scope. No contract
+member was added: `IDocumentWriteOperations` derives from `IDocumentReadOperations`, so the scope `ForTenant` returns
+already has `LoadAsync` and `Query`, and each store's own `ITenantOperations` already implements them. The new flag is
+`SupportsTenantScopedReads` (default **false**), and it needs `SupportsTenantScopedWrites` too. The identity-map facts
+reuse `SupportsIdentityMapSessions` and `IdentitySession()` from jasperfx#1522 rather than adding a second hook.
+
+| Fact | Gate | Marten test it replaces |
+|---|---|---|
+| `reads_through_a_tenant_scope_answer_that_tenants_documents` | `SupportsTenantScopedReads` | `load_across_tenants_via_for_tenant_dirty_tracking`, `load_across_tenants_via_for_tenant_identity_only` |
+| `version_tracking_is_per_tenant_across_the_views_of_one_session` | `SupportsTenantScopedReads` and `SupportsOptimisticConcurrency` | `optimistic_concurrency_version_tracking_is_tenant_scoped` |
+| `each_tenant_view_keeps_its_own_identity_map` | `SupportsTenantScopedReads` and `SupportsIdentityMapSessions` | `store_across_tenants_does_not_overwrite_other_tenant_cache`, `delete_via_for_tenant_ejects_only_that_tenants_cache` |
+| `a_pending_write_is_visible_only_through_its_own_tenant_view` | `SupportsTenantScopedReads` and `SupportsIdentityMapSessions` | `base_session_cannot_see_other_tenants_pending_conjoined_write`, `same_tenant_view_sees_its_own_pending_conjoined_write` |
+| `a_tenant_view_of_the_sessions_own_tenant_shares_its_identity_map` | `SupportsTenantScopedReads` and `SupportsIdentityMapSessions` | `for_tenant_matching_the_sessions_own_tenant_shares_the_identity_map`, `for_tenant_matching_base_tenant_shares_pending_writes_both_directions` |
+
+`IdentitySession()` opens a session for the default tenant, so the last fact names
+`StorageConstants.DefaultTenantId` as the view's tenant and persists its document there. The in-memory reference
+store runs the first two facts; it has no identity map, so the other three skip there.
+
 `GuidOptimisticConcurrencyCompliance` carries a **second route to the same guard**, added by
 polecat#720: a document whose version member is named by the store's own metadata mapping
 (`Schema.For<T>().Metadata(m => m.Version.MapTo(x => x.Etag))`) rather than by `IVersioned`. It is
