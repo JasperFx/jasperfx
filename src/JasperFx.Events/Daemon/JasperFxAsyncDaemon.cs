@@ -274,12 +274,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             if (token.IsCancellationRequested) return;
 
             await Database.StoreDeadLetterEventAsync(_store, deadLetterEvent, token).ConfigureAwait(false);
-        }, Logger, _cancellation.Token)
-        {
-            // jasperfx#1540: StopAllAsync drains this block, and a dead letter whose write failed during the drain
-            // was lost with attempts left. The default three attempts keep the drain short.
-            RetryWhileDraining = true
-        };
+        }, Logger, _cancellation.Token);
     }
 
     // jasperfx#537: the writer checks the store's ExtendedProgressionEnabled flag live per publication

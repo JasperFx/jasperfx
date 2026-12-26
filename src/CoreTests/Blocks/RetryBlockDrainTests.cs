@@ -43,18 +43,27 @@ public class RetryBlockDrainTests
         }
     }
 
-    private RetryBlock<string> buildBlock(IItemHandler<string> handler, bool retryWhileDraining = true)
-        => new(handler, theLogger, CancellationToken.None)
-        {
-            MaximumAttempts = 3,
-            Pauses = [1.Milliseconds(), 1.Milliseconds(), 1.Milliseconds()],
-            RetryWhileDraining = retryWhileDraining
-        };
+    // Leaves RetryWhileDraining at its default unless a test turns it off
+    private RetryBlock<string> buildBlock(IItemHandler<string> handler) => new(handler, theLogger, CancellationToken.None)
+    {
+        MaximumAttempts = 3,
+        Pauses = [1.Milliseconds(), 1.Milliseconds(), 1.Milliseconds()]
+    };
 
     [Fact]
-    public async Task an_item_that_fails_once_during_the_drain_is_retried_and_delivered()
+    public void retry_while_draining_is_on_by_default()
+    {
+        using var block = new RetryBlock<string>((_, _) => Task.CompletedTask, theLogger, CancellationToken.None);
+
+        block.RetryWhileDraining.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task by_default_an_item_that_fails_once_during_the_drain_is_retried_in_place_and_delivered()
     {
         var handler = new GatedHandler(failures: 1);
+
+        // RetryWhileDraining left at its default
         using var block = buildBlock(handler);
 
         block.Post("one");
@@ -90,11 +99,12 @@ public class RetryBlockDrainTests
     }
 
     [Fact]
-    public async Task by_default_an_item_that_fails_during_the_drain_is_given_up_and_logged_as_discarded()
+    public async Task retry_while_draining_can_be_turned_off_so_a_failure_during_the_drain_is_given_up_and_logged()
     {
-        // Off by default, so a block with MaximumAttempts = int.MaxValue cannot keep its drain waiting through an outage
+        // For a block with MaximumAttempts = int.MaxValue, which must not keep its drain waiting through an outage
         var handler = new GatedHandler(failures: 1);
-        using var block = buildBlock(handler, retryWhileDraining: false);
+        using var block = buildBlock(handler);
+        block.RetryWhileDraining = false;
 
         block.Post("one");
         await handler.FirstAttemptStarted.Task.WaitAsync(Patience, TestContext.Current.CancellationToken);

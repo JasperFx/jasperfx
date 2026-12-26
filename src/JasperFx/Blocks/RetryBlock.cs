@@ -93,16 +93,15 @@ public class RetryBlock<T> : IRetryBlock<T>, IDisposable
     /// <summary>
     /// Whether an item that fails while <see cref="DrainAsync"/> is draining the block still gets the attempts it has
     /// left. The draining block takes no more posts, so those attempts are made in place, one item at a time, each
-    /// after its pause, and <see cref="DrainAsync"/> waits for them. Off by default: the item is then given up and
-    /// logged as discarded (jasperfx#1540).
+    /// after its pause, and <see cref="DrainAsync"/> waits for them. On by default. Turned off, the item is given up
+    /// and logged as discarded (jasperfx#1540).
     /// </summary>
     /// <remarks>
-    /// Off by default because a block with a very large <see cref="MaximumAttempts"/> (Wolverine's "keep trying until
-    /// the store comes back or the host shuts down" blocks use <see cref="int.MaxValue"/>) would then keep its
-    /// <see cref="DrainAsync"/> waiting through a whole outage. Turn it on for a block whose drain should finish the
-    /// work, with a <see cref="MaximumAttempts"/> that keeps the drain short.
+    /// Turn it off for a block with an unbounded or very large <see cref="MaximumAttempts"/> that is drained at
+    /// shutdown. Wolverine's "keep trying until the store comes back or the host shuts down" blocks use
+    /// <see cref="int.MaxValue"/>, and with this on, their <see cref="DrainAsync"/> would wait out a whole outage.
     /// </remarks>
-    public bool RetryWhileDraining { get; set; }
+    public bool RetryWhileDraining { get; set; } = true;
 
     public void Dispose()
     {
@@ -247,8 +246,8 @@ public class RetryBlock<T> : IRetryBlock<T>, IDisposable
 
             // jasperfx#1540: the block takes nothing more once it is completed, and the retry used to be dropped there
             // in silence. Disposed is "stop now", so the item is given up, logged. While DrainAsync drains the block,
-            // and the owner asked for it, the next attempt is made here instead, holding up the items behind it
-            // during its pause.
+            // unless the owner turned RetryWhileDraining off, the next attempt is made here instead, holding up the
+            // items behind it during its pause.
             if (!_block.IsDraining || !RetryWhileDraining) break;
 
             if (await attemptAsync(item).ConfigureAwait(false)) return;
