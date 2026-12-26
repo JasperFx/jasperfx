@@ -1,3 +1,4 @@
+using JasperFx.Core;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Tags;
@@ -12,6 +13,13 @@ public interface IEventDatabase
     string Identifier { get; }
     
     Uri DatabaseUri { get; }
+
+    /// <summary>
+    ///     marten#6420: the most connections this process can open to the database at once, which is the size of its
+    ///     connection pool. A new version of a projection that builds next to the version that is served uses at most half
+    ///     of them. Null when there is no pool, or its size isn't known: the build is not held back then.
+    /// </summary>
+    int? MaxConnections => null;
     
     /// <summary>
     ///     *If* a projection daemon has been started for this database, this
@@ -496,6 +504,39 @@ public interface IEventDatabase
     Task SetEventRangeMarkAsync(string key, string? tenantId, long? mark, CancellationToken token = default)
         => throw new NotSupportedException(
             $"{GetType().FullName} does not implement {nameof(IEventDatabase)}.{nameof(SetEventRangeMarkAsync)} (jasperfx#1222), so it cannot store event-range marks.");
+
+    /// <summary>
+    ///     marten#6420: how far every version of a projection or subscription is in this database, one entry for each
+    ///     shard that has progress.
+    /// </summary>
+    /// <remarks>
+    ///     The default implementation picks them from <see cref="AllProjectionProgress" />. A store that can have
+    ///     thousands of progression rows, one for each tenant, answers with a query for only this projection.
+    /// </remarks>
+    /// <param name="projectionName">The projection or subscription name, without its version.</param>
+    async Task<IReadOnlyList<ProjectionPosition>> FetchProjectionPositionsAsync(string projectionName,
+        CancellationToken token = default)
+        => (await AllProjectionProgress(token).ConfigureAwait(false))
+            .Select(x => ShardName.TryParse(x.ShardName, out var name) && name!.Name.EqualsIgnoreCase(projectionName)
+                ? new ProjectionPosition(name, x.Sequence)
+                : null)
+            .OfType<ProjectionPosition>()
+            .ToArray();
+
+    /// <summary>
+    ///     marten#6420: move the right to perform side effects from one version of a shard to another. In one
+    ///     transaction: lock the progress of both shards in the order of their names, creating it at 0 where there is
+    ///     none, ask <see cref="SideEffectMove.Apply" /> what they become, and store that. Progress itself never changes.
+    /// </summary>
+    /// <remarks>
+    ///     A store that lets a projection keep a prior version implements this, returns
+    ///     <see cref="ProjectionPosition.SideEffects" /> from <see cref="FetchProjectionPositionsAsync" />, and requires
+    ///     the <see cref="SideEffectStanding.Epoch" /> of <c>EventRange.Agent.SideEffects</c> in every update of the
+    ///     progress of that agent's shard.
+    /// </remarks>
+    /// <returns>False when the move no longer applies, and nothing was changed.</returns>
+    Task<bool> TryMoveSideEffectsAsync(SideEffectMove move, CancellationToken token = default)
+        => throw new NotSupportedException($"{GetType().Name} does not hand side effects over between two versions of a projection");
 
     /// <summary>
     ///     Persist the extended progression telemetry for a single projection/subscription shard —

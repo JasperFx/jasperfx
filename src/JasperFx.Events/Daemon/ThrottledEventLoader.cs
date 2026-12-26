@@ -13,12 +13,21 @@ namespace JasperFx.Events.Daemon;
 /// </summary>
 internal class ThrottledEventLoader: IEventLoader
 {
-    private readonly SemaphoreSlim _throttle;
+    private readonly SemaphoreSlim? _throttle;
+    private readonly Func<(SemaphoreSlim? Connections, SemaphoreSlim? Throttle)>? _build;
 
-    public ThrottledEventLoader(IEventLoader inner, SemaphoreSlim throttle)
+    /// <param name="inner"></param>
+    /// <param name="throttle">Null = unbounded</param>
+    /// <param name="build">
+    /// marten#6420: the connections and the part of the throttle that a shard may use while it catches up with a prior
+    /// version that runs next to it, asked for every page. What is left over is for the shards that are served.
+    /// </param>
+    public ThrottledEventLoader(IEventLoader inner, SemaphoreSlim? throttle,
+        Func<(SemaphoreSlim? Connections, SemaphoreSlim? Throttle)>? build = null)
     {
         Inner = inner;
         _throttle = throttle;
+        _build = build;
     }
 
     // Exposed for wiring assertions in tests
@@ -26,14 +35,9 @@ internal class ThrottledEventLoader: IEventLoader
 
     public async Task<EventPage> LoadAsync(EventRequest request, CancellationToken token)
     {
-        await _throttle.WaitAsync(token).ConfigureAwait(false);
-        try
-        {
-            return await Inner.LoadAsync(request, token).ConfigureAwait(false);
-        }
-        finally
-        {
-            _throttle.Release();
-        }
+        var (connections, builds) = _build?.Invoke() ?? default;
+        using var slot = await BatchWriteThrottleExtensions.EnterAsync(connections, builds, _throttle, token)
+            .ConfigureAwait(false);
+        return await Inner.LoadAsync(request, token).ConfigureAwait(false);
     }
 }

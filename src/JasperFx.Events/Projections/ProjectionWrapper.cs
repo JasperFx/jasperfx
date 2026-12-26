@@ -67,7 +67,7 @@ public class ProjectionWrapper<TOperations, TQuerySession> :
             // TODO -- Unit test all of this in JasperFx.Events
             Name = source.Name;
             Version = source.Version;
-            Version = source.Version;
+            PriorVersion = source.PriorVersion;
 
             replaceOptions(source.Options);
 

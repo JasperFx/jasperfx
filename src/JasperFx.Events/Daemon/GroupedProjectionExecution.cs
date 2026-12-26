@@ -190,6 +190,8 @@ public class GroupedProjectionExecution : ISubscriptionExecution
         {
             if (_runner.SliceBehavior == SliceBehavior.Preprocess)
             {
+                // A slicer may look things up in the database
+                using var connection = await range.Agent.EnterBatchBuildAsync(_cancellation.Token).ConfigureAwait(false);
                 await range.SliceAsync(_runner.Slicer);
 
                 if (_logger.IsEnabled(LogLevel.Debug) && Mode == ShardExecutionMode.Continuous)
@@ -351,20 +353,17 @@ public class GroupedProjectionExecution : ISubscriptionExecution
         // Epic #486 WS3: bound concurrent batch execute/commit sessions per database. Only
         // BatchBehavior.Individual ranges reach this method (composite members ride the parent's
         // batch and never execute), so the slot economy cannot deadlock on nested batches.
-        var writeThrottle = range.Agent.BatchWriteThrottle;
-        if (writeThrottle != null)
+        IDisposable? writeSlot;
+        try
         {
-            try
-            {
-                await writeThrottle.WaitAsync(_cancellation.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
-            {
-                // Shard is being torn down while queued for a write slot — nothing was executed,
-                // so don't mark success and don't treat the teardown as a failure
-                await batch.DisposeAsync().ConfigureAwait(false);
-                return;
-            }
+            writeSlot = await range.Agent.EnterBatchWriteAsync(_cancellation.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
+        {
+            // Shard is being torn down while queued for a write slot — nothing was executed,
+            // so don't mark success and don't treat the teardown as a failure
+            await batch.DisposeAsync().ConfigureAwait(false);
+            return;
         }
 
         try
@@ -412,7 +411,7 @@ public class GroupedProjectionExecution : ISubscriptionExecution
         }
         finally
         {
-            writeThrottle.SafeRelease();
+            writeSlot?.Dispose();
             await batch.DisposeAsync().ConfigureAwait(false);
         }
     }
