@@ -17,6 +17,8 @@ opts.Events.RegisterTagType<StudentId>("student");
 opts.Events.RegisterTagType<CourseId, Guid>(x => x.Value, "course");
 ```
 
+For tags in use, see [Dynamic Consistency Boundaries in Practice](https://jasperfx.net/news/dynamic-consistency-boundaries-in-practice), and [Event Sourcing with Dynamic Consistency Boundaries](https://jasperfx.net/news/event-sourcing-with-dynamic-consistency-boundaries) for a full tutorial.
+
 ## Tag value types <Badge type="tip" text="3.31" />
 
 A tag holds one value of a supported type, either raw or wrapped by a strong-typed tag: `string`, `Guid`, `int`, `long`, `short` or `DateOnly`. `TagValueCodec.SupportedValueTypes` is that list, and the stores check registrations against it.
