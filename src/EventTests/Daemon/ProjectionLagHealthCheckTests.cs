@@ -35,6 +35,24 @@ public class ProjectionLagHealthCheckTests
         return source;
     }
 
+    [Fact]
+    public async Task a_version_that_builds_behind_a_kept_prior_version_may_lag()
+    {
+        // marten#6420: nobody reads version 2 yet, and everybody reads version 1
+        var source = projection("Trip", version: 2);
+        source.PriorVersion.Returns(1u);
+
+        async Task<HealthStatus> statusWith(long prior, long current)
+        {
+            var check = checkFor([source], new ProjectionLagHealthCheckSettings(MaxEventLag), new Database()
+                .Row("HighWaterMark", 1000).Row("Trip:All", prior).Row("Trip:V2:All", current));
+            return (await check.CheckHealthAsync(new HealthCheckContext(), Token)).Status;
+        }
+
+        (await statusWith(prior: 1000, current: 5)).ShouldBe(HealthStatus.Healthy);
+        (await statusWith(prior: 5, current: 1000)).ShouldBe(HealthStatus.Unhealthy);
+    }
+
     private sealed class Database
     {
         private readonly Dictionary<string, long> _rows = new();

@@ -1,3 +1,5 @@
+using JasperFx.Events.Projections;
+
 namespace JasperFx.Events.Daemon;
 
 public record SubscriptionExecutionRequest(
@@ -38,4 +40,9 @@ public record SubscriptionExecutionRequest(
     /// </para>
     /// </summary>
     public long SideEffectGateMark { get; init; }
+
+    /// <summary>
+    /// marten#6420: what the shard holds of the side effects when two versions of its projection run next to each other.
+    /// </summary>
+    public SideEffectStanding? SideEffects { get; init; }
 }

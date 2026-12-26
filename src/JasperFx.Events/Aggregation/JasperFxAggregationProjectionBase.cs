@@ -183,6 +183,26 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
 
     public Type ImplementationType => GetType();
     public SubscriptionType Type { get; }
+
+    /// <summary>
+    /// Keep running <paramref name="version" /> of this projection next to the current <see cref="ProjectionBase.Version" />,
+    /// and keep serving readers from it while the current version is built. Remove this call in a later deployment, once
+    /// the current version has caught up, to serve the current version. The projection must run asynchronously.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The code of this projection runs both versions. Events that arrive after the deployment are therefore applied
+    /// to the prior version's documents by the current code, and only the current version reprocesses history.
+    /// </para>
+    /// <para>
+    /// The prior version performs the side effects. The current version builds silently for as long as this is set.
+    /// </para>
+    /// </remarks>
+    /// <param name="version">The version that is being served, lower than <see cref="ProjectionBase.Version" /></param>
+    public void KeepPriorVersion(uint version)
+    {
+        PriorVersion = version;
+    }
     public ShardName[] ShardNames() => [ShardName.Compose(Name, version: Version)];
 
     private static readonly string[] methodNames = [nameof(DetermineAction), nameof(DetermineActionAsync), nameof(Evolve), nameof(EvolveAsync)];
@@ -828,7 +848,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     {
         var logger = loggerFactory.CreateLogger(GetType());
 
-        var session = store.OpenSession(database);
+        var session = store.OpenSession(database, null, shardName);
         var slicer = BuildSlicer(session);
 
         var runner =
@@ -842,7 +862,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
         IEventStore<TOperations, TQuerySession> store, IEventDatabase database, ILogger logger,
         ShardName shardName)
     {
-        var session = store.OpenSession(database);
+        var session = store.OpenSession(database, null, shardName);
         var slicer = BuildSlicer(session);
 
         var runner =

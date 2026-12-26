@@ -73,7 +73,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         if (committedPosition <= 0) return null;
 
         var batchSize = Math.Max(Projection.Options.BatchSize, 1);
-        var session = _store.OpenSession(_database, entry.TenantId);
+        var session = openSessionFor(entry.TenantId);
         try
         {
             var setter = new DetachedIdentitySetter();

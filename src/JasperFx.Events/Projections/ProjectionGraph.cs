@@ -142,6 +142,17 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         return All.Any(x => x.Lifecycle == ProjectionLifecycle.Async) || Volatile.Read(ref _subscriptions).Length > 0;
     }
 
+    /// <summary>
+    ///     Whether any projection or subscription is registered with <see cref="AsyncOptions.StartWhenReleased" />
+    ///     (marten#6420). Reads the registrations, so unlike <see cref="AllShards" /> it can be asked while the event
+    ///     store is still being configured, which is when its tables are decided.
+    /// </summary>
+    public bool HasAnyWaitingForRelease()
+    {
+        return All.Any(x => x.Options.WaitsForRelease) ||
+               Volatile.Read(ref _subscriptions).Any(x => x.Options.WaitsForRelease);
+    }
+
     public IEnumerable<Type> AllAggregateTypes()
     {
         var seen = new HashSet<Type>();
@@ -182,9 +193,50 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
                 projection = composite.AllChildren().OfType<IAggregateProjection>()
                     .FirstOrDefault(x => x.AggregateType == documentType);
             }
+
+            // marten#6420: a document that only the prior version of a composite has
+            projection ??= all.OfType<CompositeProjection<TOperations, TQuerySession>>()
+                .SelectMany(x => x.PriorProjections()).OfType<IAggregateProjection>()
+                .FirstOrDefault(x => x.AggregateType == documentType);
         }
         
         return projection != null;
+    }
+
+    /// <summary>
+    ///     marten#6420: what builds the documents of a type in the version the code is moving to, and what builds them in
+    ///     the prior version that is kept. Null for a type that no projection with a prior version publishes.
+    /// </summary>
+    public KeptDocument<TOperations, TQuerySession>? FindKeptDocument(Type documentType)
+    {
+        foreach (var source in All)
+        {
+            if (source.PriorVersion is not { } priorVersion) continue;
+
+            if (source is CompositeProjection<TOperations, TQuerySession> composite)
+            {
+                var current = publisherIn(composite.AllProjections());
+                var prior = publisherIn(composite.PriorProjections());
+                if (current == null && prior == null) continue;
+
+                return new KeptDocument<TOperations, TQuerySession>(documentType, source, priorVersion, current, prior)
+                {
+                    Replacement = current == null || prior == null ? composite.CounterpartOf((current ?? prior)!) : null
+                };
+            }
+
+            if (publisherIn([source]) != null)
+            {
+                return new KeptDocument<TOperations, TQuerySession>(documentType, source, priorVersion, source, source);
+            }
+        }
+
+        return null;
+
+        IProjectionSource<TOperations, TQuerySession>? publisherIn(
+            IReadOnlyList<IProjectionSource<TOperations, TQuerySession>> members) =>
+            members.FirstOrDefault(x => x is IAggregateProjection aggregate && aggregate.AggregateType == documentType) ??
+            members.FirstOrDefault(x => x.PublishedTypes().Contains(documentType));
     }
 
     /// <summary>
@@ -194,7 +246,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
     {
         var all = All;
         var children = all.OfType<CompositeProjection<TOperations, TQuerySession>>()
-            .SelectMany(membersOf)
+            .SelectMany(x => membersOf(x).Concat(x.PriorProjections()))
             .OfType<IAggregateProjection>();
 
         return all.OfType<IAggregateProjection>().Concat(children).Distinct();
@@ -228,7 +280,8 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
         foreach (var composite in All.OfType<CompositeProjection<TOperations, TQuerySession>>())
         {
-            foreach (var member in membersOf(composite).OfType<IAggregateProjection>())
+            foreach (var member in membersOf(composite).Concat(composite.PriorProjections()).Distinct()
+                         .OfType<IAggregateProjection>())
             {
                 if (member.NaturalKeyDefinition is not { } owned) continue;
 
@@ -297,6 +350,13 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
     }
 
     protected abstract void onAddProjection(object projection);
+
+    /// <summary>
+    ///     marten#6420: whether this event store keeps the documents of two versions of one projection apart, which
+    ///     <c>KeepPriorVersion()</c> relies on. A store that does so opens the session for a shard with
+    ///     <see cref="IEventStore{TOperations,TQuerySession}.OpenSession(IEventDatabase,string?,ShardName)" />.
+    /// </summary>
+    protected virtual bool CanKeepPriorVersions => false;
 
     /// <summary>
     /// Register a projection to the event store configuration
@@ -474,6 +534,29 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         return (IAggregator<T, TQuerySession>)publishLiveAggregator(typeof(T), aggregator);
     }
 
+    // marten#6420: only for a document that a composite builds with another projection than its prior version does
+    private readonly ConcurrentDictionary<Type, object> _newVersionAggregators = new();
+
+    /// <summary>
+    ///     marten#6420: the aggregator of the version the code is moving to. While a prior version is kept,
+    ///     <see cref="AggregatorFor{T}" /> is the one of that prior version, because that is what readers are served.
+    ///     They are only different when the prior version has a projection of its own for <typeparamref name="T" />.
+    /// </summary>
+    public IAggregator<T, TQuerySession> NewVersionAggregatorFor<T>() where T : class
+    {
+        if (FindKeptDocument(typeof(T)) is not { Current: IAggregatorSource<TQuerySession> source, Prior: not null } kept ||
+            ReferenceEquals(kept.Current, kept.Prior))
+        {
+            return AggregatorFor<T>();
+        }
+
+        return (IAggregator<T, TQuerySession>)_newVersionAggregators.GetOrAdd(typeof(T), static (_, x) =>
+        {
+            if (x is ProjectionBase p) p.AssembleAndAssertValidity();
+            return x.Build<T>();
+        }, source);
+    }
+
     private object publishLiveAggregator(Type aggregateType, object aggregator)
     {
         while (true)
@@ -495,7 +578,8 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         var all = All;
         var optionsFromComposites = all
             .OfType<CompositeProjection<TOperations, TQuerySession>>()
-            .SelectMany(x => x.AllChildren())
+            // marten#6420: readers are served the prior version for as long as it is kept
+            .SelectMany(x => x.PriorProjections().Concat(x.AllChildren()))
             .OfType<IAggregatorSource<TQuerySession>>();
         
         var candidate = all
@@ -526,13 +610,135 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
 
     public IEnumerable<Type> AllPublishedTypes()
     {
-        return All.Where(x => x.Lifecycle != ProjectionLifecycle.Live).SelectMany(x => x.PublishedTypes()).Distinct();
+        return All.Where(x => x.Lifecycle != ProjectionLifecycle.Live)
+            .SelectMany(x => x is CompositeProjection<TOperations, TQuerySession> composite
+                ? composite.PublishedTypes().Concat(composite.PriorProjections().SelectMany(member => member.PublishedTypes()))
+                : x.PublishedTypes())
+            .Distinct();
     }
 
+    /// <summary>
+    ///     The async shards that write the documents of <paramref name="aggregationType" /> that readers are served: for a
+    ///     projection that keeps a prior version, the shards of that prior version and not the ones still building.
+    /// </summary>
     public ShardName[] AsyncShardsPublishingType(Type aggregationType)
     {
-        var sources = All.Where(x => x.Lifecycle == ProjectionLifecycle.Async && x.PublishedTypes().Contains(aggregationType)).Select(x => x.Name).ToArray();
-        return _asyncShards.Value.Values.Where(x => sources.Contains(x.Name.Name)).Select(x => x.Name).ToArray();
+        var sources = All
+            .Where(x => x.Lifecycle == ProjectionLifecycle.Async)
+            .Select(x => (x.Name, Version: versionServing(x, aggregationType)))
+            .Where(x => x.Version.HasValue)
+            .ToArray();
+
+        return _asyncShards.Value.Values
+            .Where(x => sources.Any(source => source.Name == x.Name.Name && source.Version == x.Name.Version))
+            .Select(x => x.Name).ToArray();
+    }
+
+    // Null for a projection that does not publish the type
+    private static uint? versionServing(IProjectionSource<TOperations, TQuerySession> source, Type documentType)
+    {
+        if (source is CompositeProjection<TOperations, TQuerySession> { PriorVersion: { } version } composite &&
+            composite.PriorProjections().Any(x => x.PublishedTypes().Contains(documentType)))
+        {
+            return version;
+        }
+
+        if (!source.PublishedTypes().Contains(documentType)) return null;
+
+        // A document that is new in a composite's current version has no prior version to be read from
+        return source is CompositeProjection<TOperations, TQuerySession> ? source.Version : source.PriorVersion ?? source.Version;
+    }
+
+    /// <summary>
+    ///     marten#6420: the shards of a projection, and of the prior version it keeps. One registration runs both, so the
+    ///     prior version is the same projection object under another version.
+    /// </summary>
+    private static IEnumerable<AsyncShard<TOperations, TQuerySession>> shardsOf(
+        IProjectionSource<TOperations, TQuerySession> source)
+    {
+        var shards = source.Shards();
+        if (source.PriorVersion is not { } prior) return shards;
+
+        // The prior version of a composite can have other members, so it is a composite of its own
+        if (source is CompositeProjection<TOperations, TQuerySession> { Prior: { } priorComposite })
+        {
+            return shards.Select(x => x with { PriorVersion = prior })
+                .Concat(((ISubscriptionSource<TOperations, TQuerySession>)priorComposite).Shards()
+                    .Select(x => x with { NextVersion = source.Version }));
+        }
+
+        return shards.Select(x => x with { PriorVersion = prior })
+            .Concat(shards.Select(x => x with
+            {
+                NextVersion = x.Name.Version,
+                Name = ShardName.Compose(x.Name.Name, x.Name.ShardKey, x.Name.TenantId, prior)
+            }));
+    }
+
+    /// <summary>
+    ///     marten#6420: a prior version has to be an older version of an asynchronous projection that is registered on its
+    ///     own. Anything else would run, but not do what KeepPriorVersion() promises.
+    /// </summary>
+    private IEnumerable<string> findInvalidPriorVersions(
+        IReadOnlyList<IProjectionSource<TOperations, TQuerySession>> all)
+    {
+        foreach (var source in all.Where(x => x.PriorVersion.HasValue))
+        {
+            var prior = source.PriorVersion!.Value;
+
+            if (!CanKeepPriorVersions)
+            {
+                yield return
+                    $"Projection '{source.Name}' keeps prior version {prior}, but this event store does not keep the documents of two versions of a projection apart.";
+            }
+
+            if (prior == 0 || prior >= source.Version)
+            {
+                yield return
+                    $"Projection '{source.Name}' is version {source.Version} and keeps prior version {prior}. KeepPriorVersion() takes a lower version than the projection's own Version.";
+            }
+
+            if (source.Lifecycle != ProjectionLifecycle.Async)
+            {
+                yield return
+                    $"Projection '{source.Name}' keeps prior version {prior}, but its lifecycle is {source.Lifecycle}. KeepPriorVersion() needs {nameof(ProjectionLifecycle)}.{nameof(ProjectionLifecycle.Async)}.";
+            }
+        }
+
+        foreach (var composite in all.OfType<CompositeProjection<TOperations, TQuerySession>>())
+        {
+            foreach (var member in membersOf(composite).Where(x => x.PriorVersion.HasValue))
+            {
+                yield return
+                    $"Projection '{member.Name}' keeps prior version {member.PriorVersion}, but it is a member of the composite projection '{composite.Name}'. The members of a composite move to another version together, so call KeepPriorVersion() on the composite.";
+            }
+
+            if (composite.PriorVersion == null) continue;
+
+            foreach (var problem in composite.PriorProblems)
+            {
+                yield return $"Composite projection '{composite.Name}' keeps prior version {composite.PriorVersion}, but {problem}.";
+            }
+
+            foreach (var member in composite.AllProjections().Where(x => x.Version != composite.Version))
+            {
+                yield return
+                    $"Composite projection '{composite.Name}' keeps prior version {composite.PriorVersion}, but its member '{member.Name}' is version {member.Version} and the composite is version {composite.Version}. Both versions of a member need progress of their own, so they have to have the version of the composite.";
+            }
+
+            foreach (var nested in composite.AllProjections().Concat(composite.PriorProjections()).Distinct()
+                         .OfType<CompositeProjection<TOperations, TQuerySession>>())
+            {
+                yield return
+                    $"Composite projection '{composite.Name}' keeps prior version {composite.PriorVersion}, but its member '{nested.Name}' is a composite projection too. KeepPriorVersion() is not supported with a composite in a composite.";
+            }
+
+            foreach (var name in composite.PriorProjections().GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Where(x => x.Count() > 1))
+            {
+                yield return
+                    $"Composite projection '{composite.Name}' keeps prior version {composite.PriorVersion}, and more than one member of that version is named '{name.Key}'.";
+            }
+        }
     }
     
     public bool TryFindAsyncShard(string projectionOrShardName, [NotNullWhen(true)]out AsyncShard<TOperations, TQuerySession>? shard)
@@ -774,6 +980,8 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
     public void AssertValidity<T>(T options)
     {
         var all = All;
+        foreach (var composite in all.OfType<CompositeProjection<TOperations, TQuerySession>>()) composite.ResetPrior();
+
         var subscriptions = Volatile.Read(ref _subscriptions);
 
         var duplicateNames = all.Select(x => x.Name).Concat(subscriptions.Select(x => x.Name))
@@ -798,9 +1006,11 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             .OfType<IValidatedProjection<T>>()
             .Distinct()
             .SelectMany(x => x.ValidateConfiguration(options))
+            .Concat(findInvalidPriorVersions(all))
             .Concat(FindOwnedNaturalKeysInComposites())
             .Concat(ResolveMappedNaturalKeys())
             .Concat(FindUnregisteredIdentityTagTypes())
+            .Concat(findInlineProjectionsWaitingForRelease(all))
             .Concat(_events is EventRegistry registry ? registry.ValidateStreamIdentityTags() : [])
             .ToArray();
 
@@ -808,7 +1018,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         {
             return all
                 .Where(x => x.Lifecycle == ProjectionLifecycle.Async)
-                .SelectMany(x => x.Shards())
+                .SelectMany(shardsOf)
                 .Concat(subscriptions.SelectMany(x => x.Shards()))
                 .ToDictionary(x => x.Name.Identity);
         });
@@ -818,5 +1028,12 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             throw new InvalidProjectionException(messages);
         }
     }
+
+    // marten#6420: an inline projection runs inside the commit, where nothing could hold it
+    private static IEnumerable<string> findInlineProjectionsWaitingForRelease(
+        IEnumerable<IProjectionSource<TOperations, TQuerySession>> all)
+        => all.Where(x => x.Lifecycle == ProjectionLifecycle.Inline && x.Options.WaitsForRelease)
+            .Select(x =>
+                $"Projection '{x.Name}' is registered inline with {nameof(AsyncOptions.StartWhenReleased)}(). Only an asynchronous projection or subscription can wait for a release.");
 }
 
