@@ -10,6 +10,7 @@ using JasperFx.Events.Daemon;
 using JasperFx.Events.Descriptors;
 using JasperFx.Events.Projections.Composite;
 using JasperFx.Events.Subscriptions;
+using Microsoft.Extensions.Logging;
 
 namespace JasperFx.Events.Projections;
 
@@ -140,6 +141,82 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
     public bool HasAnyAsyncProjections()
     {
         return All.Any(x => x.Lifecycle == ProjectionLifecycle.Async) || Volatile.Read(ref _subscriptions).Length > 0;
+    }
+
+    /// <summary>
+    ///     Whether any projection or subscription is registered with <see cref="AsyncOptions.StartWhenReleased" />
+    ///     (marten#6420). Reads the registrations, so unlike <see cref="AllShards" /> it can be asked while the event
+    ///     store is still being configured, which is when its tables are decided.
+    /// </summary>
+    public bool HasAnyWaitingForRelease()
+    {
+        return All.Any(x => x.Options.WaitsForRelease) ||
+               Volatile.Read(ref _subscriptions).Any(x => x.Options.WaitsForRelease);
+    }
+
+    // By projection name, for the ones that keep the served version
+    private readonly Dictionary<string, Exception> _priorVersionProblems = new();
+
+    internal string ReleaseOf(ISubscriptionSource source) => ReleaseName ?? ReleaseIdentity.Of(codeOf(source));
+
+    // A snapshot is a type of the event store. The code is in the document
+    private static IEnumerable<Type> codeOf(ISubscriptionSource source)
+        => source is IAggregateProjection aggregate
+            ? [source.ImplementationType, aggregate.AggregateType]
+            : [source.ImplementationType];
+
+    /// <summary>
+    ///     Whether any projection keeps a prior version, with or without a number (marten#6420). Reads the registrations,
+    ///     like <see cref="HasAnyWaitingForRelease" />.
+    /// </summary>
+    public bool KeepsAnyPriorVersion() => All.Any(x => x.PriorVersion != null || x.KeepsServedVersion);
+
+    /// <summary>
+    ///     Find the version that is served here for every projection with <c>KeepPriorVersion()</c> without a number, so
+    ///     that from here on it is a projection with that number (marten#6420). An event store calls this once, before
+    ///     <see cref="AssertValidity" /> and before it configures any storage. It costs one query, and
+    ///     for each projection one for at most eight databases while nothing is stored about its version yet.
+    /// </summary>
+    /// <remarks>
+    ///     Never throws for what it finds: a tool that only needs the configuration goes on, and
+    ///     <see cref="ProjectionRollouts.StartAsync" /> refuses to serve anything.
+    /// </remarks>
+    public async Task FindPriorVersionsAsync(IProjectionRolloutStorage storage,
+        Func<ValueTask<IReadOnlyList<IEventDatabase>>> databases, ILogger logger, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(storage);
+        ArgumentNullException.ThrowIfNull(databases);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        var finder = new ServedVersionFinder(storage, databases, logger);
+        foreach (var source in All.Where(x => x.KeepsServedVersion).ToArray())
+        {
+            uint? prior = null;
+            _priorVersionProblems.Remove(source.Name);
+            try
+            {
+                prior = await finder.FindAsync(source.Name, source.Version, ReleaseOf(source), token).ConfigureAwait(false);
+            }
+            catch (Exception e) when (!token.IsCancellationRequested)
+            {
+                _priorVersionProblems[source.Name] = e;
+            }
+
+            source.UsePriorVersion(prior);
+        }
+    }
+
+    /// <summary>
+    ///     Leave the prior versions of <see cref="FindPriorVersionsAsync" /> open, for a tool that has no database at all,
+    ///     such as code generation in a build. Such an event store can't be started.
+    /// </summary>
+    public void SkipPriorVersions(string reason)
+    {
+        foreach (var source in All.Where(x => x.KeepsServedVersion))
+        {
+            source.UsePriorVersion(null);
+            _priorVersionProblems[source.Name] = new InvalidOperationException(reason);
+        }
     }
 
     public IEnumerable<Type> AllAggregateTypes()
@@ -297,6 +374,13 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
     }
 
     protected abstract void onAddProjection(object projection);
+
+    /// <summary>
+    ///     marten#6420: whether this event store keeps the documents of two versions of one projection apart, which
+    ///     <c>KeepPriorVersion()</c> relies on. A store that does so opens the session for a shard with
+    ///     <see cref="IEventStore{TOperations,TQuerySession}.OpenSession(IEventDatabase,string?,ShardName)" />.
+    /// </summary>
+    protected virtual bool CanKeepPriorVersions => false;
 
     /// <summary>
     /// Register a projection to the event store configuration
@@ -529,10 +613,90 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         return All.Where(x => x.Lifecycle != ProjectionLifecycle.Live).SelectMany(x => x.PublishedTypes()).Distinct();
     }
 
+    /// <summary>
+    ///     The async shards that write the documents of <paramref name="aggregationType" /> that readers are served: for a
+    ///     projection that keeps a prior version, the shards of that prior version and not the ones still building.
+    /// </summary>
     public ShardName[] AsyncShardsPublishingType(Type aggregationType)
     {
-        var sources = All.Where(x => x.Lifecycle == ProjectionLifecycle.Async && x.PublishedTypes().Contains(aggregationType)).Select(x => x.Name).ToArray();
-        return _asyncShards.Value.Values.Where(x => sources.Contains(x.Name.Name)).Select(x => x.Name).ToArray();
+        var sources = All.Where(x => x.Lifecycle == ProjectionLifecycle.Async && x.PublishedTypes().Contains(aggregationType))
+            .Select(x => (x.Name, x.PriorVersion)).ToArray();
+
+        return _asyncShards.Value.Values
+            .Where(x => sources.Any(source => source.Name == x.Name.Name &&
+                                              (source.PriorVersion is null || source.PriorVersion == x.Name.Version)))
+            .Select(x => x.Name).ToArray();
+    }
+
+    /// <summary>
+    ///     marten#6420: the shards of a projection, and of the prior version it keeps. One registration runs both, so the
+    ///     prior version is the same projection object under another version.
+    /// </summary>
+    private IEnumerable<AsyncShard<TOperations, TQuerySession>> shardsOf(
+        IProjectionSource<TOperations, TQuerySession> source)
+    {
+        var shards = source.Shards();
+        if (source.KeepsServedVersion)
+        {
+            var problem = _priorVersionProblems.GetValueOrDefault(source.Name);
+            var release = ReleaseOf(source);
+            shards = shards.Select(x => x with
+            {
+                KeepsServedVersion = true, PriorVersionProblem = problem, Release = release
+            }).ToArray();
+        }
+
+        if (source.PriorVersion is not { } prior) return shards;
+
+        return shards.Select(x => x with { PriorVersion = prior })
+            .Concat(shards.Select(x => x with
+            {
+                NextVersion = x.Name.Version,
+                Name = ShardName.Compose(x.Name.Name, x.Name.ShardKey, x.Name.TenantId, prior)
+            }));
+    }
+
+    /// <summary>
+    ///     marten#6420: a prior version has to be an older version of an asynchronous projection that is registered on its
+    ///     own. Anything else would run, but not do what KeepPriorVersion() promises.
+    /// </summary>
+    private IEnumerable<string> findInvalidPriorVersions(
+        IReadOnlyList<IProjectionSource<TOperations, TQuerySession>> all)
+    {
+        foreach (var source in all.Where(x => x.PriorVersion.HasValue || x.KeepsServedVersion))
+        {
+            var prior = describe(source);
+
+            if (!CanKeepPriorVersions)
+            {
+                yield return
+                    $"Projection '{source.Name}' keeps {prior}, but this event store does not keep the documents of two versions of a projection apart.";
+            }
+
+            if (source.PriorVersion is { } number && (number == 0 || number >= source.Version))
+            {
+                yield return
+                    $"Projection '{source.Name}' is version {source.Version} and keeps {prior}. KeepPriorVersion() takes a lower version than the projection's own Version.";
+            }
+
+            if (source.Lifecycle != ProjectionLifecycle.Async)
+            {
+                yield return
+                    $"Projection '{source.Name}' keeps {prior}, but its lifecycle is {source.Lifecycle}. KeepPriorVersion() needs {nameof(ProjectionLifecycle)}.{nameof(ProjectionLifecycle.Async)}.";
+            }
+        }
+
+        foreach (var composite in all.OfType<CompositeProjection<TOperations, TQuerySession>>())
+        {
+            foreach (var member in membersOf(composite).Where(x => x.PriorVersion.HasValue || x.KeepsServedVersion))
+            {
+                yield return
+                    $"Projection '{member.Name}' keeps {describe(member)}, but it is a member of the composite projection '{composite.Name}'. KeepPriorVersion() is not supported on a member of a composite projection.";
+            }
+        }
+
+        static string describe(IProjectionSource<TOperations, TQuerySession> source)
+            => source.PriorVersion is { } prior ? $"prior version {prior}" : "its prior version";
     }
     
     public bool TryFindAsyncShard(string projectionOrShardName, [NotNullWhen(true)]out AsyncShard<TOperations, TQuerySession>? shard)
@@ -798,9 +962,11 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             .OfType<IValidatedProjection<T>>()
             .Distinct()
             .SelectMany(x => x.ValidateConfiguration(options))
+            .Concat(findInvalidPriorVersions(all))
             .Concat(FindOwnedNaturalKeysInComposites())
             .Concat(ResolveMappedNaturalKeys())
             .Concat(FindUnregisteredIdentityTagTypes())
+            .Concat(findInlineProjectionsWaitingForRelease(all))
             .Concat(_events is EventRegistry registry ? registry.ValidateStreamIdentityTags() : [])
             .ToArray();
 
@@ -808,7 +974,7 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
         {
             return all
                 .Where(x => x.Lifecycle == ProjectionLifecycle.Async)
-                .SelectMany(x => x.Shards())
+                .SelectMany(shardsOf)
                 .Concat(subscriptions.SelectMany(x => x.Shards()))
                 .ToDictionary(x => x.Name.Identity);
         });
@@ -818,5 +984,12 @@ public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> :
             throw new InvalidProjectionException(messages);
         }
     }
+
+    // marten#6420: an inline projection runs inside the commit, where nothing could hold it
+    private static IEnumerable<string> findInlineProjectionsWaitingForRelease(
+        IEnumerable<IProjectionSource<TOperations, TQuerySession>> all)
+        => all.Where(x => x.Lifecycle == ProjectionLifecycle.Inline && x.Options.WaitsForRelease)
+            .Select(x =>
+                $"Projection '{x.Name}' is registered inline with {nameof(AsyncOptions.StartWhenReleased)}(). Only an asynchronous projection or subscription can wait for a release.");
 }
 

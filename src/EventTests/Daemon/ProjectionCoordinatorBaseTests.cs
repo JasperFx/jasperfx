@@ -1,3 +1,4 @@
+using EventTests.Projections;
 using JasperFx;
 using JasperFx.Events;
 using JasperFx.Events.Daemon;
@@ -81,6 +82,33 @@ public class ProjectionCoordinatorBaseTests
         await coordinator.StopAsync(CancellationToken.None);
 
         daemon.Stopped.ShouldContain(TheShard.Identity);
+    }
+
+    [Fact]
+    public async Task looks_for_new_releases_before_every_distribution()
+    {
+        // marten#6420: the released shard has to be in the very next distribution
+        var database = new RolloutDatabase("db1");
+        var storage = new RolloutStorage();
+        var rollouts = new ProjectionRollouts(() => [new(TheShard.Name, TheShard.Version, true)],
+            () => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([database.Database]), storage,
+            NullLogger.Instance);
+
+        var distributor = new FakeDistributor([]) { LockHeld = true };
+        var coordinator = new TestCoordinator(distributor, new FakeDaemon(),
+            TimeSpan.FromMilliseconds(25), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)) { TheRollouts = rollouts };
+
+        await coordinator.StartAsync(CancellationToken.None);
+        await WaitFor(() => storage.Reads > 1);
+        rollouts.IsHeld(TheShard).ShouldBeTrue();
+
+        // As another process releases it
+        await storage.TryChangeStateAsync(new ProjectionRolloutRecord(TheShard.Name, TheShard.Version,
+            ProjectionRolloutRecord.StoreScope, nameof(ProjectionRolloutState.Building)), null, default);
+        await WaitFor(() => !rollouts.IsHeld(TheShard));
+
+        await coordinator.StopAsync(CancellationToken.None);
+        rollouts.IsHeld(TheShard).ShouldBeFalse();
     }
 
     // ---- jasperfx#489: per-tenant reconciliation in the start-agents pass ----
@@ -798,6 +826,10 @@ public class ProjectionCoordinatorBaseTests
         private bool _resolved;
 
         public void ForceResolve() => _resolved = true;
+
+        public ProjectionRollouts? TheRollouts { get; init; }
+
+        protected override ProjectionRollouts? Rollouts => TheRollouts;
 
         protected override IProjectionDaemon ResolveDaemon(IProjectionSet set)
         {

@@ -88,7 +88,15 @@ public class SubscriptionDescriptor : OptionsDescription
     {
         Name = subject.Name;
         Version = subject.Version;
+        PriorVersion = subject.PriorVersion;
         ShardNames = subject.ShardNames();
+        if (PriorVersion is { } prior)
+        {
+            ShardNames = ShardNames
+                .Concat(ShardNames.Select(x => ShardName.Compose(x.Name, x.ShardKey, x.TenantId, prior)))
+                .ToArray();
+        }
+
         Lifecycle = subject.Lifecycle;
 
         AppliedEvents = appliedEventsFor(subject);
@@ -149,6 +157,12 @@ public class SubscriptionDescriptor : OptionsDescription
 
     public string Name { get; set; }
     public uint Version { get; set; }
+
+    /// <summary>
+    /// marten#6420: the version that still runs next to <see cref="Version" /> and that readers are served from, or
+    /// null when only <see cref="Version" /> runs. <see cref="ShardNames" /> lists the shards of both.
+    /// </summary>
+    public uint? PriorVersion { get; set; }
 
     public List<EventDescriptor> Events { get; set; } = new();
 
