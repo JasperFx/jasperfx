@@ -45,6 +45,12 @@ public class Command
         return new Command { Type = CommandType.WarmupSlotGranted };
     }
 
+    // marten#6420: how far the version with the side effects has got
+    internal static Command OwnerAdvanced(long position)
+    {
+        return new Command { HighWaterMark = position, Type = CommandType.OwnerAdvanced };
+    }
+
     // The store's tenant load budget reserved this agent's next page. Carries no sequence.
     internal static Command LoadGranted()
     {

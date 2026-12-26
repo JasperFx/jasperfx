@@ -23,6 +23,7 @@ public class DeadLetterEvent
 
         ProjectionName = shardName.Name;
         ShardName = shardName.ShardKey;
+        ProjectionVersion = shardName.Version;
         Timestamp = DateTimeOffset.UtcNow;
         ExceptionMessage = ex.Message;
 
@@ -35,6 +36,13 @@ public class DeadLetterEvent
     public Guid Id { get; set; }
     public string ProjectionName { get; set; }
     public string ShardName { get; set; }
+
+    /// <summary>
+    /// The version of the projection the event failed in (marten#6420). Two versions of one projection can run at the
+    /// same time. Null for a dead letter that was written before this was recorded.
+    /// </summary>
+    public uint? ProjectionVersion { get; set; }
+
     public DateTimeOffset Timestamp { get; set; }
     public string ExceptionMessage { get; set; }
     public string ExceptionType { get; set; }

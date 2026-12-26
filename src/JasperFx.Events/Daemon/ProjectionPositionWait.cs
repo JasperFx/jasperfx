@@ -195,6 +195,24 @@ public static class ProjectionPositionWait
     }
 
     /// <summary>
+    ///     The shards <paramref name="store" /> registers for <paramref name="projectionNames" />. A version that is
+    ///     held (marten#6420) is registered, so it can be waited for, but it makes no progress until it is released.
+    /// </summary>
+    /// <exception cref="ArgumentException">A name matches no registered asynchronous projection or subscription.</exception>
+    public static IReadOnlyList<ShardName> ShardsNamed(IEventStore store, IReadOnlyList<string> projectionNames)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+
+        // RegisteredShardNames() leaves held versions out, and only a store with rollouts can hold one
+        var registered = store.ProjectionRollouts == null
+            ? store.RegisteredShardNames()
+            : store.RegisteredShardNames(includeCompositeMembers: true).Where(x => x.CompositeParentName == null)
+                .ToArray();
+
+        return ShardsNamed(registered, projectionNames);
+    }
+
+    /// <summary>
     ///     The registered shards belonging to <paramref name="projectionNames" />, matched on
     ///     <see cref="ShardName.Name" /> without regard to case. Every slice of a sliced projection is included.
     /// </summary>

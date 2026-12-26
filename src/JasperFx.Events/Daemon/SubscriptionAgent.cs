@@ -364,6 +364,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         _execution.Mode = request.Mode;
         ErrorOptions = request.ErrorHandling;
         _runtime = request.Runtime;
+        bindSideEffects(request);
         bindLoadGovernor();
 
         // jasperfx#565: a fresh start supersedes whatever paused this agent last. Clearing it here (rather
@@ -409,7 +410,30 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     /// projection already processed, so <c>RaiseSideEffects</c> must not fire for them. Read by the
     /// executions off their own threads via <see cref="EventRange.Agent"/>.
     /// </summary>
-    public bool SideEffectsSuppressed => _sideEffectsSuppressed;
+    public bool SideEffectsSuppressed => _sideEffectsSuppressed || SideEffects is { Silent: true };
+
+    /// <inheritdoc />
+    public SideEffectStanding? SideEffects { get; internal set; }
+
+    // marten#6420: a silent agent follows the version that performs the side effects and never gets ahead of it, so that
+    // the right to perform them can move at any moment without an event that neither or both of them did. Only
+    // written on the command loop.
+    private long _ownerPosition;
+
+    /// <summary>
+    /// marten#6420: the version that performs the side effects has committed this position, so this agent may load up to
+    /// it. Does nothing for an agent that isn't silent.
+    /// </summary>
+    internal void MarkOwnerPosition(long position)
+    {
+        if (SideEffects is { Silent: true }) _commandBlock.Post(Command.OwnerAdvanced(position));
+    }
+
+    private void bindSideEffects(SubscriptionExecutionRequest request)
+    {
+        SideEffects = request.SideEffects;
+        _ownerPosition = request.SideEffects?.OwnerPosition ?? 0;
+    }
 
     // Stamp what this agent knows about itself onto every state it publishes. EVERY publish in this
     // class goes through here — a publish that skips it reports the agent's defaults rather than its
@@ -436,6 +460,10 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             state.SideEffectsSuppressed = true;
             state.SideEffectGateMark = mark;
         }
+        else if (SideEffects is { Silent: true })
+        {
+            state.SideEffectsSuppressed = true;
+        }
 
         // marten#6003: null for a shard that doesn't park, so a consumer can tell it from one with nothing parked
         if (_execution.TryGetParkingHost(out var parking) && parking.ParkedCount is { } parked)
@@ -453,7 +481,12 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     private long loadingCeiling()
     {
         var mark = Interlocked.Read(ref _sideEffectGateMark);
-        return mark > 0 ? Math.Min(HighWaterMark, mark) : HighWaterMark;
+        var ceiling = mark > 0 ? Math.Min(HighWaterMark, mark) : HighWaterMark;
+
+        // marten#6420: a rebuild replays what was already done, so it doesn't have to follow anything
+        return SideEffects is { Silent: true } && Mode != ShardExecutionMode.Rebuild
+            ? Math.Min(ceiling, _ownerPosition)
+            : ceiling;
     }
 
     // jasperfx#598/#610: committed progression has reached the prior version's mark, so everything from
@@ -465,9 +498,18 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         var mark = Interlocked.Exchange(ref _sideEffectGateMark, 0);
         releaseWarmupSlot();
 
-        _logger.LogInformation(
-            "Projection agent {Name} finished its side-effect-suppressed warm-up at {Mark}; side effects are enabled from here on",
-            ProjectionShardIdentity, mark);
+        if (SideEffects is { Silent: true })
+        {
+            _logger.LogInformation(
+                "Projection agent {Name} caught up to the prior version's mark of {Mark}; it stays silent until the side effects are handed over to it",
+                ProjectionShardIdentity, mark);
+        }
+        else
+        {
+            _logger.LogInformation(
+                "Projection agent {Name} finished its side-effect-suppressed warm-up at {Mark}; side effects are enabled from here on",
+                ProjectionShardIdentity, mark);
+        }
 
         await _tracker.PublishAsync(stamp(new ShardState(Name, LastCommitted)
         {
@@ -555,6 +597,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         _execution.Mode = ShardExecutionMode.Rebuild;
         ErrorOptions = request.ErrorHandling;
         _runtime = request.Runtime;
+        bindSideEffects(request);
         bindLoadGovernor();
         Failure = null; // jasperfx#565: see StartAsync
         LastCommitted = request.Floor; // Force it to start here!
@@ -757,7 +800,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
                 // execution with nothing left to suppress. Before #598 this could not happen because
                 // the warm-up had already pushed committed progression to the mark before Continuous
                 // ever started.
-                if (Mode != ShardExecutionMode.Rebuild && !_sideEffectsSuppressed && LastCommitted == 0 &&
+                if (Mode != ShardExecutionMode.Rebuild && !SideEffectsSuppressed && LastCommitted == 0 &&
                     HighWaterMark > 0 && _execution.TryBuildReplayExecutor(out var executor))
                 {
                     _logger.LogInformation("Starting optimized rebuild for projection/subscription {ShardName}",
@@ -840,6 +883,12 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
 
                 releaseLoadedThrough(command.LastCommitted);
 
+                break;
+
+            case CommandType.OwnerAdvanced:
+                if (command.HighWaterMark <= _ownerPosition) return;
+
+                _ownerPosition = command.HighWaterMark;
                 break;
 
             case CommandType.LoadGranted:
