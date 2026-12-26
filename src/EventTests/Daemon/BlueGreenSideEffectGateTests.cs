@@ -82,6 +82,40 @@ public class BlueGreenSideEffectGateTests
         harness.ProgressFor("Trips:V3:All").ShouldBe(HighWater);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task a_version_behind_a_kept_prior_version_stays_silent_past_the_mark(bool gated)
+    {
+        // marten#6420: V2 still runs and performs the side effects, so V3 performs none, and never gets past V2. That
+        // holds without the opt-in gate too
+        await using var harness = new GateHarness(ShardName.Compose("Trips", version: 3),
+            options => options.GateSideEffectsBehindPriorVersion = gated, behindKeptPriorVersion: true);
+        harness.SetProgress("Trips:V2:All", 1000);
+
+        await harness.Daemon.StartAllAsync().WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
+
+        while (harness.ProgressFor("Trips:V3:All") < 1000)
+        {
+            (await harness.Execution.NextPageAsync()).Suppressed.ShouldBeTrue();
+        }
+
+        // There are more events, and V3 waits until V2 has done them
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        harness.ProgressFor("Trips:V3:All").ShouldBe(1000);
+
+        harness.SetProgress("Trips:V2:All", 1500);
+        while (harness.ProgressFor("Trips:V3:All") < 1500)
+        {
+            (await harness.Execution.NextPageAsync()).Suppressed.ShouldBeTrue();
+        }
+
+        harness.ProgressFor("Trips:V3:All").ShouldBe(1500);
+
+        var started = await harness.NextStateAsync("Trips:V3:All", x => x.Action == ShardAction.Started);
+        started.SideEffectsSuppressed.ShouldBeTrue();
+    }
+
     [Fact]
     public async Task no_page_ever_straddles_the_prior_version_mark()
     {
@@ -398,7 +432,7 @@ public class BlueGreenSideEffectGateTests
         private volatile bool _failPriorVersionLookup;
 
         public GateHarness(ShardName shardName, Action<AsyncOptions>? configureOptions = null,
-            bool withReplayExecutor = false)
+            bool withReplayExecutor = false, bool behindKeptPriorVersion = false)
         {
             Loader = new StubPageLoader();
 
@@ -419,7 +453,10 @@ public class BlueGreenSideEffectGateTests
 
             Execution = new RecordingExecution(this, shardName, withReplayExecutor);
             var shard = new AsyncShard<FakeOperations, FakeSession>(options, ShardRole.Projection, shardName,
-                new SingleExecutionFactory(Execution), new EventFilterable());
+                new SingleExecutionFactory(Execution), new EventFilterable())
+            {
+                PriorVersion = behindKeptPriorVersion ? shardName.Version - 1 : null
+            };
             store.AllShards().Returns([shard]);
 
             var database = Substitute.For<IEventDatabase>();
@@ -444,7 +481,21 @@ public class BlueGreenSideEffectGateTests
                         _progress.Select(pair => new ShardState(pair.Key, pair.Value)).ToList());
                 });
 
-            var projections = new FakeProjectionGraph { MaxConcurrentEventLoadsPerDatabase = 0 };
+            var projections = new FakeProjectionGraph
+            {
+                MaxConcurrentEventLoadsPerDatabase = 0, VersionComparisonTime = TimeSpan.FromMilliseconds(50)
+            };
+
+            if (behindKeptPriorVersion)
+            {
+                database.FetchProjectionPositionsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                    .Returns(_ => Task.FromResult<IReadOnlyList<ProjectionPosition>>(_progress
+                        .Select(x => ShardName.TryParse(x.Key, out var name) ? new ProjectionPosition(name!, x.Value) : null)
+                        .OfType<ProjectionPosition>().ToArray()));
+                store.AllDatabases().Returns(ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([database]));
+                var rollouts = ProjectionRollouts.For(store, new InMemoryProjectionRolloutStorage(), new NulloLogger());
+                store.ProjectionRollouts.Returns(rollouts);
+            }
 
             Daemon = new JasperFxAsyncDaemon<FakeOperations, FakeSession, IJasperFxProjection<FakeOperations>>(
                 store, database, new NulloLogger(), detector, projections);
