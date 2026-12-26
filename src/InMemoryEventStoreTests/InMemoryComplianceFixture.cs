@@ -158,6 +158,9 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // jasperfx#1215 / #1222: the reference implementation of the marks, the rewrite and the backfill
     public override bool SupportsEventRangeMarks => true;
 
+    // marten#6420: the reference store for projection versions that wait for a release
+    public override bool SupportsProjectionRollouts => true;
+
     public override bool SupportsEventRewrites => true;
 
     public override bool SupportsBackfills => true;

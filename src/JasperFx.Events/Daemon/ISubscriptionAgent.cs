@@ -1,3 +1,5 @@
+using JasperFx.Events.Projections;
+
 namespace JasperFx.Events.Daemon;
 
 /// <summary>
@@ -68,6 +70,12 @@ public interface ISubscriptionAgent : ISubscriptionController
     SemaphoreSlim? BatchWriteThrottle => null;
 
     /// <summary>
+    /// marten#6420: taken before <see cref="BatchWriteThrottle"/> by a shard that catches up with a prior version that
+    /// runs next to it, which leaves room there for the version that is served. Null for every other shard.
+    /// </summary>
+    SemaphoreSlim? BuildWriteThrottle => null;
+
+    /// <summary>
     /// The store-wide queue this per-tenant agent's projection batches are built and committed through, one
     /// at a time across every tenant of the projection on this node. Null = the agent builds its own. See
     /// <see cref="DaemonSettings.SerializeTenantProjectionBatches"/>.
@@ -95,6 +103,13 @@ public interface ISubscriptionAgent : ISubscriptionController
     /// </para>
     /// </summary>
     bool SideEffectsSuppressed => false;
+
+    /// <summary>
+    /// marten#6420: what this agent holds of the side effects of its shard when two versions of its projection run next to
+    /// each other, and null when only one does. An event store requires <see cref="SideEffectStanding.Epoch" /> to be
+    /// in the shard's progress row whenever it updates that row.
+    /// </summary>
+    SideEffectStanding? SideEffects => null;
 
     /// <summary>
     /// marten#6003: how many identities this agent's shard holds parked. Zero for an agent that doesn't park. A
