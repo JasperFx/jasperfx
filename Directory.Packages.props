@@ -72,6 +72,8 @@
     <PackageVersion Include="FSharp.Core" Version="9.0.303" />
     <PackageVersion Include="ImTools" Version="4.0.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="3.3.4" />
+    <!-- Build-time only (PrivateAssets="all"): bans ImHashMap.Remove in JasperFx and JasperFx.Events via src/BannedSymbols.txt -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.0" />
     <PackageVersion Include="Npgsql" Version="9.0.2" />
     <PackageVersion Include="Polly.Core" Version="8.6.5" />

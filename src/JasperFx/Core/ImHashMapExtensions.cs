@@ -11,8 +11,8 @@ namespace JasperFx.Core;
 ///         5.0.0-preview-01) a <c>Remove()</c> on a map that has already absorbed an earlier <c>Remove()</c> can lose
 ///         OTHER keys: they are still counted, but <c>TryFind()</c> no longer finds them (dadhi/ImTools#66,
 ///         jasperfx#1517). <c>AddOrUpdate()</c> has never been seen to lose an entry, so <see cref="Without{TKey,TValue}" />
-///         rebuilds the map from the survivors instead. <c>ImHashMapRemoveIsNotUsedTests</c> fails the build of any
-///         JasperFx or JasperFx.Events code that calls <c>Remove()</c>.
+///         rebuilds the map from the survivors instead. <c>src/BannedSymbols.txt</c> makes a call to <c>Remove()</c> in
+///         JasperFx or JasperFx.Events a build error (RS0030).
 ///     </para>
 ///     <para>
 ///         Found and first written by Anne Erdtsieck-Wijnen (jasperfx#1513).

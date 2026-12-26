@@ -88,7 +88,9 @@ ImTools' `ImHashMap`. ImTools 4.0.0 (and 5.0.0-preview-01) `ImHashMap.Remove()` 
 absorbed an earlier `Remove()`: they are still counted, but `TryFind()` no longer finds them (dadhi/ImTools#66,
 jasperfx#1517). Use `map.Without(key)` from `JasperFx.Core.ImHashMapExtensions` instead. It rebuilds the map from the
 survivors (O(n)) and works for every key type, `int` included. `AddOrUpdate()` is safe.
-`EventTests/ImHashMapRemoveIsNotUsedTests` fails if JasperFx or JasperFx.Events calls `Remove()` again.
+`src/BannedSymbols.txt` bans every `ImHashMap.Remove` overload through Microsoft.CodeAnalysis.BannedApiAnalyzers, and
+`src/BannedSymbols.globalconfig` makes RS0030 an error, so a call in JasperFx or JasperFx.Events fails the build.
+ImTools' own source, which is compiled into JasperFx from the NuGet cache, is exempted by a target in `JasperFx.csproj`.
 
 ## Additional Documentation
 
