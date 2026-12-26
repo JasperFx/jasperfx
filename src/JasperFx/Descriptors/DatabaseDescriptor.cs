@@ -52,6 +52,79 @@ public class DatabaseDescriptor : OptionsDescription
     public int? Port { get; init; }
 
     /// <summary>
+    /// An identity for the database <i>server</i> this descriptor points at: the host from
+    /// <see cref="ServerName"/> plus the port, as <c>host:port</c>, or the host alone when the port is
+    /// unknown. Empty when <see cref="ServerName"/> is empty. Use it to key anything that belongs to a
+    /// server rather than to one database on it, such as a per-server connection or build budget, or
+    /// spreading work across servers.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Neither <see cref="DatabaseUri"/> nor <see cref="DatabaseId"/> can do this, because neither
+    /// carries the port: two clusters on one host on different ports look like one server to both.
+    /// Both are identities that are already persisted elsewhere (agent URIs, database ids), so they
+    /// stay as they are and this is a separate, additive identity.
+    /// </para>
+    /// <para>
+    /// The port comes from <see cref="Port"/> when it is set, and otherwise from a SQL Server style
+    /// <c>host,1433</c> in <see cref="ServerName"/>, so <c>ServerName = "db,1433"</c> and
+    /// <c>ServerName = "db", Port = 1433</c> give the same key. When both are present
+    /// <see cref="Port"/> wins. A null <see cref="Port"/> with no port in the server name means
+    /// unknown: no default port is assumed, so <c>"db"</c> and <c>"db:5432"</c> are different keys.
+    /// </para>
+    /// <para>
+    /// The host is trimmed and lower-cased, because host names (and SQL Server instance names) are
+    /// not case sensitive. A named instance such as <c>db\SQLEXPRESS</c> stays part of the host, since
+    /// two instances on one machine are two servers. An IPv6 address is written in brackets when a
+    /// port follows it, as in <c>[::1]:5432</c>.
+    /// </para>
+    /// <para>
+    /// Computed from <see cref="ServerName"/> and <see cref="Port"/>, so it is not serialized.
+    /// </para>
+    /// </remarks>
+    [JsonIgnore]
+    public string ServerKey => BuildServerKey(ServerName, Port);
+
+    private static string BuildServerKey(string? serverName, int? port)
+    {
+        var host = (serverName ?? string.Empty).Trim();
+        int? portInName = null;
+
+        // SQL Server folds the port into the data source: "host,1433", with optional spaces.
+        var comma = host.IndexOf(',');
+        if (comma >= 0)
+        {
+            if (int.TryParse(host[(comma + 1)..].Trim(), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+            {
+                portInName = parsed;
+            }
+
+            host = host[..comma].Trim();
+        }
+
+        if (host.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        host = host.ToLowerInvariant();
+        var effectivePort = port ?? portInName;
+        if (effectivePort == null)
+        {
+            return host;
+        }
+
+        // An IPv6 literal would be ambiguous with the port separator after it.
+        if (host.Contains(':') && !host.StartsWith('['))
+        {
+            host = $"[{host}]";
+        }
+
+        return $"{host}:{effectivePort.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+    }
+
+    /// <summary>
     /// Name of the database on the server for database engines that support this concept
     /// </summary>
     public string DatabaseName { get; init; } = string.Empty;
