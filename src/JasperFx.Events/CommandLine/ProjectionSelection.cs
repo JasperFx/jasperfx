@@ -15,14 +15,7 @@ public class ProjectionSelection(EventStoreUsage storage)
     {
         if (usages.Count > 1 && input.StoreFlag.IsNotEmpty())
         {
-            if (Uri.TryCreate(input.StoreFlag, UriKind.Absolute, out var subjectUri))
-            {
-                usages = usages.Where(x => x.SubjectUri.Matches(subjectUri)).ToArray();
-            }
-            else
-            {
-                usages = usages.Where(x => x.SubjectUri.Scheme.EqualsIgnoreCase(input.StoreFlag)).ToArray();
-            }
+            usages = usages.Where(x => MatchesStore(x.SubjectUri, input.StoreFlag)).ToArray();
 
             if (usages.Count == 0) return [];
         }
@@ -38,6 +31,12 @@ public class ProjectionSelection(EventStoreUsage storage)
 
         return list;
     }
+
+    // --store names a store by its subject uri, or by just the scheme of it
+    internal static bool MatchesStore(Uri subject, string storeFlag)
+        => Uri.TryCreate(storeFlag, UriKind.Absolute, out var subjectUri)
+            ? subject.Matches(subjectUri)
+            : subject.Scheme.EqualsIgnoreCase(storeFlag);
 
     public static bool TryFilterUsage(EventStoreUsage usage, ProjectionInput input, out ProjectionSelection? selection)
     {

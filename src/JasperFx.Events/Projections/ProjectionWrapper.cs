@@ -67,7 +67,9 @@ public class ProjectionWrapper<TOperations, TQuerySession> :
             // TODO -- Unit test all of this in JasperFx.Events
             Name = source.Name;
             Version = source.Version;
-            Version = source.Version;
+            PriorVersion = source.PriorVersion;
+            KeepsServedVersion = source.KeepsServedVersion;
+            ExpectedPriorVersion = source.ExpectedPriorVersion;
 
             replaceOptions(source.Options);
 
@@ -85,6 +87,12 @@ public class ProjectionWrapper<TOperations, TQuerySession> :
 
         // wolverine#6713: a bare projection names the documents it writes by implementing IPublishesTypes
         Options.DeleteTypesPublishedBy(projection);
+    }
+
+    public override void UsePriorVersion(uint? version)
+    {
+        base.UsePriorVersion(version);
+        if (_projection is ProjectionBase source) source.UsePriorVersion(version);
     }
 
     [ChildDescription] public IJasperFxProjection<TOperations> Inner { get; }

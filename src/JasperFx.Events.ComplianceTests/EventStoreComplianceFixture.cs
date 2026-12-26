@@ -1249,6 +1249,19 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsEventRangeMarks => false;
 
     /// <summary>
+    /// True in a store that returns one <see cref="ProjectionRollouts" /> from
+    /// <see cref="IEventStore.ProjectionRollouts" />, over an <see cref="IProjectionRolloutStorage" /> of its own
+    /// (marten#6420). Gates
+    /// <see cref="ProjectionRolloutCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: without the seam a version registered with
+    /// <see cref="AsyncOptions.StartWhenReleased" /> never starts. Store the states like the projection floors, build
+    /// the daemon's distribution over <c>StartableShards()</c>, then flip this.
+    /// </remarks>
+    public virtual bool SupportsProjectionRollouts => false;
+
+    /// <summary>
     /// True in a store that implements <see cref="IEventStore.RewriteStoredEventsAsync" /> and answers true for
     /// <see cref="IEventStore.SupportsEventRewrites" /> (jasperfx#1215), and whose registrar implements
     /// <see cref="IComplianceStoreRegistrar.AddRewriteTransform{TEvent}" />. Gates

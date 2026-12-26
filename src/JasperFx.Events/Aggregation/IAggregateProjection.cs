@@ -14,6 +14,15 @@ public interface IAggregateProjection
 
     uint Version { get; }
 
+    /// <summary>
+    /// The prior version that keeps running, and keeps being served, next to <see cref="Version" />. Null when only
+    /// <see cref="Version" /> runs.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to none, so an implementation compiled against an older JasperFx keeps loading.
+    /// </remarks>
+    uint? PriorVersion => null;
+
     Type[] AllEventTypes { get; }
 
     AsyncOptions Options { get; }
