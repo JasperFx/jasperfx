@@ -159,6 +159,19 @@ public sealed class ComplianceStoreConfig
     public bool ConjoinedEventTenancy { get; set; }
 
     /// <summary>
+    /// Store every document conjoined, with a tenant id on each row — Marten's, Polecat's and Fisher's
+    /// <c>Policies.AllDocumentsAreMultiTenanted()</c> (jasperfx#1534).
+    /// </summary>
+    /// <remarks>
+    /// A plain property the fixture resolves, for the same reason as <see cref="ConjoinedEventTenancy" />: every store
+    /// spells it the same way, on its own options. Only the conjoined facts of
+    /// <c>MultiDatabaseTenancyCompliance</c> set it, gated by
+    /// <c>EventStoreComplianceFixture.SupportsQueryAcrossConjoinedTenants</c>, so a fixture that has not turned that
+    /// flag on can ignore it.
+    /// </remarks>
+    public bool AllDocumentsConjoined { get; set; }
+
+    /// <summary>
     /// Refuse the default tenant, so that every session and every reader has to name a tenant
     /// explicitly (jasperfx#898).
     /// </summary>

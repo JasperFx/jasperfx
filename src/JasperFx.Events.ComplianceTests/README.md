@@ -1296,19 +1296,32 @@ asserting it rather than passing them loosely. Insert and update semantics are `
 `SoftDeleteCompliance`, `DocumentConjoinedTenancyCompliance` and `DocumentHierarchyCompliance` also gained facts for
 an implicit filter wrapping an OR predicate (Marten's `Bug_854` and `Bug_997`).
 
+### Masking archived events (jasperfx#1534)
+
+`EventDataMaskingCompliance` gained the rest of Marten's and Polecat's `masking_archived_events`, behind the existing
+`SupportsMaskingArchivedEvents`: the stream overloads with a filter and by string key reach an archived stream;
+`IsArchived` in an `IncludeEvents` filter can select the archived events alone, one subject's archived events, or rule
+them out; a live stream is still masked; the mask survives `UnArchiveStream` (also gated by `SupportsUnarchiveStream`);
+and `ForTenant` limits the pass to that tenant's archived stream (also gated by `SupportsConjoinedEventTenancy`). The
+stores' copies read the stored row back with SQL; here the rule records what it was handed, as the two earlier archived
+facts do, because a plain read is what cannot see an archived event. Masking under archive partitioning, skipped
+events and Marten's refusal of a stream named with the wrong identity type stay with the stores. Fisher's masking runs
+on the shared `EventDataMaskingBase` with its own archived reads and already sets the flag, so it runs these facts on
+its next package update.
+
 ### Document foreign keys and database-per-tenant tenancy (jasperfx#1488)
 
 | Suite | Gate | What a fixture supplies |
 |---|---|---|
 | `DocumentForeignKeyCompliance` | `SupportsDocumentForeignKeys`; `SupportsForeignKeyOnIdentity` for the key on a document's own id; `SupportsDocumentHierarchies` for the hierarchy fact; `SupportsExternalTableForeignKeys` for the external-table facts | replay `ForeignKeys` (with the cascade flag) and `ExternalForeignKeys` (create each external table, one integer key column, before the store builds its own); `ForeignKeyViolationExceptionType`; `InsertExternalRowsAsync` |
-| `MultiDatabaseTenancyCompliance` | `SupportsMultipleDatabases`; `SupportsQueryAcrossAllDatabases` for the query-across facts; `SupportsReadYourWrites` (and `SupportsAsyncDaemon`) for the position facts | replay `TenantDatabases` and `DatabaseForTenantAsync`, as for the explorer arms; `QueryAcrossAllDatabasesAsync`, forwarding to the store's `Advanced.QueryAcrossAllDatabasesAsync` |
+| `MultiDatabaseTenancyCompliance` | `SupportsMultipleDatabases`; `SupportsQueryAcrossAllDatabases` for the query-across facts; `SupportsReadYourWrites` (and `SupportsAsyncDaemon`) for the position facts | replay `TenantDatabases` and `DatabaseForTenantAsync`, as for the explorer arms; `QueryAcrossAllDatabasesAsync`, forwarding to the store's `Advanced.QueryAcrossAllDatabasesAsync`; for the conjoined facts (`SupportsQueryAcrossConjoinedTenants`), honour `AllDocumentsConjoined` and implement `QueryAllTenantsAcrossDatabasesAsync` and `QueryTenantsAcrossDatabasesAsync` |
 
 The foreign key suite pins three things: a write that would break a key is refused at `SaveChangesAsync`, the store
 orders one unit of work's inserts and deletes so a valid change set never trips a key whatever order the session got
 them in, and deleting a referenced document is refused by default and cascades when the key says so. The DDL (names,
 the index on the column, re-applying), cycle detection and keys on a custom identity member stay with the stores.
 
-The tenancy suite asks for three databases of its own (`MultiDatabaseTenancyCompliance.DatabaseNames`), so it never
+The tenancy suite asks for five databases of its own (`MultiDatabaseTenancyCompliance.DatabaseNames`), so it never
 shares one with the explorer arms; a consumer that wants them dropped after a run reads the names from there. Which
 database a tenant resolves to, that a tenant's documents and events land only there, that a session naming no tenant
 is refused, read-your-writes positions per database, and one query run across every database are in. How a store
@@ -1317,6 +1330,21 @@ store-neutral config cannot describe, and stays out. So does `hilo_set_floor_nev
 keep under that name: it holds a store's own hilo sequence subclass between reserving a block and installing it, and
 the shared half of it already lives in `Weasel.Core.Tests` against `HiloSequenceBase`, which this package cannot
 reference.
+
+**One query over every tenant (jasperfx#1534).** The query-across facts above put one tenant in each database, so
+they cannot tell "reads the database" from "reads every tenant in it". The conjoined facts reconfigure with two
+tenants sharing one database and a third alone in another, every document (`ComplianceStoreConfig.AllDocumentsConjoined`,
+the stores' `Policies.AllDocumentsAreMultiTenanted()`) and event conjoined, and pin what Marten, Polecat and Fisher each
+kept in `query_across_all_databases`: a plain query reads every tenant once per database; named tenants are read
+alone even when they share a database with others, through LINQ, `LoadAsync`, `LoadManyAsync` and `FetchStreamAsync`;
+`AnyTenant` and `TenantIsOneOf` still apply inside the query; load by id, `CheckExistsAsync`, `FetchStreamAsync` and
+`AggregateStreamAsync` read every tenant and keep each event's own tenant; and a session opened for one tenant
+afterwards still reads only that tenant. They are gated by `SupportsQueryAcrossConjoinedTenants` (default **false**).
+The two escapes are seams, `QueryAllTenantsAcrossDatabasesAsync` and `QueryTenantsAcrossDatabasesAsync`, for the reason
+the document suite's `QueryAllTenantsAsync` is one: Marten writes `Where(x => x.AnyTenant())`, Polecat and Fisher
+`Query<T>().AnyTenant()`. The raw-event LINQ reads the stores' copies also make (`QueryAllRawEvents`,
+`QueryRawEventDataOnly`), compiled queries and Fisher's `ForTenant` scope stay with the stores: none is on a shared
+contract.
 
 ## The duplication rule (jasperfx#1465)
 
