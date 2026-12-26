@@ -828,12 +828,20 @@ flag, every one defaulting to false:
 | `RegisterDaemonTwice` | `SupportsRepeatedDaemonRegistration` | the host has the same hosted services as one registered once, and one coordinator per store |
 | `IncludeAncillaryStore` plus `IComplianceCoordinatorHost.OpenAncillarySession()` | `SupportsAncillaryCoordinatorSessions` | the ancillary coordinator runs the ancillary store's projections, and writes nothing into the primary store |
 | `FastCoordinatorLoop` plus `IComplianceCoordinatorHost.EventStore` | `SupportsCoordinatorPausedShardRestart` | a shard paused on an apply error is restarted by the coordinator once the cause has gone |
+| `LoggerProvider` plus `IComplianceCoordinatorHost.EventStore` (also needs `SupportsParkedIdentities`; the second fact also needs `SupportsCoordinatorHostDaemonModes`) | `SupportsCoordinatorHostLogging` | the hosted daemon logs a parked identity through the host's logging, and so does a daemon built with `IEventStore.BuildProjectionDaemonAsync(DatabaseId)` on an `ExternallyManaged` host, the way Wolverine builds one, along with the `ParkedLimitReachedException` that pauses its shard past the cap |
 
 `FastCoordinatorLoop` asks the fixture to apply `ComplianceDaemonTimings.ApplyCoordinatorTimings`
 (a 100 ms leadership poll, a 250 ms health check, a 100 ms agent pause) on top of the usual timings.
 It is off for every other fact, because a fast restart changes what a fact that watches a paused
 shard sees. With `SupportsAncillaryCoordinatorSessions`, the fixture replays the suite's
 configuration onto the ancillary store too.
+
+`LoggerProvider` is a `ComplianceLogCapture`, a thread-safe `ILoggerProvider` that keeps every entry.
+The fixture adds it to the host's logging the way an application adds its own provider
+(`builder.ConfigureLogging(x => x.AddProvider(options.LoggerProvider))`) and leaves the host's other
+providers and filters alone. The facts read only the lines JasperFx's shared daemon code writes: the
+warning for each parked identity, which carries `ParkedIdentityText.Format(id)` and the apply failure,
+and the `ParkedLimitReachedException`. Each store's own lines, categories and levels are not read.
 
 ### Subscriptions beyond delivery (jasperfx#768)
 
@@ -1626,9 +1634,10 @@ jasperfx#1493 gave the rest of the duplicated daemon tests their seams: the coor
 (daemon modes, a second `HotCold` node, the daemon registered twice, sessions on the ancillary store, a
 paused shard restarted; see "The host's options" above), `ComplianceSubscription.StartsFromPresent` and
 `Fails` for the from-present subscription that fails before its first commit,
-`CreatePermanentDatabaseException` for a permanent native database error from projection code, and the
-failure's lifecycle and the parked count read back through `AllProjectionProgress`, which needed no seam.
-These stay with each store:
+`CreatePermanentDatabaseException` for a permanent native database error from projection code (the transient
+half was already `CreateTransientBatchBuildException`, from jasperfx#1482), the failure's lifecycle and the
+parked count read back through `AllProjectionProgress`, which needed no seam, and `LoggerProvider` with
+`SupportsCoordinatorHostLogging` for what a daemon logs through the host. These stay with each store:
 
 * **The failure columns themselves.** Marten's `Bug_5048_shard_failure_progression_columns` and Polecat's
   `shard_failure_progression_columns_tests` also read the progression row's failure columns directly: the
@@ -1647,10 +1656,14 @@ These stay with each store:
   and on another. Sharing them needs a coordinator host over master-table tenancy, a fixture seam that
   provisions a database per tenant on demand, and an agreed way to reach the store's
   `IDynamicTenantSource<T>` from the host. Each of those is a design decision, so it waits for one.
-* **What a daemon logs.** Polecat's and Fisher's `daemon_logging` check that a daemon built through
-  `BuildProjectionDaemonAsync(DatabaseId)` logs through the host's `ILoggerFactory`. The messages, categories
-  and levels are each store's, so a shared fact would need a shared logging vocabulary first; a log-capture
-  option on the coordinator host is the seam once there is one.
+* **What a store logs on its own.** Polecat's and Fisher's `daemon_logging` share two facts with
+  `ProjectionCoordinatorCompliance`: the hosted daemon, and a daemon built through
+  `BuildProjectionDaemonAsync(DatabaseId)`, log a park and the `ParkedLimitReachedException` through the host's
+  `ILoggerFactory`. The rest stays with each store: the identity access line each store writes when it builds a
+  daemon (worded differently in each), the daemon's logger category (each store's own daemon type), a daemon
+  handed its own logger through the store's `BuildProjectionDaemonAsync(logger:)` overload, and a store built
+  without a container having no logger factory (`Options.LogFactory`, `DefaultDaemonLogger()`). Those read each
+  product's own API and messages.
 * **Default error policies.** Marten's `error_handling_defaults`, Polecat's `polecat_6_default_tests` and
   Fisher's `restore_v1_defaults` read each product's defaults and its `RestoreVxDefaults()` switch, which are
   product configuration. What the daemon does under each policy is `DaemonErrorHandlingCompliance`,
