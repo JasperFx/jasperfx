@@ -7,6 +7,7 @@ using ImTools;
 using JasperFx.Core;
 using JasperFx.Events.Daemon.HighWater;
 using JasperFx.Events.Descriptors;
+using JasperFx.Events.Projections;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Spectre.Console;
@@ -72,6 +73,29 @@ internal class ProjectionHost: IProjectionHost
         _completion.TrySetResult(true);
     }
 
+    /// <summary>
+    /// marten#6420: the daemon refuses to run or rebuild a version that waits for its release, so leave those out and
+    /// say so rather than failing the whole action on them.
+    /// </summary>
+    internal static async Task<string[]> WithoutHeldAsync(IEventStore store, string[] projectionNames,
+        IAnsiConsole console, CancellationToken token)
+    {
+        if (store.ProjectionRollouts is not { } rollouts) return projectionNames;
+
+        await rollouts.RefreshAsync(token).ConfigureAwait(false);
+
+        var held = store.RegisteredShardNames(includeCompositeMembers: true).Where(rollouts.IsHeld)
+            .DistinctBy(x => x.Name).ToArray();
+
+        foreach (var name in held.Where(x => projectionNames.Contains(x.Name, StringComparer.OrdinalIgnoreCase)))
+        {
+            console.WriteLine($"Skipped {name.Name}. {ProjectionRollouts.DescribeHeld(name)}",
+                new Style(Color.Yellow));
+        }
+
+        return projectionNames.Where(x => !held.Any(h => h.Name.EqualsIgnoreCase(x))).ToArray();
+    }
+
     public async Task<RebuildStatus> TryRebuildShardsAsync(EventStoreDatabaseIdentifier databaseIdentifier,
         ProjectionInput input,
         string[] projectionNames, TimeSpan? shardTimeout = null)
@@ -80,6 +104,9 @@ internal class ProjectionHost: IProjectionHost
         {
             throw new ArgumentOutOfRangeException(nameof(databaseIdentifier));
         }
+
+        projectionNames = await WithoutHeldAsync(store, projectionNames, AnsiConsole.Console, _cancellation.Token)
+            .ConfigureAwait(false);
 
         using var daemon = await store.BuildProjectionDaemonAsync(databaseIdentifier.DatabaseIdentifier);
         await daemon.PrepareForRebuildsAsync().ConfigureAwait(false);
@@ -181,6 +208,9 @@ internal class ProjectionHost: IProjectionHost
         {
             throw new ArgumentOutOfRangeException(nameof(databaseIdentifier));
         }
+
+        projectionNames = await WithoutHeldAsync(store, projectionNames, AnsiConsole.Console, _cancellation.Token)
+            .ConfigureAwait(false);
 
         using var daemon = await store.BuildProjectionDaemonAsync(databaseIdentifier.DatabaseIdentifier);
         var watcher = new DaemonWatcher(databaseIdentifier.SubjectUri, databaseIdentifier.DatabaseIdentifier, _statusGrid.Value);

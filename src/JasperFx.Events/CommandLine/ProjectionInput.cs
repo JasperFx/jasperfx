@@ -19,14 +19,27 @@ public enum ProjectionAction
     /// <summary>
     /// List parked identities, or ask for a replay or discard of them (marten#6003)
     /// </summary>
-    parked
+    parked,
+
+    /// <summary>
+    /// Release a projection version that was registered with StartWhenReleased() (marten#6420)
+    /// </summary>
+    release,
+
+    /// <summary>
+    /// List the projection versions registered with StartWhenReleased() and whether they are held (marten#6420)
+    /// </summary>
+    rollouts
 }
 
 public class ProjectionInput: NetCoreInput
 {
     [Description("Action to execute. Default is to run continuously")]
     public ProjectionAction Action { get; set; } = ProjectionAction.run;
-    
+
+    [Description("The projection to act on. The same as --projection")]
+    public string? ProjectionName { get; set; }
+
     [Description("If specified, only run or rebuild the named projection")]
     public string? ProjectionFlag { get; set; }
 
@@ -94,6 +107,10 @@ public class ProjectionInput: NetCoreInput
     [Description("With the floor or parked action: don't ask for confirmation before changing anything")]
     [FlagAlias("yes", longAliasOnly: true)]
     public bool YesFlag { get; set; }
+
+    [Description("With the release or rollouts action: only this version of the projection")]
+    [FlagAlias("version", longAliasOnly: true)]
+    public uint? VersionFlag { get; set; }
 
     [Description("Maximum number of projections to rebuild concurrently within a single database. Caps the per-database rebuild fan-out for one-off operational rebuilds. Default is unbounded.")]
     [FlagAlias("max-concurrent", longAliasOnly: true)]
