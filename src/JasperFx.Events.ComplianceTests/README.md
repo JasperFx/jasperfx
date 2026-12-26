@@ -195,6 +195,22 @@ value it wraps. `DcbStreamIdentityTagCompliance` (jasperfx#1419) needs no seam: 
 calls `AsStreamIdentity()` on what `RegisterTagType` returns, so a store on the shared `EventBoundary<T>` flips
 `SupportsStreamIdentityTags` and is done.
 
+Two later gates on `SingleTagProjectionCompliance` (jasperfx#1527), both default **false**:
+
+- `SupportsSingleTagProjectionsInComposites` runs the composite facts: an `[AggregateByTag]` document, a single-tag
+  projection, and the two together as members of one composite. The single-tag member needs one more composite
+  builder member, `IComplianceCompositeBuilder.AddSingleTagProjection<TDoc, TTag, TId>(stageNumber)`, which carries a
+  throwing default; implement it as `_composite.Add(new SingleTagProjection<TDoc, TTag, TId>(), stageNumber)`. These facts
+  catch a composite that never reads the stored tags back for its tag-grouped members, which builds nothing for them.
+- `SupportsSingleTagRebuildOfAsyncProjections` runs `RebuildSingleTagAsync` over an `Async` single-tag projection: with
+  the daemon stopped it folds only up to the shard's committed position, so the daemon applies a later event once; with
+  the shard running in this process it goes through that daemon. The facts call the fixture's
+  `AgeStoppedShardsAsync(token)` after stopping the daemon. It does nothing by default; a store that counts a shard as
+  live for a while after its last progression write (Polecat) ages its progression rows there.
+
+A store with `SupportsIdentityLessTagDocuments` **off** now also has a fact that its store build refuses an
+identity-less `[AggregateByTag]` document with a message naming the missing identity member.
+
 `CompositeProjectionCompliance` (jasperfx#725) is opt-in through
 `IComplianceStoreRegistrar.AddCompositeProjection`. It needs a seam because a composite cannot be
 constructed by a suite at all: every product subclasses the shared

@@ -197,6 +197,10 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     public override bool SupportsSingleTagRebuild => true;
 
+    // jasperfx#1527: an async projection is folded up to its shard's committed position, inside one commit. No
+    // composites, so SupportsSingleTagProjectionsInComposites stays false.
+    public override bool SupportsSingleTagRebuildOfAsyncProjections => true;
+
     // jasperfx#985: the store is an IEventStore
     public override IEventStore EventStore => Store;
 
