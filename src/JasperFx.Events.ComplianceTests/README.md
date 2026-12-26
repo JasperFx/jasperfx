@@ -1530,6 +1530,39 @@ binary-specific; a later suite that needs batches, bulk inserts or tracked sessi
 gates use their own document type and configuration, so a store without the feature never declares it. The in-memory
 reference store runs the batch and bulk-insert facts; it has no identity map, dirty tracking, Include or patching.
 
+### `DeleteEvent<T>()` with an explicit `Evolve` (jasperfx#1536)
+
+**Behavior change.** With an explicit `Evolve` or `EvolveAsync`, a `DeleteEvent<T>()` event now drops the document at
+that event, and the events after it in the same batch fold from nothing. If they create the document again, it is
+stored. Before, one delete event anywhere in a batch deleted the document (or did nothing when there was none) and the
+events behind it were ignored. That was not what conventional methods do, and it meant one save and two saves gave
+different answers. Conventional methods are unchanged: the generated `DetermineAction` already folds in order.
+
+What is the same as before:
+
+- A batch with no delete event folds as it always did.
+- A batch whose last delete event is followed by nothing, or only by an `Archived` marker, still deletes, or does
+  nothing when there was no document. The snapshot handed back with that `Delete` is still the one the batch started
+  with.
+- The delete event itself is never handed to `Evolve`. Nor is anything ahead of the last delete, since it cannot change
+  the outcome.
+
+Two facts in `MultiStreamProjectionCompliance` pin this, both ungated:
+
+- `an_explicit_evolve_creates_the_document_again_after_a_delete_event_in_one_save_or_two`
+- `an_explicit_evolve_still_deletes_when_the_delete_event_comes_last`
+
+They use `ComplianceExplicitEvolveDepartmentProjection`, an inline multi-stream projection on the
+`ComplianceMultiStreamProjectionBase` alias every consumer already declares. It is deliberately not partial, so no
+generated dispatcher is involved. The path they cover lives entirely in JasperFx.Events: no store has its own copy, so
+a store needs no flag and no hook, and runs both facts on its next package update.
+
+**Not changed: the async daemon.** It still checks a slice for a delete type before it folds anything, in
+`AggregationRunner.ApplyChangesAsync` and the per-identity rebuild's fold. So for both the explicit and the
+conventional form, an async projection deletes the document when a delete event and a later recreating event land in
+the same page. This is left for a follow-up: changing it touches stream archiving, side effects and the
+`ProjectionDeleted` fan-out to composite stages.
+
 ## The duplication rule (jasperfx#1465)
 
 Decided by the Critter Stack owner on 2026-12-21: **any test that is logically duplicated in Marten,

@@ -172,6 +172,54 @@ public partial class ComplianceHiresByDayProjection: ComplianceMultiStreamProjec
     public void Apply(EmployeeDeparted e, ComplianceDepartment doc) => doc.HeadCount--;
 }
 
+/// <summary>
+/// jasperfx#1536: registered with <c>DeleteEvent&lt;T&gt;()</c> on <see cref="ComplianceExplicitEvolveDepartmentProjection"/>.
+/// </summary>
+public record DepartmentDissolved(string Department);
+
+/// <summary>
+/// jasperfx#1536: the same department document, built by an explicit <c>Evolve</c> rather than conventional
+/// methods, with <see cref="DepartmentDissolved"/> registered through <c>DeleteEvent&lt;T&gt;()</c>. Deliberately
+/// not partial, so no generated dispatcher is involved: the explicit-dispatch path in JasperFx.Events decides
+/// what a batch holding the delete event does.
+/// </summary>
+public class ComplianceExplicitEvolveDepartmentProjection: ComplianceMultiStreamProjectionBase
+{
+    /// <summary>
+    /// Groups every event by its department, and registers <see cref="DepartmentDissolved"/> as a delete event.
+    /// </summary>
+    public ComplianceExplicitEvolveDepartmentProjection()
+    {
+        Identity<EmployeeHired>(x => x.Department);
+        Identity<EmployeeDeparted>(x => x.Department);
+        Identity<DepartmentDissolved>(x => x.Department);
+
+        DeleteEvent<DepartmentDissolved>();
+    }
+
+    /// <summary>
+    /// A hire creates the department when there is none; a departure only changes one that exists.
+    /// </summary>
+    public override ComplianceDepartment? Evolve(ComplianceDepartment? snapshot, string id, IEvent e)
+    {
+        switch (e.Data)
+        {
+            case EmployeeHired hired:
+                snapshot ??= new ComplianceDepartment { Id = id };
+                snapshot.HeadCount++;
+                snapshot.Names.Add(hired.Name);
+                break;
+
+            case EmployeeDeparted departed when snapshot != null:
+                snapshot.HeadCount--;
+                snapshot.Names.Remove(departed.Name);
+                break;
+        }
+
+        return snapshot;
+    }
+}
+
 #endregion
 
 /// <summary>
@@ -571,6 +619,71 @@ public abstract class MultiStreamProjectionCompliance<TFixture, TOperations, TQu
         }
 
         days.Sum(d => d.Count(x => x.Data is EmployeeHired) - d.Count(x => x.Data is EmployeeDeparted)).ShouldBe(5);
+    }
+
+    #endregion
+
+    #region DeleteEvent<T>() with an explicit Evolve (jasperfx#1536)
+
+    private static readonly Action<ComplianceStoreConfig> _explicitEvolveConfiguration = config =>
+    {
+        config.SchemaName = "compliance_multi_stream_explicit_evolve";
+
+        config.AddEventType<EmployeeHired>();
+        config.AddEventType<EmployeeDeparted>();
+        config.AddEventType<DepartmentDissolved>();
+
+        config.AddProjection(new ComplianceExplicitEvolveDepartmentProjection(), ProjectionLifecycle.Inline);
+    };
+
+    /// <summary>
+    /// jasperfx#1536: with an explicit <c>Evolve</c>, a <c>DeleteEvent&lt;T&gt;()</c> event drops the document at
+    /// that event, and a later event in the same save creates it again, exactly as conventional methods have it.
+    /// The same events in two saves end with the same document. This used to delete the document when both events
+    /// were in one save and keep it when they were in two.
+    /// </summary>
+    [Fact]
+    public async Task an_explicit_evolve_creates_the_document_again_after_a_delete_event_in_one_save_or_two()
+    {
+        await theFixture.ConfigureAsync(_explicitEvolveConfiguration);
+
+        var oneSave = department("dissolved-one-save");
+        var twoSaves = department("dissolved-two-saves");
+
+        await appendAsync(new EmployeeHired(oneSave, "Ada"), new EmployeeHired(twoSaves, "Ada"));
+
+        await appendAsync(new DepartmentDissolved(oneSave), new EmployeeHired(oneSave, "Grace"));
+
+        await appendAsync(new DepartmentDissolved(twoSaves));
+        (await departmentAsync(twoSaves)).ShouldBeNull();
+        await appendAsync(new EmployeeHired(twoSaves, "Grace"));
+
+        foreach (var id in new[] { oneSave, twoSaves })
+        {
+            var doc = await departmentAsync(id);
+            doc.ShouldNotBeNull($"department {id} should have been created again after it was dissolved");
+            doc.HeadCount.ShouldBe(1);
+            doc.Names.ShouldBe(new[] { "Grace" });
+        }
+    }
+
+    /// <summary>
+    /// jasperfx#1536, the other side: with an explicit <c>Evolve</c>, a <c>DeleteEvent&lt;T&gt;()</c> event that is
+    /// the last event for the document in a save still deletes it, whatever came before it in that save.
+    /// </summary>
+    [Fact]
+    public async Task an_explicit_evolve_still_deletes_when_the_delete_event_comes_last()
+    {
+        await theFixture.ConfigureAsync(_explicitEvolveConfiguration);
+
+        var dept = department("dissolved-last");
+
+        await appendAsync(new EmployeeHired(dept, "Ada"));
+        (await departmentAsync(dept)).ShouldNotBeNull();
+
+        await appendAsync(new DepartmentDissolved(dept), new EmployeeHired(dept, "Grace"), new DepartmentDissolved(dept));
+
+        (await departmentAsync(dept)).ShouldBeNull();
     }
 
     #endregion
