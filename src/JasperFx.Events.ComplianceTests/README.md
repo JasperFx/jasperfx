@@ -1782,8 +1782,9 @@ all run on the in-memory reference store, which is the point of having one:
   change to this suite needs that run.
 * The 3 tenant-scoped-write facts of `DocumentConjoinedTenancyCompliance`, gated by
   `SupportsTenantScopedWrites` until each store's session forwards `IDocumentWriteOperations.ForTenant` to
-  its own `ForTenant`, which none of Marten, Polecat and Fisher does yet. They run in CI through
-  `EventStoreTests`.
+  its own `ForTenant`. Marten and Polecat now forward it; Fisher does not yet. They run in CI through
+  `EventStoreTests`. The 5 tenant-view facts beside them (jasperfx#1502) are also gated by
+  `SupportsTenantScopedReads`.
 * The identity-less tag-document fact of `SingleTagProjectionCompliance`, gated by
   `SupportsIdentityLessTagDocuments`: every Marten, Polecat and Fisher document needs an identity member,
   so this is a divergence the stores keep rather than a gap.
