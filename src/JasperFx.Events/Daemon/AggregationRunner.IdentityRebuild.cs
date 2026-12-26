@@ -595,7 +595,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
 
         if (probe.Count <= batchSize) return null;
 
-        var session = _store.OpenSession(_database, entry.TenantId);
+        var session = openSessionFor(entry.TenantId);
         try
         {
             var setter = new DetachedIdentitySetter();

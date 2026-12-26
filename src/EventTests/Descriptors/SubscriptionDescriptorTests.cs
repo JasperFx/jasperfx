@@ -57,6 +57,25 @@ public class SubscriptionDescriptorTests
     }
 
     [Fact]
+    public void a_kept_prior_version_has_shards_of_its_own()
+    {
+        var source = Substitute.For<ISubscriptionSource>();
+        source.Type.Returns(SubscriptionType.SingleStreamProjection);
+        source.Name.Returns("Foo");
+        source.Version.Returns(3U);
+        source.PriorVersion.Returns(2U);
+        source.ShardNames().Returns([new ShardName("Foo", ShardName.All, 3U)]);
+        source.Lifecycle.Returns(ProjectionLifecycle.Async);
+        source.ImplementationType.Returns(typeof(FakeSubscription));
+
+        var descriptor = new SubscriptionDescriptor(source, new FakeEventStore());
+
+        descriptor.Version.ShouldBe(3U);
+        descriptor.PriorVersion.ShouldBe(2U);
+        descriptor.ShardNames.Select(x => x.Identity).ShouldBe(["Foo:V3:All", "Foo:V2:All"]);
+    }
+
+    [Fact]
     public void serializable()
     {
         var source = Substitute.For<ISubscriptionSource>();

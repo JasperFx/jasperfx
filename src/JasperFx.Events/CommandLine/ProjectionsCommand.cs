@@ -13,10 +13,17 @@ public class ProjectionsCommand: JasperFxAsyncCommand<ProjectionInput>
     {
         Usage("Just run the projections!");
         Usage("Run a specific action").Arguments(x => x.Action);
+        Usage("Run a specific action for one projection").Arguments(x => x.Action, x => x.ProjectionName);
     }
 
     public override async Task<bool> Execute(ProjectionInput input)
     {
+        if (!TryUseProjectionName(input))
+        {
+            AnsiConsole.MarkupLine("[red]The projection is named twice, with different names. Use either the argument or --projection[/]");
+            return false;
+        }
+
         if (input.HostBuilder != null)
         {
             input.HostBuilder.ConfigureLogging(logging =>
@@ -49,8 +56,31 @@ public class ProjectionsCommand: JasperFxAsyncCommand<ProjectionInput>
                 .ConfigureAwait(false);
         }
 
+        // marten#6420: release a held projection version, give one up, or list them. No daemon involved.
+        if (input.Action is ProjectionAction.release or ProjectionAction.rollouts or ProjectionAction.abandon)
+        {
+            var stores = host.Services.GetServices<IEventStore>().ToArray();
+            return await new ProjectionRolloutController(stores, new ProjectionRolloutView()).ExecuteAsync(input)
+                .ConfigureAwait(false);
+        }
+
         var controller = new ProjectionController(new ProjectionHost(host), new ConsoleView());
 
         return await controller.Execute(input).ConfigureAwait(false);
+    }
+
+    // The projection can be named as an argument with every action. An action that ignored it would run for every
+    // projection, which is the opposite of what was asked.
+    internal static bool TryUseProjectionName(ProjectionInput input)
+    {
+        if (string.IsNullOrEmpty(input.ProjectionName)) return true;
+
+        if (string.IsNullOrEmpty(input.ProjectionFlag))
+        {
+            input.ProjectionFlag = input.ProjectionName;
+            return true;
+        }
+
+        return string.Equals(input.ProjectionFlag, input.ProjectionName, StringComparison.OrdinalIgnoreCase);
     }
 }

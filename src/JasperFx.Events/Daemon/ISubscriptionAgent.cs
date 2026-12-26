@@ -1,3 +1,5 @@
+using JasperFx.Events.Projections;
+
 namespace JasperFx.Events.Daemon;
 
 /// <summary>
@@ -95,6 +97,13 @@ public interface ISubscriptionAgent : ISubscriptionController
     /// </para>
     /// </summary>
     bool SideEffectsSuppressed => false;
+
+    /// <summary>
+    /// marten#6420: what this agent holds of the side effects of its shard when two versions of its projection run next to
+    /// each other, and null when only one does. An event store requires <see cref="SideEffectStanding.Epoch" /> to be
+    /// in the shard's progress row whenever it updates that row.
+    /// </summary>
+    SideEffectStanding? SideEffects => null;
 
     /// <summary>
     /// marten#6003: how many identities this agent's shard holds parked. Zero for an agent that doesn't park. A

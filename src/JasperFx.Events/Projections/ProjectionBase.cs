@@ -61,6 +61,17 @@ public abstract class ProjectionBase : EventFilterable, IHasLogger
         set => Options.GateSideEffectsBehindPriorVersion = value;
     }
 
+    /// <summary>
+    /// The version of this projection that keeps running next to <see cref="Version" />, and that readers are served
+    /// from, while <see cref="Version" /> is built. Null, the default, runs <see cref="Version" /> alone. Set it with
+    /// <c>KeepPriorVersion()</c> on a projection that supports it (marten#6420).
+    /// </summary>
+    /// <remarks>
+    /// Both versions run this same projection object under the same <see cref="Name" />, each with its own shards and
+    /// progression rows. <see cref="Version" /> performs no side effects for as long as a prior version is registered.
+    /// </remarks>
+    public uint? PriorVersion { get; protected set; }
+
     public void OverwriteVersion(uint version)
     {
         Version = version;

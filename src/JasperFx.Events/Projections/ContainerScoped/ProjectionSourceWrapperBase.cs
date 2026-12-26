@@ -46,6 +46,7 @@ public abstract class ProjectionSourceWrapperBase<TSource, TOperations, TQuerySe
         Type = source.Type;
         Name = source.Name;
         Version = source.Version;
+        PriorVersion = source.PriorVersion;
 
         replaceOptions(source.Options);
         Options.DeleteTablesPublishedBy(source);

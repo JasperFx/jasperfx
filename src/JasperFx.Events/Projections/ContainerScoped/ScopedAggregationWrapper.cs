@@ -48,7 +48,7 @@ public class ScopedAggregationWrapper<TSource, TDoc, TId, TOperations, TQuerySes
         ShardName shardName)
     {
         // TODO -- may need to track the disposable of the session here
-        var session = store.OpenSession(database);
+        var session = store.OpenSession(database, null, shardName);
         var slicer = new EventSlicer(session, _serviceProvider);
         
         var runner = new AggregationRunner<TDoc, TId, TOperations, TQuerySession>(store, database, new ScopedAggregationProjection<TSource,TDoc,TId,TOperations,TQuerySession>(_serviceProvider, this),
