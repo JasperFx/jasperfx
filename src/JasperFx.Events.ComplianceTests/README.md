@@ -523,7 +523,7 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | Multi-stream projection grouping and fan-out | `MultiStreamProjectionCompliance` |
 | Snapshot lifecycle equivalence (Inline / Async / Live) | `SnapshotLifecycleCompliance` |
 | Strong-typed identifiers on aggregates | `StrongTypedIdentityCompliance` |
-| Stream compacting into a `Compacted<T>` snapshot | `StreamCompactingCompliance` |
+| Stream compacting into a `Compacted<T>` snapshot; refused while an async projection or subscription has not processed the events, except the compacted aggregate's own projection (jasperfx#1528, gated by `SupportsCompactionGuardForAsyncShards`) | `StreamCompactingCompliance` |
 | Batch data masking of stored events | `EventDataMaskingCompliance` |
 | Projection rebuild and catch-up semantics | `RebuildAndCatchUpCompliance` |
 | The projection error path and dead letters | `DeadLetterCompliance` |
@@ -537,7 +537,7 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | Rebuilding one identity of a single-stream projection inside its running shard (jasperfx#1201), gated by `SupportsIdentityRebuild` | `IdentityRebuildCompliance` |
 | Rebuilding one stream's single-stream projection document from a `Type` or a projection name, `IEventStore.RebuildSingleStreamAsync` (jasperfx#1322): inline and daemon-less async projections rebuilt here, an async shard this process runs rebuilt through the daemon, refusals for unknown types, multi-stream projections and wrong identity types, gated by `SupportsSingleStreamRebuild` | `SingleStreamRebuildCompliance` |
 | Stream-identity DCB tags, `RegisterTagType<TTag>().AsStreamIdentity()` (jasperfx#1419): a boundary appends to the stream the tag value keys (Guid, or string on a string-identity store), a single-stream snapshot over it sees every event, several values refused unless one is primary, a stream-identity tag routes before a `ForAggregate` one and an undeclared tag routes as before, the DCB check guards the decision and a `FetchForWriting` holder's version check still fires, a string one on a Guid store refused at startup; gated by `SupportsStreamIdentityTags` | `DcbStreamIdentityTagCompliance` |
-| Single-tag projections (jasperfx#1420): the store's `SingleTagProjection` keyed by the tag and by the value it wraps (registered through `IComplianceStoreRegistrar.AddSingleTagProjection`), `[AggregateByTag]` documents with and without an identity member through `Snapshot<T>()`, and `IEventStore.RebuildSingleTagAsync`; gated by `SupportsSingleTagProjections`, the identity-less facts by `SupportsIdentityLessTagDocuments` and the rebuild facts by `SupportsSingleTagRebuild` | `SingleTagProjectionCompliance` |
+| Single-tag projections (jasperfx#1420): the store's `SingleTagProjection` keyed by the tag and by the value it wraps (registered through `IComplianceStoreRegistrar.AddSingleTagProjection`), `[AggregateByTag]` documents with and without an identity member through `Snapshot<T>()`, and `IEventStore.RebuildSingleTagAsync`; gated by `SupportsSingleTagProjections`, the identity-less facts by `SupportsIdentityLessTagDocuments` and the rebuild facts by `SupportsSingleTagRebuild`; jasperfx#1527 added composite members (`SupportsSingleTagProjectionsInComposites`) and rebuilds of an async projection (`SupportsSingleTagRebuildOfAsyncProjections`) | `SingleTagProjectionCompliance` |
 | Conjoined (per-tenant) event tenancy | `ConjoinedEventTenancyCompliance` |
 | The cross-stream event query (`QueryEventsAsync`) | `EventQueryCompliance` |
 | The stream-state queryable (`QueryStreamStates`) | `StreamStateQueryCompliance` |
@@ -1436,6 +1436,23 @@ the document suite's `QueryAllTenantsAsync` is one: Marten writes `Where(x => x.
 `Query<T>().AnyTenant()`. The raw-event LINQ reads the stores' copies also make (`QueryAllRawEvents`,
 `QueryRawEventDataOnly`), compiled queries and Fisher's `ForTenant` scope stay with the stores: none is on a shared
 contract.
+
+### Compaction and async shards that are behind (jasperfx#1528)
+
+Compacting deletes the events below the `Compacted<T>`, so an async multi-stream projection, another aggregate's
+projection of the stream or a subscription that had not reached them would never see them (marten#6050). Five facts in
+`StreamCompactingCompliance`, lifted from the near copies in all three stores, pin the guard: refused while an async
+projection and a subscription are behind (the message names both shards and says "Nothing was compacted", and nothing
+is), refused while only a subscription is behind, allowed once every shard has caught up (the shards then go on without
+counting anything twice), not blocked by the compacted aggregate's own async projection, which fast-forwards over the
+snapshot, and still blocked by another aggregate's.
+
+They are gated by `SupportsCompactionGuardForAsyncShards` (default **false**) and `SupportsStreamCompacting`, and need
+the registrar's `Subscribe` and a daemon the fixture can start, because each fact catches the shards up between the
+appends and the compaction. The multi-stream projection is `ComplianceShardTallyProjection`, on the
+`ComplianceMultiStreamProjectionBase` alias every consumer already declares, so no new alias or partial is needed. The
+open high water skip half (`stream_compacting_and_open_high_water_skips`) stays with Marten and Polecat: it depends on
+their skipped-range ledger, and Fisher has no equivalent.
 
 ## The duplication rule (jasperfx#1465)
 
