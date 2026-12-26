@@ -140,6 +140,17 @@ public sealed class ComplianceStoreConfig
     public bool EnableHeaders { get; set; }
 
     /// <summary>
+    /// Keep the aggregate <c>FetchForWriting</c> loaded for the session and hand it back to the session's next read
+    /// (jasperfx#1525). Off by default, and spelled differently in each store: Marten's
+    /// <c>Events.UseIdentityMapForAggregates</c>, Polecat's <c>Projections.UseIdentityMapForAggregates</c>. A fixture
+    /// honours it only when it declares
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsIdentityMapForAggregates" />; the
+    /// usual way to set it is
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.UseIdentityMapForAggregatesAxis" />.
+    /// </summary>
+    public bool UseIdentityMapForAggregates { get; set; }
+
+    /// <summary>
     /// Slice the event store by tenant within one database — "conjoined" tenancy, where every
     /// stream and event carries a tenant id and reads are scoped to one tenant.
     /// </summary>

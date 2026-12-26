@@ -1277,6 +1277,7 @@ public class quick_append_snapshot_lifecycle_compliance
 | `AppendModeAxis` | `AppendMode` (`EventAppendMode`) | `SupportsRichAppendMode`, `SupportsQuickAppendMode` |
 | `TagStorageAxis` | `TagStorage` (`ComplianceTagStorage.TagTables` / `HStore`) | `SupportsHStoreTagStorage` |
 | `TenantPartitionedAxis` | `TenantPartitionedEvents`, plus `ConjoinedEventTenancy` | `SupportsTenantPartitionedEvents` |
+| `UseIdentityMapForAggregatesAxis` (jasperfx#1525) | `UseIdentityMapForAggregates` | `SupportsIdentityMapForAggregates` |
 
 `ConfigureAsync` applies the axis after the suite's own configuration, and only where the suite left the setting
 alone. It moves the store into a schema of its own (the suite's schema plus `_quick`, `_hstore`, `_part` and so on),
@@ -1314,6 +1315,40 @@ excused) holds what only a partitioned store has, ported from Marten's `TenantPa
 Every fact registers fresh tenants, so the sequences start at 1 and no fact sees another fact's progress. Left with
 the products: the partition and sequence DDL, high-water internals (deleting a row to make a gap is not portable),
 the managed-tenant registry and sharded placement.
+
+### Reading again in the session that fetched for writing (jasperfx#1525)
+
+Two groups of near-copies in all three stores, both about one risk: a session that fetches an aggregate for writing,
+appends, and reads it again applies an event twice, or stores a snapshot too early. They extend existing suites, so
+nothing new is enrolled.
+
+| Facts | Where | Ported from |
+|---|---|---|
+| `project_latest_applies_the_appended_event_once`, `project_latest_answers_the_same_when_called_twice`, `project_latest_after_fetch_latest_applies_the_appended_event_once`, `committing_after_project_latest_leaves_the_aggregate_counted_once`, `reads_after_the_commit_include_the_committed_event`, `fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate`, `project_latest_applies_an_event_appended_after_the_commit` | `FetchLatestComplianceBase`, so every lifecycle and stream identity cell; each a theory over a mutable and an immutable counter, and a lightweight and an identity session | `reading_after_fetch_for_writing_in_the_same_session` (marten#6104, marten#6106, polecat#1094) |
+| `project_latest_in_an_identity_session_does_not_fold_onto_the_tracked_document` | `FetchLatestComplianceBase`, inline cells only | Polecat's `bug_1135_fetch_plan_folds` |
+| `project_latest_on_an_async_aggregate_leaves_the_snapshot_to_the_daemon` | `AsyncFetchLatestComplianceBase` | `*fetch_plan_folds` (marten#6145) |
+| `project_latest_on_an_inline_strong_typed_id_aggregate_stores_the_committed_state`, `fetch_latest_on_an_inline_strong_typed_id_aggregate` | `StrongTypedIdentityCompliance` | `*fetch_plan_folds` (marten#6148) |
+| `reading_back_after_an_append_does_not_double_count_the_next_fetch_for_writing` | `AggregateWriteCacheCompliance`, over inline, async and live | `*fetch_plan_folds` (marten#6147) |
+
+The counters are the four `*SessionCounter` types: mutable and immutable, Guid- and string-keyed. What
+`FetchLatest` answers *before* the commit stays unpinned, as the remarks on
+`fetch_latest_after_fetch_for_writing_and_save_is_not_stale` record; the facts pin only that `FetchLatest` and
+`ProjectLatest` do not feed each other.
+
+**To opt in to the rest**, two seams, both off by default:
+
+- `SupportsIdentitySessions` and `OpenIdentitySession()`: the store's `IdentitySession()`. Turns on the identity
+  session rows. Marten, Polecat and Fisher all have one.
+- `UseIdentityMapForAggregatesAxis`, with `SupportsIdentityMapForAggregates`: replay
+  `ComplianceStoreConfig.UseIdentityMapForAggregates` onto `Events.UseIdentityMapForAggregates` (Marten) or
+  `Projections.UseIdentityMapForAggregates` (Polecat), then subclass the fixture and enroll the fetch suites again
+  over it, as for any axis. Fisher declares the setting but reads it nowhere, so it leaves the flag off.
+
+The live cell of the write cache fact builds its own store, registering `CachedLiveLedger` as a live aggregation
+only where `SupportsLiveAggregationRegistration` is true. Left with the stores: the natural-key `ProjectLatest`
+facts (Marten only), Marten's dirty-tracked session rows, Polecat's nullable strong-typed id facts and its string
+strong-typed id twin, and the double count of a live aggregate under the write cache when `FetchLatest` follows the
+save (JasperFx/marten#6467), which waits for its fix.
 
 ### Patching, identities and hierarchies (jasperfx#1474, jasperfx#1471)
 
