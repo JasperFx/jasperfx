@@ -1,3 +1,4 @@
+using JasperFx.Events.Subscriptions;
 using JasperFx.Events.Projections;
 using Microsoft.Extensions.Logging;
 
@@ -23,6 +24,23 @@ public interface IDaemonRuntime
     /// <see cref="DaemonSettings.MaxConcurrentSideEffectGateWarmupsPerDatabase"/>.
     /// </summary>
     SemaphoreSlim? SideEffectGateWarmupThrottle => null;
+
+    /// <summary>
+    /// marten#6420: admits the shard <paramref name="name"/> to the shards that are catching up with a prior version of
+    /// their projection. Takes the place of <see cref="SideEffectGateWarmupThrottle"/>, whose limit can't change for a
+    /// shard that runs or waits already. Null = unbounded.
+    /// </summary>
+    /// <param name="name">The shard that is behind its prior version</param>
+    /// <param name="besidePriorVersion">
+    /// Whether the prior version runs next to it, see <see cref="ISubscriptionSource.PriorVersion"/>
+    /// </param>
+    IProjectionBuildGate? BuildGateFor(ShardName name, bool besidePriorVersion) => null;
+
+    /// <summary>
+    /// marten#6420: the part of <see cref="BatchWriteThrottle"/> that shards may use while they catch up with a prior
+    /// version that runs next to them, so that the version that is served never waits for them. Null = all of it.
+    /// </summary>
+    SemaphoreSlim? BuildWriteThrottle => null;
 
     /// <summary>
     /// The store-wide queue that the per-tenant shards of this projection build and commit their batches

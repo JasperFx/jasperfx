@@ -75,6 +75,20 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
         return true;
     }
 
+    /// <summary>
+    /// marten#6420: the members do the work of a page, and each of them has its own way to be told to stop. The composite
+    /// goes first, so that it doesn't write the page of which a member did only a part.
+    /// </summary>
+    public override async Task HardStopAsync()
+    {
+        await base.HardStopAsync().ConfigureAwait(false);
+
+        foreach (var execution in _inners.SelectMany(x => x.Executions))
+        {
+            await execution.HardStopAsync().ConfigureAwait(false);
+        }
+    }
+
     protected override async Task<IProjectionBatch> buildBatchWithNoSkippingAsync(EventRange range, CancellationToken cancellationToken)
     {
         IProjectionBatch<TOperations, TQuerySession>? batch = null;
@@ -100,6 +114,9 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
                 }
 
                 await stage.ExecuteDownstreamAsync(range, keptThrough);
+
+                // A member that is stopped returns without its work, and doesn't throw
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
             // Compact each child execution's aggregate caches now that every stage has run.
@@ -118,9 +135,12 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
         }
         catch (Exception e)
         {
-            _logger.LogError(e,
-                "Subscription {Name} failed while creating a SQL batch for updates for events from {Floor} to {Ceiling}",
-                _shardName.Identity, range.SequenceFloor, range.SequenceCeiling);
+            if (!CancellationExceptions.IsShardStopping(e, cancellationToken))
+            {
+                _logger.LogError(e,
+                    "Subscription {Name} failed while creating a SQL batch for updates for events from {Floor} to {Ceiling}",
+                    _shardName.Identity, range.SequenceFloor, range.SequenceCeiling);
+            }
 
             if (batch != null)
             {

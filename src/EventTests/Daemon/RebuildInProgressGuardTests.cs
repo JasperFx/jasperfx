@@ -64,6 +64,30 @@ public class RebuildInProgressGuardTests
         await rebuild.WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("t1")]
+    public async Task a_kept_prior_version_keeps_running_while_the_current_version_is_rebuilt(string? tenantId)
+    {
+        // marten#6420: readers are served from the prior version, so it must not stand still for the rebuild
+        await using var harness = new RebuildHarness(["t1"], ["ProjA"], priorVersion: 1);
+        var prior = new ShardName("ProjA", ShardName.All, 1).ForTenant("t1");
+        var current = new ShardName("ProjA", ShardName.All, 2).ForTenant("t1");
+
+        await harness.Daemon.StartAgentAsync(prior, CancellationToken.None);
+        (await harness.Loader.NextEntryAsync()).SetResult();
+
+        var rebuild = harness.Daemon.RebuildProjectionAsync("ProjA", tenantId, TestTimeout, CancellationToken.None);
+        var replaying = await harness.Loader.NextEntryAsync();
+
+        harness.Daemon.CurrentAgents().Select(x => x.Name).ShouldBe([prior]);
+        harness.Daemon.IsRebuilding(prior).ShouldBeFalse();
+        harness.Daemon.IsRebuilding(current).ShouldBeTrue();
+
+        replaying.SetResult();
+        await rebuild.WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
+    }
+
     [Fact]
     public async Task a_second_rebuild_of_the_same_projection_fails_fast_and_the_first_completes()
     {

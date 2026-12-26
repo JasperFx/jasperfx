@@ -41,6 +41,13 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
     private RebuildFlushWindow? _flush;
     private bool _deferWrites;
 
+    // marten#6420: a runner belongs to one execution, so to one version of the projection. Its first range says which.
+    private ShardName? _shardName;
+
+    private TOperations openSessionFor(string tenantId) => _shardName == null
+        ? _store.OpenSession(_database, tenantId)
+        : _store.OpenSession(_database, tenantId, _shardName);
+
     private int rebuildFlushThreshold => Projection.Options.RebuildFlushThreshold;
 
     public AggregationRunner(IEventStore<TOperations, TQuerySession> store, IEventDatabase database,
@@ -70,6 +77,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         CancellationToken cancellation)
     {
         Projection.StartBatch();
+        _shardName = range.ShardName;
 
         // #4730: discard any cache mutations from a prior build that did not commit (e.g. a build
         // that threw, or a skip-and-rebuild attempt) before accumulating this build's mutations.
@@ -759,11 +767,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
             .StartProjectionBatchAsync(flushRange, _database, ShardExecutionMode.Rebuild, Projection.Options,
                 cancellation).ConfigureAwait(false);
 
-        var writeThrottle = range.Agent.BatchWriteThrottle;
-        if (writeThrottle != null)
-        {
-            await writeThrottle.WaitAsync(cancellation).ConfigureAwait(false);
-        }
+        var writeSlot = await range.Agent.EnterBatchWriteAsync(cancellation).ConfigureAwait(false);
 
         try
         {
@@ -793,7 +797,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         }
         finally
         {
-            writeThrottle.SafeRelease();
+            writeSlot?.Dispose();
             await batch.DisposeAsync().ConfigureAwait(false);
         }
     }

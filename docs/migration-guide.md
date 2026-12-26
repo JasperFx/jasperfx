@@ -1,5 +1,18 @@
 # Migration Guide
 
+## Key Changes in 3.39.0
+
+* **A projection version can wait for a release** ([marten#6420](https://github.com/JasperFx/marten/issues/6420)). `AsyncOptions.StartWhenReleased()` registers and deploys a version of an async projection or subscription without starting it. `projections release <name>` or `ProjectionRollouts.ReleaseAsync()` starts it, in every database and for every tenant, and a running application picks that up without a restart. Nothing changes for a projection that doesn't set it. See [Releasing a Projection Version](/events/projection-rollouts).
+  * **New store members, all with defaults**: `IEventStore.ProjectionRollouts`, `IEventStore<,>.StartableShards()`, `IEventDatabase.FetchProjectionPositionsAsync`, and `ProjectionCoordinatorBase.Rollouts`. The states are stored through the new `IProjectionRolloutStorage`, in one place for the whole store. The contract is `ProjectionRolloutCompliance`, behind the fixture flag `SupportsProjectionRollouts`. A store that runs `ComplianceSuiteInventory.AssertEnrolled` has to enroll it, and it skips until the flag is on.
+  * `IEventStore.RegisteredShardNames()` leaves held versions out, because a daemon doesn't start them. `RegisteredShardNames(true)` lists them.
+  * `ShardStartFailureReason.Held` is new. It isn't transient.
+
+* **A projection can keep its prior version while a new one is built** ([marten#6420](https://github.com/JasperFx/marten/issues/6420)). `KeepPriorVersion(2)` runs both versions from one registration, hands the side effects over once the new version has caught up, and refuses to serve a version that is not complete. A store has to support it, see [Keeping a Prior Version of a Projection](/events/keeping-a-prior-version). Nothing changes for a projection that doesn't use it.
+  * **New store members, all with defaults**: `ProjectionGraph.CanKeepPriorVersions`, `ProjectionPosition.SideEffects` and `IEventDatabase.TryMoveSideEffectsAsync`.
+  * `projections abandon <name>` gives a version up, and `projections rollouts` has `--json`, `--assert-promoted` and `--assert-deployable`.
+
+* **`projections <action> <name>`** is the same as `projections <action> --projection <name>`, for every action.
+
 ## Key Changes in 3.35.0
 
 * **The fetch suites run across the lifecycle matrix** ([#1466](https://github.com/JasperFx/jasperfx/issues/1466)). `FetchForWritingCompliance` and `FetchLatestCompliance` used to cover an inline snapshot only.

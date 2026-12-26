@@ -216,6 +216,12 @@ public interface IEventStore
     ///     progression row of its own. <see cref="RegisteredShardNames(bool)" /> lists them too. (JasperFx
     ///     2.95.0 listed them here, which made Wolverine create an agent per member that the daemon refused as
     ///     an unknown shard; 2.95.1 restored this answer and moved the members behind the overload.)
+    ///     <para>
+    ///     marten#6420: a version registered with <see cref="AsyncOptions.StartWhenReleased" /> is left out until it
+    ///     is released, because a daemon does not start it. Call <see cref="Projections.ProjectionRollouts.RefreshAsync" />
+    ///     on <see cref="ProjectionRollouts" /> first to see releases made by another process.
+    ///     <see cref="RegisteredShardNames(bool)" /> with true lists held versions as well.
+    ///     </para>
     /// </remarks>
     IReadOnlyList<ShardName> RegisteredShardNames()
         => throw new NotSupportedException(
@@ -228,7 +234,8 @@ public interface IEventStore
     ///     list a monitor needs to account for every progression row; it is NOT a list of startable shards.
     /// </summary>
     /// <param name="includeCompositeMembers">
-    ///     True to list each composite's members after it; false is exactly <see cref="RegisteredShardNames()" />.
+    ///     True to list everything that is registered: each composite's members after it, and the versions that are
+    ///     held (marten#6420). False is exactly <see cref="RegisteredShardNames()" />.
     /// </param>
     /// <exception cref="NotSupportedException">
     ///     From the default implementation, for <paramref name="includeCompositeMembers" /> true on a store that
@@ -239,6 +246,27 @@ public interface IEventStore
             ? throw new NotSupportedException(
                 $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(RegisteredShardNames)}(includeCompositeMembers: true), which was added in JasperFx 2.95.1.")
             : RegisteredShardNames();
+
+    /// <summary>
+    ///     marten#6420: release the projection versions that were registered with
+    ///     <see cref="AsyncOptions.StartWhenReleased" />, and see which are still held. Null on an event store that
+    ///     cannot store rollouts; there such a version never starts.
+    /// </summary>
+    ProjectionRollouts? ProjectionRollouts => null;
+
+    /// <summary>
+    ///     marten#6420: divides the slots of <see cref="DaemonSettings.MaxConcurrentBuildsPerDatabaseServer" /> over the
+    ///     nodes, and holds the limits that were set while the application runs. Null on an event store that can't store
+    ///     them; there a limit is for each node on its own.
+    /// </summary>
+    IProjectionBuildSlotStorage? ProjectionBuildSlots => null;
+
+    /// <summary>
+    ///     marten#6420: the shards of the projections that run a new version next to a prior one, by the new version.
+    ///     Empty when no projection keeps a prior version. For whoever distributes agents over nodes: the new version is
+    ///     work that can wait, and the prior version is what readers are served.
+    /// </summary>
+    IReadOnlyList<ShardVersionPair> ShardsBesidePriorVersion() => [];
 
     /// <summary>
     ///     How far behind every registered projection/subscription cell is, on every database of this store:
@@ -383,7 +411,7 @@ public interface IEventStore
     {
         ArgumentNullException.ThrowIfNull(position);
 
-        var shards = ProjectionPositionWait.ShardsNamed(RegisteredShardNames(), projectionNames);
+        var shards = ProjectionPositionWait.ShardsNamed(this, projectionNames);
         var database = await ProjectionPositionWait.FindDatabaseAsync(this, position, token).ConfigureAwait(false);
         return await ProjectionPositionWait.WaitAsync(database, position, shards, timeout, token).ConfigureAwait(false);
     }
@@ -1320,6 +1348,16 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     IReadOnlyList<AsyncShard<TOperations, TQuerySession>> AllShards();
 
     /// <summary>
+    ///     marten#6420: <see cref="AllShards" /> without the versions that are held, see
+    ///     <see cref="AsyncOptions.StartWhenReleased" />. Whatever decides which agents should run, or which shards
+    ///     to wait for, uses this list. It reads no database; call
+    ///     <see cref="Projections.ProjectionRollouts.RefreshAsync" /> first to see releases made by another process.
+    /// </summary>
+    IReadOnlyList<AsyncShard<TOperations, TQuerySession>> StartableShards()
+        => AllShards().Where(x => ProjectionRollouts == null ? !x.WaitsForRelease : !ProjectionRollouts.IsHeld(x.Name))
+            .ToList();
+
+    /// <summary>
     ///     jasperfx#619: how far behind each registered projection/subscription cell is on
     ///     <paramref name="database" />, at the version registered right now. Supplies
     ///     <see cref="AllShards" /> — "registered sources at their current version" — to
@@ -1352,6 +1390,13 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
         => registeredShardNames(includeCompositeMembers);
 
     /// <summary>
+    ///     marten#6420: satisfies the non-generic <see cref="IEventStore.ShardsBesidePriorVersion" /> from
+    ///     <see cref="AllShards" />
+    /// </summary>
+    IReadOnlyList<ShardVersionPair> IEventStore.ShardsBesidePriorVersion()
+        => ShardVersionPair.FindAll(AllShards(), ProjectionRollouts);
+
+    /// <summary>
     ///     marten#6004: satisfies the non-generic <see cref="IEventStore.AsyncShardNamesFor" /> from
     ///     <see cref="AllShards" />, matching the source's implementation type or any type it publishes.
     /// </summary>
@@ -1372,12 +1417,13 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     ///     With <paramref name="includeCompositeMembers" /> they are listed after their composite, carrying
     ///     <see cref="ShardName.CompositeParentName" /> and <see cref="ShardName.StageNumber" />; without them a
     ///     consumer reads every constituent's row as belonging to nothing registered. The projection lag read
-    ///     includes them for that reason. The plain registry does not: a member is not a startable shard.
+    ///     includes them for that reason. The plain registry does not: a member is not a startable shard, and
+    ///     neither is a held version (marten#6420).
     /// </remarks>
     private IReadOnlyList<ShardName> registeredShardNames(bool includeCompositeMembers)
     {
         var names = new List<ShardName>();
-        foreach (var shard in AllShards())
+        foreach (var shard in includeCompositeMembers ? AllShards() : StartableShards())
         {
             names.Add(shard.Name);
             if (includeCompositeMembers && shard.Factory is CompositeProjection<TOperations, TQuerySession> composite)
@@ -1453,6 +1499,15 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
 
     TOperations OpenSession(IEventDatabase database);
     TOperations OpenSession(IEventDatabase database, string tenantId);
+
+    /// <summary>
+    /// marten#6420: open a session for work on <paramref name="shardName" />, for one tenant or, with a null
+    /// <paramref name="tenantId" />, for none in particular. A store that keeps the documents of two versions of a
+    /// projection apart binds the session to the documents of the shard's version. The default ignores the version.
+    /// </summary>
+    TOperations OpenSession(IEventDatabase database, string? tenantId, ShardName shardName)
+        => tenantId == null ? OpenSession(database) : OpenSession(database, tenantId);
+
     ErrorHandlingOptions ErrorHandlingOptions(ShardExecutionMode mode);
 
     /// <summary>

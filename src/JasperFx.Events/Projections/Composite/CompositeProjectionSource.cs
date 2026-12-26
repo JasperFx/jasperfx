@@ -131,6 +131,7 @@ public class CompositeProjectionSourceExecution<TOperations, TQuerySession> : IS
     where TOperations : TQuerySession, IStorageOperations
 {
     private readonly IJasperFxProjection<TOperations> _projection;
+    private readonly CancellationTokenSource _cancellation = new();
 
     public CompositeProjectionSourceExecution(IJasperFxProjection<TOperations> projection, ShardName shardName)
     {
@@ -150,13 +151,13 @@ public class CompositeProjectionSourceExecution<TOperations, TQuerySession> : IS
         foreach (var group in groups)
         {
             await using var session = batch.SessionForTenant(group.Key);
-            await _projection.ApplyAsync(session, group.ToList(), CancellationToken.None).ConfigureAwait(false);
+            await _projection.ApplyAsync(session, group.ToList(), _cancellation.Token).ConfigureAwait(false);
         }
     }
 
     public ValueTask EnqueueAsync(EventPage page, ISubscriptionAgent subscriptionAgent) => new();
     public Task StopAndDrainAsync(CancellationToken token) => Task.CompletedTask;
-    public Task HardStopAsync() => Task.CompletedTask;
+    public Task HardStopAsync() => _cancellation.CancelAsync();
 
     public bool TryBuildReplayExecutor([NotNullWhen(true)] out IReplayExecutor? executor)
     {

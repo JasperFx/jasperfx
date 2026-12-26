@@ -43,7 +43,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // jasperfx#598/#610: the daemon's warm-up governor and this agent's standing on it.
     // 0 = no slot wanted or held, 1 = a waiter is queued, 2 = a slot is held. Interlocked rather than
     // command-loop-only because the release has to be safe from DisposeAsync racing the waiter.
-    private SemaphoreSlim? _warmupThrottle;
+    private IProjectionBuildGate? _warmupGate;
     private int _warmupSlot;
 
     public SubscriptionAgent(ShardName name, AsyncOptions options, TimeProvider timeProvider, IEventLoader loader,
@@ -94,6 +94,18 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // executions (they only see this agent via EventRange.Agent). The runtime is the daemon
     // once StartAsync/ReplayAsync has run; the Nullo default yields null = unbounded.
     public SemaphoreSlim? BatchWriteThrottle => _runtime.BatchWriteThrottle;
+
+    public SemaphoreSlim? BuildWriteThrottle => IsBuilding ? _runtime.BuildWriteThrottle : null;
+
+    /// <summary>
+    /// marten#6420: this application keeps the version before this one running next to it
+    /// </summary>
+    internal bool HasPriorVersion { get; init; }
+
+    /// <summary>
+    /// marten#6420: this agent is still behind the prior version that runs next to it
+    /// </summary>
+    internal bool IsBuilding => HasPriorVersion && _sideEffectsSuppressed;
 
     public TenantBatchQueue? TenantBatchQueue => _runtime.TenantBatchQueueFor(Name);
 
@@ -277,6 +289,12 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             // CatchUpAsync that had stopped the agent itself.
             await waitForCommandLoopAsync(token).ConfigureAwait(false);
 
+            // marten#6420: a build doesn't finish its page. Nothing is lost by that: the page is one transaction and
+            // has no side effects yet, so whoever builds on does it again. Finishing it would hold up the version that is
+            // served, because a node only gives its shards to another one when all of them have stopped. The drain below
+            // still waits until the page is really gone.
+            if (IsBuilding) await _execution.HardStopAsync().ConfigureAwait(false);
+
             await _execution.StopAndDrainAsync(token).ConfigureAwait(false);
         }
         catch (TaskCanceledException)
@@ -364,6 +382,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         _execution.Mode = request.Mode;
         ErrorOptions = request.ErrorHandling;
         _runtime = request.Runtime;
+        bindSideEffects(request);
         bindLoadGovernor();
 
         // jasperfx#565: a fresh start supersedes whatever paused this agent last. Clearing it here (rather
@@ -378,7 +397,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         {
             _sideEffectGateMark = request.SideEffectGateMark;
             _sideEffectsSuppressed = true;
-            _warmupThrottle = request.Runtime.SideEffectGateWarmupThrottle;
+            _warmupGate = request.Runtime.SideEffectGateWarmupThrottle is { } throttle
+                ? new SemaphoreBuildGate(throttle)
+                : request.Runtime.BuildGateFor(Name, HasPriorVersion);
 
             _logger.LogInformation(
                 "Projection agent {Name} is starting inside the blue/green side-effect gate: it runs from {Floor} with side effects SUPPRESSED and enables them on reaching the prior version's mark of {Mark}",
@@ -409,7 +430,30 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     /// projection already processed, so <c>RaiseSideEffects</c> must not fire for them. Read by the
     /// executions off their own threads via <see cref="EventRange.Agent"/>.
     /// </summary>
-    public bool SideEffectsSuppressed => _sideEffectsSuppressed;
+    public bool SideEffectsSuppressed => _sideEffectsSuppressed || SideEffects is { Silent: true };
+
+    /// <inheritdoc />
+    public SideEffectStanding? SideEffects { get; internal set; }
+
+    // marten#6420: a silent agent follows the version that performs the side effects and never gets ahead of it, so that
+    // the right to perform them can move at any moment without an event that neither or both of them did. Only
+    // written on the command loop.
+    private long _ownerPosition;
+
+    /// <summary>
+    /// marten#6420: the version that performs the side effects has committed this position, so this agent may load up to
+    /// it. Does nothing for an agent that isn't silent.
+    /// </summary>
+    internal void MarkOwnerPosition(long position)
+    {
+        if (SideEffects is { Silent: true }) _commandBlock.Post(Command.OwnerAdvanced(position));
+    }
+
+    private void bindSideEffects(SubscriptionExecutionRequest request)
+    {
+        SideEffects = request.SideEffects;
+        _ownerPosition = request.SideEffects?.OwnerPosition ?? 0;
+    }
 
     // Stamp what this agent knows about itself onto every state it publishes. EVERY publish in this
     // class goes through here — a publish that skips it reports the agent's defaults rather than its
@@ -436,6 +480,10 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             state.SideEffectsSuppressed = true;
             state.SideEffectGateMark = mark;
         }
+        else if (SideEffects is { Silent: true })
+        {
+            state.SideEffectsSuppressed = true;
+        }
 
         // marten#6003: null for a shard that doesn't park, so a consumer can tell it from one with nothing parked
         if (_execution.TryGetParkingHost(out var parking) && parking.ParkedCount is { } parked)
@@ -453,7 +501,12 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     private long loadingCeiling()
     {
         var mark = Interlocked.Read(ref _sideEffectGateMark);
-        return mark > 0 ? Math.Min(HighWaterMark, mark) : HighWaterMark;
+        var ceiling = mark > 0 ? Math.Min(HighWaterMark, mark) : HighWaterMark;
+
+        // marten#6420: a rebuild replays what was already done, so it doesn't have to follow anything
+        return SideEffects is { Silent: true } && Mode != ShardExecutionMode.Rebuild
+            ? Math.Min(ceiling, _ownerPosition)
+            : ceiling;
     }
 
     // jasperfx#598/#610: committed progression has reached the prior version's mark, so everything from
@@ -465,9 +518,18 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         var mark = Interlocked.Exchange(ref _sideEffectGateMark, 0);
         releaseWarmupSlot();
 
-        _logger.LogInformation(
-            "Projection agent {Name} finished its side-effect-suppressed warm-up at {Mark}; side effects are enabled from here on",
-            ProjectionShardIdentity, mark);
+        if (SideEffects is { Silent: true })
+        {
+            _logger.LogInformation(
+                "Projection agent {Name} caught up to the prior version's mark of {Mark}; it stays silent until the side effects are handed over to it",
+                ProjectionShardIdentity, mark);
+        }
+        else
+        {
+            _logger.LogInformation(
+                "Projection agent {Name} finished its side-effect-suppressed warm-up at {Mark}; side effects are enabled from here on",
+                ProjectionShardIdentity, mark);
+        }
 
         await _tracker.PublishAsync(stamp(new ShardState(Name, LastCommitted)
         {
@@ -484,25 +546,45 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // time, which at hundreds of gated shards is exactly the stall this issue exists to remove.
     private bool tryEnterWarmup()
     {
-        var throttle = _warmupThrottle;
-        if (throttle == null)
+        var gate = _warmupGate;
+        if (gate == null)
         {
             return true;
         }
 
         var standing = Interlocked.CompareExchange(ref _warmupSlot, 1, 0);
-        if (standing == 2) return true;   // already holding a slot
         if (standing == 1) return false;  // a waiter is already queued
+        if (standing == 2)
+        {
+            // marten#6420: already holding a slot, which a lower limit takes away between two pages. Taken out of the
+            // standing first, so that DisposeAsync can't give the same slot back
+            if (Interlocked.CompareExchange(ref _warmupSlot, 1, 2) != 2) return false;
+            if (!gate.ReleaseWhenOverLimit())
+            {
+                if (Interlocked.CompareExchange(ref _warmupSlot, 2, 1) == 1) return true;
 
-        _ = Task.Run(() => awaitWarmupSlotAsync(throttle));
+                // Disposed in between, and it left the slot to us
+                gate.Release();
+                return false;
+            }
+        }
+        else if (gate.TryEnter())
+        {
+            if (Interlocked.CompareExchange(ref _warmupSlot, 2, 1) == 1) return true;
+
+            gate.Release();
+            return false;
+        }
+
+        _ = Task.Run(() => awaitWarmupSlotAsync(gate));
         return false;
     }
 
-    private async Task awaitWarmupSlotAsync(SemaphoreSlim throttle)
+    private async Task awaitWarmupSlotAsync(IProjectionBuildGate gate)
     {
         try
         {
-            await throttle.WaitAsync(_cancellation.Token).ConfigureAwait(false);
+            await gate.WaitAsync(_cancellation.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -544,7 +626,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _warmupSlot, 0) == 2)
         {
-            _warmupThrottle.SafeRelease();
+            _warmupGate?.Release();
         }
     }
 
@@ -555,6 +637,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         _execution.Mode = ShardExecutionMode.Rebuild;
         ErrorOptions = request.ErrorHandling;
         _runtime = request.Runtime;
+        bindSideEffects(request);
         bindLoadGovernor();
         Failure = null; // jasperfx#565: see StartAsync
         LastCommitted = request.Floor; // Force it to start here!
@@ -757,7 +840,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
                 // execution with nothing left to suppress. Before #598 this could not happen because
                 // the warm-up had already pushed committed progression to the mark before Continuous
                 // ever started.
-                if (Mode != ShardExecutionMode.Rebuild && !_sideEffectsSuppressed && LastCommitted == 0 &&
+                if (Mode != ShardExecutionMode.Rebuild && !SideEffectsSuppressed && LastCommitted == 0 &&
                     HighWaterMark > 0 && _execution.TryBuildReplayExecutor(out var executor))
                 {
                     _logger.LogInformation("Starting optimized rebuild for projection/subscription {ShardName}",
@@ -840,6 +923,12 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
 
                 releaseLoadedThrough(command.LastCommitted);
 
+                break;
+
+            case CommandType.OwnerAdvanced:
+                if (command.HighWaterMark <= _ownerPosition) return;
+
+                _ownerPosition = command.HighWaterMark;
                 break;
 
             case CommandType.LoadGranted:

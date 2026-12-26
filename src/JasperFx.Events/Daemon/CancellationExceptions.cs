@@ -46,4 +46,10 @@ public static class CancellationExceptions
         // class 08 = connection exceptions (connection_failure, connection_does_not_exist, ...)
         return sqlState == "57014" || sqlState.StartsWith("08", StringComparison.Ordinal);
     }
+
+    /// <summary>
+    ///     A page that ends because its shard is stopped, which is nothing to report as an error
+    /// </summary>
+    internal static bool IsShardStopping(Exception exception, CancellationToken shard) =>
+        shard.IsCancellationRequested && IsCancellationLike(exception);
 }

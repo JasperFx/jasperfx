@@ -13,14 +13,21 @@ public partial class SubscriptionAgent
     /// <param name="cancellation"></param>
     public async Task CatchUpAsync(long highWaterMark, ShardState state, CancellationToken cancellation)
     {
-        if (state.Sequence == highWaterMark) return;
+        // marten#6420: never past the version that performs the side effects
+        if (SideEffects is { Silent: true } silent) highWaterMark = Math.Min(highWaterMark, silent.OwnerPosition);
+
+        if (state.Sequence >= highWaterMark) return;
 
         var progression = state.Sequence;
         while (!cancellation.IsCancellationRequested && progression < highWaterMark)
         {
+            // marten#6420: up to where the side effects were handed over, this version repeats what the other one did
+            var done = SideEffects is { Silent: false } mine ? mine.After : 0;
+            _sideEffectsSuppressed = progression < done;
+
             var request = new EventRequest
             {
-                HighWater = highWaterMark,
+                HighWater = _sideEffectsSuppressed ? Math.Min(highWaterMark, done) : highWaterMark,
                 BatchSize = Options.BatchSize,
                 Floor = progression,
                 ErrorOptions = ErrorOptions,

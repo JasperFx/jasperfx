@@ -19,14 +19,39 @@ public enum ProjectionAction
     /// <summary>
     /// List parked identities, or ask for a replay or discard of them (marten#6003)
     /// </summary>
-    parked
+    parked,
+
+    /// <summary>
+    /// Release a projection version that was registered with StartWhenReleased() (marten#6420)
+    /// </summary>
+    release,
+
+    /// <summary>
+    /// List the projection versions that wait for a release or keep a prior version, with their state and what they
+    /// are waiting for (marten#6420)
+    /// </summary>
+    rollouts,
+
+    /// <summary>
+    /// Give up on a version that is being built next to the prior one, so that another version can take its place
+    /// (marten#6420)
+    /// </summary>
+    abandon,
+
+    /// <summary>
+    /// Show or change how many shards build a new version of a projection at the same time (marten#6420)
+    /// </summary>
+    limits
 }
 
 public class ProjectionInput: NetCoreInput
 {
     [Description("Action to execute. Default is to run continuously")]
     public ProjectionAction Action { get; set; } = ProjectionAction.run;
-    
+
+    [Description("The projection to act on. The same as --projection")]
+    public string? ProjectionName { get; set; }
+
     [Description("If specified, only run or rebuild the named projection")]
     public string? ProjectionFlag { get; set; }
 
@@ -94,6 +119,34 @@ public class ProjectionInput: NetCoreInput
     [Description("With the floor or parked action: don't ask for confirmation before changing anything")]
     [FlagAlias("yes", longAliasOnly: true)]
     public bool YesFlag { get; set; }
+
+    [Description("With the release, rollouts or abandon action: only this version of the projection")]
+    [FlagAlias("version", longAliasOnly: true)]
+    public uint? VersionFlag { get; set; }
+
+    [Description("With the rollouts action: write JSON, for a script or a pipeline")]
+    [FlagAlias("json", longAliasOnly: true)]
+    public bool JsonFlag { get; set; }
+
+    [Description("With the rollouts action: fail as long as a new version is not promoted in every database, which is when the prior version can be removed")]
+    [FlagAlias("assert-promoted", longAliasOnly: true)]
+    public bool AssertPromotedFlag { get; set; }
+
+    [Description("With the rollouts action: fail when this application would refuse to start here, because its versions don't follow up what is served. Ask this before a deployment")]
+    [FlagAlias("assert-deployable", longAliasOnly: true)]
+    public bool AssertDeployableFlag { get; set; }
+
+    [Description("With the limits action: how many shards may build a new version of a projection at the same time per database. 0 is no limit")]
+    [FlagAlias("per-database", longAliasOnly: true)]
+    public int? PerDatabaseFlag { get; set; }
+
+    [Description("With the limits action: the same per database server, over all of its databases and all nodes. 0 is no limit")]
+    [FlagAlias("per-server", longAliasOnly: true)]
+    public int? PerServerFlag { get; set; }
+
+    [Description("With the limits action: go back to the limits in the configuration of the application")]
+    [FlagAlias("reset", longAliasOnly: true)]
+    public bool ResetFlag { get; set; }
 
     [Description("Maximum number of projections to rebuild concurrently within a single database. Caps the per-database rebuild fan-out for one-off operational rebuilds. Default is unbounded.")]
     [FlagAlias("max-concurrent", longAliasOnly: true)]
