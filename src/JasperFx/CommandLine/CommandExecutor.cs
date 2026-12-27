@@ -27,8 +27,6 @@ public class CommandExecutor
 
     public ICommandFactory Factory { get; }
 
-    [UnconditionalSuppressMessage("AOT", "IL3050:RequiresDynamicCode",
-        Justification = "Spectre.Console.AnsiConsole.WriteException is only invoked on the error-display path; the outer try/catch falls back to Console.Write on Exception, so AOT consumers degrade gracefully.")]
     private static async Task<int> execute(CommandRun run)
     {
         bool success;
@@ -39,27 +37,36 @@ public class CommandExecutor
         }
         catch (CommandFailureException e)
         {
-            AnsiConsole.MarkupLine("[red]ERROR:[/]");
-            AnsiConsole.WriteException(e);
+            WriteFailure(e);
 
             return 1;
         }
         catch (Exception ex)
         {
-            AnsiConsole.MarkupLine("[red]ERROR:[/]");
-            try
-            {
-                AnsiConsole.WriteException(ex);
-            }
-            catch (Exception)
-            {
-                Console.Write(ex.ToString());
-            }
+            WriteFailure(ex);
 
             return 1;
         }
 
         return success ? 0 : 1;
+    }
+
+    /// <summary>
+    ///     Writes an exception that ended a command the way a failed command reports it
+    /// </summary>
+    [UnconditionalSuppressMessage("AOT", "IL3050:RequiresDynamicCode",
+        Justification = "Spectre.Console.AnsiConsole.WriteException is only invoked on the error-display path; the try/catch falls back to Console.Write on Exception, so AOT consumers degrade gracefully.")]
+    internal static void WriteFailure(Exception ex)
+    {
+        AnsiConsole.MarkupLine("[red]ERROR:[/]");
+        try
+        {
+            AnsiConsole.WriteException(ex);
+        }
+        catch (Exception)
+        {
+            Console.Write(ex.ToString());
+        }
     }
 
     /// <summary>

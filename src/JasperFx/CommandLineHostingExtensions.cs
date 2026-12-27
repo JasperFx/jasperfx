@@ -248,10 +248,26 @@ public static class CommandLineHostingExtensions
         if (args.Any(x => _aspnetCoreFlags.Any(flag => x.EqualsIgnoreCase(flag))))
         {
             Console.WriteLine("Detected reserved AspNetCore or .NET flags, so bypassing JasperFx command line and using IHost.RunAsync()");
-            return host.RunAsync().ContinueWith(_ => 0);
+            return runWithoutCommandLine(host);
         }
         
         return execute(new PreBuiltHostBuilder(host), Assembly.GetEntryAssembly(), args, null);
+    }
+
+    // GH-1546: a host that fails to start or run must not exit with 0 just because --urls (or another
+    // reserved flag) sent it around the command line. Report it the way the run command does: 1.
+    private static async Task<int> runWithoutCommandLine(IHost host)
+    {
+        try
+        {
+            await host.RunAsync();
+            return 0;
+        }
+        catch (Exception e)
+        {
+            CommandExecutor.WriteFailure(e);
+            return 1;
+        }
     }
 
     private static string[] _aspnetCoreFlags = ["--urls", "--http_ports", "--https_ports"];
