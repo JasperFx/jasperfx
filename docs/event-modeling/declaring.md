@@ -1520,6 +1520,20 @@ model.Command<EnrolStudent>()
     });
 ```
 
+An event that another writer saves while the act runs, after the act has read, goes in `ConcurrentEvents` rather than `GivenEvents`. It is what Bobcat's `WhileActingOn<TAggregate>(id, ...)` arranges, and it lets a body state a race without a note:
+
+```cs
+model.Command<CommissionCab>()
+    .LinksToSpecification("CommissionCab/refuses the second of two at the same instant", new SpecificationBody
+    {
+        ConcurrentEvents = [new GivenEventDescriptor("CabCommissioned") { Values = new Dictionary<string, string> { ["Number"] = "12" }, Stream = "Cab" }],
+        Act = SpecificationActDescriptor.HttpRequest("POST", "/cabs", "CommissionCab", new Dictionary<string, string> { ["Number"] = "12" }),
+        Outcomes = [SpecificationOutcomeDescriptor.Refusal("There is already a cab 12")],
+    });
+```
+
+`ConcurrentEvents` is null when there are none, and is left off the wire then, so a body without it serializes as it always has.
+
 The body sits on the `Declared` rung with the rest of the definition. When the spec is written and its manifest carries a body for the same identity, that one replaces yours, and the two are never a disagreement -- see [Specification bodies](/event-modeling/descriptors#specification-bodies).
 
 ::: tip
