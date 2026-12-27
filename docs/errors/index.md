@@ -28,6 +28,8 @@ So the link survives into a log line or a dead letter.
 
 For the `JFXEVT` build diagnostics from the source generator, see [Build Diagnostics](/codegen/diagnostics).
 
+[Errors That Tell You Where to Read Next](https://jasperfx.net/news/errors-that-tell-you-where-to-read-next) explains the idea.
+
 ## For library authors
 
 `JasperFx.ExceptionHelpLink` is the shared helper behind that convention, and other Critter Stack libraries use it for their own exceptions. Set `HelpLink` in the exception's constructor, and override `Message` to append the link:

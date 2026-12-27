@@ -339,6 +339,58 @@ public abstract class DcbConjoinedTenancyCompliance<TFixture, TOperations, TQuer
         await ShouldFailWithAsync<DcbConcurrencyException>(() => SaveChangesAsync(a));
     }
 
+    // jasperfx#1531: Polecat tombstone_tag_erasure_tests.another_tenants_stream_is_not_a_carrier_and_keeps_its_own_row
+    // and a_tag_is_erased_from_one_tenant_and_kept_by_another_and_by_another_stream, read through the tag reads and the
+    // boundary rather than the version rows. A tag goes from a tenant with that tenant's last carrier: another stream
+    // of the same tenant keeps it, and another tenant's streams neither keep it nor lose it.
+    [Fact]
+    public async Task a_tag_goes_from_a_tenant_with_its_own_last_carrier_and_stays_in_another_tenant()
+    {
+        skipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsTombstoneStream,
+            "This store does not implement IEventStoreOperations.TombstoneStream.");
+
+        var course = new LifecycleTagId(Guid.NewGuid());
+        var query = new EventTagQuery().Or(course);
+
+        var red = await appendAsync(TenantA, new LifecycleHappened("red"), course);
+        var redAgain = await appendAsync(TenantA, new LifecycleHappened("red again"), course);
+        await appendAsync(TenantB, new LifecycleHappened("blue"), course);
+
+        async Task tombstoneAsync(Guid streamId)
+        {
+            await using var session = await openAsync(TenantA);
+            EventsFor(session).TombstoneStream(streamId);
+            await SaveChangesAsync(session);
+        }
+
+        await using var a = await openAsync(TenantA);
+        var boundaryA = await EventsFor(a).FetchForWritingByTags<LifecycleBoundary>(query, Cancellation);
+        boundaryA.Aggregate!.Count.ShouldBe(2);
+        await using var b = await openAsync(TenantB);
+        var boundaryB = await EventsFor(b).FetchForWritingByTags<LifecycleBoundary>(query, Cancellation);
+        boundaryB.Aggregate!.Count.ShouldBe(1);
+
+        await tombstoneAsync(red);
+
+        // The other stream of the same tenant still carries the tag, and the other tenant's is untouched
+        (await queryAsync(TenantA, query)).Length.ShouldBe(1);
+        (await queryAsync(TenantB, query)).Length.ShouldBe(1);
+
+        await tombstoneAsync(redAgain);
+
+        // The other tenant's stream is not a carrier for this tenant
+        (await queryAsync(TenantA, query)).ShouldBeEmpty();
+        (await queryAsync(TenantB, query)).Length.ShouldBe(1);
+
+        // Only the tenant whose events were tombstoned has news for its boundary
+        boundaryB.AppendOne(tagged(b, new LifecycleHappened("blue2"), course));
+        await SaveChangesAsync(b);
+
+        boundaryA.AppendOne(tagged(a, new LifecycleHappened("red2"), course));
+        await ShouldFailWithAsync<DcbConcurrencyException>(() => SaveChangesAsync(a));
+    }
+
     // Marten Bug_6078_operations_move_dcb_tag_versions.under_conjoined_tenancy_only_the_archived_tenant_moves
     [Fact]
     public async Task archiving_one_tenants_stream_conflicts_with_that_tenants_boundary_only()

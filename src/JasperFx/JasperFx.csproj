@@ -33,4 +33,40 @@
                           ReferenceOutputAssembly="false" />
     </ItemGroup>
 
+    <!--
+      ImTools 4.0.0's ImHashMap.Remove() can lose OTHER keys (dadhi/ImTools#66, jasperfx#1517). src/BannedSymbols.txt
+      bans every Remove overload, and BannedSymbols.globalconfig makes RS0030 an error, so a call fails the build. Use
+      JasperFx.Core.ImHashMapExtensions.Without() instead.
+    -->
+    <ItemGroup>
+        <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+        <AdditionalFiles Include="..\BannedSymbols.txt" />
+        <GlobalAnalyzerConfigFiles Include="..\BannedSymbols.globalconfig" />
+    </ItemGroup>
+
+    <!--
+      ImTools is a source package: ImTools.cs is compiled into JasperFx from the NuGet cache, and it calls its own
+      Remove(). The banned-API analyzer reads generated code too, and neither a pragma nor an .editorconfig in this repo can
+      reach a file outside the repository. So this writes a global analyzer config that turns RS0030 off for exactly
+      that file, by its absolute path. Every file of JasperFx's own stays under the ban.
+    -->
+    <Target Name="ExemptImToolsSourceFromBannedApis" BeforeTargets="CoreCompile">
+        <ItemGroup>
+            <_ImToolsSource Include="@(Compile->'%(FullPath)')"
+                            Condition="$([System.String]::Copy('%(Compile.FullPath)').Replace('\','/').ToLowerInvariant().Contains('/imtools/'))">
+                <Section>$([System.String]::Copy('%(FullPath)').Replace('\','/'))</Section>
+            </_ImToolsSource>
+        </ItemGroup>
+        <PropertyGroup>
+            <_ImToolsBannedApiConfig>$(IntermediateOutputPath)ImTools.bannedapis.globalconfig</_ImToolsBannedApiConfig>
+        </PropertyGroup>
+        <WriteLinesToFile File="$(_ImToolsBannedApiConfig)"
+                          Lines="is_global = true;@(_ImToolsSource->'[%(Section)]%0Adotnet_diagnostic.RS0030.severity = none')"
+                          Overwrite="true" WriteOnlyWhenDifferent="true" />
+        <ItemGroup>
+            <EditorConfigFiles Include="$(_ImToolsBannedApiConfig)" />
+            <FileWrites Include="$(_ImToolsBannedApiConfig)" />
+        </ItemGroup>
+    </Target>
+
 </Project>

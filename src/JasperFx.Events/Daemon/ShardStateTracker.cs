@@ -492,7 +492,7 @@ public class ShardStateTracker: IObservable<ShardState>, IObserver<ShardState>, 
     {
         lock (_lock)
         {
-            _states = _states.Remove(name.Identity);
+            _states = _states.Without(name.Identity);
         }
     }
 

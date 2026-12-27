@@ -379,7 +379,7 @@ public abstract class NumericRevisionComplianceBase<TFixture, TDoc> : DocumentSt
 /// </para>
 /// </remarks>
 [RequiresCapability("SupportsNumericRevisions")]
-public abstract class NumericRevisionCompliance<TFixture>
+public abstract partial class NumericRevisionCompliance<TFixture>
     : NumericRevisionComplianceBase<TFixture, ComplianceLedgerEntry>
     where TFixture : DocumentStorageComplianceFixture, new()
 {
@@ -387,6 +387,14 @@ public abstract class NumericRevisionCompliance<TFixture>
     {
         config.SchemaName = "compliance_revisions";
         config.AddDocumentType<ComplianceLedgerEntry>();
+
+        // jasperfx#1503 — the revision-checked deletes and assertions: a soft-deleted revisioned type, and
+        // a Guid-versioned type to share a unit of work with a revisioned write. Declared unconditionally;
+        // the facts that use them skip on their own flags.
+        config.AddDocumentType<ComplianceArchivedLedgerEntry>();
+        config.SoftDeleted<ComplianceArchivedLedgerEntry>();
+        config.AddDocumentType<ComplianceShipment>();
+        config.UseOptimisticConcurrency<ComplianceShipment>();
     };
 
     protected override Action<DocumentComplianceConfig> Configuration => _configuration;

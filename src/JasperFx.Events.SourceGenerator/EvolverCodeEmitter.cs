@@ -471,8 +471,9 @@ internal static class EvolverCodeEmitter
     /// (CS8120) and the consumer build would fail on generated code — see #652. A <c>ShouldDelete</c>
     /// predicate that returns <c>false</c> still has to fold the event in, so the Create/Apply body moves
     /// inside the delete arm's <c>else</c>. A constructor-registered <c>DeleteEvent&lt;T&gt;()</c> is
-    /// unconditional — it mirrors the runtime's <c>MatchesAnyDeleteType</c> short circuit in
-    /// <c>buildActionAsync</c> — so those event types drop their Create/Apply entirely.</para>
+    /// unconditional, so those event types drop their Create/Apply entirely; the fold goes on past the
+    /// delete, and a later event can create the document again. The runtime's <c>buildActionAsync</c>
+    /// mirrors this for an explicit <c>Evolve</c> / <c>EvolveAsync</c> (jasperfx#1536).</para>
     /// </summary>
     private static void EmitDetermineActionSwitchArms(StringBuilder sb, CandidateInfo info, bool isAsync,
         bool dispatchOnThis)

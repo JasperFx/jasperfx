@@ -7,6 +7,8 @@ fusion arithmetic, and the store-independent body of a vector projection.
 It contains no SQL and talks to no database. Marten (through `Marten.PgVector`), Polecat and Fisher
 each implement it over their own engine.
 
+[Full-Text, Vector, and Hybrid Search in Polecat, Fisher, and Marten](https://jasperfx.net/news/full-text-vector-hybrid-search-across-the-critter-stack) compares the three implementations.
+
 ## Why these types are shared
 
 Each store shipped its own `HybridSearchOptions`, its own fusion, and its own vector projection map.

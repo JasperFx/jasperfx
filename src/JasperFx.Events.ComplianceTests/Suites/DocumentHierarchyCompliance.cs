@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using JasperFx.Events.Documents;
@@ -24,6 +25,40 @@ namespace JasperFx.Events.ComplianceTests;
 /// and configuration), the identity-map facts (no shared session tracking), and interface roots.
 /// </para>
 /// </remarks>
+/// <summary>
+/// The root of a binary document hierarchy (jasperfx#1522).
+/// </summary>
+public class ComplianceAttachment : IBinaryDocument
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = "";
+    public byte[]? BinaryData { get; set; }
+}
+
+/// <summary>
+/// A sub-class of <see cref="ComplianceAttachment" />, binary through its root (jasperfx#1522).
+/// </summary>
+public class ComplianceImageAttachment : ComplianceAttachment
+{
+    public int Width { get; set; }
+}
+
+/// <summary>
+/// A hierarchy root that is not a binary document (jasperfx#1522).
+/// </summary>
+public class CompliancePlainRoot
+{
+    public Guid Id { get; set; }
+}
+
+/// <summary>
+/// A binary sub-class under a root that is not binary, which every store refuses (jasperfx#1522).
+/// </summary>
+public class ComplianceBinarySubClass : CompliancePlainRoot, IBinaryDocument
+{
+    public byte[]? BinaryData { get; set; }
+}
+
 [RequiresCapability("SupportsDocumentHierarchies")]
 public abstract class DocumentHierarchyCompliance<TFixture> : DocumentStorageComplianceSuite<TFixture>
     where TFixture : DocumentStorageComplianceFixture, new()
@@ -337,5 +372,98 @@ public abstract class DocumentHierarchyCompliance<TFixture> : DocumentStorageCom
         (await countAsync<ComplianceBus>()).ShouldBe(1);
         (await countAsync<ComplianceTruck>()).ShouldBe(1);
         (await countAsync<ComplianceVehicle>()).ShouldBe(4);
+    }
+
+    // ------------------------------------------------------------ jasperfx#1522: binary documents
+
+    private static readonly Action<DocumentComplianceConfig> _binaryHierarchy = config =>
+    {
+        config.SchemaName = "compliance_hierarchies";
+        config.AddDocumentType<ComplianceAttachment>();
+        config.AddSubClass<ComplianceAttachment, ComplianceImageAttachment>();
+    };
+
+    private static readonly Action<DocumentComplianceConfig> _binarySubClassUnderAPlainRoot = config =>
+    {
+        config.SchemaName = "compliance_hierarchies";
+        config.AddDocumentType<CompliancePlainRoot>();
+        config.AddSubClass<CompliancePlainRoot, ComplianceBinarySubClass>();
+    };
+
+    private void skipUnlessBinarySupported()
+    {
+        skipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsBinaryDocuments,
+            "This store does not implement IBinaryDocument (marten#6351).");
+    }
+
+    private static byte[] bytes(string text) => System.Text.Encoding.UTF8.GetBytes(text);
+
+    // Marten, Polecat and Fisher binary_documents.hierarchies_store_the_payload_on_the_root_table
+    [Fact]
+    public async Task a_binary_hierarchy_carries_the_payload_through_the_root_and_the_sub_class()
+    {
+        skipUnlessBinarySupported();
+        await theFixture.ConfigureAsync(_binaryHierarchy);
+        await theFixture.CleanDocumentDataAsync();
+
+        var image = new ComplianceImageAttachment { Id = Guid.NewGuid(), Name = "cat.png", Width = 10, BinaryData = bytes("png") };
+        var plain = new ComplianceAttachment { Id = Guid.NewGuid(), Name = "notes.txt", BinaryData = bytes("txt") };
+        await using (var session = LightweightSession())
+        {
+            session.Store(image);
+            session.Store(plain);
+            await session.SaveChangesAsync(Cancellation);
+        }
+
+        await using var query = QuerySession();
+
+        var loadedImage = (await query.LoadAsync<ComplianceImageAttachment>(image.Id, Cancellation)).ShouldNotBeNull();
+        loadedImage.Width.ShouldBe(10);
+        loadedImage.BinaryData.ShouldBe(bytes("png"));
+
+        var all = await query.Query<ComplianceAttachment>().OrderBy(x => x.Name).ToListAsync(Cancellation);
+        all.Count.ShouldBe(2);
+        all[0].ShouldBeOfType<ComplianceImageAttachment>().BinaryData.ShouldBe(bytes("png"));
+        all[1].BinaryData.ShouldBe(bytes("txt"));
+
+        (await query.Query<ComplianceImageAttachment>().ToListAsync(Cancellation)).Single()
+            .BinaryData.ShouldBe(bytes("png"));
+    }
+
+    // Marten, Polecat and Fisher binary_documents.a_sub_class_cannot_be_binary_under_a_root_that_is_not. The stores
+    // refuse at different moments (Fisher building the store, Marten and Polecat resolving the root's storage) and with
+    // different exception types, so the fact accepts any of those moments and reads the message.
+    [Fact]
+    public async Task a_sub_class_cannot_be_binary_under_a_root_that_is_not()
+    {
+        skipUnlessBinarySupported();
+
+        var ex = await Should.ThrowAsync<Exception>(async () =>
+        {
+            await theFixture.ConfigureAsync(_binarySubClassUnderAPlainRoot);
+            await PersistAsync(new ComplianceBinarySubClass { Id = Guid.NewGuid(), BinaryData = bytes("lost") });
+            await using var query = QuerySession();
+            await query.Query<CompliancePlainRoot>().ToListAsync(Cancellation);
+        });
+
+        var messages = string.Join(global::System.Environment.NewLine, messagesOf(ex));
+        messages.ShouldContain(nameof(ComplianceBinarySubClass));
+        messages.ShouldContain(nameof(IBinaryDocument));
+    }
+
+    private static IEnumerable<string> messagesOf(Exception? ex)
+    {
+        for (; ex != null; ex = ex.InnerException)
+        {
+            yield return ex.Message;
+            if (ex is AggregateException aggregate)
+            {
+                foreach (var inner in aggregate.InnerExceptions.SelectMany(messagesOf))
+                {
+                    yield return inner;
+                }
+            }
+        }
     }
 }

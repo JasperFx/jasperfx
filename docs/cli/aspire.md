@@ -19,6 +19,8 @@ The package offers two complementary features:
 - **Startup gates** — `WithJasperFxStartup()` runs provisioning verbs to completion *before* the
   service starts (see [Startup gates](#startup-gates) below).
 
+For the whole picture, from the AppHost to testing, see [The Critter Stack on .NET Aspire](https://jasperfx.net/tutorials/aspire/).
+
 ## Installation
 
 Add the package to your Aspire **AppHost** project (not the service itself):

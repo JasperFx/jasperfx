@@ -1,4 +1,5 @@
 using JasperFx.Events.Daemon;
+using Microsoft.Extensions.Logging;
 
 namespace JasperFx.Events.ComplianceTests;
 
@@ -46,4 +47,12 @@ public sealed class ComplianceCoordinatorHostOptions
     /// restarted). Left false everywhere else, so the facts that observe a paused shard keep the default restart delay.
     /// </summary>
     public bool FastCoordinatorLoop { get; init; }
+
+    /// <summary>
+    /// A logging provider to add to the host's logging, the way an application adds its own (<c>AddProvider</c> on the
+    /// host builder's logging), leaving the host's other providers and filters as they are. The store's daemon is then
+    /// expected to log through the host's <c>ILoggerFactory</c>. Only set when
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsCoordinatorHostLogging" /> is true.
+    /// </summary>
+    public ILoggerProvider? LoggerProvider { get; init; }
 }

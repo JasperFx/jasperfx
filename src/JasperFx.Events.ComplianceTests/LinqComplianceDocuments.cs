@@ -169,3 +169,84 @@ public class ComplianceLinqItem
 
     public Guid? ParentId { get; set; }
 }
+
+/// <summary>
+/// The shades <see cref="ComplianceIndexedDocument.Shades" /> holds: an enum element type for the indexing facts.
+/// </summary>
+public enum ComplianceIndexedShade
+{
+    Pale,
+    Mid,
+    Deep
+}
+
+/// <summary>
+/// The document the array-indexing facts of <see cref="LinqChildCollectionCompliance{TFixture}" /> query (jasperfx#1523):
+/// one member of each shape the three stores' own indexing tests read through an index (Marten's
+/// <c>Bug_5949_indexing_document_arrays.IndexedArrayDoc</c>, Polecat's <c>CalcIndexedDoc</c>, Fisher's
+/// <c>IndexedArrayDoc</c>), arrays and lists of each element type, jagged and nested collections, three levels deep,
+/// and arrays and lists of child documents.
+/// </summary>
+public class ComplianceIndexedDocument
+{
+    public Guid Id { get; set; }
+
+    public int Number { get; set; }
+
+    public string Category { get; set; } = string.Empty;
+
+    public int[] Values { get; set; } = [];
+
+    public List<int> List { get; set; } = new();
+
+    public string[] Names { get; set; } = [];
+
+    public List<string> NameList { get; set; } = new();
+
+    public bool[] Flags { get; set; } = [];
+
+    public double[] Ratios { get; set; } = [];
+
+    public ComplianceIndexedShade[] Shades { get; set; } = [];
+
+    public DateTimeOffset[] Stamps { get; set; } = [];
+
+    public Guid[] Keys { get; set; } = [];
+
+    public int[][] Grid { get; set; } = [];
+
+    public List<List<int>> Nested { get; set; } = new();
+
+    public string[][] Words { get; set; } = [];
+
+    public int[][][] Cube { get; set; } = [];
+
+    public ComplianceIndexedChild[] Children { get; set; } = [];
+
+    public List<ComplianceIndexedChild> ChildList { get; set; } = new();
+
+    public ComplianceIndexedChild[][] ChildGrid { get; set; } = [];
+}
+
+/// <summary>
+/// An element of the child collections of <see cref="ComplianceIndexedDocument" />. A record, so a child selected whole
+/// compares by value with the LINQ to Objects oracle.
+/// </summary>
+public record ComplianceIndexedChild
+{
+    public string Name { get; set; } = string.Empty;
+
+    public int Score { get; set; }
+
+    public int[] Marks { get; set; } = [];
+
+    public virtual bool Equals(ComplianceIndexedChild? other)
+        => other is not null && Name == other.Name && Score == other.Score && Marks.AsSpan().SequenceEqual(other.Marks);
+
+    public override int GetHashCode() => HashCode.Combine(Name, Score, Marks.Length);
+}
+
+/// <summary>
+/// The record the indexing facts select into, as Marten's and Polecat's <c>IndexedProjection</c> did.
+/// </summary>
+public record ComplianceIndexedProjection(int Number, int Cell, string Word);
