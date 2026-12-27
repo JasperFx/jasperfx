@@ -598,7 +598,7 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | The projection error path and dead letters | `DeadLetterCompliance` |
 | The persisted projection start floor on `IEventDatabase` (jasperfx#809) | `ProjectionFloorCompliance` |
 | The age of the oldest unprocessed event, `FetchFirstEventTimestampsAfterAsync` on `IEventDatabase` (jasperfx#1150) | `PendingEventAgeCompliance` |
-| The projection-lag health check behind each store's `Add*AsyncDaemonHealthCheck`, the shared `ProjectionLagHealthCheck` (jasperfx#1359): unhealthy at `MaxEventLag` naming only the lagging shard, `MaxSameLagTime` timed from the first probe that saw the lag, one tracker per registration, gated by `SupportsProjectionLagHealthCheck` and fed by the fixture's `ProjectionLagHealthCheckRegistration` | `ProjectionLagHealthCheckCompliance` |
+| The projection-lag health check behind each store's `Add*AsyncDaemonHealthCheck`, the shared `ProjectionLagHealthCheck` (jasperfx#1359): unhealthy at `MaxEventLag` naming only the lagging shard, `MaxSameLagTime` timed from the first probe that saw the lag, one tracker per registration, gated by `SupportsProjectionLagHealthCheck` and fed by the fixture's `ProjectionLagHealthCheckRegistration`; and its two siblings (jasperfx#1532), the shared `ParkedIdentityHealthCheck` (gated by `SupportsParkedIdentityHealthCheck`) and `HighWaterMarkHealthCheck` (gated by `SupportsHighWaterMarkHealthCheck`), see [below](#the-parked-identities-and-high-water-health-checks-jasperfx1532) | `ProjectionLagHealthCheckCompliance` |
 | The number of events in each sequence range, `CountEventsInRangesAsync` on `IEventDatabase` (jasperfx#1312): pending work and events processed counted in events, not sequence distance, gated by `SupportsEventRangeCounts` | `EventRangeCountCompliance` |
 | One tag type's values, paged by value with their event counts and sequence span, `FetchTagValuesAsync` on `IEventDatabase` (jasperfx#1317): keyset paging, archived events never counted, tenant-scoped, gated by `SupportsTagValueListing` | `TagValueListingCompliance` |
 | Events read back with every DCB tag they carry, `EventQuery.IncludeTags` and the `includeTags` overload of `QueryByTagsAsync` (jasperfx#1318): `Tags` is an empty list for an untagged event, never null, gated by `SupportsReadingEventTags` | `EventTagReadCompliance` |
@@ -1679,6 +1679,35 @@ facts do, because a plain read is what cannot see an archived event. Masking und
 events and Marten's refusal of a stream named with the wrong identity type stay with the stores. Fisher's masking runs
 on the shared `EventDataMaskingBase` with its own archived reads and already sets the flag, so it runs these facts on
 its next package update.
+
+### The parked-identities and high-water health checks (jasperfx#1532)
+
+`ProjectionLagHealthCheck` moved here with jasperfx#1359; its two siblings, which each store still kept its own copy of,
+followed with jasperfx#1532. Their facts are in `ProjectionLagHealthCheckCompliance` rather than in suites of their own,
+so a store taking the package finds no new suite to enroll, and each half has its own flag and fixture hook:
+
+| Flag (default **false**) | Hook | What the facts pin |
+| --- | --- | --- |
+| `SupportsParkedIdentityHealthCheck` (also needs `SupportsParkedIdentities`) | `ParkedIdentityHealthCheckRegistration()` | Healthy with nothing parked (`ParkedIdentityHealthCheck.NothingParked`); Degraded while an identity is parked, the description naming the projection, the tenant count and the identity, and `Data[projection]` the listed identities; Healthy again once it is discarded; at most ten identities listed per projection, "and 2 more" for the rest; Unhealthy, "Paused at the parking cap: {shard}.", once a shard pauses at `MaxParkedIdentitiesPerShard` |
+| `SupportsHighWaterMarkHealthCheck` | `HighWaterMarkHealthCheckRegistration(HighWaterMarkHealthSettings)` | Healthy before the daemon has written a mark, and while the mark keeps up; with the mark frozen (the daemon stopped after it caught up) and events appended past it: the first probe only starts the clock, Unhealthy once it has sat still for `StaleThreshold`, never within `MinimumGap`, a mark that moved starts the clock again, and each registration keeps its own `HighWaterMarkTracker` |
+
+The hooks build the registration the way the store's own `Add*ParkedIdentitiesHealthCheck` / `Add*HighWaterHealthCheck`
+does, normally by calling `ParkedIdentityHealthCheck.CreateRegistration<TStore>` and
+`HighWaterMarkHealthCheck.CreateRegistration<TStore>`, and the registration's name starts with the shared default name
+(`ParkedIdentitiesHealthCheck`, `HighWaterHealthCheck`). The suite runs the factory over a service provider that
+answers `TimeProvider` with the suite's clock, any type the store implements with the store, and `IProjectionDaemon`
+with the daemon the fact started. The last is for a store whose progression does not carry a shard's failure, as the
+in-memory store's does not, so its check reads the running agents to see a shard paused at the cap; a store that
+persists the failure columns ignores it.
+
+The high-water facts judge the store-global mark by the sequence gap, the one signal every store has. A store that
+judges by a poll time its agent re-stamps every cycle (Fisher's `HighWaterLivenessInterval`, Marten's per-tenant rows)
+runs them with that signal off. Left with each store: how it reads its own high-water rows, Marten's database filters
+and `ExternallyManaged` opt-in (both feed the shared check as its `databases` and `scope` inputs), the registration API
+itself (names, tags, overloads), and natural keys in the parked listing, which JasperFx's unit tests of
+`ParkedIdentityHealthCheck` cover. The auto-restart through the coordinator (`HighWaterMarkTracker.TryRestartAsync`,
+once per window, concurrent probes restart once) is covered by JasperFx's unit tests, since the facts' daemon is not a
+coordinator's. The in-memory store runs every fact.
 
 ### Document foreign keys and database-per-tenant tenancy (jasperfx#1488)
 

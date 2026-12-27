@@ -53,7 +53,7 @@ public partial class ComplianceSignalFireTally
 /// </para>
 /// </remarks>
 [RequiresCapability("SupportsProjectionLagHealthCheck")]
-public abstract class ProjectionLagHealthCheckCompliance<TFixture, TOperations, TQuerySession>
+public abstract partial class ProjectionLagHealthCheckCompliance<TFixture, TOperations, TQuerySession>
     : EventStoreComplianceSuite<TFixture, TOperations, TQuerySession>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations
@@ -273,11 +273,15 @@ public abstract class ProjectionLagHealthCheckCompliance<TFixture, TOperations, 
     /// The services a registration's factory runs over: the suite's clock, and the store under test as any type it
     /// implements.
     /// </summary>
-    private sealed class StoreServices(object store, TimeProvider clock) : IServiceProvider
+    private sealed class StoreServices(object store, TimeProvider clock, IProjectionDaemon? daemon = null)
+        : IServiceProvider
     {
         public object? GetService(Type serviceType)
         {
             if (serviceType == typeof(TimeProvider)) return clock;
+
+            // jasperfx#1532: the daemon the fact started, for a parked-identities check that reads the running agents
+            if (serviceType == typeof(IProjectionDaemon)) return daemon;
             return serviceType.IsInstanceOfType(store) ? store : null;
         }
     }

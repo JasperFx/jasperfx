@@ -137,6 +137,30 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
         => ProjectionLagHealthCheck.CreateRegistration<InMemoryDocumentStore>(ProjectionLagHealthCheck.DefaultName,
             settings, store => store.Projections.All, (store, _) => store.AllDatabases(), ["InMemory", "AsyncDaemon"]);
 
+    // jasperfx#1532: the reference store for the shared parked-identities and high-water checks. Its progression
+    // carries no shard failure, so the parked check reads the running daemon's agents for a shard paused at the cap.
+    public override bool SupportsParkedIdentityHealthCheck => true;
+
+    public override HealthCheckRegistration ParkedIdentityHealthCheckRegistration()
+        => ParkedIdentityHealthCheck.CreateRegistration<InMemoryDocumentStore>(ParkedIdentityHealthCheck.DefaultName,
+            (store, _) => store.AllDatabases(),
+            (services, _, _) => new ValueTask<IReadOnlyList<IProjectionDaemon>>(
+                services.GetService(typeof(IProjectionDaemon)) is IProjectionDaemon daemon
+                    ? [daemon]
+                    : Array.Empty<IProjectionDaemon>()),
+            ["InMemory", "AsyncDaemon", "Parked"]);
+
+    public override bool SupportsHighWaterMarkHealthCheck => true;
+
+    public override HealthCheckRegistration HighWaterMarkHealthCheckRegistration(HighWaterMarkHealthSettings settings)
+        => HighWaterMarkHealthCheck.CreateRegistration<InMemoryDocumentStore>(HighWaterMarkHealthCheck.DefaultName,
+            settings,
+            store => HighWaterMarkHealth.ScopeFor(store.Projections.HasAnyAsyncProjections(), DaemonMode.Solo, false),
+            (_, store, _) => store.AllDatabases(),
+            observe: null,
+            coordinator: null,
+            ["InMemory", "AsyncDaemon", "HighWater"]);
+
     // jasperfx#1317: the reference implementation of the tag value listing
     public override bool SupportsTagValueListing => true;
 
