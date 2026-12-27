@@ -13,7 +13,7 @@ public sealed record ProjectionBuildLimits(int? PerDatabase, int? PerDatabaseSer
 /// <summary>
 ///     What one node wants to build on one database server (marten#6420)
 /// </summary>
-/// <param name="Server">The database server, as in the authority of <see cref="IEventDatabase.DatabaseUri" /></param>
+/// <param name="Server">The <see cref="IEventDatabase.ServerKey" /> of the databases on it</param>
 /// <param name="Owner">Identifies the node for as long as its process lives</param>
 /// <param name="Running">How many shards the node is building there now</param>
 /// <param name="Wanted">How many it would build there if it could, the running ones included. Zero ends the claim</param>

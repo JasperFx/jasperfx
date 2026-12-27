@@ -164,6 +164,7 @@ Two versions need two sets of documents, so a store has to opt in. A store that 
 9. To make the limit per database server hold for all nodes together, and to let it be changed at runtime, implement
    `IProjectionBuildSlotStorage` and return it from `IEventStore.ProjectionBuildSlots`. Answer a claim with
    `ProjectionBuildGrant.SlotsFor()`, one at a time per server, by the clock of the database. Like the state of a version
-   it lives in one database. Without it, the limit is for each node on its own.
+   it lives in one database. Without it, the limit is for each node on its own. Return `DatabaseDescriptor.ServerKey` from
+   `IEventDatabase.ServerKey`, so that two servers on one host each have their own limit.
 10. Return the size of the connection pool from `IEventDatabase.MaxConnections`. Without it a build isn't held back when the
     pool is small.
