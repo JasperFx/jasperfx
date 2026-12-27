@@ -11,6 +11,9 @@ public sealed class ConditionalWaiter<TObservedEvent, TSpecificEvent> : IObserve
     private readonly CancellationTokenSource _timeout;
     private IDisposable? _subscription;
 
+    // 1 once a match, an error or the timeout has claimed the outcome
+    private int _ended;
+
     public ConditionalWaiter(Func<TSpecificEvent, bool> match, IObservable<TObservedEvent> parent, TimeSpan timeout)
     {
         _match = match;
@@ -36,20 +39,25 @@ public sealed class ConditionalWaiter<TObservedEvent, TSpecificEvent> : IObserve
         // nothing
     }
 
+    // Each outcome claims the wait, lets go of the subscription and only then completes the task. Completing first let
+    // a caller awaiting Completion run, on another thread, while the waiter was still subscribed.
+
     public void OnError(Exception error)
     {
-        if (_completion.TrySetException(error))
+        if (tryEnd())
         {
-            end();
+            try { end(); }
+            finally { _completion.SetException(error); }
         }
     }
 
     public void OnNext(TObservedEvent value)
     {
-        // jasperfx#1541: TrySetResult, because an event can still arrive after the wait timed out
-        if (value is TSpecificEvent e && !_completion.Task.IsCompleted && _match(e) && _completion.TrySetResult(e))
+        // jasperfx#1541: an event can still arrive after the wait timed out
+        if (value is TSpecificEvent e && Volatile.Read(ref _ended) == 0 && _match(e) && tryEnd())
         {
-            end();
+            try { end(); }
+            finally { _completion.SetResult(e); }
         }
     }
 
@@ -57,11 +65,14 @@ public sealed class ConditionalWaiter<TObservedEvent, TSpecificEvent> : IObserve
     {
         // jasperfx#1541: a waiter whose time was up stayed subscribed for the life of the observable. Not end(): this
         // runs inside the token source's own callback, and its timer is spent already
-        if (_completion.TrySetException(new TimeoutException("Did not reach the expected state or message in time")))
+        if (tryEnd())
         {
-            unsubscribe();
+            try { unsubscribe(); }
+            finally { _completion.SetException(new TimeoutException("Did not reach the expected state or message in time")); }
         }
     }
+
+    private bool tryEnd() => Interlocked.Exchange(ref _ended, 1) == 0;
 
     private void end()
     {
