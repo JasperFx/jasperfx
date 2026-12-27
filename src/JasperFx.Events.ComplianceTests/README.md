@@ -1309,7 +1309,15 @@ from.
   over Live, Inline and Async. CLR-shape-only cases stay with the products.
 - `ProjectionValidationCompliance`: registrations refused when the store is built (two projections with one name, a
   version-bumped aggregate projection started from the prior version's mark) and the neighbours that are accepted.
-  `NaturalKeyRegistrationCompliance` is the precedent.
+  `NaturalKeyRegistrationCompliance` is the precedent. Since jasperfx#1533 the prior-mark refusal has one
+  implementation, `ProjectionGraph.AssertNoPriorVersionMarkOnVersionedAggregates(storeName, backfillIssueUrl,
+  compositeMembersKeepTheirOwnVersions)`, which a store calls when it is built.
+- `NaturalKeyRegistrationCompliance` also refuses a natural key of the store's own stream identity type, a bare `string`
+  key on a string-identity store (`a_natural_key_of_the_stream_identity_type_is_refused`), and accepts the same key on a
+  Guid-identity store (`a_bare_string_natural_key_on_a_guid_identity_store_is_accepted`). Both are gated on
+  `SupportsNaturalKeys`, like the rest of the suite, and need no new seam: the refusal is
+  `ProjectionGraph.AssertNaturalKeysAreNotStreamIdentities(StreamIdentity)` (jasperfx#1533), which each store calls when
+  it is built.
 - `EventSkippingCompliance`: events marked skipped are left out of the live fold, `FetchLatest` and `FetchForWriting`.
   Declare-then-implement: gated on `SupportsEventSkipping` (default false), with the fixture seam
   `MarkEventsAsSkippedAsync` and `ComplianceStoreConfig.EnableEventSkipping`.
