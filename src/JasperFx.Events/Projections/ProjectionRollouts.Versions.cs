@@ -140,8 +140,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
                         ?? throw new InvalidOperationException(
                             $"Can't find out whether version {prior} of '{name}' is still there, because no database could be reached.");
 
-        var stopped = positions.Where(x => x.Name.Version == prior).ToArray();
-        if (stopped.Length == 0)
+        if (behindOf(pair, positions) is not { } behind)
         {
             throw new InvalidOperationException(
                 $"Version {prior} of '{name}' is no longer there, or it was never built here, so version {pair.Next} can't be given up. Build a version {pair.Next + 1} instead.");
@@ -149,9 +148,17 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
 
         if (acceptBehind) return;
 
-        var behind = stopped.Max(x => (positions.FirstOrDefault(y => y.Name.Identity == pair.NextOf(x.Name).Identity)?.Sequence ?? 0) - x.Sequence);
         throw new InvalidOperationException(
-            $"Version {prior} of '{name}' was no longer kept up to date once version {pair.Next} replaced it. In one of the databases it is {Math.Max(0, behind)} events behind. To go back all the same, use 'projections abandon {name} --version {pair.Next} --accept-behind'. Applications that start after that read version {prior}, with old documents until it has caught up.");
+            $"Version {prior} of '{name}' was no longer kept up to date once version {pair.Next} replaced it. In one of the databases it is {behind} events behind. To go back all the same, use 'projections abandon {name} --version {pair.Next} --accept-behind'. Applications that start after that read version {prior}, with old documents until it has caught up.");
+    }
+
+    // Null when the prior version has no progress in the database that was read
+    private static long? behindOf(ProjectionVersionPair pair, IReadOnlyList<ProjectionPosition> positions)
+    {
+        var stopped = positions.Where(x => x.Name.Version == pair.Prior).ToArray();
+        return stopped.Length == 0
+            ? null
+            : Math.Max(0, stopped.Max(x => (positions.FirstOrDefault(y => y.Name.Identity == pair.NextOf(x.Name).Identity)?.Sequence ?? 0) - x.Sequence));
     }
 
     // What was reported about an earlier attempt says nothing about the next one

@@ -130,6 +130,63 @@ public sealed partial class ProjectionRollouts
         return conflicts;
     }
 
+    /// <summary>
+    ///     The versions that this application would serve although they are behind, because a newer version replaced them
+    ///     here. <see cref="StartAsync" /> doesn't refuse them: putting an older release back can be the best thing to do.
+    ///     This is how a pipeline finds out beforehand that a deployment goes back. Nothing is started and nothing is
+    ///     stored.
+    /// </summary>
+    /// <returns>
+    ///     One for each projection that goes back. A projection that <see cref="FindConflictsAsync" /> reports is not in
+    ///     here, because it isn't served at all.
+    /// </returns>
+    public async Task<IReadOnlyList<ProjectionVersionBehind>> FindVersionsBehindAsync(CancellationToken token = default)
+    {
+        await ReadAgainAsync(token).ConfigureAwait(false);
+
+        var behind = new List<ProjectionVersionBehind>();
+        foreach (var next in newest())
+        {
+            Decision decision;
+            try
+            {
+                decision = await decideAsync(next, token).ConfigureAwait(false);
+            }
+            catch (ProjectionVersionNotServedException)
+            {
+                continue;
+            }
+
+            // A prior version that is not needed here is not served either
+            var served = decision.Store == ProjectionRolloutState.Retired ? next.Version : next.PriorVersion ?? next.Version;
+            var replacement = _snapshot.States.Where(x => x.ProjectionName == next.Name && hasReplaced(x, served)).MaxBy(x => x.Version);
+            if (replacement == null) continue;
+
+            behind.Add(await describeBehindAsync(new ProjectionVersionPair(next.Name, served, replacement.Version, false, false), token).ConfigureAwait(false));
+        }
+
+        return behind;
+    }
+
+    private async Task<ProjectionVersionBehind> describeBehindAsync(ProjectionVersionPair pair, CancellationToken token)
+    {
+        var (prior, name) = (pair.Prior, pair.ProjectionName);
+        var start = $"This application serves version {prior} of '{name}', and version {pair.Next} replaced that here.";
+        var positions = await sampleProgressAsync(name, token).ConfigureAwait(false);
+        var behind = positions == null ? null : behindOf(pair, positions);
+        if (positions != null && behind == null)
+        {
+            return new ProjectionVersionBehind(name, prior, pair.Next, true,
+                $"{start} Version {prior} is no longer there, or it was never built here, so it would be built from the first event. Build a version {pair.Next + 1} instead.");
+        }
+
+        var howFar = behind == null
+            ? "How far it is behind is not known, because no database could be reached."
+            : $"In one of the databases it is {behind} events behind.";
+        return new ProjectionVersionBehind(name, prior, pair.Next, false,
+            $"{start} Nothing has kept version {prior} up to date since then. {howFar} It can be deployed, but readers get old documents until it has caught up. Add --accept-behind to go back all the same.");
+    }
+
     // Every projection once, with the version that the code moves to
     private IReadOnlyList<RegisteredVersion> newest()
     {
@@ -171,10 +228,8 @@ public sealed partial class ProjectionRollouts
                     $"Use KeepPriorVersion({servedNext}).");
             }
 
-            // A release that comes back, while the one after it is still running. Nothing has kept the prior version up
-            // to date since that one took over, and the new version is complete
-            return stored.State == nameof(ProjectionRolloutState.Promoted)
-                   && IsAlive(next.Name, next.Version, true) && !IsAlive(next.Name, prior, true)
+            // A release that comes back, while the one after it is still running. The new version is complete
+            return hasReplaced(stored, prior)
                 ? new Decision(ProjectionRolloutState.Retired, $"version {next.Version} has gone on without it")
                 : default;
         }
@@ -214,6 +269,14 @@ public sealed partial class ProjectionRollouts
         // From now on it is known what is served next to this version
         return isHeld(key) ? default : new Decision(ProjectionRolloutState.Building);
     }
+
+    // Nothing keeps the prior version up to date any more. That is so before the state says it, as soon as the only
+    // processes that are left are of the release after it
+    private bool hasReplaced(ProjectionRolloutRecord stored, uint prior)
+        => stored.PriorVersion == prior
+           && (stored.State == nameof(ProjectionRolloutState.Retired)
+               || (stored.State == nameof(ProjectionRolloutState.Promoted)
+                   && IsAlive(stored.ProjectionName, stored.Version, true) && !IsAlive(stored.ProjectionName, prior, true)));
 
     private static void assertIsKnown(RegisteredVersion version)
     {

@@ -15,7 +15,8 @@ namespace JasperFx.Events.CommandLine;
 public record ProjectionRolloutRow(Uri Store, ProjectionRollout Rollout);
 
 /// <summary>
-/// A projection whose versions in this application don't follow up what is served here (marten#6420).
+/// A projection whose versions in this application don't follow up what is served here, or that goes back to a version
+/// that is behind (marten#6420).
 /// </summary>
 public record ProjectionRolloutConflict(Uri Store, string Projection, uint Version, uint? PriorVersion, uint ServedVersion, string Message);
 
@@ -23,7 +24,7 @@ public record ProjectionRolloutConflict(Uri Store, string Projection, uint Versi
 /// What <c>projections rollouts --json</c> writes (marten#6420).
 /// </summary>
 /// <param name="Rollouts">Every version that waits for a release or keeps a prior version.</param>
-/// <param name="Conflicts">Why this application would refuse to start here. Null when that was not asked.</param>
+/// <param name="Conflicts">Why this application would refuse to start here, or would serve old documents. Null when that was not asked.</param>
 public record ProjectionRolloutReport(IReadOnlyList<ProjectionRolloutRow> Rollouts, IReadOnlyList<ProjectionRolloutConflict>? Conflicts);
 
 /// <summary>
@@ -105,6 +106,11 @@ public class ProjectionRolloutController
             conflicts.AddRange((await store.ProjectionRollouts.FindConflictsAsync(token).ConfigureAwait(false))
                 .Where(x => isSelected(x.ProjectionName, x.Version))
                 .Select(x => new ProjectionRolloutConflict(store.Subject, x.ProjectionName, x.Version, x.PriorVersion, x.ServedVersion, x.Message)));
+
+            // Going back to a version that is behind is allowed, so an operator can accept it. What is gone is gone
+            conflicts.AddRange((await store.ProjectionRollouts.FindVersionsBehindAsync(token).ConfigureAwait(false))
+                .Where(x => isSelected(x.ProjectionName, x.Version) && (x.IsGone || !input.AcceptBehindFlag))
+                .Select(x => new ProjectionRolloutConflict(store.Subject, x.ProjectionName, x.Version, null, x.ReplacedBy, x.Message)));
         }
 
         if (input.JsonFlag)

@@ -119,7 +119,7 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("version", longAliasOnly: true)]
     public uint? VersionFlag { get; set; }
 
-    [Description("With the abandon action: also go back to a prior version that is not kept up to date any more. Readers get old documents until it has caught up")]
+    [Description("With the abandon action, and with --assert-deployable: also go back to a prior version that is not kept up to date any more. Readers get old documents until it has caught up")]
     [FlagAlias("accept-behind", longAliasOnly: true)]
     public bool AcceptBehindFlag { get; set; }
 
@@ -131,7 +131,7 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("assert-promoted", longAliasOnly: true)]
     public bool AssertPromotedFlag { get; set; }
 
-    [Description("With the rollouts action: fail when this application would refuse to start here, because its versions don't follow up what is served. Ask this before a deployment")]
+    [Description("With the rollouts action: fail when this application would refuse to start here, because its versions don't follow up what is served, or when it goes back to a version that is behind. Ask this before a deployment")]
     [FlagAlias("assert-deployable", longAliasOnly: true)]
     public bool AssertDeployableFlag { get; set; }
 

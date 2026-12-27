@@ -72,7 +72,7 @@ and how much they are behind, and the databases and tenants they wait for. For a
 | --- | --- |
 | `--json` | Write everything as JSON to the standard output. Errors go to the standard error. |
 | `--assert-promoted` | Fail as long as a new version is not `Promoted`. This tells when `KeepPriorVersion()` can be removed. |
-| `--assert-deployable` | Fail when this build would refuse to start here, see below. It changes nothing. |
+| `--assert-deployable` | Fail when this build would refuse to start here, or when it goes [back to a version](#going-back) that is behind, see below. It changes nothing. |
 | `--assert-not-waiting` | Fail when a new version in this build would have to wait for another one, see below. The build can be deployed. |
 
 ## Going Back {#going-back}
@@ -93,6 +93,9 @@ there. What readers get depends on how far version 3 was:
 - A release that has version 2 alone doesn't have to give anything up. As soon as no application has version 3 any more, that
   is `Building` again: when it comes back it catches up first, and version 2 is served until then. The release that comes
   back needs `KeepPriorVersion()` for that.
+- `projections rollouts --assert-deployable` fails for such a release when version 3 was `Retired`, and says how far version 2
+  is behind. The release would start, so this is the only warning beforehand. With `--accept-behind` it passes, unless version 2
+  is no longer there. `ProjectionRollouts.FindVersionsBehindAsync()` gives the same answer.
 - What version 3 has built stays. To build it again with corrected code, raise `Version` to 4, next to version 2.
 
 ## Which Version Is Served
