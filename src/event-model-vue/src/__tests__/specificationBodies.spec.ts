@@ -42,6 +42,25 @@ describe('specification bodies (jasperfx#1300)', () => {
     expect(stepsOf({})).toEqual([])
   })
 
+  it('lowers the events another writer saves while the act runs after the givens and before the act (jasperfx#1547)', () => {
+    const steps = stepsOf({
+      givenEvents: [{ event: 'CabCommissioned', values: { Number: '11' }, stream: 'Cab' }],
+      concurrentEvents: [{ event: 'CabCommissioned', values: { Number: '12' }, stream: 'Cab', tags: { cabNumber: '12' } }],
+      act: { kind: 'HttpRequest', method: 'POST', route: '/cabs', subject: 'CommissionCab', values: { Number: '12' } },
+      outcomes: [{ kind: 'Refusal', reason: 'There is already a cab 12' }]
+    })
+    expect(steps.map((s) => `${s.keyword} ${s.text}`)).toEqual([
+      'given CabCommissioned { Number: 11 } on Cab',
+      'given while the act runs, a concurrent writer appends CabCommissioned { Number: 12 } to Cab tagged { cabNumber: 12 }',
+      'when POST /cabs CommissionCab { Number: 12 }',
+      'then refused: There is already a cab 12'
+    ])
+    expect(steps.map((s) => s.kind)).toEqual(['GivenEvent', 'ConcurrentEvent', 'HttpRequest', 'Refusal'])
+    expect(stepsOf({ concurrentEvents: [{ event: 'CabCommissioned' }] })[0].text)
+      .toBe('while the act runs, a concurrent writer appends CabCommissioned')
+    expect(stepsOf({ concurrentEvents: null })).toEqual([])
+  })
+
   it('has words for every act and outcome kind, and a name for one it does not know', () => {
     expect(actText({ kind: 'MessageReceived', subject: 'EnrolStudent', values: { CourseId: 'c-1' } })).toBe('EnrolStudent { CourseId: c-1 } received')
     expect(actText({ kind: 'MessagePublished', subject: 'SeatReleased' })).toBe('SeatReleased published')

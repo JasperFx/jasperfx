@@ -144,7 +144,8 @@ the host that distributes the agents knows about those.
 Two versions need two sets of documents, so a store has to opt in. A store that does not refuses a projection with
 `KeepPriorVersion()` when it validates its configuration.
 
-1. Override `CanKeepPriorVersions` on your `ProjectionGraph`.
+1. Override `CanKeepPriorVersions` on your `ProjectionGraph`, next to the `CanStoreRollouts` of
+   [a store with rollouts](/events/projection-rollouts#for-event-store-authors).
 2. Implement `IEventStore<TOperations, TQuerySession>.OpenSession(database, tenantId, shardName)`, and bind the session to
    the documents of `shardName.Version`. Do the same for the batch you start for an `EventRange`, whose `ShardName` has the
    version too.
