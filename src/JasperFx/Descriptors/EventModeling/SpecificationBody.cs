@@ -37,7 +37,8 @@ public enum SpecificationStatus
 /// <para>
 /// <b>Plain data, no behaviour.</b> Values are text, as the board gives them: <c>NULL</c>, <c>EMPTY</c> and
 /// relative times mean what they mean everywhere else, and nothing here reads them. Every collection member
-/// is never null, whatever the payload omitted (jasperfx#807).
+/// is never null, whatever the payload omitted (jasperfx#807), except <see cref="ConcurrentEvents"/>, which is null
+/// when there are none so that a body without them goes on the wire exactly as before it existed.
 /// </para>
 /// <para>
 /// <b>Never a disagreement.</b> A body is an example, not a claim about the system, so the merge never raises
@@ -52,6 +53,7 @@ public sealed record SpecificationBody
 
     private IReadOnlyList<GivenEventDescriptor> _givenEvents = [];
     private IReadOnlyList<ContextReadModelDescriptor> _context = [];
+    private IReadOnlyList<GivenEventDescriptor>? _concurrentEvents;
     private IReadOnlyList<SpecificationOutcomeDescriptor> _outcomes = [];
 
     // ---- status -------------------------------------------------------------------------------
@@ -81,6 +83,27 @@ public sealed record SpecificationBody
         init => _context = value ?? [];
     }
 
+    /// <summary>
+    /// Events another writer saves while the act runs, after the act has read and before it saves (jasperfx#1547):
+    /// Bobcat's <c>WhileActing(...)</c>, or <c>WhileActingOn&lt;TAggregate&gt;(id, ...)</c> with the stream in
+    /// <see cref="GivenEventDescriptor.Stream"/>. Null when there are none, never an empty list.
+    /// </summary>
+    /// <remarks>
+    /// Not <see cref="GivenEvents"/>: an event there is saved before the act starts, so the act sees it, which is
+    /// another example. An example such as "the second of two commissions at the same instant is refused" needs
+    /// the act to read without it and then meet it when it saves.
+    /// <para>
+    /// Left off the wire when null, so a body without concurrent events serializes byte for byte as it did before
+    /// this member existed; consumers pin that JSON.
+    /// </para>
+    /// </remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<GivenEventDescriptor>? ConcurrentEvents
+    {
+        get => _concurrentEvents;
+        init => _concurrentEvents = value is { Count: > 0 } ? value : null;
+    }
+
     /// <summary>The clock the act runs under, as the source wrote it, when it says. Null otherwise.</summary>
     public string? Clock { get; init; }
 
@@ -108,10 +131,10 @@ public sealed record SpecificationBody
     [JsonIgnore]
     public bool Refuses => Outcomes.Any(x => x.Kind == SpecificationOutcomeKind.Refusal);
 
-    /// <summary>Whether the body says nothing at all: no givens, no act, no outcomes.</summary>
+    /// <summary>Whether the body says nothing at all: no givens, no concurrent events, no act, no outcomes.</summary>
     [JsonIgnore]
-    public bool IsEmpty => GivenEvents.Count == 0 && Context.Count == 0 && Act is null && Outcomes.Count == 0
-                           && Clock is null && Tenant is null && Actor is null;
+    public bool IsEmpty => GivenEvents.Count == 0 && ConcurrentEvents is null && Context.Count == 0 && Act is null
+                           && Outcomes.Count == 0 && Clock is null && Tenant is null && Actor is null;
 }
 
 /// <summary>
