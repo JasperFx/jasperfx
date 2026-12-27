@@ -62,8 +62,12 @@ public class ProjectionVersionRolloutTests
         return rollouts;
     }
 
-    private static void report(ProjectionRollouts rollouts, string database, ProjectionRolloutState state, long behind = 0)
-        => rollouts.ReportDatabase("claims", 53, 52, database, state, behind, null);
+    // Every process works out the time of the storage by itself, so two reports are only in order when there is more
+    // between them than a pause of one of the processes
+    private static void report(ProjectionRollouts rollouts, string database, ProjectionRolloutState state, long behind = 0,
+        int secondsAgo = 0)
+        => rollouts.ReportDatabase("claims", 53, 52, database, state, behind, null,
+            Stopwatch.GetTimestamp() - secondsAgo * Stopwatch.Frequency);
 
     [Fact]
     public async Task a_version_is_as_far_as_the_database_that_is_the_least_far()
@@ -536,7 +540,7 @@ public class ProjectionVersionRolloutTests
     {
         var (before, after) = (start(Both), start(Both));
         report(after, "two", ProjectionRolloutState.Promoted);
-        report(before, "one", ProjectionRolloutState.Building, 500);
+        report(before, "one", ProjectionRolloutState.Building, 500, secondsAgo: 1);
         await before.BeatAsync(Token);
 
         report(after, "one", ProjectionRolloutState.Promoted);
@@ -555,7 +559,7 @@ public class ProjectionVersionRolloutTests
     {
         var (before, after) = (start(Both), start(Both));
         await before.BeatAsync(Token);
-        report(before, "one", ProjectionRolloutState.Building, 500);
+        report(before, "one", ProjectionRolloutState.Building, 500, secondsAgo: 1);
 
         report(after, "one", ProjectionRolloutState.Promoted);
         report(after, "two", ProjectionRolloutState.Promoted);
@@ -570,7 +574,7 @@ public class ProjectionVersionRolloutTests
     public async Task a_report_waits_for_the_heartbeat_unless_it_differs_from_what_is_stored()
     {
         var (one, other) = (start(Both), start(Both));
-        report(one, "one", ProjectionRolloutState.CaughtUp, 5);
+        report(one, "one", ProjectionRolloutState.CaughtUp, 5, secondsAgo: 2);
         await one.BeatAsync(Token);
         one.HeartbeatInterval = TimeSpan.FromHours(1);
 
@@ -579,7 +583,7 @@ public class ProjectionVersionRolloutTests
         theStorage.Records.Single(x => x.Database == "one").Behind.ShouldBe(5);
 
         // Two nodes share the shards of this database, and don't agree yet
-        report(other, "one", ProjectionRolloutState.Building, 10);
+        report(other, "one", ProjectionRolloutState.Building, 10, secondsAgo: 1);
         await other.BeatAsync(Token);
         await one.BeatAsync(Token);
         report(one, "one", ProjectionRolloutState.CaughtUp, 3);
