@@ -30,12 +30,29 @@ public class ProjectionBuildSlotsTests
         };
 
     [Fact]
+    public void two_database_servers_on_one_host_each_have_their_own_limit()
+    {
+        // The uri of a database has no port
+        var databases = new[] { "server:5432", "server:5433" }.Select(key =>
+        {
+            var database = Substitute.For<IEventDatabase>();
+            database.DatabaseUri.Returns(FirstDatabase);
+            database.ServerKey.Returns(key);
+            return database;
+        }).ToArray();
+
+        var governor = node(1, null);
+        governor.ForDatabase(databases[0]).GateFor(true).TryEnter().ShouldBeTrue();
+        governor.ForDatabase(databases[1]).GateFor(true).TryEnter().ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task the_databases_of_one_server_share_its_limit()
     {
         var governor = node(1, null);
-        var first = governor.ForDatabase(() => FirstDatabase).GateFor(true);
-        var second = governor.ForDatabase(() => SecondDatabase).GateFor(true);
-        var elsewhere = governor.ForDatabase(() => OtherServer).GateFor(true);
+        var first = governor.ForDatabase(() => FirstDatabase.Authority).GateFor(true);
+        var second = governor.ForDatabase(() => SecondDatabase.Authority).GateFor(true);
+        var elsewhere = governor.ForDatabase(() => OtherServer.Authority).GateFor(true);
 
         first.TryEnter().ShouldBeTrue();
         second.TryEnter().ShouldBeFalse();
@@ -64,7 +81,7 @@ public class ProjectionBuildSlotsTests
         }
 
         var builds = Enumerable.Range(0, 3)
-            .Select(_ => node(limit, _storage).ForDatabase(() => FirstDatabase))
+            .Select(_ => node(limit, _storage).ForDatabase(() => FirstDatabase.Authority))
             .SelectMany(slots => Enumerable.Range(0, 40).Select(_ => buildAsync(slots.GateFor(true))))
             .ToArray();
 
@@ -79,12 +96,12 @@ public class ProjectionBuildSlotsTests
     [Fact]
     public async Task a_node_that_joins_gets_its_share_of_a_build_that_goes_on()
     {
-        var first = node(4, _storage).ForDatabase(() => FirstDatabase);
+        var first = node(4, _storage).ForDatabase(() => FirstDatabase.Authority);
         var running = Enumerable.Range(0, 6).Select(_ => first.GateFor(true)).ToArray();
         var admitted = running.Select(x => x.WaitAsync(token)).ToArray();
         await waitFor(() => admitted.Count(x => x.IsCompletedSuccessfully) == 4, "the first node to use every slot");
 
-        var second = node(4, _storage).ForDatabase(() => FirstDatabase);
+        var second = node(4, _storage).ForDatabase(() => FirstDatabase.Authority);
         var joining = Enumerable.Range(0, 6).Select(_ => second.GateFor(true).WaitAsync(token)).ToArray();
 
         // The shards of the first node ask between two pages whether they can go on
@@ -113,7 +130,7 @@ public class ProjectionBuildSlotsTests
     public async Task limits_can_be_set_for_the_whole_store_while_it_runs()
     {
         // The application itself sets no limit
-        var slots = node(0, _storage).ForDatabase(() => FirstDatabase);
+        var slots = node(0, _storage).ForDatabase(() => FirstDatabase.Authority);
         await _storage.SetLimitsAsync(new ProjectionBuildLimits(null, 1), token);
 
         var builds = Enumerable.Range(0, 4).Select(_ => slots.GateFor(true).WaitAsync(token)).ToArray();
@@ -132,7 +149,7 @@ public class ProjectionBuildSlotsTests
     [Fact]
     public void nothing_is_stored_for_an_application_that_keeps_no_prior_version_and_sets_no_limit()
     {
-        var gate = node(0, _storage).ForDatabase(() => FirstDatabase).GateFor(besidePriorVersion: false);
+        var gate = node(0, _storage).ForDatabase(() => FirstDatabase.Authority).GateFor(besidePriorVersion: false);
 
         gate.TryEnter().ShouldBeTrue();
         gate.ReleaseWhenOverLimit().ShouldBeFalse();
@@ -144,7 +161,7 @@ public class ProjectionBuildSlotsTests
     public async Task a_build_waits_as_long_as_the_slots_can_not_be_asked_for()
     {
         _storage.Fails = true;
-        var build = node(2, _storage).ForDatabase(() => FirstDatabase).GateFor(true).WaitAsync(token);
+        var build = node(2, _storage).ForDatabase(() => FirstDatabase.Authority).GateFor(true).WaitAsync(token);
         await Task.Delay(200, token);
         build.IsCompleted.ShouldBeFalse();
 
@@ -205,7 +222,7 @@ public class ProjectionBuildSlotsTests
     public async Task storage_that_is_gone_is_only_worth_a_warning_when_something_waits_for_it(bool waits)
     {
         var logger = Substitute.For<ILogger>();
-        var slots = node(1, _storage, logger).ForDatabase(() => FirstDatabase);
+        var slots = node(1, _storage, logger).ForDatabase(() => FirstDatabase.Authority);
         var building = slots.GateFor(true);
         await building.WaitAsync(token).WaitAsync(Timeout, token);
 

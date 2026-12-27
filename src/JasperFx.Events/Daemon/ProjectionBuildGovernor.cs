@@ -44,10 +44,10 @@ internal sealed class ProjectionBuildGovernor
     internal TimeSpan RenewalInterval { get; init; } = 10.Seconds();
 
     /// <summary>The slots of one database, for the lifetime of its daemon</summary>
-    public DatabaseSlots ForDatabase(IEventDatabase database) => ForDatabase(() => database.DatabaseUri);
+    public DatabaseSlots ForDatabase(IEventDatabase database) => ForDatabase(() => database.ServerKey);
 
-    internal DatabaseSlots ForDatabase(Func<Uri> databaseUri) =>
-        new(() => _servers.GetOrAdd(databaseUri().Authority, name => new ServerSlots(name, this)));
+    internal DatabaseSlots ForDatabase(Func<string> serverKey) =>
+        new(() => _servers.GetOrAdd(serverKey(), name => new ServerSlots(name, this)));
 
     /// <summary>
     ///     Counts <paramref name="agent" /> in the metrics for as long as it runs
