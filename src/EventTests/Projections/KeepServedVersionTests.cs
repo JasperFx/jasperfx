@@ -500,6 +500,8 @@ public class KeepServedVersionTests
     {
         protected override bool CanKeepPriorVersions => true;
 
+        protected override bool CanStoreRollouts => true;
+
         protected override void onAddProjection(object projection)
         {
             // Nothing
