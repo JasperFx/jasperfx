@@ -58,19 +58,20 @@ dotnet run -- projections rollouts
 ## Good to know
 
 - **Replacing a held version is free.** Deploy version 3 while version 2 is still held, and version 2 is simply gone. Nothing was stored for it, and nothing has to be cleaned up.
-- **A version that already runs is not stopped.** Adding `StartWhenReleased()` to a version that already has progress has no effect: it counts as released. Only a version that never started can be held.
+- **A version that already runs is not stopped.** Adding `StartWhenReleased()` to a version that already has progress has no effect: it counts as released. Every database is checked for that progress, so a version that ran in only some of them counts too. While a database can't be read, the version stays held and that database is asked again. Only a version that never started can be held.
 - **A manually built daemon doesn't look for releases while it runs.** The hosted daemon does so continuously. A daemon you build yourself, and `projections run`, look when they start a shard.
 
 ## For event store authors
 
-A store supports this with three things:
+A store supports this with four things:
 
 1. Implement `IProjectionRolloutStorage` over a small table of its own, keyed by projection name, version and scope. A rebuild or a reset of event data must leave it alone.
 2. Build one `ProjectionRollouts.For(store, storage, logger)` and return it from `IEventStore.ProjectionRollouts`.
 3. In the projection coordinator, override `Rollouts` and give the distributor `StartableShards()` instead of `AllShards()`. If the store overrides `IEventStore.TryDescribeDatabasesAsync()`, call `RefreshAsync()` there too: a host that distributes agents asks for the databases right before the shards.
+4. Override `ProjectionGraph.CanStoreRollouts` to return `true`. Without it, `StartWhenReleased()` is a configuration error.
 
 The table lives in **one place for the whole store**, however many databases the store has: its master database if it has one, and otherwise one database that every node and every release of the application picks the same way. So looking for a release is one query, and a database that is unreachable or added later has nothing to catch up on.
 
 If the store can have thousands of progression rows in a database, also override `IEventDatabase.FetchProjectionPositionsAsync()` with a query for one projection. The default reads all progress and filters it.
 
-`ProjectionRolloutCompliance` is the contract. Set `SupportsProjectionRollouts` on the fixture to run it. On a store without rollouts, a version that waits for a release never starts, and the daemon says so.
+`ProjectionRolloutCompliance` is the contract. Set `SupportsProjectionRollouts` on the fixture to run it. A store that stores rollouts overrides `ProjectionGraph.CanStoreRollouts`. On a store that doesn't, registering a version with `StartWhenReleased()` is a configuration error, so the application fails at startup instead of running with a version that could never be released.

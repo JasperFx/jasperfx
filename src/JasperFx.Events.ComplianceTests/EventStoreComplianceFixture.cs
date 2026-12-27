@@ -1259,9 +1259,10 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     /// <see cref="ProjectionRolloutCompliance{TFixture,TOperations,TQuerySession}" />.
     /// </summary>
     /// <remarks>
-    /// Defaults to <strong>false</strong>: without the seam a version registered with
-    /// <see cref="AsyncOptions.StartWhenReleased" /> never starts. Store the states like the projection floors, build
-    /// the daemon's distribution over <c>StartableShards()</c>, then flip this.
+    /// Defaults to <strong>false</strong>: without the seam the projection graph refuses a version registered with
+    /// <see cref="AsyncOptions.StartWhenReleased" /> at startup. Store the states like the projection floors, build
+    /// the daemon's distribution over <c>StartableShards()</c>, override <c>ProjectionGraph.CanStoreRollouts</c>, then
+    /// flip this.
     /// </remarks>
     public virtual bool SupportsProjectionRollouts => false;
 

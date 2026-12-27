@@ -250,7 +250,7 @@ public interface IEventStore
     /// <summary>
     ///     marten#6420: release the projection versions that were registered with
     ///     <see cref="AsyncOptions.StartWhenReleased" />, and see which are still held. Null on an event store that
-    ///     cannot store rollouts; there such a version never starts.
+    ///     cannot store rollouts; its projection graph refuses such a version at startup.
     /// </summary>
     ProjectionRollouts? ProjectionRollouts => null;
 
