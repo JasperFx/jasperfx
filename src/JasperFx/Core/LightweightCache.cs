@@ -162,12 +162,13 @@ public class LightweightCache<TKey, TValue> : IEnumerable<TValue> where TKey : n
     }
 
     /// <summary>
-    ///     Remove a single item from this cache
+    ///     Remove a single item from this cache. O(n): the map is rebuilt without the key, because
+    ///     <c>ImHashMap.Remove()</c> can lose other keys (see <see cref="ImHashMapExtensions.Without{TKey,TValue}" />).
     /// </summary>
     /// <param name="key"></param>
     public void Remove(TKey key)
     {
-        update(values => values.Remove(key));
+        update(values => values.Without(key));
     }
 
     /// <summary>

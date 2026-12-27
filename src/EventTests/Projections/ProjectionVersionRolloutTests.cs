@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using JasperFx.Core;
 using JasperFx.Events;
 using JasperFx.Events.Daemon;
@@ -35,8 +36,11 @@ public class ProjectionVersionRolloutTests
 
     private sealed class Clock : TimeProvider
     {
+        private readonly long _startedAt = Stopwatch.GetTimestamp();
+
+        // It goes on by itself, because which of two reports was first matters
         public DateTimeOffset Now = DateTimeOffset.UtcNow;
-        public override DateTimeOffset GetUtcNow() => Now;
+        public override DateTimeOffset GetUtcNow() => Now + Stopwatch.GetElapsedTime(_startedAt);
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -543,5 +547,65 @@ public class ProjectionVersionRolloutTests
         var other = start(Both);
         await other.BeatAsync(Token);
         other.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Building);
+    }
+
+    private string reported(string database)
+        => theStorage.Records.Single(x => x.Scope == ProjectionRolloutRecord.DatabaseScope(database)).State;
+
+    // A deployment moves the agents of a database to another node while the new version is built
+    [Fact]
+    public async Task a_node_that_lost_a_database_does_not_repeat_what_it_said_about_it()
+    {
+        var (before, after) = (start(Both), start(Both));
+        report(after, "two", ProjectionRolloutState.Promoted);
+        report(before, "one", ProjectionRolloutState.Building, 500);
+        await before.BeatAsync(Token);
+
+        report(after, "one", ProjectionRolloutState.Promoted);
+        await after.BeatAsync(Token);
+        after.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Promoted);
+
+        // Nothing happened here, it only says that it is still there
+        await before.BeatAsync(Token);
+        reported("one").ShouldBe("Promoted");
+        before.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Promoted);
+    }
+
+    // It was cut off, or just slow, and its agents were given to another node in the meantime
+    [Fact]
+    public async Task a_report_that_arrives_late_does_not_replace_a_newer_one()
+    {
+        var (before, after) = (start(Both), start(Both));
+        await before.BeatAsync(Token);
+        report(before, "one", ProjectionRolloutState.Building, 500);
+
+        report(after, "one", ProjectionRolloutState.Promoted);
+        report(after, "two", ProjectionRolloutState.Promoted);
+        await after.BeatAsync(Token);
+
+        await before.BeatAsync(Token);
+        reported("one").ShouldBe("Promoted");
+        before.StateOf(Claims53).ShouldBe(ProjectionRolloutState.Promoted);
+    }
+
+    [Fact]
+    public async Task a_report_waits_for_the_heartbeat_unless_it_differs_from_what_is_stored()
+    {
+        var (one, other) = (start(Both), start(Both));
+        report(one, "one", ProjectionRolloutState.CaughtUp, 5);
+        await one.BeatAsync(Token);
+        one.HeartbeatInterval = TimeSpan.FromHours(1);
+
+        report(one, "one", ProjectionRolloutState.CaughtUp, 4);
+        await one.BeatAsync(Token);
+        theStorage.Records.Single(x => x.Database == "one").Behind.ShouldBe(5);
+
+        // Two nodes share the shards of this database, and don't agree yet
+        report(other, "one", ProjectionRolloutState.Building, 10);
+        await other.BeatAsync(Token);
+        await one.BeatAsync(Token);
+        report(one, "one", ProjectionRolloutState.CaughtUp, 3);
+        await one.BeatAsync(Token);
+        reported("one").ShouldBe("CaughtUp");
     }
 }

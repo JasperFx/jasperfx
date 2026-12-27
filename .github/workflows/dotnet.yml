@@ -110,6 +110,11 @@ jobs:
         run: ./build.ps1 test-aspire
         shell: pwsh
 
+      - name: test-aspnetcore
+        if: ${{ success() || failure() }}
+        run: ./build.ps1 test-asp-net-core
+        shell: pwsh
+
       - name: test-microsoft-extensions-ai
         if: ${{ success() || failure() }}
         run: ./build.ps1 test-microsoft-extensions-ai
@@ -190,6 +195,11 @@ jobs:
       - name: test-aspire
         if: ${{ success() || failure() }}
         run: ./build.sh test-aspire
+        shell: bash
+
+      - name: test-aspnetcore
+        if: ${{ success() || failure() }}
+        run: ./build.sh test-asp-net-core
         shell: bash
 
       - name: test-microsoft-extensions-ai

@@ -128,6 +128,35 @@ public partial class RegistrationGuidKeyAggregate
     public void Apply(RegistrationGuidKeyed e) => Key = e.Key;
 }
 
+public record RegistrationBareKeyed(string Key);
+
+/// <summary>
+/// A bare <c>string</c> natural key (jasperfx#1533). On a string-identity store it has the stream identity's type, so a
+/// fetch by it would be a fetch by stream key; on a Guid-identity store it is an ordinary natural key.
+/// </summary>
+public partial class RegistrationBareStringKey
+{
+    public string Id { get; set; } = string.Empty;
+
+    [NaturalKey]
+    public string Key { get; set; } = string.Empty;
+
+    [NaturalKeySource]
+    public void Apply(RegistrationBareKeyed e) => Key = e.Key;
+}
+
+/// <summary>The same bare <c>string</c> natural key on an aggregate of a Guid-identity stream.</summary>
+public partial class RegistrationBareStringKeyOnAGuidStream
+{
+    public Guid Id { get; set; }
+
+    [NaturalKey]
+    public string Key { get; set; } = string.Empty;
+
+    [NaturalKeySource]
+    public void Apply(RegistrationBareKeyed e) => Key = e.Key;
+}
+
 public partial class RegistrationPrivateSource
 {
     public Guid Id { get; set; }
@@ -229,6 +258,7 @@ public abstract class NaturalKeyRegistrationCompliance<TFixture, TOperations, TQ
         config.AddEventType<RegistrationKeyed>();
         config.AddEventType<RegistrationOtherKeyed>();
         config.AddEventType<RegistrationGuidKeyed>();
+        config.AddEventType<RegistrationBareKeyed>();
     }
 
     protected override Action<ComplianceStoreConfig> Configuration => addEventTypes;
@@ -325,6 +355,29 @@ public abstract class NaturalKeyRegistrationCompliance<TFixture, TOperations, TQ
         skipUnlessNaturalKeysAreSupported();
         await shouldBeRefusedAsync(c => c.Snapshot<RegistrationGuidKeyAggregate>(SnapshotLifecycle.Inline),
             "must be an int, long or string");
+    }
+
+    // jasperfx#1533: Marten's, Polecat's and Fisher's AssertNaturalKeysAreNotStreamIdentities, now
+    // ProjectionGraph.AssertNaturalKeysAreNotStreamIdentities. A natural key of the stream identity's own type would
+    // make a fetch by the key a fetch by stream key.
+    [Fact]
+    public async Task a_natural_key_of_the_stream_identity_type_is_refused()
+    {
+        skipUnlessNaturalKeysAreSupported();
+        await shouldBeRefusedAsync(c =>
+        {
+            c.StreamIdentity = StreamIdentity.AsString;
+            c.SchemaName = "compliance_natural_key_registration_string";
+            c.Snapshot<RegistrationBareStringKey>(SnapshotLifecycle.Inline);
+        }, nameof(RegistrationBareStringKey), "stream identity");
+    }
+
+    // The neighbouring registration the refusal must leave alone: a bare string key is a natural key on a Guid store.
+    [Fact]
+    public async Task a_bare_string_natural_key_on_a_guid_identity_store_is_accepted()
+    {
+        skipUnlessNaturalKeysAreSupported();
+        await configureAsync(c => c.Snapshot<RegistrationBareStringKeyOnAGuidStream>(SnapshotLifecycle.Inline));
     }
 
     [Fact]

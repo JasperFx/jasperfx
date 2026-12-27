@@ -24,6 +24,8 @@ The source code is available on [GitHub](https://github.com/JasperFx/jasperfx).
 
 File issues on the [GitHub issue tracker](https://github.com/JasperFx/jasperfx/issues) or join the [Critter Stack Discord](https://discord.gg/WMxrvegf8H).
 
+JasperFx Software offers [support plans](https://jasperfx.net/support-plans/) for Marten, Wolverine, Polecat, Fisher and related libraries.
+
 ## Next Steps
 
 - [Installation](/guide/installation) -- Add JasperFx to your project

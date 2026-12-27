@@ -118,8 +118,17 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 ? readPositions(name)
                 : last).Positions;
 
+    // A shard that is about to start with what was read before has to ask again
+    private void forgetPositions(string projectionName)
+    {
+        _positions.TryRemove(projectionName, out _);
+        Interlocked.Increment(ref _sideEffectMoves);
+    }
+
     private (long, Task<IReadOnlyList<ProjectionPosition>>) readPositions(string projectionName)
         => (Stopwatch.GetTimestamp(), Database.FetchProjectionPositionsAsync(projectionName, _cancellation.Token));
+
+    private int _sideEffectMoves;
 
     // The version with the side effects committed a page on this node, so the one that follows it hears it right away
     private void tellFollower(ShardState state)
@@ -249,6 +258,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             var state = rollouts.StateOf(ShardName.Compose(pair.ProjectionName, version: pair.Next)) ??
                         ProjectionRolloutState.Building;
 
+            var readAt = Stopwatch.GetTimestamp();
             var positions = await Database.FetchProjectionPositionsAsync(pair.ProjectionName, token)
                 .ConfigureAwait(false);
 
@@ -275,7 +285,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 }
             }
 
-            if (state != ProjectionRolloutState.Held && pair.RunsNext) report(pair, shards, rollouts);
+            if (state != ProjectionRolloutState.Held && pair.RunsNext) report(pair, shards, rollouts, readAt);
             if (state is ProjectionRolloutState.Building or ProjectionRolloutState.CaughtUp)
             {
                 pause = min(pause, _projections.VersionComparisonTime);
@@ -421,6 +431,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
         finally
         {
+            // Also when it failed, because then it is anybody's guess
+            forgetPositions(move.From.Name);
             _semaphore.Release();
         }
 
@@ -484,7 +496,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 find(positions, from)?.SideEffects?.Epoch), token).ConfigureAwait(false);
         }
 
-        _positions.TryRemove(source.Name, out _);
+        forgetPositions(source.Name);
         lock (_versionsLock) _compareNow.TrySetResult();
     }
 
@@ -552,7 +564,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
     }
 
-    private void report(ProjectionVersionPair pair, IReadOnlyList<WatchedShard> shards, ProjectionRollouts rollouts)
+    private void report(ProjectionVersionPair pair, IReadOnlyList<WatchedShard> shards, ProjectionRollouts rollouts,
+        long readAt)
     {
         var state = ProjectionRolloutState.Promoted;
         var waiting = new List<(string Name, long Behind)>();
@@ -573,7 +586,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var worst = waiting.OrderByDescending(x => x.Behind).Take(5).Select(x => $"{x.Name} ({x.Behind})");
         rollouts.ReportDatabase(pair.ProjectionName, pair.Next, pair.Prior, Database.Identifier, state,
             waiting.Count == 0 ? 0 : waiting.Max(x => x.Behind),
-            waiting.Count == 0 ? null : $"{waiting.Count} of {shards.Count} shards: {worst.Join(", ")}");
+            waiting.Count == 0 ? null : $"{waiting.Count} of {shards.Count} shards: {worst.Join(", ")}", readAt);
     }
 
     private sealed class WatchedShard

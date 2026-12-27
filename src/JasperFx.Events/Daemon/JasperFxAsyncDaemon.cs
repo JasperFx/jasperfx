@@ -416,8 +416,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     public bool IsRunning => _highWater.IsRunning;
 
 
+    // marten#6420: a handover holds the same lock, so who has the side effects is settled once this has it
     private async Task<bool> tryStartAgentAsync(ISubscriptionAgent agent, ShardExecutionMode mode,
-        long sideEffectGateMark = 0, bool followInRebuildMode = false, SideEffectStanding? sideEffects = null)
+        Func<Task<(SideEffectStanding? Standing, long GateMark)>> findSideEffects, bool followInRebuildMode = false)
     {
         // jasperfx#621: this daemon is about to own a running agent, so it owns that agent's telemetry.
         // Every continuous start path funnels through here; a daemon built only to read state does not.
@@ -458,6 +459,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                     agent.Name.Identity);
                 return false;
             }
+
+            var (sideEffects, sideEffectGateMark) = await findSideEffects().ConfigureAwait(false);
 
             var highWaterMark = HighWaterMark();
 
@@ -532,7 +535,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             _agents = _agents.AddOrUpdate(agent.Name.Identity, agent);
 
             // jasperfx#534: a prior failed start for this identity has now been superseded by a success.
-            _lastStartFailures = _lastStartFailures.Remove(agent.Name.Identity);
+            _lastStartFailures = _lastStartFailures.RebuiltWithout(agent.Name.Identity);
             syncTenantPolling();
         }
         catch (Exception ex)
@@ -683,8 +686,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         // wolverine#4569: no side-effect gate to resolve -- Rebuild mode publishes no side effects at all
         var agent = buildAgentForShard(shard);
+        var moves = Volatile.Read(ref _sideEffectMoves);
         var sideEffects = await findSideEffectsAsync(shard.Name, _cancellation.Token).ConfigureAwait(false);
-        var started = await tryStartAgentAsync(agent, ShardExecutionMode.Rebuild, followInRebuildMode: true, sideEffects: sideEffects)
+        var started = await tryStartAgentAsync(agent, ShardExecutionMode.Rebuild,
+                async () => (moves == Volatile.Read(ref _sideEffectMoves)
+                    ? sideEffects
+                    : await findSideEffectsAsync(shard.Name, _cancellation.Token).ConfigureAwait(false), 0),
+                followInRebuildMode: true)
             .ConfigureAwait(false);
 
         if (!started && agent is IAsyncDisposable d)
@@ -721,17 +729,11 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
     private async Task<bool> startContinuousShardAsync(AsyncShard<TOperations, TQuerySession> shard)
     {
-        long gateMark;
-        SideEffectStanding? sideEffects;
+        var moves = Volatile.Read(ref _sideEffectMoves);
+        (SideEffectStanding? Standing, long GateMark) sideEffects;
         try
         {
-            sideEffects = await findSideEffectsAsync(shard.Name, _cancellation.Token, mayShare: true)
-                .ConfigureAwait(false);
-
-            // marten#6420: when the side effects were handed over, where that happened is known exactly
-            gateMark = sideEffects is { Silent: false, Epoch: not null }
-                ? sideEffects.After
-                : await resolveSideEffectGateMarkAsync(shard).ConfigureAwait(false);
+            sideEffects = await findSideEffectsOfAsync(shard).ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -747,9 +749,16 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
 
         var agent = buildAgentForShard(shard);
-        var started = await tryStartAgentAsync(agent, ShardExecutionMode.Continuous, gateMark, sideEffects: sideEffects)
+
+        // Read before the lock, because hundreds of tenant shards that start together share the reads, and again only
+        // when something was handed over in the meantime. A handover stops the shard for a moment, and with what was true
+        // before it the first page would be refused.
+        var started = await tryStartAgentAsync(agent, ShardExecutionMode.Continuous,
+                async () => moves == Volatile.Read(ref _sideEffectMoves)
+                    ? sideEffects
+                    : await findSideEffectsOfAsync(shard).ConfigureAwait(false))
             .ConfigureAwait(false);
-        if (started && sideEffects != null) compareVersions();
+        if (started && sideEffects.Standing != null) compareVersions();
 
         if (!started && agent is IAsyncDisposable d)
         {
@@ -757,6 +766,17 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
 
         return started;
+    }
+
+    private async Task<(SideEffectStanding? Standing, long GateMark)> findSideEffectsOfAsync(
+        AsyncShard<TOperations, TQuerySession> shard)
+    {
+        var standing = await findSideEffectsAsync(shard.Name, _cancellation.Token, mayShare: true).ConfigureAwait(false);
+
+        // marten#6420: when the side effects were handed over, where that happened is known exactly
+        return (standing, standing is { Silent: false, Epoch: not null }
+            ? standing.After
+            : await resolveSideEffectGateMarkAsync(shard).ConfigureAwait(false));
     }
 
     // jasperfx#480: the blue/green side-effect gate, on unless a projection turns it off (jasperfx#1075).
@@ -1098,7 +1118,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             }
             finally
             {
-                _agents = _agents.Remove(shardIdentity);
+                _agents = _agents.RebuiltWithout(shardIdentity);
                 syncTenantPolling();
                 await disposeAgentAsync(agent).ConfigureAwait(false);
             }
@@ -1144,7 +1164,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 }
                 finally
                 {
-                    _agents = _agents.Remove(shardName);
+                    _agents = _agents.RebuiltWithout(shardName);
                     syncTenantPolling();
                     await disposeAgentAsync(agent).ConfigureAwait(false);
 
@@ -1682,7 +1702,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         {
             if (_agents.TryFind(shardName, out var agent) && agent.Status == AgentStatus.Paused)
             {
-                _agents = _agents.Remove(shardName);
+                _agents = _agents.RebuiltWithout(shardName);
                 syncTenantPolling();
                 ejected = agent;
             }

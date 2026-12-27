@@ -155,11 +155,28 @@ public partial class EventRegistry : IEventRegistry
         AggregateWriteCaching.Enable(typeof(T));
     }
 
+    /// <summary>
+    ///     Wrap event data in its <see cref="IEvent" /> envelope, carrying its event type names and its tags. An
+    ///     envelope that is already built, one a caller made with <c>BuildEvent</c> and stamped headers onto, say, is
+    ///     handed back as it is, with its type names set from its mapping and its tags applied (jasperfx#1533). Every
+    ///     store used to override this method to do that one thing, and the overrides then had to repeat the rest.
+    /// </summary>
     public virtual IEvent BuildEvent(object eventData)
     {
         if (eventData == null)
         {
             throw new ArgumentNullException(nameof(eventData));
+        }
+
+        if (eventData is IEvent e)
+        {
+            var mapping = EventMappingFor(e.EventType);
+            e.EventTypeName = mapping.EventTypeName;
+            e.DotNetTypeName = mapping.DotNetTypeName;
+
+            // Idempotent, so an event a boundary already built comes through here again unchanged
+            ApplyEventTags(e);
+            return e;
         }
 
         // A C# union is stored as its active case, so each case gets its own event type name and the

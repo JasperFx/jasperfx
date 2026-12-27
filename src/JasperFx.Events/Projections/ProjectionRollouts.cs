@@ -294,12 +294,15 @@ public sealed partial class ProjectionRollouts
                 isHeld(key) ? ProjectionRolloutState.Held : ProjectionRolloutState.Building,
                 registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion);
 
+    private async Task<Snapshot> fetchAsync(CancellationToken token)
+        => new(await _storage.FetchAsync(token).ConfigureAwait(false), Stopwatch.GetTimestamp());
+
     // Always asks the storage, and fails when it can't be reached: an answer to a caller has to be based on something
     private async Task readAsync(CancellationToken token)
     {
         var before = _snapshot;
         var startedAt = Stopwatch.GetTimestamp();
-        _snapshot = new Snapshot(await _storage.FetchAsync(token).ConfigureAwait(false));
+        _snapshot = await fetchAsync(token).ConfigureAwait(false);
 
         foreach (var key in waitingVersions().Where(x => _snapshot.StateOf(x) == null && !_inspected.ContainsKey(x)))
         {
@@ -331,7 +334,7 @@ public sealed partial class ProjectionRollouts
                 storeRecord(key, ProjectionRolloutState.Building,
                     registered().FirstOrDefault(x => x.Name == key.Name && x.Version == key.Version).PriorVersion),
                 null, token).ConfigureAwait(false);
-            _snapshot = new Snapshot(await _storage.FetchAsync(token).ConfigureAwait(false));
+            _snapshot = await fetchAsync(token).ConfigureAwait(false);
         }
 
         _inspected.TryAdd(key, true);
@@ -391,19 +394,30 @@ public sealed partial class ProjectionRollouts
 
     private sealed class Snapshot
     {
-        public static readonly Snapshot Empty = new(new ProjectionRolloutSnapshot(default, []));
+        public static readonly Snapshot Empty = new(new ProjectionRolloutSnapshot(default, []), 0);
 
         private readonly Dictionary<VersionKey, ProjectionRolloutRecord> _states;
+        private readonly Dictionary<(VersionKey, string), ProjectionRolloutRecord> _reports;
         private readonly ProjectionRolloutSnapshot _stored;
 
-        public Snapshot(ProjectionRolloutSnapshot stored)
+        public Snapshot(ProjectionRolloutSnapshot stored, long readAt)
         {
             _stored = stored;
+            ReadAt = readAt;
             _states = stored.Records.Where(x => x.IsStore)
                 .ToDictionary(x => new VersionKey(x.ProjectionName, x.Version));
+            _reports = stored.Records.Where(x => x.Database != null)
+                .ToDictionary(x => (new VersionKey(x.ProjectionName, x.Version), x.Database!));
         }
 
         public DateTimeOffset Now => _stored.Now;
+
+        /// <summary>
+        ///     The <see cref="Stopwatch" /> timestamp of <see cref="Now" />, or a moment later.
+        /// </summary>
+        public long ReadAt { get; }
+
+        public ProjectionRolloutRecord? ReportOf(VersionKey key, string database) => _reports.GetValueOrDefault((key, database));
 
         public IReadOnlyCollection<ProjectionRolloutRecord> States => _states.Values;
 

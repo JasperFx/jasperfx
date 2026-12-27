@@ -20,6 +20,7 @@ You'll usually get these through Marten, Wolverine, Polecat or Fisher rather tha
 | `JasperFx.RuntimeCompiler` | Compiles generated code at runtime with Roslyn. Register it with `services.AddRuntimeCompilation()`. An application that only loads pre-generated code (`TypeLoadMode.Static`) doesn't need it, and leaving it out keeps Roslyn out of an AOT publish |
 | `JasperFx.Events` | The event sourcing abstractions, projections and the async daemon that Marten, Polecat and Fisher build on. Its source generator and analyzers ship inside the package |
 | `JasperFx.Events.InMemory` | An in-memory document and event store for prototyping before you choose a real store. It refuses to start in Production |
+| `JasperFx.Events.AspNetCore` | The HTTP logic the stores' ASP.NET Core packages share: ETags, conditional responses and the cursor page envelope. See [ASP.NET Core Helpers](/events/aspnetcore) |
 | `JasperFx.Events.MicrosoftExtensionsAI` | Adapts a Microsoft.Extensions.AI embedding generator for [vector and hybrid search](/search/) |
 | `JasperFx.Aspire` | Puts the command line verbs on your resource in the Aspire dashboard. See [Aspire Dashboard Integration](/cli/aspire) |
 | `JasperFx.Events.ComplianceTests` | The behavioral test suites for event store authors. Ships as source |
