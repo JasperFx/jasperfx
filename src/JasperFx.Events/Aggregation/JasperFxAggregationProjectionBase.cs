@@ -906,7 +906,23 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
                 ? _application.AllEventTypesBesidesInheritedByAggregate()
                 : _application.AllEventTypes();
 
-        var types = aggregateEventTypes
+        // jasperfx#1536: an explicit Evolve, EvolveAsync or DetermineAction override (or a generated self-aggregating
+        // Evolve with no declared event types) handles every event, and an empty list is what says so to each
+        // store's async loader. DeleteEvent<T>() and TransformsEvent<T>() registrations used to be concatenated onto
+        // that empty list, which narrowed the loader to exactly those types: the shard loaded the delete events and
+        // nothing else, so an async projection of this kind never saw an event that could build its document. They
+        // only extend an allow list that is already there, from IncludeType<T>() or the aggregate's own methods.
+        var aggregateTypes = aggregateEventTypes.ToArray();
+        var applicationHandlesEveryEvent =
+            (_generatedEvolverEventTypes == null && !_usesConventionalApplication)
+            || (_generatedEvolverEventTypes is { Length: 0 } && _generatedEvolverIsSelfAggregatingEvolve);
+
+        if (applicationHandlesEveryEvent && aggregateTypes.Length == 0 && IncludedEventTypes.Count == 0)
+        {
+            return [];
+        }
+
+        var types = aggregateTypes
             .Concat(DeleteEvents).Concat(TransformedEvents).Concat(IncludedEventTypes);
 
         if (_generatedEvolverEventTypes != null)

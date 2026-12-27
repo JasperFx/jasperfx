@@ -33,7 +33,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// </para>
 /// </remarks>
 [RequiresCapability("SupportsPatching")]
-public abstract class PatchingCompliance<TFixture> : DocumentStorageComplianceSuite<TFixture>
+public abstract partial class PatchingCompliance<TFixture> : DocumentStorageComplianceSuite<TFixture>
     where TFixture : DocumentStorageComplianceFixture, new()
 {
     private static readonly Action<DocumentComplianceConfig> _configuration = config =>

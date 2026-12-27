@@ -258,6 +258,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             var state = rollouts.StateOf(ShardName.Compose(pair.ProjectionName, version: pair.Next)) ??
                         ProjectionRolloutState.Building;
 
+            var readAt = Stopwatch.GetTimestamp();
             var positions = await Database.FetchProjectionPositionsAsync(pair.ProjectionName, token)
                 .ConfigureAwait(false);
 
@@ -284,7 +285,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 }
             }
 
-            if (state != ProjectionRolloutState.Held && pair.RunsNext) report(pair, shards, rollouts);
+            if (state != ProjectionRolloutState.Held && pair.RunsNext) report(pair, shards, rollouts, readAt);
             if (state is ProjectionRolloutState.Building or ProjectionRolloutState.CaughtUp)
             {
                 pause = min(pause, _projections.VersionComparisonTime);
@@ -563,7 +564,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
     }
 
-    private void report(ProjectionVersionPair pair, IReadOnlyList<WatchedShard> shards, ProjectionRollouts rollouts)
+    private void report(ProjectionVersionPair pair, IReadOnlyList<WatchedShard> shards, ProjectionRollouts rollouts,
+        long readAt)
     {
         var state = ProjectionRolloutState.Promoted;
         var waiting = new List<(string Name, long Behind)>();
@@ -584,7 +586,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var worst = waiting.OrderByDescending(x => x.Behind).Take(5).Select(x => $"{x.Name} ({x.Behind})");
         rollouts.ReportDatabase(pair.ProjectionName, pair.Next, pair.Prior, Database.Identifier, state,
             waiting.Count == 0 ? 0 : waiting.Max(x => x.Behind),
-            waiting.Count == 0 ? null : $"{waiting.Count} of {shards.Count} shards: {worst.Join(", ")}");
+            waiting.Count == 0 ? null : $"{waiting.Count} of {shards.Count} shards: {worst.Join(", ")}", readAt);
     }
 
     private sealed class WatchedShard

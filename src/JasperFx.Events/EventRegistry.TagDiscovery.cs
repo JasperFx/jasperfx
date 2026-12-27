@@ -68,6 +68,10 @@ public partial class EventRegistry
     ///         explicit registration that replaces discovery, and never thrown: this runs while a store starts, and
     ///         it should not stop an application over a feature it may not use (marten#5649).
     ///     </para>
+    ///     <para>
+    ///         An identity, or a <see cref="DcbTagAttribute" /> member type, that wraps a value this store can't keep in a
+    ///         tag table (<see cref="CanStoreTagValueType" />) is passed over with a warning that says why (jasperfx#1526).
+    ///     </para>
     /// </remarks>
     [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
         Justification = "TagTypeRegistration.Create reflects over the identity type. A failure is tolerated and logged with the explicit, trim-safe RegisterTagType<TTag, TInner> line that replaces discovery.")]
@@ -189,12 +193,13 @@ public partial class EventRegistry
                             .Invoke(null, [suffix])!;
                     }
 
-                    if (!TagValueCodec.IsSupportedValueType(registration.SimpleType))
+                    // jasperfx#1526: the store's own rule, the one every RegisterTagType overload checks
+                    if (!CanStoreTagValueType(registration.SimpleType))
                     {
                         logger.LogWarning(
                             "Not registering {TagType}, the tag type of [DcbTag] member {Member}, as an event tag type: it wraps a {InnerType}, and a tag value must be one of {Supported}",
                             tagType.FullNameInCode(), member.ToString(), registration.SimpleType.FullNameInCode(),
-                            TagValueCodec.SupportedTypeNames());
+                            string.Join(", ", StorableTagValueTypes.Select(x => x.Name)));
                         continue;
                     }
 
@@ -236,6 +241,14 @@ public partial class EventRegistry
             {
                 var registration = (ITagTypeRegistration)CreateTagTypeMethod!.MakeGenericMethod(identityType)
                     .Invoke(null, [DefaultTagTableSuffixFor(identityType)])!;
+
+                // jasperfx#1526 (marten#6331): an identity wrapping a value this store can't keep in a tag table is passed
+                // over and logged, never registered and then refused when the store is built
+                if (!CanStoreTagValueType(registration.SimpleType))
+                {
+                    logUnstorableIdentity(logger, identityType, projection, registration.SimpleType);
+                    continue;
+                }
 
                 // jasperfx#1420: a single-tag projection's documents are keyed by a tag, not by a stream, so its tag
                 // is registered without the aggregate association that would make a DCB boundary route events to a

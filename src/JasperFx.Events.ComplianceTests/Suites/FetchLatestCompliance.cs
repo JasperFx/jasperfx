@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using JasperFx.Events.Projections;
 using Shouldly;
@@ -59,6 +60,86 @@ public partial class StringComplianceTab : IComplianceTab
     public void Apply(TabClosed _) => Closed = true;
 }
 
+public record SessionCounterStarted;
+
+public record SessionCounterBumped;
+
+/// <summary>An event whose <c>Apply</c> hands back a new instance with the same count: the aggregate is replaced.</summary>
+public record SessionCounterReplaced;
+
+/// <summary>
+/// The counter the repeated-read facts of <see cref="FetchLatestComplianceBase{TFixture,TOperations,TQuerySession,TTab}" />
+/// count with (jasperfx#1525), as a mutable class. Mutable is the shape a store double counts most easily: a fold onto
+/// the instance the session already holds changes that instance for every later read.
+/// </summary>
+public partial class MutableSessionCounter
+{
+    public Guid Id { get; set; }
+    public int Count { get; set; }
+
+    public static MutableSessionCounter Create(SessionCounterStarted _) => new();
+
+    public void Apply(SessionCounterBumped _) => Count++;
+
+    public MutableSessionCounter Apply(SessionCounterReplaced _) => new() { Id = Id, Count = Count };
+}
+
+/// <summary><see cref="MutableSessionCounter" /> on a string-keyed store.</summary>
+public partial class StringMutableSessionCounter
+{
+    public string Id { get; set; } = string.Empty;
+    public int Count { get; set; }
+
+    public static StringMutableSessionCounter Create(SessionCounterStarted _) => new();
+
+    public void Apply(SessionCounterBumped _) => Count++;
+
+    public StringMutableSessionCounter Apply(SessionCounterReplaced _) => new() { Id = Id, Count = Count };
+}
+
+/// <summary>The counter as an immutable record, every <c>Apply</c> returning a new instance.</summary>
+public partial record ImmutableSessionCounter(Guid Id, int Count)
+{
+    public static ImmutableSessionCounter Create(IEvent<SessionCounterStarted> e) => new(e.StreamId, 0);
+
+    public ImmutableSessionCounter Apply(SessionCounterBumped _) => this with { Count = Count + 1 };
+
+    public ImmutableSessionCounter Apply(SessionCounterReplaced _) => this with { };
+}
+
+/// <summary><see cref="ImmutableSessionCounter" /> on a string-keyed store.</summary>
+public partial record StringImmutableSessionCounter(string Id, int Count)
+{
+    public static StringImmutableSessionCounter Create(IEvent<SessionCounterStarted> e) => new(e.StreamKey!, 0);
+
+    public StringImmutableSessionCounter Apply(SessionCounterBumped _) => this with { Count = Count + 1 };
+
+    public StringImmutableSessionCounter Apply(SessionCounterReplaced _) => this with { };
+}
+
+/// <summary>Which counter a repeated-read fact of jasperfx#1525 counts with.</summary>
+public enum ComplianceAggregateShape
+{
+    /// <summary><see cref="MutableSessionCounter" />, or its string-keyed twin.</summary>
+    Mutable,
+
+    /// <summary><see cref="ImmutableSessionCounter" />, or its string-keyed twin.</summary>
+    Immutable
+}
+
+/// <summary>The session a repeated-read fact of jasperfx#1525 reads in.</summary>
+public enum ComplianceSessionKind
+{
+    /// <summary>The fixture's <c>OpenSession()</c>.</summary>
+    Lightweight,
+
+    /// <summary>
+    /// The fixture's <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.OpenIdentitySession" />, gated by
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsIdentitySessions" />.
+    /// </summary>
+    Identity
+}
+
 #endregion
 
 /// <summary>
@@ -89,7 +170,7 @@ public partial class StringComplianceTab : IComplianceTab
 /// inside a command handler, and it is easy to lose when a store optimises the snapshot read.
 /// </para>
 /// </remarks>
-public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
+public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
     : EventStoreComplianceSuite<TFixture, TOperations, TQuerySession>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations
@@ -134,7 +215,60 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
                 config.AddEventType<TabClosed>();
                 break;
         }
+
+        // jasperfx#1525: the repeated-read counters, registered the same way as the tab
+        if (_identity == StreamIdentity.AsString)
+        {
+            registerCounter<StringMutableSessionCounter>(config, lifecycle);
+            registerCounter<StringImmutableSessionCounter>(config, lifecycle);
+        }
+        else
+        {
+            registerCounter<MutableSessionCounter>(config, lifecycle);
+            registerCounter<ImmutableSessionCounter>(config, lifecycle);
+        }
+
+        if (lifecycle == ProjectionLifecycle.Live)
+        {
+            config.AddEventType<SessionCounterStarted>();
+            config.AddEventType<SessionCounterBumped>();
+            config.AddEventType<SessionCounterReplaced>();
+        }
+
+        // jasperfx#1524: the ProjectLatestForCommit trace, registered the same way as the tab, and the event metadata it
+        // copies, so the facts can tell what the call stamped from what the commit did
+        if (_identity == StreamIdentity.AsString)
+        {
+            registerCounter<StringComplianceCommitTrace>(config, lifecycle);
+        }
+        else
+        {
+            registerCounter<ComplianceCommitTrace>(config, lifecycle);
+        }
+
+        if (lifecycle == ProjectionLifecycle.Live)
+        {
+            config.AddEventType<CommitTraceOpened>();
+            config.AddEventType<CommitTraceScanned>();
+        }
+
+        config.EnableCorrelationTracking = true;
+        config.EnableUserNameTracking = true;
     };
+
+    private static void registerCounter<TCounter>(ComplianceStoreConfig config, ProjectionLifecycle lifecycle)
+        where TCounter : notnull
+    {
+        switch (lifecycle)
+        {
+            case ProjectionLifecycle.Inline:
+                config.Snapshot<TCounter>(SnapshotLifecycle.Inline);
+                break;
+            case ProjectionLifecycle.Async:
+                config.Snapshot<TCounter>(SnapshotLifecycle.Async);
+                break;
+        }
+    }
 
     /// <summary>How this leaf registers <typeparamref name="TTab"/>.</summary>
     protected abstract ProjectionLifecycle Lifecycle { get; }
@@ -475,6 +609,308 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
 
         tab.ShouldBeNull();
     }
+
+    #region Reading again in the session that fetched for writing (jasperfx#1525)
+
+    /// <summary>
+    /// The counter type and its reads, picked by shape and by this leaf's stream identity, so one fact body runs over
+    /// all four counter types.
+    /// </summary>
+    private abstract class CounterReads
+    {
+        public abstract void StartStream(IEventStoreOperations events, object key, params object[] data);
+
+        public abstract Task<IEventStream<object>> FetchForWritingAsync(IEventStoreOperations events, object key,
+            CancellationToken token);
+
+        public abstract Task<int?> FetchLatestAsync(IEventStoreOperations events, object key, CancellationToken token);
+
+        public abstract Task<int?> ProjectLatestAsync(IEventStoreOperations events, object key, CancellationToken token);
+
+        public abstract Task<int?> AggregateStreamAsync(IEventStoreOperations events, object key,
+            CancellationToken token);
+
+        public abstract int CountOf(object aggregate);
+    }
+
+    private sealed class CounterReads<TCounter> : CounterReads where TCounter : class
+    {
+        private readonly Func<TCounter, int> _count;
+
+        public CounterReads(Func<TCounter, int> count) => _count = count;
+
+        public override void StartStream(IEventStoreOperations events, object key, params object[] data)
+            => ComplianceStreams.StartStream<TCounter>(events, key, data);
+
+        public override async Task<IEventStream<object>> FetchForWritingAsync(IEventStoreOperations events, object key,
+            CancellationToken token)
+            => await ComplianceStreams.FetchForWriting<TCounter>(events, key, token).ConfigureAwait(false);
+
+        public override async Task<int?> FetchLatestAsync(IEventStoreOperations events, object key,
+            CancellationToken token)
+            => countOrNull(await ComplianceStreams.FetchLatest<TCounter>(events, key, token).ConfigureAwait(false));
+
+        public override async Task<int?> ProjectLatestAsync(IEventStoreOperations events, object key,
+            CancellationToken token)
+            => countOrNull(await ComplianceStreams.ProjectLatest<TCounter>(events, key, token).ConfigureAwait(false));
+
+        public override async Task<int?> AggregateStreamAsync(IEventStoreOperations events, object key,
+            CancellationToken token)
+            => countOrNull(await ComplianceStreams.AggregateStream<TCounter>(events, key, token).ConfigureAwait(false));
+
+        public override int CountOf(object aggregate) => _count((TCounter)aggregate);
+
+        private int? countOrNull(TCounter? counter) => counter == null ? null : _count(counter);
+    }
+
+    private CounterReads readsFor(ComplianceAggregateShape shape) => (shape, Identity) switch
+    {
+        (ComplianceAggregateShape.Mutable, StreamIdentity.AsString) =>
+            new CounterReads<StringMutableSessionCounter>(x => x.Count),
+        (ComplianceAggregateShape.Mutable, _) => new CounterReads<MutableSessionCounter>(x => x.Count),
+        (_, StreamIdentity.AsString) => new CounterReads<StringImmutableSessionCounter>(x => x.Count),
+        _ => new CounterReads<ImmutableSessionCounter>(x => x.Count)
+    };
+
+    /// <summary>The session a fact reads in. Skips the fact when the store has no identity session.</summary>
+    private TOperations openSession(ComplianceSessionKind kind)
+    {
+        if (kind == ComplianceSessionKind.Lightweight)
+        {
+            return OpenSession();
+        }
+
+        Assert.SkipUnless(theFixture.SupportsIdentitySessions, "This event store has no identity-map session.");
+        return theFixture.OpenIdentitySession();
+    }
+
+    /// <summary>A counter committed as started and bumped once, so its count is 1.</summary>
+    private async Task<(CounterReads Reads, object StreamId)> aCounterCountedOnceAsync(ComplianceAggregateShape shape,
+        ComplianceSessionKind kind)
+    {
+        SkipUnlessSupported();
+        if (kind == ComplianceSessionKind.Identity)
+        {
+            Assert.SkipUnless(theFixture.SupportsIdentitySessions, "This event store has no identity-map session.");
+        }
+
+        var reads = readsFor(shape);
+        var streamId = ComplianceStreams.NewKey(Identity, "counter");
+
+        await using var session = OpenSession();
+        reads.StartStream(EventsFor(session), streamId, new SessionCounterStarted(), new SessionCounterBumped());
+        await SaveChangesAsync(session);
+
+        return (reads, streamId);
+    }
+
+    /// <summary>
+    /// marten#6104: <c>ProjectLatest</c> after <c>FetchForWriting</c> and an append in the same session applied the
+    /// appended event twice, once onto the aggregate the write handle had left in the session and once more on top.
+    /// </summary>
+    [Theory]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Identity)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Identity)]
+    public async Task project_latest_applies_the_appended_event_once(ComplianceAggregateShape shape,
+        ComplianceSessionKind kind)
+    {
+        var (reads, streamId) = await aCounterCountedOnceAsync(shape, kind);
+
+        await using var session = openSession(kind);
+        var stream = await reads.FetchForWritingAsync(EventsFor(session), streamId, Cancellation);
+        reads.CountOf(stream.Aggregate!).ShouldBe(1);
+        stream.AppendOne(new SessionCounterBumped());
+
+        (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+
+        // The fold is the read's own: the write handle still holds what was committed.
+        reads.CountOf(stream.Aggregate!).ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Identity)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Identity)]
+    public async Task project_latest_answers_the_same_when_called_twice(ComplianceAggregateShape shape,
+        ComplianceSessionKind kind)
+    {
+        var (reads, streamId) = await aCounterCountedOnceAsync(shape, kind);
+
+        await using var session = openSession(kind);
+        var stream = await reads.FetchForWritingAsync(EventsFor(session), streamId, Cancellation);
+        stream.AppendOne(new SessionCounterBumped());
+
+        (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+        (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+    }
+
+    /// <remarks>
+    /// What <c>FetchLatest</c> answers before the commit is deliberately not pinned, as
+    /// <see cref="fetch_latest_after_fetch_for_writing_and_save_is_not_stale" /> records. What is pinned is that the
+    /// two reads do not feed each other: <c>ProjectLatest</c> applies the pending event once after a
+    /// <c>FetchLatest</c>, and <c>FetchLatest</c> answers the same after a <c>ProjectLatest</c> as before it.
+    /// </remarks>
+    [Theory]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Identity)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Identity)]
+    public async Task project_latest_after_fetch_latest_applies_the_appended_event_once(
+        ComplianceAggregateShape shape, ComplianceSessionKind kind)
+    {
+        var (reads, streamId) = await aCounterCountedOnceAsync(shape, kind);
+
+        await using var session = openSession(kind);
+        var stream = await reads.FetchForWritingAsync(EventsFor(session), streamId, Cancellation);
+        stream.AppendOne(new SessionCounterBumped());
+
+        var before = await reads.FetchLatestAsync(EventsFor(session), streamId, Cancellation);
+
+        (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+        (await reads.FetchLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(before);
+    }
+
+    [Theory]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Identity)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Identity)]
+    public async Task committing_after_project_latest_leaves_the_aggregate_counted_once(
+        ComplianceAggregateShape shape, ComplianceSessionKind kind)
+    {
+        var (reads, streamId) = await aCounterCountedOnceAsync(shape, kind);
+
+        await using (var session = openSession(kind))
+        {
+            var stream = await reads.FetchForWritingAsync(EventsFor(session), streamId, Cancellation);
+            stream.AppendOne(new SessionCounterBumped());
+
+            await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation);
+            await SaveChangesAsync(session);
+
+            (await reads.FetchLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+        }
+
+        // A fresh session: on an inline leaf this is the stored snapshot, which a commit that folded the pending event
+        // onto ProjectLatest's answer would have stored as 3.
+        await using var reader = OpenSession();
+        (await reads.FetchLatestAsync(EventsFor(reader), streamId, Cancellation)).ShouldBe(2);
+        (await reads.AggregateStreamAsync(EventsFor(reader), streamId, Cancellation)).ShouldBe(2);
+    }
+
+    /// <summary>
+    /// polecat#1094 and marten#6106: <c>FetchLatest</c> after <c>FetchForWriting</c> and a commit in the same session
+    /// answered the aggregate as the fetch loaded it, without the committed event. <c>ProjectLatest</c> has to agree.
+    /// </summary>
+    [Theory]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Identity)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Identity)]
+    public async Task reads_after_the_commit_include_the_committed_event(ComplianceAggregateShape shape,
+        ComplianceSessionKind kind)
+    {
+        var (reads, streamId) = await aCounterCountedOnceAsync(shape, kind);
+
+        await using var session = openSession(kind);
+        var stream = await reads.FetchForWritingAsync(EventsFor(session), streamId, Cancellation);
+        stream.AppendOne(new SessionCounterBumped());
+        await SaveChangesAsync(session);
+
+        (await reads.FetchLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+        (await reads.FetchLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+        (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+    }
+
+    [Theory]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Identity)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Identity)]
+    public async Task fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate(
+        ComplianceAggregateShape shape, ComplianceSessionKind kind)
+    {
+        var (reads, streamId) = await aCounterCountedOnceAsync(shape, kind);
+
+        await using var session = openSession(kind);
+        var stream = await reads.FetchForWritingAsync(EventsFor(session), streamId, Cancellation);
+        stream.AppendMany(new SessionCounterBumped(), new SessionCounterReplaced());
+        await SaveChangesAsync(session);
+
+        (await reads.FetchLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+        (await reads.FetchLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+    }
+
+    [Theory]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Identity)]
+    [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Identity)]
+    public async Task project_latest_applies_an_event_appended_after_the_commit(ComplianceAggregateShape shape,
+        ComplianceSessionKind kind)
+    {
+        var (reads, streamId) = await aCounterCountedOnceAsync(shape, kind);
+
+        await using var session = openSession(kind);
+        var stream = await reads.FetchForWritingAsync(EventsFor(session), streamId, Cancellation);
+        stream.AppendOne(new SessionCounterBumped());
+        await SaveChangesAsync(session);
+
+        ComplianceStreams.Append(EventsFor(session), streamId, new SessionCounterBumped());
+
+        (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(3);
+    }
+
+    /// <summary>
+    /// polecat#1135: in an identity session that already tracks an inline aggregate's document, <c>ProjectLatest</c>
+    /// must not fold the pending events onto the tracked instance, or the inline projection's load at commit hands that
+    /// instance back and folds them a second time.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task project_latest_in_an_identity_session_does_not_fold_onto_the_tracked_document(bool loadFirst)
+    {
+        Assert.SkipUnless(Lifecycle == ProjectionLifecycle.Inline, "Only an inline aggregate has a document to track.");
+        var (reads, streamId) =
+            await aCounterCountedOnceAsync(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Identity);
+
+        await using (var session = openSession(ComplianceSessionKind.Identity))
+        {
+            object? tracked = null;
+            if (loadFirst)
+            {
+                tracked = Identity == StreamIdentity.AsString
+                    ? await LoadDocumentAsync<StringMutableSessionCounter>(session, streamId)
+                    : await LoadDocumentAsync<MutableSessionCounter>(session, streamId);
+                reads.CountOf(tracked.ShouldNotBeNull()).ShouldBe(1);
+            }
+
+            var stream = await reads.FetchForWritingAsync(EventsFor(session), streamId, Cancellation);
+            stream.AppendOne(new SessionCounterBumped());
+
+            (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+
+            if (tracked != null)
+            {
+                reads.CountOf(tracked).ShouldBe(1, "ProjectLatest folded the pending event onto the tracked document");
+            }
+
+            // And a second read in the same session does not find its own earlier fold
+            (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
+
+            await SaveChangesAsync(session);
+        }
+
+        await using var reader = OpenSession();
+        (await reads.FetchLatestAsync(EventsFor(reader), streamId, Cancellation)).ShouldBe(2);
+        (await reads.AggregateStreamAsync(EventsFor(reader), streamId, Cancellation)).ShouldBe(2);
+    }
+
+    #endregion
 }
 
 /// <summary>
@@ -492,7 +928,7 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
 /// every item after it depends on it stopping in the right place.
 /// </para>
 /// </remarks>
-public abstract class AsyncFetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
+public abstract partial class AsyncFetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
     : FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations
@@ -653,6 +1089,39 @@ public abstract class AsyncFetchLatestComplianceBase<TFixture, TOperations, TQue
         tab.ShouldNotBeNull();
         tab.Total.ShouldBe(15);
         tab.Closed.ShouldBeTrue();
+    }
+
+    /// <summary>
+    /// marten#6145: <c>ProjectLatest</c> on an async aggregate must leave the snapshot to the daemon (jasperfx#1525). A
+    /// store that wrote its fold as the snapshot would have the daemon apply the same events to it again.
+    /// </summary>
+    [Fact]
+    public async Task project_latest_on_an_async_aggregate_leaves_the_snapshot_to_the_daemon()
+    {
+        SkipUnlessSupported();
+
+        var streamId = await aTabAsync(new DrinkOrdered(4), new DrinkOrdered(6));
+        await catchUpAsync();
+
+        await using (var session = OpenSession())
+        {
+            var stream = await ComplianceStreams.FetchForWriting<TTab>(EventsFor(session), streamId, Cancellation);
+            stream.AppendOne(new DrinkOrdered(5));
+
+            var projected = await ComplianceStreams.ProjectLatest<TTab>(EventsFor(session), streamId, Cancellation);
+            projected.ShouldNotBeNull();
+            projected.Total.ShouldBe(15);
+
+            await SaveChangesAsync(session);
+        }
+
+        await catchUpAsync();
+
+        (await snapshotAsync(streamId)).ShouldNotBeNull().Total.ShouldBe(15);
+
+        await using var reader = OpenSession();
+        (await ComplianceStreams.AggregateStream<TTab>(EventsFor(reader), streamId, Cancellation))
+            .ShouldNotBeNull().Total.ShouldBe(15);
     }
 }
 
