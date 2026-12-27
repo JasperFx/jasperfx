@@ -104,8 +104,9 @@ public sealed partial class ProjectionRollouts
     // Never brings back an exemption that somebody ended
     private async Task writeExemptTenantsAsync(bool heartbeat, CancellationToken token)
     {
-        foreach (var ((key, tenant), report) in _exemptTenants.ToArray())
+        foreach (var entry in _exemptTenants.ToArray())
         {
+            var ((key, tenant), report) = entry;
             if (_snapshot.ExemptionsOf(key).FirstOrDefault(x => x.ExemptTenant == tenant) is not { } stored)
             {
                 _exemptTenants.TryRemove((key, tenant), out _);
@@ -121,6 +122,9 @@ public sealed partial class ProjectionRollouts
             {
                 await _storage.TryChangeStateAsync(stored with { Behind = report.Behind, Detail = report.Database },
                     ProjectionRolloutRecord.Exempt, token).ConfigureAwait(false);
+
+                // Said once, because the tenant may run on another node by now
+                _exemptTenants.TryRemove(entry);
             }
         }
     }

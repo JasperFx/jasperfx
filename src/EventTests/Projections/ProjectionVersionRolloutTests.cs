@@ -308,6 +308,22 @@ public class ProjectionVersionRolloutTests
     }
 
     [Fact]
+    public async Task a_node_that_lost_an_exempt_tenant_does_not_repeat_how_far_it_was()
+    {
+        var (before, after) = (start(Both), start(Both));
+        await before.BeatAsync(Token);
+        await before.ExemptAsync("claims", 53, "acme", null, Token);
+        before.ReportExemptTenant("claims", 53, "acme", "two", 700, false);
+        await before.BeatAsync(Token);
+
+        after.ReportExemptTenant("claims", 53, "acme", "two", 100, false);
+        await after.BeatAsync(Token);
+        await before.BeatAsync(Token);
+
+        (await after.AllAsync(Token)).Single(x => x.Version == 53).Exemptions.ShouldHaveSingleItem().Behind.ShouldBe(100);
+    }
+
+    [Fact]
     public async Task a_late_report_does_not_bring_an_exemption_back()
     {
         var (node, other) = (start(Both), start(Both));
