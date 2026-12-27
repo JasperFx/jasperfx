@@ -4,6 +4,12 @@
 
 JasperFx.Events carries the model as a **semantic model in the codebase** instead. Most of it is derived from code you have already written, so it cannot drift; the small remainder that code genuinely cannot express, you declare.
 
+[describe-event-model: your code as an Event Model](https://jasperfx.net/news/describe-event-model) shows the derived model for a real application, and [From an Event Model board to running specs](https://jasperfx.net/news/event-model-board-to-running-specs) goes the other way, from a board to code.
+
+The live stream below is a loose demonstration of these tools, recorded in October 2026 while some were still in development:
+
+@[youtube](cGLAy2BS5kQ)
+
 ## Derived from code, declared by you
 
 Most of the model is *stamped by the source that can already see it*: Wolverine from its HTTP, handler and gRPC chains; the Bobcat generator from Gherkin specifications; a source generator from your projection types. That covers the command type, the handler, the aggregates, the events emitted, the messages published, the projections, the read models, the trigger kind and the slice pattern.

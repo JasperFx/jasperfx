@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitepress'
 import { withMermaid } from 'vitepress-plugin-mermaid'
+import blockEmbedPlugin from 'markdown-it-block-embed'
 
 export default withMermaid(
   defineConfig({
@@ -29,9 +30,12 @@ export default withMermaid(
             { text: 'Marten', link: 'https://martendb.io' },
             { text: 'Wolverine', link: 'https://wolverinefx.io' },
             { text: 'Weasel', link: 'https://weasel.jasperfx.net' },
+            { text: 'Polecat', link: 'https://polecat.jasperfx.net' },
+            { text: 'Fisher', link: 'https://fisher.jasperfx.net' },
             { text: 'GitHub', link: 'https://github.com/JasperFx/jasperfx' }
           ]
-        }
+        },
+        { text: 'Support Plans', link: 'https://jasperfx.net/support-plans/' }
       ],
 
       sidebar: [
@@ -177,6 +181,12 @@ export default withMermaid(
 
       search: {
         provider: 'local'
+      }
+    },
+
+    markdown: {
+      config: (md) => {
+        md.use(blockEmbedPlugin)
       }
     },
 

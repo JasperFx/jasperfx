@@ -14,6 +14,8 @@ AOT publishing has been a supported posture since JasperFx 2.0 for apps that don
 - Critter Stack packages on the current line: JasperFx 3.x with Weasel 10, Marten 10, Wolverine 7, Polecat 6 or Fisher 2. The 2.x line (Marten 9, Wolverine 6, Polecat 4) supports the same two-phase model
 :::
 
+For the background, see [How the Critter Stack Got to AOT Compliance](https://jasperfx.net/news/how-the-critter-stack-got-to-aot-compliance).
+
 ## The two-phase model
 
 AOT publishing splits the codegen pipeline across two clearly-distinct phases:
