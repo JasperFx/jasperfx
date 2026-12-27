@@ -334,6 +334,90 @@ public class SpecificationBodyTests
         specifications[1].Body.ShouldNotBeNull().Refuses.ShouldBeTrue();
     }
 
+    // ---- events another writer saves while the act runs (jasperfx#1547) ---------------------------
+
+    private static SpecificationBody raceBody() => new()
+    {
+        ConcurrentEvents =
+        [
+            new GivenEventDescriptor("CabCommissioned") { Values = values(("Number", "12")), Stream = "Cab", Tags = values(("cabNumber", "12")) },
+        ],
+        Act = SpecificationActDescriptor.HttpRequest("POST", "/cabs", "CommissionCab", values(("Number", "12"))),
+        Outcomes = [SpecificationOutcomeDescriptor.Refusal("There is already a cab 12")],
+    };
+
+    [Theory]
+    [MemberData(nameof(Options))]
+    public void concurrent_events_round_trip_apart_from_the_givens(JsonSerializerOptions options)
+    {
+        var specification = new SpecificationDescriptor("CommissionCab/refuses the second of two at the same instant") { Body = raceBody() };
+
+        var json = JsonSerializer.Serialize(specification, options);
+        var back = JsonSerializer.Deserialize<SpecificationDescriptor>(json, options)!;
+
+        JsonSerializer.Serialize(back, options).ShouldBe(json);
+
+        var body = back.Body.ShouldNotBeNull();
+        body.GivenEvents.ShouldBeEmpty();
+        var concurrent = body.ConcurrentEvents.ShouldNotBeNull().ShouldHaveSingleItem();
+        concurrent.Event.ShouldBe("CabCommissioned");
+        concurrent.Values["Number"].ShouldBe("12");
+        concurrent.Stream.ShouldBe("Cab");
+        concurrent.Tags["cabNumber"].ShouldBe("12");
+        body.Refuses.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void concurrent_events_go_on_the_critterwatch_wire_in_camel_case()
+    {
+        var json = JsonSerializer.Serialize(new SpecificationDescriptor("CommissionCab/races") { Body = raceBody() }, CritterWatchWire);
+
+        json.ShouldContain("\"concurrentEvents\":[{\"event\":\"CabCommissioned\"");
+    }
+
+    [Theory]
+    [MemberData(nameof(Options))]
+    public void a_body_without_concurrent_events_goes_on_the_wire_as_before(JsonSerializerOptions options)
+    {
+        // Consumers pin the wire byte for byte (UnlabelledWireTests), so the new member is absent, not [] or null
+        var json = JsonSerializer.Serialize(fullBody(), options);
+
+        json.ShouldNotContain("concurrentEvents", Case.Insensitive);
+        JsonSerializer.Deserialize<SpecificationBody>(json, options)!.ConcurrentEvents.ShouldBeNull();
+    }
+
+    [Fact]
+    public void an_empty_list_of_concurrent_events_is_none()
+    {
+        var body = new SpecificationBody { ConcurrentEvents = [] };
+
+        body.ConcurrentEvents.ShouldBeNull();
+        body.IsEmpty.ShouldBeTrue();
+        JsonSerializer.Serialize(body, CritterWatchWire).ShouldNotContain("concurrentEvents");
+    }
+
+    [Fact]
+    public void a_body_with_only_concurrent_events_is_not_empty()
+    {
+        new SpecificationBody { ConcurrentEvents = [new GivenEventDescriptor("CabCommissioned")] }.IsEmpty.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void an_import_declares_concurrent_events_with_the_link()
+    {
+        var model = new EventModelBuilder();
+        model.Command<EnrolStudent>()
+            .LinksToSpecification("Enrol Student/Refuses the second of two at once", new SpecificationBody
+            {
+                ConcurrentEvents = [new GivenEventDescriptor("StudentEnrolled") { Values = values(("CourseId", "c-1")) }],
+                Outcomes = [SpecificationOutcomeDescriptor.Refusal("Course is full")],
+            });
+
+        var body = model.BuildSlices().Single().Specifications.Single().Body.ShouldNotBeNull();
+        body.GivenEvents.ShouldBeEmpty();
+        body.ConcurrentEvents.ShouldNotBeNull().Single().Event.ShouldBe("StudentEnrolled");
+    }
+
     public record EnrolStudent(string CourseId, string StudentId);
 
     public class enrol_student
