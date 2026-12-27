@@ -1712,6 +1712,46 @@ Polecat and Marten 10.6 translate them, Fisher refuses them. One fact runs with 
 `a_where_after_a_projection_is_applied_or_refused_never_dropped`: a store may refuse such a query, but answering as though
 the `Where` were not there (what Marten did before marten#6389) is a failure everywhere.
 
+### Indexing into document arrays (jasperfx#1523)
+
+`LinqChildCollectionCompliance` carries the rest of the stores' indexing tests (Marten's
+`Bug_5949_indexing_document_arrays.cs`, Polecat's `document_array_index_tests.cs`, Fisher's `document_array_indexes.cs`),
+over a document of its own, `ComplianceIndexedDocument`, registered with the other LINQ documents: arrays and lists of
+int, string, bool, double, enum, `DateTimeOffset` and `Guid` elements, jagged arrays, nested lists, three levels deep, and
+arrays, lists and jagged arrays of a child record (`ComplianceIndexedChild`). The assertions were merged across the three
+copies, not taken from one. Every fact checks against LINQ to Objects, with the index written as a literal and as a
+captured local, in both directions where it orders.
+
+Ungated facts:
+
+| Fact | What it pins |
+| --- | --- |
+| `where_on_an_index_of_every_shape_matches_linq_to_objects` (18 cases) | `ElementAt()` on an array and a list, string array and list, double, bool (bare, negated, compared), nested lists, jagged strings, three deep, a member of an array-, list- and jagged-indexed child, two indexes compared, an index `||` another |
+| `order_by_an_index_of_every_shape` (22 cases) | the same shapes as ordering keys, ascending and descending |
+| `then_by_a_jagged_index_descending` | `ThenByDescending` over a jagged index |
+| `select_an_index_of_every_shape` (12 cases) | the same shapes selected, and an indexed child selected whole |
+| `select_an_indexed_row_of_a_jagged_array` | `x.Grid[1]`, compared as text |
+| `select_indexes_into_an_anonymous_type`, `select_indexes_into_a_record` | indexes inside a projection |
+
+Gated facts, each flag default `false` (or `Unstated`), in `DocumentStorageComplianceFixture.LinqIndexes.cs`:
+
+| Flag | Fact | Who |
+| --- | --- | --- |
+| `SupportsIndexedEnumTimestampAndGuidElements` | `an_indexed_enum_timestamp_or_guid_element`: compared, timestamps ordered as instants, selected | Fisher tests enum and timestamp; Guid is in no store's copy. Marten and Polecat to check. The reference store claims it |
+| `SupportsIndexingACollectionOfAnIndexedChild` | `an_index_into_a_collection_of_an_indexed_child`: `x.Children[0].Marks[0]` in `Where` and `Select` | Fisher only today. The reference store claims it |
+| `ReadsAnIndexPastTheEndAsMissing` | `an_index_past_the_end_matches_nothing` | Marten, Polecat and Fisher. Not the reference store: LINQ to Objects throws `IndexOutOfRangeException` |
+| `SelectsAnIndexPastTheEndAsDefault` | `selecting_an_index_past_the_end_reads_the_default` | Marten and Polecat. Fisher indexes a `Select` in .NET and throws as LINQ to Objects does |
+| `MissingArrayElementsSort` (`ComplianceMissingValueOrder`: `Unstated`, `First`, `Last`) | `ordering_by_an_index_past_the_end_puts_the_missing_values_where_the_store_says`, also behind `ReadsAnIndexPastTheEndAsMissing` | Marten `Last` (PostgreSQL), Fisher `First` (SQLite), Polecat `First` (SQL Server, untested there until now) |
+| `RefusesAnIndexComputedFromTheDocument` | `an_index_computed_from_the_document_is_refused`, also behind `RefusesUntranslatableLinqExpressions` | Fisher refuses `x.Values[x.Number]`. Marten and Polecat have no test of it |
+
+**Null ordering is not settled by accident.** Missing elements sort last in Marten and first in Fisher, as their
+databases sort NULL. Every ordering fact above except one orders only rows that have the element, and the one that
+orders a row without it asks the fixture where the store says it goes.
+
+Stays local: SQL-shape and index-usage tests (Fisher's `an_index_reads_as_a_json_path`), Fisher's refusal to index a
+`byte[]` or a string (storage-specific: base64 and characters), and Fisher's keyset paging, `GroupBy` and `SelectMany`
+over an index, which only it tests.
+
 ## What is deliberately out of scope
 
 Storage layout and DDL, table partitioning, node distribution / HotCold, and high-water detection

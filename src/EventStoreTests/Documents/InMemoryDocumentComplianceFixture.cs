@@ -300,6 +300,13 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override bool SupportsLinqLast => true;
 
+    // jasperfx#1523: LINQ to Objects indexes every element type and any depth. It throws on an index past the end, so
+    // ReadsAnIndexPastTheEndAsMissing, SelectsAnIndexPastTheEndAsDefault and MissingArrayElementsSort stay at their
+    // defaults, and it answers an index computed from the document, so RefusesAnIndexComputedFromTheDocument stays false.
+    public override bool SupportsIndexedEnumTimestampAndGuidElements => true;
+
+    public override bool SupportsIndexingACollectionOfAnIndexedChild => true;
+
     public override bool SupportsCaseSensitiveStringComparison => true;
 
     public override bool SupportsStringComparisonOverloads => true;
