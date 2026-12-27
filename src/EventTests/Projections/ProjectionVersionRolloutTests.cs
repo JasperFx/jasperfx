@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using JasperFx.Core;
 using JasperFx.Events;
 using JasperFx.Events.Daemon;
@@ -35,8 +36,11 @@ public class ProjectionVersionRolloutTests
 
     private sealed class Clock : TimeProvider
     {
+        private readonly long _startedAt = Stopwatch.GetTimestamp();
+
+        // It goes on by itself, because which of two reports was first matters
         public DateTimeOffset Now = DateTimeOffset.UtcNow;
-        public override DateTimeOffset GetUtcNow() => Now;
+        public override DateTimeOffset GetUtcNow() => Now + Stopwatch.GetElapsedTime(_startedAt);
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
