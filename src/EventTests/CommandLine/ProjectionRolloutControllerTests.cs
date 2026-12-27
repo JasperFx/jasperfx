@@ -156,6 +156,22 @@ public class ProjectionRolloutControllerTests
         return store;
     }
 
+    // A release that has an older version than the one that is served here
+    private IEventStore goingBackTo(ProjectionRollouts.RegisteredVersion version, long behind = 100)
+    {
+        var database = new RolloutDatabase("main");
+        database.Progress.Add(new ShardState(ShardName.Compose("claims", version: 53).Identity, 1000));
+        if (behind < 1000) database.Progress.Add(new ShardState(ShardName.Compose("claims", version: 52).Identity, 1000 - behind));
+
+        var registered = version.PriorVersion is { } prior
+            ? new[] { version, new ProjectionRollouts.RegisteredVersion("claims", prior, false) }
+            : [version];
+        var store = storeFor("marten://main", theStorage, registered);
+        store.ProjectionRollouts.Returns(new ProjectionRollouts(() => registered,
+            () => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([database.Database]), theStorage, NullLogger.Instance));
+        return store;
+    }
+
     private Task stored(string state, string? database = null, long? behind = null, string? detail = null)
         => theStorage.WriteAsync([new ProjectionRolloutRecord("claims", 53,
                 database == null ? ProjectionRolloutRecord.StoreScope : ProjectionRolloutRecord.DatabaseScope(database), state)
@@ -232,6 +248,67 @@ public class ProjectionRolloutControllerTests
         // Not for everybody by accident
         (await executeAgainst([keeping()], "exempt", "claims", "--version", "53")).ShouldBeFalse();
         (await executeAgainst([keeping()], "exempt", "claims", "--tenant", "acme")).ShouldBeFalse();
+    }
+
+    // The release from before version 53 is put back. It starts, but nothing has kept version 52 up to date since version
+    // 53 replaced it, so a pipeline has to be told
+    [Theory]
+    [InlineData("Building", true)]
+    [InlineData("Promoted", true)]
+    [InlineData("Held", true)]
+    [InlineData("Retired", false)]
+    public async Task a_pipeline_is_told_that_a_release_goes_back_to_a_version_that_is_behind(string state, bool fits)
+    {
+        await stored(state);
+        var before = theStorage.Writes;
+        var previous = goingBackTo(new ProjectionRollouts.RegisteredVersion("claims", 52, false));
+
+        (await executeAgainst([previous], "rollouts", "--assert-deployable")).ShouldBe(fits);
+        theView.Errors.Count.ShouldBe(fits ? 0 : 1);
+        theStorage.Writes.ShouldBe(before);
+        if (fits) return;
+
+        theView.Errors[0].ShouldContain("100 events behind");
+        theView.Errors[0].ShouldContain("--accept-behind");
+
+        (await executeAgainst([previous], "rollouts", "--assert-deployable", "--json")).ShouldBeFalse();
+        var conflict = theView.Reports.ShouldHaveSingleItem().Conflicts.ShouldNotBeNull().ShouldHaveSingleItem();
+        (conflict.Projection, conflict.Version, conflict.PriorVersion, conflict.ServedVersion).ShouldBe(("claims", 52u, null, 53u));
+
+        // Somebody decided that old documents are better than wrong ones
+        (await executeAgainst([previous], "rollouts", "--assert-deployable", "--accept-behind")).ShouldBeTrue();
+
+        // Which this check doesn't stop, and nobody asked for it here
+        (await executeAgainst([previous], "rollouts")).ShouldBeTrue();
+        await previous.ProjectionRollouts!.StartAsync(Token);
+        previous.ProjectionRollouts.ServedVersionOf("claims").ShouldBe(52u);
+    }
+
+    [Fact]
+    public async Task a_pipeline_is_told_about_a_prior_version_that_is_behind()
+    {
+        await theStorage.WriteAsync([
+            new ProjectionRolloutRecord("claims", 53, ProjectionRolloutRecord.StoreScope, "Retired") { PriorVersion = 52 },
+            new ProjectionRolloutRecord("claims", 52, ProjectionRolloutRecord.StoreScope, "Retired") { PriorVersion = 51 }
+        ], Token);
+
+        // It serves version 52, because version 51 was replaced already
+        (await executeAgainst([goingBackTo(new ProjectionRollouts.RegisteredVersion("claims", 52, false, 51))], "rollouts", "--assert-deployable")).ShouldBeFalse();
+        theView.Errors.ShouldHaveSingleItem().ShouldContain("100 events behind");
+
+        // And the release that is running already is fine
+        (await executeAgainst([goingBackTo(new ProjectionRollouts.RegisteredVersion("claims", 53, false, 52))], "rollouts", "--assert-deployable")).ShouldBeTrue();
+        (await executeAgainst([goingBackTo(new ProjectionRollouts.RegisteredVersion("claims", 53, false))], "rollouts", "--assert-deployable")).ShouldBeTrue();
+    }
+
+    // Accepting old documents doesn't bring back documents that were removed
+    [Fact]
+    public async Task a_pipeline_is_told_about_a_version_that_is_gone_either_way()
+    {
+        await stored("Retired");
+        var previous = goingBackTo(new ProjectionRollouts.RegisteredVersion("claims", 52, false), 1000);
+        (await executeAgainst([previous], "rollouts", "--assert-deployable", "--accept-behind")).ShouldBeFalse();
+        theView.Errors.ShouldHaveSingleItem().ShouldContain("no longer there");
     }
 
     // It can be deployed, but a pipeline that rather waits until the other one is done can tell
