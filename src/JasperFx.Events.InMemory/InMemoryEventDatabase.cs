@@ -43,7 +43,9 @@ public sealed class InMemoryEventDatabase : IEventDatabase
     /// </summary>
     public async Task WaitForNonStaleProjectionDataAsync(TimeSpan timeout)
     {
-        var shards = _store.AllShards().Select(x => x.Name.Identity).ToArray();
+        // marten#6420: a held version makes no progress, so there is nothing to wait for
+        await _store.ProjectionRollouts.RefreshAsync().ConfigureAwait(false);
+        var shards = ((IEventStore)_store).RegisteredShardNames().Select(x => x.Identity).ToArray();
         if (shards.Length == 0) return;
 
         var deadline = DateTimeOffset.UtcNow.Add(timeout);

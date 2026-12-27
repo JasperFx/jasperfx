@@ -139,6 +139,14 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
         return false;
     }
 
+    /// <summary>
+    /// marten#6420: the store's rollouts. The loop looks for new releases before every distribution, so a version
+    /// registered with <see cref="AsyncOptions.StartWhenReleased"/> starts within a leadership polling cycle of its
+    /// release. Null, the default, for a store without them. The distributor has to be built over
+    /// <c>IEventStore&lt;TOperations, TQuerySession&gt;.StartableShards()</c>, which leaves held versions out.
+    /// </summary>
+    protected virtual ProjectionRollouts? Rollouts => null;
+
     /// <inheritdoc />
     public abstract IProjectionDaemon DaemonForMainDatabase();
 
@@ -356,6 +364,11 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
         {
             try
             {
+                if (Rollouts is { } rollouts)
+                {
+                    await rollouts.RefreshAsync(stoppingToken).ConfigureAwait(false);
+                }
+
                 var sets = await distributor.BuildDistributionAsync().ConfigureAwait(false);
 
                 // marten#6348: before anything resolves a daemon or a lock by database identifier, retire the ones

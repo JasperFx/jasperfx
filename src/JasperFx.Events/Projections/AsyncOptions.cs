@@ -141,6 +141,28 @@ public class AsyncOptions
     }
 
     /// <summary>
+    /// marten#6420: whether this version waits for a release before it starts. See <see cref="StartWhenReleased" />.
+    /// </summary>
+    public bool WaitsForRelease { get; private set; }
+
+    /// <summary>
+    /// marten#6420: register and deploy this version of the projection or subscription, but don't start it until it is
+    /// released with <see cref="ProjectionRollouts.ReleaseAsync" /> or <c>projections release</c> on the command line.
+    /// Until then it costs nothing: no agents, no event loading, no writes. A release belongs to the projection's name
+    /// and version, is stored in the database and holds for every tenant, including tenants added later. A held
+    /// version that is replaced by a newer one is simply gone.
+    /// </summary>
+    /// <remarks>
+    /// Only for an asynchronous projection or a subscription. On a composite projection set it on the composite: its
+    /// members run inside it. A version that already has progress when this is added is not held.
+    /// </remarks>
+    public AsyncOptions StartWhenReleased()
+    {
+        WaitsForRelease = true;
+        return this;
+    }
+
+    /// <summary>
     ///     Add explicit teardown rule to delete all documents of type T
     ///     when this projection shard is rebuilt
     /// </summary>
@@ -297,6 +319,7 @@ public class AsyncOptions
             settings.Add(nameof(EnableDocumentTrackingByIdentity));
         if (GateSideEffectsBehindPriorVersion != defaults.GateSideEffectsBehindPriorVersion)
             settings.Add(nameof(GateSideEffectsBehindPriorVersion));
+        if (WaitsForRelease) settings.Add(nameof(StartWhenReleased));
         if (_strategies.Count > 0) settings.Add("its starting position (SubscribeFrom*/SubscribeAsInlineToAsync)");
 
         return settings;

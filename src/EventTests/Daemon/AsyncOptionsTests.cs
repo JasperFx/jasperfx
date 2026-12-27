@@ -49,6 +49,19 @@ public class AsyncOptionsTests
     }
 
     [Fact]
+    public void start_when_released_belongs_to_the_shard()
+    {
+        // marten#6420: so on a composite's member it has no effect, and the composite warns about it
+        var options = new AsyncOptions();
+        options.WaitsForRelease.ShouldBeFalse();
+
+        options.StartWhenReleased().ShouldBeSameAs(options);
+
+        options.WaitsForRelease.ShouldBeTrue();
+        options.ChangedShardSettings().ShouldBe([nameof(AsyncOptions.StartWhenReleased)]);
+    }
+
+    [Fact]
     public async Task determine_starting_position_if_rebuild()
     {
         var options = new AsyncOptions();

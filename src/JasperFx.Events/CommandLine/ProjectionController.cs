@@ -33,6 +33,13 @@ public class ProjectionController
             return false;
         }
 
+        if (input.Action is ProjectionAction.release or ProjectionAction.rollouts)
+        {
+            // ProjectionsCommand hands these to ProjectionRolloutController; they never run a daemon
+            AnsiConsole.MarkupLine("[red]The release and rollouts actions are run by ProjectionRolloutController[/]");
+            return false;
+        }
+
         TimeSpan? shardTimeout = null;
         try
         {

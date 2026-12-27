@@ -86,6 +86,9 @@ public class strong_typed_identity_compliance
 public class projection_floor_compliance
     : ProjectionFloorCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+public class projection_rollout_compliance
+    : ProjectionRolloutCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 public class pending_event_age_compliance
     : PendingEventAgeCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 

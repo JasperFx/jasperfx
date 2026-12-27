@@ -68,5 +68,12 @@ public enum ShardStartFailureReason
     ///     second agent over the same progression row. Retry once the rebuild finishes; see
     ///     <see cref="IProjectionDaemon.IsRebuilding" />.
     /// </summary>
-    Rebuilding
+    Rebuilding,
+
+    /// <summary>
+    ///     The shard's version is registered with <see cref="Projections.AsyncOptions.StartWhenReleased" /> and has
+    ///     not been released (marten#6420). Not transient: it starts after somebody releases it, and a held shard is
+    ///     not in <see cref="IEventStore.RegisteredShardNames()" /> until then.
+    /// </summary>
+    Held
 }
