@@ -48,6 +48,22 @@ public class SharedExceptionTests
     }
 
     [Fact]
+    public void progression_out_of_order_recommends_wolverine_managed_distribution_from_both_ctors()
+    {
+        // jasperfx#1550: say what to do, not only what happened. The help link stays the last line (ErrorReferenceLinkTests)
+        foreach (var ex in new[]
+                 {
+                     new ProgressionProgressOutOfOrderException(new ShardName("Trip", "All", 1)),
+                     new ProgressionProgressOutOfOrderException("Trip", expectedFloor: 100, ceiling: 150)
+                 })
+        {
+            ex.Message.ShouldContain("more than one process is running this projection or subscription");
+            ex.Message.ShouldContain("UseWolverineManagedEventSubscriptionDistribution");
+            ex.Message.Split('\n').Last().ShouldContain("progression-progress-out-of-order-exception");
+        }
+    }
+
+    [Fact]
     public void progression_out_of_order_folds_in_the_three_arg_ctor()
     {
         var ex = new ProgressionProgressOutOfOrderException("Trip", expectedFloor: 100, ceiling: 150);

@@ -185,13 +185,61 @@ public class ProjectionRolloutsTests
         await rollouts.RefreshAsync(Token);
         theStorage.Reads.ShouldBe(1);
 
-        // Only the first look asks whether the version ran before it was told to wait
-        var sampled = theDatabases.Sum(x => x.Reads);
-        sampled.ShouldBeLessThanOrEqualTo(8);
+        // Only the first look asks whether the version ran before it was told to wait, and it asks every database once
+        theDatabases.ShouldAllBe(x => x.Reads == 1);
 
         await rollouts.RefreshAsync(Token);
         theStorage.Reads.ShouldBe(2);
-        theDatabases.Sum(x => x.Reads).ShouldBe(sampled);
+        theDatabases.Sum(x => x.Reads).ShouldBe(databases);
+    }
+
+    // jasperfx#1504 follow-up: the version may have run in only some databases, so looking at the first eight wasn't enough
+    [Fact]
+    public async Task a_version_with_progress_in_only_one_database_far_down_the_list_is_not_held()
+    {
+        theDatabases.Clear();
+        theDatabases.AddRange(Enumerable.Range(0, 40).Select(i => new RolloutDatabase("db" + i)));
+        theDatabases[37].Progress.Add(new ShardState(Claims53.ForTenant("t1").Identity, 100));
+
+        var rollouts = start();
+        await rollouts.RefreshAsync(Token);
+
+        rollouts.IsHeld(Claims53).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task a_database_that_could_not_be_read_keeps_the_version_held_and_is_the_only_one_asked_again()
+    {
+        two.IsDown = true;
+
+        var rollouts = start();
+        await rollouts.RefreshAsync(Token);
+        rollouts.IsHeld(Claims53).ShouldBeTrue();
+        (one.Reads, two.Reads, three.Reads).ShouldBe((1, 1, 1));
+
+        // Back up, and it is where the version ran
+        two.IsDown = false;
+        two.Progress.Add(new ShardState(Claims53.ForTenant("t1").Identity, 100));
+        await rollouts.RefreshAsync(Token);
+
+        rollouts.IsHeld(Claims53).ShouldBeFalse();
+        (one.Reads, two.Reads, three.Reads).ShouldBe((1, 2, 1));
+    }
+
+    [Fact]
+    public async Task a_database_that_comes_back_without_progress_settles_it_and_nothing_is_asked_any_more()
+    {
+        two.IsDown = true;
+
+        var rollouts = start();
+        await rollouts.RefreshAsync(Token);
+
+        two.IsDown = false;
+        await rollouts.RefreshAsync(Token);
+        await rollouts.RefreshAsync(Token);
+
+        rollouts.IsHeld(Claims53).ShouldBeTrue();
+        (one.Reads, two.Reads, three.Reads).ShouldBe((1, 2, 1));
     }
 
     [Fact]

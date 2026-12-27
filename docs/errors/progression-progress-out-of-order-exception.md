@@ -8,12 +8,13 @@ Common causes:
 
 - More than one node runs the async daemon in a mode that doesn't coordinate ownership, for example `Solo` mode on several nodes.
 - In tests, two hosts, or a test host and a running application, share one database.
+- A subscription failed in a way the daemon did not report, and a later page then failed the position check. In JasperFx.Events 3.39.0 and earlier, an `HttpClient` timeout inside a subscription (a `TaskCanceledException`) was discarded like this (jasperfx#1549). In that case no second process exists, and the fix is the upgrade.
 - A shard was stopped while it was flushing, and the drain was cut short (`DaemonSettings.StopAndDrainTimeout`). The abandoned progression write then shows up as this exception on the next start.
 - Two copies of a shard started together from no progression row, and both inserted one. See below.
 
 ## What to do
 
-- Make sure each shard has exactly one owner: use a distribution mode that coordinates nodes (`HotCold`, or Wolverine-managed distribution) when more than one node runs the daemon.
+- Make sure each shard has exactly one owner. If more than one node runs the daemon, use Wolverine-managed distribution (`UseWolverineManagedEventSubscriptionDistribution`). It runs each shard on one node, and from Wolverine 7.4.1 it restarts a shard that stopped on this error once no other node is running it. Marten's or Polecat's own `HotCold` mode also gives each shard one owner, but it does not restart a shard that stopped this way.
 - Give each test host its own database or schema, or don't run the daemon in hosts that shouldn't.
 - If shards are being stopped mid-flush, raise `StopAndDrainTimeout`.
 - Then start the stopped shard again.
