@@ -679,6 +679,141 @@ public abstract class DcbTagLifecycleCompliance<TFixture, TOperations, TQuerySes
 
     #endregion
 
+    #region A tombstone racing another save (jasperfx#1531)
+
+    // Marten Bug_6035_tombstone_erasure_concurrency and Polecat tombstone_tag_erasure_concurrency_tests (polecat#890)
+    // hold one save at its commit point and watch the other. They assert on the version row; these assert what the row
+    // is for: the tag reads afterwards, and that the tag still decides the next boundary. Neither asserts that the
+    // second save waits, which is how a locking store gets there, not the rule.
+
+    private void skipUnlessSavesCanBeHeld()
+    {
+        skipUnlessTombstones();
+        Assert.SkipUnless(theFixture.SupportsHoldingASaveAtCommit,
+            "This store cannot hold a save open at its commit point, so no second save can run beside it.");
+    }
+
+    // Gives a second save the chance to run, or to block, while the first is held
+    private static Task<Task> settleAsync(Task second) => Task.WhenAny(second, Task.Delay(TimeSpan.FromMilliseconds(750)));
+
+    // The tag still decides after the race: a boundary over it reads what is left, and loses to the next append under it
+    private async Task theTagStillDecidesAsync(LifecycleTagId course, int expected)
+    {
+        await using var session = OpenSession();
+        var boundary = await fetchAsync(session, new EventTagQuery().Or(course));
+        boundary.Aggregate!.Count.ShouldBe(expected);
+
+        await appendAsync(course);
+
+        boundary.AppendOne(happened(session, course));
+        await shouldConflictAsync(session);
+    }
+
+    // Marten Bug_6035_tombstone_erasure_concurrency.a_tombstone_behind_an_append_in_flight_sees_the_append_and_keeps_the_row,
+    // Polecat's same-named fact: the append still carries the tag, so the tombstone must not erase it.
+    [Fact]
+    public async Task a_tombstone_behind_an_append_in_flight_leaves_the_tag_with_the_append()
+    {
+        skipUnlessSavesCanBeHeld();
+
+        var course = new LifecycleTagId(Guid.NewGuid());
+        var doomed = await appendAsync(course);
+
+        var hold = new ComplianceCommitHold();
+        await using var appending = OpenSession();
+        theFixture.HoldSaveAtCommit(appending, hold);
+        EventsFor(appending).Append(Guid.NewGuid(), happened(appending, course));
+        var append = SaveChangesAsync(appending);
+        await hold.Reached.WaitAsync(hold.Timeout, Cancellation);
+
+        await using var tombstoning = OpenSession();
+        EventsFor(tombstoning).TombstoneStream(doomed);
+        var tombstone = SaveChangesAsync(tombstoning);
+        await settleAsync(tombstone);
+
+        hold.Release();
+        await append;
+        await tombstone;
+
+        (await countAsync(course)).ShouldBe(1);
+        (await existsAsync(course)).ShouldBeTrue();
+        await theTagStillDecidesAsync(course, 1);
+    }
+
+    // Marten Bug_6035_tombstone_erasure_concurrency.an_append_behind_a_tombstone_creates_the_row_again, Polecat's
+    // same-named fact: whatever the tombstone erased, the append that lands behind it carries the tag again.
+    [Fact]
+    public async Task an_append_behind_a_tombstone_carries_the_tag_again()
+    {
+        skipUnlessSavesCanBeHeld();
+
+        var course = new LifecycleTagId(Guid.NewGuid());
+        var doomed = await appendAsync(course);
+
+        var hold = new ComplianceCommitHold();
+        await using var tombstoning = OpenSession();
+        theFixture.HoldSaveAtCommit(tombstoning, hold);
+        EventsFor(tombstoning).TombstoneStream(doomed);
+        var tombstone = SaveChangesAsync(tombstoning);
+        await hold.Reached.WaitAsync(hold.Timeout, Cancellation);
+
+        await using var appending = OpenSession();
+        EventsFor(appending).Append(Guid.NewGuid(), happened(appending, course));
+        var append = SaveChangesAsync(appending);
+        await settleAsync(append);
+
+        hold.Release();
+        await tombstone;
+        await append;
+
+        (await countAsync(course)).ShouldBe(1);
+        await theTagStillDecidesAsync(course, 1);
+    }
+
+    // Marten Bug_6035_tombstone_erasure_concurrency.a_boundary_behind_a_tombstone_loses, Polecat's same-named fact. The
+    // boundary read the event the held tombstone is erasing. A store that makes the boundary's save wait (Marten,
+    // Polecat) refuses it once the tombstone commits. A save that finished while the tombstone was still held came
+    // first, which is a serial order too, and then its own event is what is left.
+    [Fact]
+    public async Task a_boundary_behind_a_tombstone_loses()
+    {
+        skipUnlessSavesCanBeHeld();
+
+        var course = new LifecycleTagId(Guid.NewGuid());
+        var doomed = await appendAsync(course);
+
+        await using var bounded = OpenSession();
+        var boundary = await fetchAsync(bounded, new EventTagQuery().Or(course));
+        boundary.Aggregate!.Count.ShouldBe(1);
+
+        var hold = new ComplianceCommitHold();
+        await using var tombstoning = OpenSession();
+        theFixture.HoldSaveAtCommit(tombstoning, hold);
+        EventsFor(tombstoning).TombstoneStream(doomed);
+        var tombstone = SaveChangesAsync(tombstoning);
+        await hold.Reached.WaitAsync(hold.Timeout, Cancellation);
+
+        boundary.AppendOne(happened(bounded, course));
+        var save = SaveChangesAsync(bounded);
+        var savedFirst = await settleAsync(save) == save;
+
+        hold.Release();
+        await tombstone;
+
+        if (savedFirst)
+        {
+            await save;
+            (await countAsync(course)).ShouldBe(1);
+        }
+        else
+        {
+            await ShouldFailWithAsync<DcbConcurrencyException>(() => save);
+            (await countAsync(course)).ShouldBe(0);
+        }
+    }
+
+    #endregion
+
     #region Archiving, un-archiving and assigning
 
     // Marten Bug_6078_operations_move_dcb_tag_versions.a_boundary_that_read_an_archived_stream_conflicts. The
@@ -896,6 +1031,53 @@ public abstract class DcbTagLifecycleCompliance<TFixture, TOperations, TQuerySes
         // The two folded events took their tags with them; the compacted event and the neighbour keep theirs
         (await countAsync(tag)).ShouldBe(2);
         (await countAsync(email)).ShouldBe(1);
+    }
+
+    // jasperfx#1531, Marten Bug_6035_tombstone_erases_dcb_tag_values.a_tag_only_compacted_events_carried_keeps_its_row
+    // and Polecat's same-named fact, read through the tag reads and the boundary. A tombstone finds a stream's tags
+    // through its events, and compaction has already deleted the event that carried this one, so whether the store
+    // keeps a version entry for the tag stays with the store. What is shared: the tombstone saves, the stream's tags
+    // are gone from the reads, and a boundary over the tag starts empty and saves.
+    [Fact]
+    public async Task tombstoning_a_compacted_stream_leaves_nothing_in_the_tag_reads()
+    {
+        skipUnlessTombstones();
+        Assert.SkipUnless(theFixture.SupportsStreamCompacting,
+            "This store does not implement IEventStoreOperations.CompactStreamAsync.");
+
+        var course = new LifecycleTagId(Guid.NewGuid());
+        var streamId = Guid.NewGuid();
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).StartStream<LifecycleLedger>(streamId, happened(session, course));
+            await SaveChangesAsync(session);
+        }
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).Append(streamId, new LifecycleNoted("untagged"));
+            await SaveChangesAsync(session);
+        }
+
+        await using (var session = OpenSession())
+        {
+            await EventsFor(session).CompactStreamAsync<LifecycleLedger>(streamId);
+            await SaveChangesAsync(session);
+        }
+
+        await tombstoneAsync(streamId);
+
+        (await countAsync(course)).ShouldBe(0);
+        (await existsAsync(course)).ShouldBeFalse();
+
+        await using var retry = OpenSession();
+        var boundary = await fetchAsync(retry, new EventTagQuery().Or(course));
+        boundary.Aggregate.ShouldBeNull();
+        boundary.AppendOne(happened(retry, course));
+        await SaveChangesAsync(retry);
+
+        (await countAsync(course)).ShouldBe(1);
     }
 
     #endregion

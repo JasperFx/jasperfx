@@ -1344,6 +1344,36 @@ Marten's copies of them run the same code twice.
 event keeps the tags of the event it replaced: four tagged events, three on the compacted stream, leave two in a tag
 read.
 
+**The rest of the tombstone behaviour (jasperfx#1531).** Four more facts, from the parts of Marten's
+`Bug_6035_tombstone_erases_dcb_tag_values` / `Bug_6035_tombstone_erasure_concurrency` and Polecat's
+`tombstone_tag_erasure_tests` / `tombstone_tag_erasure_concurrency_tests` that a boundary or a read can observe:
+
+- `tombstoning_a_compacted_stream_leaves_nothing_in_the_tag_reads` (gated by `SupportsTombstoneStream` and
+  `SupportsStreamCompacting`): a tag only compacted events carried. The tombstone saves, the stream's tags leave the
+  reads, and a boundary over the tag starts empty and saves. Whether the store keeps a version entry for that tag
+  (Marten and Polecat do, since a tombstone finds tags through events compaction already deleted) stays local.
+- Three races, each holding one save at its commit point while a second runs, gated by `SupportsTombstoneStream` and a
+  new flag, **`SupportsHoldingASaveAtCommit`** (default false), with the hook
+  **`HoldSaveAtCommit(TOperations session, ComplianceCommitHold hold)`** (throwing default). The store's own
+  before-commit hook awaits `ComplianceCommitHold.WaitAtCommitAsync(token)`; in Marten and Polecat that is an
+  `ITransactionParticipant` added through `ITransactionParticipantRegistrar.AddTransactionParticipant`. Unlike
+  `HoldAppendOpenAsync`, which writes one event row, it holds a whole save, so a tombstone can be held. A store that
+  serializes its writers (Fisher on SQLite) leaves it off.
+  - `a_tombstone_behind_an_append_in_flight_leaves_the_tag_with_the_append`
+  - `an_append_behind_a_tombstone_carries_the_tag_again`
+  - `a_boundary_behind_a_tombstone_loses`: refused once the tombstone commits. A save that finished while the
+    tombstone was still held came first, which is a serial order too, and is accepted.
+
+  The first two check the tag afterwards through the reads and a boundary that must still lose to the next append under
+  the tag. None asserts that the second save waits, which is how a locking store gets there, not the rule.
+
+Already covered, so not added again: a boundary that read events then tombstoned (with or without another stream
+keeping the tag, and fetched in a batch), and tombstoning a stream the boundary did not read. The stores' versions of
+those delete the version rows first to imitate an older store; that part stays local. **Stays local:** which version
+row exists, the sequence behind it (`a_value_is_never_given_out_twice`), migration of an upgraded store, archived
+partitioning, and the many-writer race (`appends_and_tombstones_racing_over_shared_tags_leave_the_table_right`), which
+asserts the table.
+
 **Tag value types (jasperfx#1526).** Five facts pin that a tag type wrapping a value the store can't keep in a tag
 table (a `DateTime`) is refused where it is registered: by each `RegisterTagType` overload, leaving nothing
 registered; that each supported inner type registers, `DateOnly` included; that a store configured with one never
@@ -1374,6 +1404,11 @@ other's decision. Ported from Marten's `conjoined_tenancy_dcb_tag_tests` (Poleca
 `conjoined_tenancy_dcb_and_natural_key_tests` has the same DCB facts), `Bug_6080_assign_tag_where_stays_in_its_tenant`,
 and the tenant facts of `Bug_6035` and `Bug_6078`. Every fact skips without `SupportsConjoinedEventTenancy`, and
 such a store is never asked to build the suite's store.
+
+jasperfx#1531 adds `a_tag_goes_from_a_tenant_with_its_own_last_carrier_and_stays_in_another_tenant` (also gated by
+`SupportsTombstoneStream`), from Polecat's `another_tenants_stream_is_not_a_carrier_and_keeps_its_own_row` and
+`a_tag_is_erased_from_one_tenant_and_kept_by_another_and_by_another_stream`: another stream of the same tenant keeps
+the tag, another tenant's stream neither keeps it nor loses it, and only the tombstoned tenant's boundary loses.
 
 ### Batched tag reads and several boundaries in one session (jasperfx#1472)
 
