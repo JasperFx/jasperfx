@@ -23,7 +23,10 @@ namespace JasperFx.Events.Projections;
 /// </remarks>
 public sealed partial class ProjectionRollouts
 {
-    // How many databases to look at for a sign of an earlier version. The first one with any progress settles it
+    // How many databases are asked at the same time whether a waiting version ran before it was told to wait
+    private const int ConcurrentProgressReads = 8;
+
+    // How many databases to look at to find out which version is served. The first one with any progress settles it
     internal const int MaximumSampledDatabases = 8;
 
     private readonly Func<ValueTask<IReadOnlyList<IEventDatabase>>> _databases;
@@ -35,6 +38,10 @@ public sealed partial class ProjectionRollouts
 
     // The versions whose progress was looked at, which only matters while nothing is stored for them
     private readonly ConcurrentDictionary<VersionKey, bool> _inspected = new();
+
+    // Per waiting version, the databases that answered without progress of it, so a database that could not be read
+    // is the only one asked again on the next refresh
+    private readonly ConcurrentDictionary<VersionKey, ConcurrentDictionary<string, bool>> _answeredWithoutProgress = new();
 
     private readonly SemaphoreSlim _refreshing = new(1, 1);
     private long _readAt;
@@ -378,9 +385,13 @@ public sealed partial class ProjectionRollouts
     // is concluded from.
     private async Task releaseIfItRunsAlreadyAsync(VersionKey key, CancellationToken token)
     {
-        if (await sampleProgressAsync(key.Name, token).ConfigureAwait(false) is not { } progress) return;
+        var ran = await ranBeforeAsync(key, token).ConfigureAwait(false);
 
-        if (progress.Any(x => x.Name.Version == key.Version))
+        // A database that could not be read may be the one with the progress: it is asked again on the next refresh,
+        // and until then the version stays held
+        if (ran == null) return;
+
+        if (ran == true)
         {
             _logger.LogInformation(
                 "Version {Version} of {Projection} already has progress, so StartWhenReleased() does not hold it",
@@ -394,6 +405,63 @@ public sealed partial class ProjectionRollouts
         }
 
         _inspected.TryAdd(key, true);
+        _answeredWithoutProgress.TryRemove(key, out _);
+    }
+
+    /// <summary>
+    ///     Whether this version of the projection has progress in any database of the store. Every database is asked
+    ///     until one has it, because a version may have run in only some of them: a database that was added later, or
+    ///     one that was down while the others caught up. A database that answered without progress is not asked again.
+    ///     Null when no database has progress of the version and at least one could not be read, so nothing can be
+    ///     concluded yet.
+    /// </summary>
+    private async Task<bool?> ranBeforeAsync(VersionKey key, CancellationToken token)
+    {
+        var answered = _answeredWithoutProgress.GetOrAdd(key, _ => new ConcurrentDictionary<string, bool>());
+        var databases = (await _databases().ConfigureAwait(false))
+            .Where(x => !answered.ContainsKey(x.Identifier))
+            .ToArray();
+
+        var ran = 0;
+        var unreadable = 0;
+
+        using var found = CancellationTokenSource.CreateLinkedTokenSource(token);
+        try
+        {
+            await Parallel.ForEachAsync(databases,
+                new ParallelOptions { MaxDegreeOfParallelism = ConcurrentProgressReads, CancellationToken = found.Token },
+                async (database, ct) =>
+                {
+                    try
+                    {
+                        var positions = await database.FetchProjectionPositionsAsync(key.Name, ct)
+                            .ConfigureAwait(false);
+
+                        if (positions.Any(x => x.Name.Version == key.Version && x.Sequence > 0))
+                        {
+                            Interlocked.Exchange(ref ran, 1);
+                            await found.CancelAsync().ConfigureAwait(false);
+                            return;
+                        }
+
+                        answered.TryAdd(database.Identifier, true);
+                    }
+                    catch (Exception e) when (!ct.IsCancellationRequested)
+                    {
+                        Interlocked.Increment(ref unreadable);
+                        _logger.LogWarning(e, "Could not read the progress of {Projection} from database {Database}",
+                            key.Name, database.Identifier);
+                    }
+                }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (Volatile.Read(ref ran) == 1 && !token.IsCancellationRequested)
+        {
+            // The version was found in one database, which settles it for all of them
+        }
+
+        if (Volatile.Read(ref ran) == 1) return true;
+
+        return Volatile.Read(ref unreadable) == 0 ? false : null;
     }
 
     /// <summary>

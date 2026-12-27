@@ -938,6 +938,16 @@ assert: the progression row is written inside the batch's transaction, so non-st
 *before* a post-commit listener runs, and waiting on it is a race that fails perhaps one full-suite
 run in several. The listener is its own signal.
 
+**A timeout inside the subscription pauses the shard (jasperfx#1549).** `HttpClient` reports its own
+timeout as a `TaskCanceledException`, and the shared execution used to discard every
+`OperationCanceledException` as if the daemon had stopped the shard. The page was dropped, the shard
+stayed "running", and the next page failed the position check (marten#6056).
+`a_timeout_inside_the_subscription_pauses_the_shard_as_a_transient_failure` fails a page through
+`ComplianceSubscription.FailsWith` and expects a paused shard whose `ShardFailure` is transient and not
+`ProgressionOutOfOrder`. It is not gated. The fix is in the shared `SubscriptionExecutionBase`, so the
+fact fails only for a store whose own subscription runner catches the exception or wraps it into
+something that no longer reads as transient.
+
 Rewind is pinned in both forms — from scratch, and to a sequence floor — and the second is also how
 the suite reaches a **start position floor** at all. A configuration-time floor
 (`SubscribeFromSequence(n)` and its siblings) cannot be asserted portably: the floor is a literal in

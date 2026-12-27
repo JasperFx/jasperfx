@@ -28,7 +28,7 @@ import type { ModelLabels } from './labels'
 /** One line of an example: its keyword, the kind of step it lowers, and the text after the keyword. */
 export interface SpecificationStep {
   keyword: 'given' | 'when' | 'then'
-  /** The descriptor kind behind the line (`GivenEvent`, `Context`, `Clock`, an act kind, an outcome kind). */
+  /** The descriptor kind behind the line (`GivenEvent`, `Context`, `Clock`, `ConcurrentEvent`, an act kind, an outcome kind). */
   kind: string
   text: string
 }
@@ -162,7 +162,8 @@ export function outcomeText(outcome: SpecificationOutcomeDescriptor, labels?: Mo
 
 /**
  * The example as given / when / then lines: the context first (tenant, clock, actor), then the prior
- * events and the read models in the body's order, the one act, and every outcome. With the model's
+ * events and the read models in the body's order, the events another writer saves while the act runs, the one
+ * act, and every outcome. With the model's
  * `labels`, the types and fields the lines name go by their labels.
  */
 export function stepsOf(body: SpecificationBody | null | undefined, labels?: ModelLabels): SpecificationStep[] {
@@ -191,6 +192,17 @@ export function stepsOf(body: SpecificationBody | null | undefined, labels?: Mod
       text: context.rows
         ? `${readModel} with ${rowsText(context.rows)}`
         : `${readModel}${labelledValues(labels, context.readModel, context.values)}`
+    })
+  }
+
+  // jasperfx#1547: saved by another writer after the act has read, so it is not a prior event. Bobcat's own words.
+  for (const concurrent of body.concurrentEvents ?? []) {
+    const tags = Object.keys(concurrent.tags ?? {}).length > 0 ? ` tagged${valuesText(concurrent.tags)}` : ''
+    const stream = concurrent.stream ? ` to ${typeText(labels, concurrent.stream)}` : ''
+    steps.push({
+      keyword: 'given',
+      kind: 'ConcurrentEvent',
+      text: `while the act runs, a concurrent writer appends ${typeText(labels, concurrent.event)}${labelledValues(labels, concurrent.event, concurrent.values)}${stream}${tags}`
     })
   }
 
