@@ -429,7 +429,33 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
 
         var compactedMarker = slice.FastForwardForCompacting();
 
-        if (Projection.MatchesAnyDeleteType(slice.Events()))
+        TDoc? snapshot = default;
+        ActionType action = default;
+        var determined = false;
+        var holdsDeleteEvent = Projection.MatchesAnyDeleteType(slice.Events());
+
+        if (holdsDeleteEvent)
+        {
+            // jasperfx#1536: a DeleteEvent<T>() event drops the document at that event, and a later event in the
+            // same slice can create it again, as the inline path folds it. When an event that could do that follows
+            // the last delete, the projection decides; only if it really ends with a document does the slice go
+            // down the ordinary write path below. Otherwise, and whenever the delete is last, this short-circuit
+            // runs exactly as before, so its archive, cache and ProjectionDeleted handling are unchanged.
+            if (deleteIsFollowedByRecreatingEvents(slice.Events()))
+            {
+                var decision = await decideAsync(operations, slice, storage, cache, cancellation)
+                    .ConfigureAwait(false);
+                if (decision.Parked) return;
+
+                if (recreatesTheDocument(decision.Snapshot, decision.Action))
+                {
+                    (snapshot, action) = (decision.Snapshot, decision.Action);
+                    determined = true;
+                }
+            }
+        }
+
+        if (holdsDeleteEvent && !determined)
         {
             if (mode == ShardExecutionMode.Continuous)
             {
@@ -477,27 +503,12 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
             return;
         }
 
-        TDoc? snapshot;
-        ActionType action;
-        if (_parkingThisBuild)
+        if (!determined)
         {
-            try
-            {
-                (snapshot, action) = await Projection.DetermineActionAsync(operations, slice.Snapshot, slice.Id,
-                    storage, slice.Events(), cancellation);
-            }
-            // marten#6003: park the identity instead of failing the batch. A systemic database failure is nobody's
-            // slice, so it still fails the batch and pauses the shard (jasperfx#1029).
-            catch (ApplyEventException e) when (!ProjectionExceptions.IsSystemicDatabaseFailure(e))
-            {
-                parkFailedSlice(slice, cache, e);
-                return;
-            }
-        }
-        else
-        {
-            (snapshot, action) = await Projection.DetermineActionAsync(operations, slice.Snapshot, slice.Id, storage,
-                slice.Events(), cancellation);
+            var decision = await decideAsync(operations, slice, storage, cache, cancellation).ConfigureAwait(false);
+            if (decision.Parked) return;
+
+            (snapshot, action) = (decision.Snapshot, decision.Action);
         }
 
         slice.RecordAction(action);
@@ -582,6 +593,64 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
                 break;
         }
     }
+
+    private readonly record struct SliceDecision(bool Parked, TDoc? Snapshot, ActionType Action);
+
+    // The projection's verdict for one slice. In a build that parks failing identities, a failure to apply an event
+    // parks the slice instead of failing the batch, and the caller writes nothing for it.
+    private async ValueTask<SliceDecision> decideAsync(TOperations operations, EventSlice<TDoc, TId> slice,
+        IProjectionStorage<TDoc, TId> storage, IAggregateCache<TId, TDoc> cache, CancellationToken cancellation)
+    {
+        if (!_parkingThisBuild)
+        {
+            var (snapshot, action) = await Projection.DetermineActionAsync(operations, slice.Snapshot, slice.Id,
+                storage, slice.Events(), cancellation).ConfigureAwait(false);
+            return new SliceDecision(false, snapshot, action);
+        }
+
+        try
+        {
+            var (snapshot, action) = await Projection.DetermineActionAsync(operations, slice.Snapshot, slice.Id,
+                storage, slice.Events(), cancellation).ConfigureAwait(false);
+            return new SliceDecision(false, snapshot, action);
+        }
+        // marten#6003: park the identity instead of failing the batch. A systemic database failure is nobody's
+        // slice, so it still fails the batch and pauses the shard (jasperfx#1029).
+        catch (ApplyEventException e) when (!ProjectionExceptions.IsSystemicDatabaseFailure(e))
+        {
+            parkFailedSlice(slice, cache, e);
+            return new SliceDecision(true, default, ActionType.Nothing);
+        }
+    }
+
+    /// <summary>
+    /// jasperfx#1536: whether a slice that holds a <c>DeleteEvent&lt;T&gt;()</c> event has an event after the last
+    /// one that could create the document again. An <see cref="Archived" /> marker cannot: "delete, then archive
+    /// the stream" in one save is idiomatic, and the inline path ignores it the same way. Only called once
+    /// <see cref="IAggregationProjection{TDoc,TId,TOperations,TQuerySession}.MatchesAnyDeleteType" /> answered true
+    /// for the whole slice, so a delete event is somewhere in it.
+    /// </summary>
+    private bool deleteIsFollowedByRecreatingEvents(IReadOnlyList<IEvent> events)
+    {
+        for (var i = events.Count - 1; i >= 0; i--)
+        {
+            var e = events[i];
+
+            // The delete-type test is the projection's own, asked one event at a time
+            if (Projection.MatchesAnyDeleteType(new[] { e })) return false;
+
+            if (e is IEvent<Archived>) continue;
+
+            return true;
+        }
+
+        return false;
+    }
+
+    // jasperfx#1536: only a verdict that ends with a document takes a slice holding a delete event off the delete
+    // short-circuit.
+    private static bool recreatesTheDocument(TDoc? snapshot, ActionType action) =>
+        snapshot != null && action is ActionType.Store or ActionType.UnDeleteAndStore;
 
     public IAggregateCache<TId, TDoc> CacheFor(string tenantId)
     {

@@ -60,11 +60,16 @@ public sealed class InMemoryProjectionRolloutStorage : IProjectionRolloutStorage
     private void write(ProjectionRolloutRecord record)
     {
         var now = _time.GetUtcNow();
+        if (record.ObservedAt < now) now = record.ObservedAt.Value;
+
         var current = _records.GetValueOrDefault(keyOf(record));
+        if (record.ObservedAt != null && current?.LastUpdated > now) return;
+
         _records[keyOf(record)] = record with
         {
             StateSince = current?.State == record.State ? current.StateSince : now,
-            LastUpdated = now
+            LastUpdated = now,
+            ObservedAt = null
         };
     }
 

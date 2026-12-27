@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Description>Store-neutral HTTP logic for the ASP.NET Core integrations of Critter Stack stores: ETags and If-None-Match, conditional 200 / 304 / 404 responses, and the keyset ("cursor") page envelope.</Description>
+        <AssemblyName>JasperFx.Events.AspNetCore</AssemblyName>
+        <PackageId>JasperFx.Events.AspNetCore</PackageId>
+        <Version>$(JasperFxVersion)</Version>
+        <PackageTags>jasperfx;events;aspnetcore;etag;http;critter-stack</PackageTags>
+        <IsAotCompatible>true</IsAotCompatible>
+
+        <!--
+          jasperfx#1537. Marten.AspNetCore, Polecat.AspNetCore and Fisher.AspNetCore each carried the same
+          ETag, conditional-response and cursor-envelope code. This package holds that logic once. It holds no
+          public response types of the stores': those stay in each store's namespace until a major version,
+          and each store's result types call into this package.
+        -->
+    </PropertyGroup>
+
+    <ItemGroup>
+        <!-- Packed as a framework reference, so a consumer gets the shared framework from this package. -->
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="JasperFx.Events.AspNetCore.Tests" />
+    </ItemGroup>
+</Project>

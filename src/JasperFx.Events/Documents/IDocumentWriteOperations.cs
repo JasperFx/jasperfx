@@ -134,6 +134,13 @@ public interface IDocumentWriteOperations : IDocumentReadOperations
     /// enlists rides the parent's next <see cref="IDocumentSessionOperations.SaveChangesAsync" />.
     /// </para>
     /// <para>
+    /// The returned operations also read, as <paramref name="tenantId" />: this interface derives from
+    /// <see cref="IDocumentReadOperations" />, so <c>LoadAsync</c> and <c>Query</c> on the scope answer that tenant's
+    /// documents. On a store with an identity map, each tenant's scope keeps its own map, and a scope naming the
+    /// session's own tenant shares the session's. <c>DocumentConjoinedTenancyCompliance</c> holds stores to this
+    /// behind <c>SupportsTenantScopedReads</c> (jasperfx#1502).
+    /// </para>
+    /// <para>
     /// ⚠️ Throwing default: a fallback returning this session would write to the wrong tenant.
     /// </para>
     /// </remarks>

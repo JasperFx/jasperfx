@@ -396,7 +396,13 @@ public class EventSlice<TDoc, TId>: IComparer<IEvent>, IEventSlice<TDoc>
         // event had in the inline pass breaks the tie, and an event without one (synthetic, added by a custom
         // grouping) sorts first, as it does in the daemon. Once a Sequence is known the tiebreak is a constant,
         // so the stable sort keeps today's insertion order between equal sequences.
-        var events = _events.Distinct().OrderBy(x => x.Sequence).ThenBy(inlineOrder).ToArray();
+        //
+        // jasperfx#1521: the de-dup is by reference. It is there so one event routed to this identity twice (two
+        // rules, or Identities returning the id twice) folds once, and that is always the same IEvent object. Event<T>
+        // equality compares Id, and every fan-out child carries its parent's Id, so de-duping on it dropped all but
+        // the first child of each type as soon as a later fan-out reordered the slice.
+        var events = _events.Distinct(ReferenceEqualityComparer.Instance).Cast<IEvent>()
+            .OrderBy(x => x.Sequence).ThenBy(inlineOrder).ToArray();
         _events.Clear();
         _events.AddRange(events);
     }

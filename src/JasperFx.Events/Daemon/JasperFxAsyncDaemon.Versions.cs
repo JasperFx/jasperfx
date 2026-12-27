@@ -262,6 +262,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
             var state = stored ?? ProjectionRolloutState.Building;
 
+            var readAt = Stopwatch.GetTimestamp();
             var positions = await Database.FetchProjectionPositionsAsync(pair.ProjectionName, token)
                 .ConfigureAwait(false);
 
@@ -288,7 +289,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 }
             }
 
-            if (state != ProjectionRolloutState.Held && pair.RunsNext) report(pair, shards, rollouts);
+            if (state != ProjectionRolloutState.Held && pair.RunsNext) report(pair, shards, rollouts, readAt);
             if (state is ProjectionRolloutState.Building or ProjectionRolloutState.CaughtUp)
             {
                 pause = min(pause, _projections.VersionComparisonTime);
@@ -567,7 +568,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
     }
 
-    private void report(ProjectionVersionPair pair, IReadOnlyList<WatchedShard> shards, ProjectionRollouts rollouts)
+    private void report(ProjectionVersionPair pair, IReadOnlyList<WatchedShard> shards, ProjectionRollouts rollouts,
+        long readAt)
     {
         var state = ProjectionRolloutState.Promoted;
         var shardsThatWait = new List<(string Name, long Behind, ProjectionRolloutState State)>();
@@ -608,7 +610,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         if (waiting.Length > worst.Count) worst.Add($"and {waiting.Length - worst.Count} more");
         rollouts.ReportDatabase(pair.ProjectionName, pair.Next, pair.Prior, Database.Identifier, state,
             waiting.Length == 0 ? 0 : waiting.Max(x => x.Behind),
-            waiting.Length == 0 ? null : $"{waiting.Length} of {shards.Count} shards: {worst.Join(", ")}");
+            waiting.Length == 0 ? null : $"{waiting.Length} of {shards.Count} shards: {worst.Join(", ")}", readAt);
     }
 
     private sealed class WatchedShard
