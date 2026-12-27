@@ -41,25 +41,33 @@ public partial class EventRegistry
     ///     Register a strong-typed identifier as a tag type, with <see cref="DefaultTagTableSuffixFor" />
     ///     naming its table. The first registration of a tag type wins.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    ///     The tag's inner value is not one this store can keep in a tag table (<see cref="CanStoreTagValueType" />,
+    ///     jasperfx#1526). Nothing is registered.
+    /// </exception>
     [RequiresUnreferencedCode(TagTypeInferenceUnreferencedCode)]
     [RequiresDynamicCode(TagTypeInferenceDynamicCode)]
     public ITagTypeRegistration RegisterTagType<TTag>() where TTag : notnull
     {
-        return FindTagType(typeof(TTag)) ?? inferTagType<TTag>(DefaultTagTableSuffixFor(typeof(TTag)));
+        return assertStorable(FindTagType(typeof(TTag)) ?? inferTagType<TTag>(DefaultTagTableSuffixFor(typeof(TTag))));
     }
 
     /// <summary>
     ///     Register a strong-typed identifier as a tag type with a custom table name suffix. The first
     ///     registration of a tag type wins.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    ///     The tag's inner value is not one this store can keep in a tag table (<see cref="CanStoreTagValueType" />,
+    ///     jasperfx#1526). Nothing is registered.
+    /// </exception>
     [RequiresUnreferencedCode(TagTypeInferenceUnreferencedCode)]
     [RequiresDynamicCode(TagTypeInferenceDynamicCode)]
     public ITagTypeRegistration RegisterTagType<TTag>(string tableSuffix) where TTag : notnull
     {
         assertUsableTableSuffix(tableSuffix);
 
-        return FindTagType(typeof(TTag))
-               ?? inferTagType<TTag>(tableSuffix ?? DefaultTagTableSuffixFor(typeof(TTag)));
+        return assertStorable(FindTagType(typeof(TTag))
+                              ?? inferTagType<TTag>(tableSuffix ?? DefaultTagTableSuffixFor(typeof(TTag))));
     }
 
     /// <summary>
@@ -73,13 +81,20 @@ public partial class EventRegistry
     ///     whitespace suffix is refused.
     /// </param>
     /// <exception cref="InvalidOperationException">
-    ///     The tag type is already registered with a different inner type
+    ///     The tag type is already registered with a different inner type, or <typeparamref name="TInner" /> is not
+    ///     one this store can keep in a tag table (<see cref="CanStoreTagValueType" />, jasperfx#1526)
     /// </exception>
     public ITagTypeRegistration RegisterTagType<TTag, TInner>(Func<TTag, TInner> unwrapper, string? tableSuffix = null)
         where TTag : notnull
     {
         ArgumentNullException.ThrowIfNull(unwrapper);
         assertUsableTableSuffix(tableSuffix);
+
+        // jasperfx#1526: refused before anything is added
+        if (!CanStoreTagValueType(typeof(TInner)))
+        {
+            throw new InvalidOperationException(UnsupportedTagValueTypeMessage(typeof(TTag), typeof(TInner)));
+        }
 
         var registration = FindTagType(typeof(TTag))
                            ?? AddTagType(TagTypeRegistration.FromUnwrapper(unwrapper,
@@ -167,8 +182,10 @@ public partial class EventRegistry
     [RequiresDynamicCode(TagTypeInferenceDynamicCode)]
     private ITagTypeRegistration inferTagType<TTag>(string tableSuffix) where TTag : notnull
     {
-        return AddTagType(CreateTagType(typeof(TTag), tableSuffix, TagTypeRegistration.Create<TTag>,
-            RuntimeFeature.IsDynamicCodeSupported));
+        // jasperfx#1526: checked between building the registration and adding it, so a refused one leaves nothing
+        // registered
+        return AddTagType(assertStorable(CreateTagType(typeof(TTag), tableSuffix, TagTypeRegistration.Create<TTag>,
+            RuntimeFeature.IsDynamicCodeSupported)));
     }
 
     /// <remarks>

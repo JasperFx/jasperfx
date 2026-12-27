@@ -133,6 +133,51 @@ public abstract class SingleTagProjectionCompliance<TFixture, TOperations, TQuer
         config.Snapshot<CabinLog>(SnapshotLifecycle.Inline);
     };
 
+    // jasperfx#1527: the projection Async, so a shard and its committed position are in the picture
+    private static readonly Action<ComplianceStoreConfig> _async = config =>
+    {
+        config.SchemaName = "compliance_single_tag_projections_async";
+        addEvents(config);
+        config.AddSingleTagProjection<CabinTally, CabinNumber, int>(ProjectionLifecycle.Async);
+    };
+
+    /// <summary>jasperfx#1527: the name of the composite in the composite facts.</summary>
+    public const string CompositeName = "ComplianceCabins";
+
+    private static readonly Action<ComplianceStoreConfig> _compositeOfTheAttributeForm = config =>
+    {
+        config.SchemaName = "compliance_single_tag_composite_attribute";
+        addEvents(config);
+        config.AddCompositeProjection(CompositeName, composite => composite.Snapshot<CabinHousekeeping>(1));
+    };
+
+    private static readonly Action<ComplianceStoreConfig> _compositeOfTheProjectionClass = config =>
+    {
+        config.SchemaName = "compliance_single_tag_composite_class";
+        addEvents(config);
+        config.AddCompositeProjection(CompositeName,
+            composite => composite.AddSingleTagProjection<CabinTally, CabinNumber, int>(1));
+    };
+
+    private static readonly Action<ComplianceStoreConfig> _compositeOfBoth = config =>
+    {
+        config.SchemaName = "compliance_single_tag_composite_both";
+        addEvents(config);
+
+        #region sample_compliance_single_tag_members_of_a_composite
+
+        // A composite loads the events once for every member, so it reads the stored tags back for these two
+        config.AddCompositeProjection(CompositeName, composite =>
+        {
+            composite.AddSingleTagProjection<CabinTally, CabinNumber, int>(1);
+            composite.Snapshot<CabinHousekeeping>(1);
+        });
+
+        #endregion
+    };
+
+    private static readonly TimeSpan _daemonTimeout = TimeSpan.FromSeconds(60);
+
     protected override Action<ComplianceStoreConfig> Configuration => _inline;
 
     private void SkipUnlessSupported()
@@ -144,6 +189,34 @@ public abstract class SingleTagProjectionCompliance<TFixture, TOperations, TQuer
         SkipUnlessSupported();
         Assert.SkipUnless(theFixture.SupportsSingleTagRebuild,
             "This event store does not implement IEventStore.RebuildSingleTagAsync (jasperfx#1420).");
+    }
+
+    private void SkipUnlessCompositeMembersSupported()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsSingleTagProjectionsInComposites,
+            "This event store's composites do not take single-tag members (jasperfx#1527).");
+    }
+
+    private void SkipUnlessAsyncRebuildSupported()
+    {
+        SkipUnlessRebuildSupported();
+        Assert.SkipUnless(theFixture.SupportsSingleTagRebuildOfAsyncProjections,
+            "This event store does not rebuild one tag value of an async projection (jasperfx#1527).");
+    }
+
+    private async Task reconfigureAsync(Action<ComplianceStoreConfig> configuration)
+    {
+        await theFixture.ConfigureAsync(configuration);
+        await theFixture.CleanEventDataAsync();
+    }
+
+    // Started, caught up and stopped, as an application that ran its daemon a while and then shut it down
+    private async Task catchUpAsync()
+    {
+        var daemon = await StartDaemonAsync();
+        await WaitForTheDaemonToCatchUpAsync(daemon, _daemonTimeout);
+        await StopDaemonAsync();
     }
 
     // Each event in a stream of its own: the grouping is by tag, never by stream
@@ -362,6 +435,163 @@ public abstract class SingleTagProjectionCompliance<TFixture, TOperations, TQuer
             EventStore.RebuildSingleTagAsync(typeof(CabinTally), Guid.NewGuid(), null, Cancellation));
 
         (await loadAsync<CabinTally>(101)).ShouldNotBeNull().Nights.ShouldBe(99);
+    }
+
+    #endregion
+
+    #region Single-tag members of a composite (jasperfx#1527)
+
+    /// <summary>
+    /// Marten's, Polecat's and Fisher's <c>an_aggregate_by_tag_document_in_a_composite</c>. The composite never asks
+    /// for the stored tags itself, so a store that does not read them back for a tag-grouped member slices events with
+    /// no tags and builds nothing.
+    /// </summary>
+    [Fact]
+    public async Task an_aggregate_by_tag_document_is_a_member_of_a_composite()
+    {
+        SkipUnlessCompositeMembersSupported();
+        await reconfigureAsync(_compositeOfTheAttributeForm);
+        await seedAsync();
+
+        await catchUpAsync();
+
+        (await loadAsync<CabinHousekeeping>(101)).ShouldNotBeNull().Cleanings.ShouldBe(2);
+        (await loadAsync<CabinHousekeeping>(102)).ShouldNotBeNull().Cleanings.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// Polecat's and Fisher's <c>an_identity_from_tag_member_of_a_composite</c>: a single-tag projection keyed by the
+    /// value the tag wraps, which groups by <c>IdentityFromTag</c>, as the composite's only member.
+    /// </summary>
+    [Fact]
+    public async Task a_single_tag_projection_is_a_member_of_a_composite()
+    {
+        SkipUnlessCompositeMembersSupported();
+        await reconfigureAsync(_compositeOfTheProjectionClass);
+        await seedAsync();
+
+        await catchUpAsync();
+
+        var first = (await loadAsync<CabinTally>(101)).ShouldNotBeNull();
+        first.Nights.ShouldBe(3);
+        first.Cleanings.ShouldBe(2);
+
+        var second = (await loadAsync<CabinTally>(102)).ShouldNotBeNull();
+        second.Nights.ShouldBe(2);
+        second.Cleanings.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// Marten's, Polecat's and Fisher's <c>a_single_tag_projection_and_an_aggregate_by_tag_document_in_one_composite</c>.
+    /// </summary>
+    [Fact]
+    public async Task a_single_tag_projection_and_an_aggregate_by_tag_document_share_a_composite()
+    {
+        SkipUnlessCompositeMembersSupported();
+        await reconfigureAsync(_compositeOfBoth);
+        await seedAsync();
+
+        await catchUpAsync();
+
+        var tally = (await loadAsync<CabinTally>(101)).ShouldNotBeNull();
+        tally.Nights.ShouldBe(3);
+        tally.Cleanings.ShouldBe(2);
+
+        (await loadAsync<CabinHousekeeping>(101)).ShouldNotBeNull().Cleanings.ShouldBe(2);
+        (await loadAsync<CabinHousekeeping>(102)).ShouldNotBeNull().Cleanings.ShouldBe(1);
+    }
+
+    #endregion
+
+    #region Identity-less documents where every document needs an identity (jasperfx#1527)
+
+    /// <summary>
+    /// Marten's, Polecat's and Fisher's <c>an_aggregate_by_tag_document_without_an_identity_member_is_refused</c>: a store
+    /// whose documents need an identity member refuses the identity-less form when the store is built, rather than
+    /// building a projection that can never store what it folds. All three say "no identity member".
+    /// </summary>
+    [Fact]
+    public async Task an_aggregate_by_tag_document_with_no_identity_member_is_refused_where_documents_need_one()
+    {
+        SkipUnlessSupported();
+        Assert.SkipWhen(theFixture.SupportsIdentityLessTagDocuments,
+            "This event store keys an identity-less [AggregateByTag] document by its tag.");
+
+        // The store build, or at the latest the first write, refuses it
+        var refused = await Should.ThrowAsync<Exception>(async () =>
+        {
+            await reconfigureAsync(_identityLess);
+            await seedAsync();
+        });
+
+        refused.ToString().ShouldContain("identity member");
+    }
+
+    #endregion
+
+    #region Rebuilding one tag value of an async projection (jasperfx#1527)
+
+    /// <summary>
+    /// Marten's, Polecat's and Fisher's
+    /// <c>rebuilding_an_async_projection_with_no_daemon_folds_up_to_the_committed_position</c>: with the daemon stopped,
+    /// the rebuild folds only up to the shard's committed position, so the daemon applies the event appended after it
+    /// exactly once when it next runs.
+    /// </summary>
+    [Fact]
+    public async Task rebuilding_one_tag_value_of_an_async_projection_with_no_daemon_folds_up_to_the_committed_position()
+    {
+        SkipUnlessAsyncRebuildSupported();
+        await reconfigureAsync(_async);
+        await seedAsync();
+        await catchUpAsync();
+        await theFixture.AgeStoppedShardsAsync(Cancellation);
+
+        // After the shard's committed position: the daemon applies this when it next runs
+        await appendAsync(new CabinBooked(10), 101);
+        await corruptAsync(new CabinTally { Id = 101, Nights = 99, Cleanings = 99 });
+
+        await EventStore.RebuildSingleTagAsync(typeof(CabinTally), new CabinNumber(101), null, Cancellation);
+
+        var rebuilt = (await loadAsync<CabinTally>(101)).ShouldNotBeNull();
+        rebuilt.Nights.ShouldBe(3);
+        rebuilt.Cleanings.ShouldBe(2);
+
+        // And the daemon picks up from there without applying anything twice
+        await catchUpAsync();
+
+        var caughtUp = (await loadAsync<CabinTally>(101)).ShouldNotBeNull();
+        caughtUp.Nights.ShouldBe(13);
+        caughtUp.Cleanings.ShouldBe(2);
+    }
+
+    /// <summary>
+    /// Marten's, Polecat's and Fisher's <c>rebuilding_an_async_projection_goes_through_the_running_daemon</c>: the shard
+    /// runs in this process, so the rebuild is not refused as live elsewhere, and the document comes back right.
+    /// </summary>
+    [Fact]
+    public async Task rebuilding_one_tag_value_of_an_async_projection_goes_through_the_running_daemon()
+    {
+        SkipUnlessAsyncRebuildSupported();
+        await reconfigureAsync(_async);
+        await seedAsync();
+
+        // Not catchUpAsync, which stops the daemon: the rebuild has to find the shard running here
+        var daemon = await StartDaemonAsync();
+        await WaitForTheDaemonToCatchUpAsync(daemon, _daemonTimeout);
+
+        await corruptAsync(new CabinTally { Id = 101, Nights = 99, Cleanings = 99 });
+        await corruptAsync(new CabinTally { Id = 102, Nights = 99, Cleanings = 99 });
+
+        await EventStore.RebuildSingleTagAsync(typeof(CabinTally), new CabinNumber(101), null, Cancellation);
+
+        var rebuilt = (await loadAsync<CabinTally>(101)).ShouldNotBeNull();
+        rebuilt.Nights.ShouldBe(3);
+        rebuilt.Cleanings.ShouldBe(2);
+
+        // Only that tag value's document
+        (await loadAsync<CabinTally>(102)).ShouldNotBeNull().Nights.ShouldBe(99);
+
+        await StopDaemonAsync();
     }
 
     #endregion

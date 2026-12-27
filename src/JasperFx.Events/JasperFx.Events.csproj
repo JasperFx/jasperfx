@@ -30,4 +30,16 @@
               Visible="false" />
     </ItemGroup>
 
+    <!--
+      ImTools 4.0.0's ImHashMap.Remove() can lose OTHER keys (dadhi/ImTools#66, jasperfx#1517). src/BannedSymbols.txt
+      bans every Remove overload, and BannedSymbols.globalconfig makes RS0030 an error, so a call fails the build. Use
+      JasperFx.Core.ImHashMapExtensions.Without() instead. Marten and Wolverine can copy BannedSymbols.txt,
+      BannedSymbols.globalconfig and this ItemGroup as they are.
+    -->
+    <ItemGroup>
+        <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+        <AdditionalFiles Include="..\BannedSymbols.txt" />
+        <GlobalAnalyzerConfigFiles Include="..\BannedSymbols.globalconfig" />
+    </ItemGroup>
+
 </Project>

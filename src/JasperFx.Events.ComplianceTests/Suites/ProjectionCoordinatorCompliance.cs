@@ -1,10 +1,12 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using JasperFx.Descriptors;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 using Xunit;
 
@@ -530,6 +532,150 @@ public abstract class ProjectionCoordinatorCompliance<TFixture, TOperations, TQu
         finally
         {
             TransientBatchFaults.Forget(id);
+        }
+    }
+
+    #endregion
+
+    #region the host's logging (jasperfx#1493)
+
+    private async Task<int> parkedOnAsync(IComplianceCoordinatorHost<TOperations> host)
+    {
+        var count = 0;
+        foreach (var database in await host.EventStore.AllDatabases())
+        {
+            count += (await database.FetchParkedIdentitiesAsync(new ParkedIdentityQuery(), Cancellation)).Count;
+        }
+
+        return count;
+    }
+
+    private async Task InspectAsync(IComplianceCoordinatorHost<TOperations> host, Guid wing)
+    {
+        await using var session = host.OpenSession();
+        EventsFor(session).Append(wing, new WingInspected());
+        await SaveChangesAsync(session);
+    }
+
+    private async Task waitForLogAsync(ComplianceLogCapture log, Func<ComplianceLogEntry, bool> entry,
+        string description)
+    {
+        var deadline = DateTimeOffset.UtcNow.Add(_timeout);
+        while (!log.Entries.Any(entry))
+        {
+            if (DateTimeOffset.UtcNow > deadline)
+            {
+                throw new ShouldAssertException(
+                    $"Timed out waiting until {description}. Logged:{System.Environment.NewLine}{log.Dump()}");
+            }
+
+            await Task.Delay(50, Cancellation);
+        }
+    }
+
+    // The warning JasperFx's shared aggregation runner logs for each identity it parks, with the apply failure attached
+    private static Func<ComplianceLogEntry, bool> aParkOf(Guid wing)
+        => x => x.Level == LogLevel.Warning
+                && x.Message.Contains("parked " + ParkedIdentityText.Format(wing))
+                && x.Exception != null;
+
+    /// <summary>
+    /// jasperfx#1493, from Polecat's and Fisher's <c>daemon_logging.the_hosted_daemon_logs_its_parking</c>: the daemon a
+    /// coordinator hosts logs through the host's <c>ILoggerFactory</c>, so an identity it parks reaches the application's
+    /// logging. The fact reads the warning JasperFx's shared daemon code writes for a park; the lines a store writes on
+    /// its own stay with the store.
+    /// </summary>
+    [Fact]
+    public async Task the_hosted_daemon_logs_a_parked_identity_through_the_hosts_logging()
+    {
+        Assert.SkipUnless(theFixture.SupportsCoordinatorHostLogging && theFixture.SupportsParkedIdentities,
+            "This event store's coordinator host does not take a logging provider, or the store does not park (jasperfx#1493)");
+
+        var log = new ComplianceLogCapture();
+        await using var host = await StartCoordinatorHostAsync(new ComplianceCoordinatorHostOptions { LoggerProvider = log });
+        var coordinator = host.Services.GetRequiredService<IProjectionCoordinator>();
+
+        ((IEventStore<TOperations, TQuerySession>)host.EventStore).ContinuousErrors.ApplyErrors =
+            ProjectionErrorAction.Park;
+
+        var id = await OpenWingAsync(host, "Logged Wing");
+        await coordinator.DaemonForMainDatabase().WaitForNonStaleData(_timeout);
+
+        TransientBatchFaults.Fail(id, int.MaxValue, () => new InvalidOperationException("The inspector is out"));
+        try
+        {
+            await InspectAsync(host, id);
+
+            await waitUntilAsync(async () => await parkedOnAsync(host) == 1, "the wing was parked");
+            await waitForLogAsync(log, aParkOf(id), "the park was logged through the host's logging");
+        }
+        finally
+        {
+            TransientBatchFaults.Forget(id);
+        }
+    }
+
+    /// <summary>
+    /// jasperfx#1493, from Polecat's and Fisher's
+    /// <c>daemon_logging.a_daemon_built_and_started_the_way_wolverine_does_it_logs_its_parking</c> (fisher#658,
+    /// polecat#1109): with the daemon <see cref="DaemonMode.ExternallyManaged" />, Wolverine's managed distribution builds
+    /// each daemon through <see cref="IEventStore.BuildProjectionDaemonAsync(DatabaseId)" />, for the
+    /// <see cref="DatabaseId" /> it reads from the store's database descriptor, and starts one agent at a time. That seam
+    /// takes no logger, and both stores once handed such a daemon <c>NullLogger</c>, so every park and the
+    /// <see cref="ParkedLimitReachedException" /> that pauses a shard past the cap went nowhere. Both must reach the
+    /// host's logging.
+    /// </summary>
+    [Fact]
+    public async Task a_daemon_built_for_a_database_the_way_wolverine_does_logs_through_the_hosts_logging()
+    {
+        Assert.SkipUnless(theFixture.SupportsCoordinatorHostLogging && theFixture.SupportsCoordinatorHostDaemonModes &&
+                          theFixture.SupportsParkedIdentities,
+            "This event store's coordinator host does not take a logging provider or a daemon mode, or the store does not park (jasperfx#1493)");
+
+        var log = new ComplianceLogCapture();
+        await using var host = await StartCoordinatorHostAsync(new ComplianceCoordinatorHostOptions
+        {
+            Mode = DaemonMode.ExternallyManaged, LoggerProvider = log
+        });
+
+        var store = host.EventStore;
+        var errors = ((IEventStore<TOperations, TQuerySession>)store).ContinuousErrors;
+        errors.ApplyErrors = ProjectionErrorAction.Park;
+
+        // So the second park passes the cap and pauses the shard
+        errors.MaxParkedIdentitiesPerShard = 1;
+
+        // The same descriptor, and the same id, Wolverine builds its agents from
+        var usage = (await store.TryDescribeDatabasesAsync(Cancellation)).ShouldNotBeNull();
+        var database = usage.MainDatabase ?? usage.Databases.ShouldHaveSingleItem();
+        var shard = store.RegisteredShardNames().Single();
+
+        var first = await OpenWingAsync(host, "First Wing");
+        var second = await OpenWingAsync(host, "Second Wing");
+        TransientBatchFaults.Fail(first, int.MaxValue, () => new InvalidOperationException("The inspector is out"));
+        TransientBatchFaults.Fail(second, int.MaxValue, () => new InvalidOperationException("The inspector is out"));
+
+        var daemon = await store.BuildProjectionDaemonAsync(new DatabaseId(database.ServerName, database.DatabaseName));
+        try
+        {
+            await daemon.StartAgentAsync(shard, Cancellation);
+
+            await InspectAsync(host, first);
+            await waitUntilAsync(async () => await parkedOnAsync(host) == 1, "the first wing was parked");
+            await waitForLogAsync(log, aParkOf(first), "the park was logged through the host's logging");
+
+            await InspectAsync(host, second);
+            await waitUntilAsync(() => Task.FromResult(daemon.StatusFor(shard.Identity) == AgentStatus.Paused),
+                "the shard paused past the cap");
+            await waitForLogAsync(log, x => x.Exception is ParkedLimitReachedException,
+                "the ParkedLimitReachedException was logged through the host's logging");
+        }
+        finally
+        {
+            TransientBatchFaults.Forget(first);
+            TransientBatchFaults.Forget(second);
+            await daemon.StopAllAsync();
+            daemon.Dispose();
         }
     }
 
