@@ -155,11 +155,15 @@ public class Cache<TKey, TValue> : IEnumerable<TValue> where TKey : notnull
         return _values.Enumerate().Select(x => x.Key).ToArray();
     }
 
+    /// <summary>
+    ///     Remove a single item from this cache. O(n): the map is rebuilt without the key, because
+    ///     <c>ImHashMap.Remove()</c> can lose other keys (see <see cref="ImHashMapExtensions.Without{TKey,TValue}" />).
+    /// </summary>
     public void Remove(TKey key)
     {
         lock (_locker)
         {
-            Volatile.Write(ref _values, _values.Remove(key));
+            Volatile.Write(ref _values, _values.Without(key));
         }
     }
 

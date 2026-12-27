@@ -109,6 +109,56 @@ public partial class ComplianceUnregisteredMeter
     public void Apply(MeterServiced _) => ServiceCount++;
 }
 
+/// <summary>jasperfx#1528: counted towards a tally that many streams feed, so a multi-stream projection reads it.</summary>
+public record ShardCounted(string Tally, int Amount);
+
+/// <summary>jasperfx#1528: the aggregate compacted in the async shard facts.</summary>
+public partial class ComplianceShardCounter
+{
+    public Guid Id { get; set; }
+    public int Total { get; set; }
+
+    public static ComplianceShardCounter Create(ShardCounted e) => new() { Total = e.Amount };
+
+    public void Apply(ShardCounted e) => Total += e.Amount;
+}
+
+/// <summary>
+/// jasperfx#1528: another aggregate of the same streams. Its async projection is not exempt from the compaction guard
+/// the way <see cref="ComplianceShardCounter" />'s own is, because it never reads the <c>Compacted&lt;T&gt;</c> snapshot.
+/// </summary>
+public partial class ComplianceShardCounterView
+{
+    public Guid Id { get; set; }
+    public int Count { get; set; }
+
+    public static ComplianceShardCounterView Create(ShardCounted e) => new() { Count = 1 };
+
+    public void Apply(ShardCounted e) => Count++;
+}
+
+/// <summary>
+/// jasperfx#1528: an async multi-stream projection of <see cref="ShardCounted" />, onto the multi-stream suite's
+/// <see cref="ComplianceDepartment" /> document, keyed by <see cref="ShardCounted.Tally" />. Named explicitly, because
+/// the compaction refusal names the shards that are behind.
+/// </summary>
+public partial class ComplianceShardTallyProjection: ComplianceMultiStreamProjectionBase
+{
+    public const string ProjectionName = "ComplianceShardTally";
+
+    public ComplianceShardTallyProjection()
+    {
+        Name = ProjectionName;
+        Identity<ShardCounted>(x => x.Tally);
+    }
+
+    public void Apply(ShardCounted e, ComplianceDepartment doc)
+    {
+        doc.HeadCount += e.Amount;
+        doc.AuditCount++;
+    }
+}
+
 #endregion
 
 /// <summary>
@@ -830,6 +880,218 @@ public abstract class StreamCompactingCompliance<TFixture, TOperations, TQuerySe
         public Task MaybeArchiveAsync<T>(string operations, StreamCompactingRequest<T> request,
             IReadOnlyList<IEvent> events, CancellationToken cancellation) where T : class
             => Task.CompletedTask;
+    }
+
+    #endregion
+
+    #region Compaction and async shards that are behind (jasperfx#1528)
+
+    // One subscription for the whole suite: the configuration delegate is what the fixture keys a store rebuild on
+    private static readonly ComplianceSubscription _shardSubscription = new();
+
+    private static readonly TimeSpan _shardTimeout = TimeSpan.FromSeconds(60);
+
+    private static void addShardCounted(ComplianceStoreConfig config) => config.AddEventType<ShardCounted>();
+
+    private static readonly Action<ComplianceStoreConfig> _projectionAndSubscriptionConfiguration = config =>
+    {
+        config.SchemaName = "compliance_compacting_shards";
+        addShardCounted(config);
+        config.AddProjection(new ComplianceShardTallyProjection(), ProjectionLifecycle.Async);
+        config.Subscribe(_shardSubscription);
+    };
+
+    private static readonly Action<ComplianceStoreConfig> _subscriptionOnlyConfiguration = config =>
+    {
+        config.SchemaName = "compliance_compacting_shards_subscription";
+        addShardCounted(config);
+        config.Subscribe(_shardSubscription);
+    };
+
+    private static readonly Action<ComplianceStoreConfig> _ownSnapshotConfiguration = config =>
+    {
+        config.SchemaName = "compliance_compacting_shards_own";
+        addShardCounted(config);
+        config.Snapshot<ComplianceShardCounter>(SnapshotLifecycle.Async);
+    };
+
+    private static readonly Action<ComplianceStoreConfig> _anotherSnapshotConfiguration = config =>
+    {
+        config.SchemaName = "compliance_compacting_shards_other";
+        addShardCounted(config);
+        config.Snapshot<ComplianceShardCounter>(SnapshotLifecycle.Async);
+        config.Snapshot<ComplianceShardCounterView>(SnapshotLifecycle.Async);
+    };
+
+    private async Task useShardConfigurationAsync(Action<ComplianceStoreConfig> configuration)
+    {
+        Assert.SkipUnless(theFixture.SupportsStreamCompacting,
+            "This event store does not implement CompactStreamAsync");
+        Assert.SkipUnless(theFixture.SupportsCompactionGuardForAsyncShards,
+            "This event store does not refuse to compact events an async shard has not processed (jasperfx#1528)");
+
+        await theFixture.ConfigureAsync(configuration);
+        await theFixture.CleanEventDataAsync();
+        _shardSubscription.Clear();
+    }
+
+    // A store that creates document storage lazily would otherwise meet the subscription's note inside a daemon batch
+    private async Task ensureSubscriptionNoteStorageAsync()
+    {
+        await using var session = OpenSession();
+        StoreDocument(session, new ComplianceSubscriptionNote { Id = Guid.NewGuid(), Sequence = -1 });
+        await SaveChangesAsync(session);
+    }
+
+    private async Task<(Guid Stream, string Tally)> threeCountedEventsAsync()
+    {
+        var stream = Guid.NewGuid();
+        var tally = "tally-" + Guid.NewGuid().ToString("N");
+
+        await using var session = OpenSession();
+        EventsFor(session).StartStream<ComplianceShardCounter>(stream,
+            new ShardCounted(tally, 1), new ShardCounted(tally, 2), new ShardCounted(tally, 3));
+        await SaveChangesAsync(session);
+
+        return (stream, tally);
+    }
+
+    private async Task compactShardCounterAsync(Guid stream)
+    {
+        await using var session = OpenSession();
+        await EventsFor(session).CompactStreamAsync<ComplianceShardCounter>(stream);
+        await SaveChangesAsync(session);
+    }
+
+    private async Task<int> countedEventsInAsync(Guid stream)
+    {
+        await using var query = OpenSession();
+        var events = await EventsFor(query).FetchStreamAsync(stream, token: Cancellation);
+        return events.Count(x => x.Data is ShardCounted);
+    }
+
+    private static int countedEventsTheSubscriptionReceived(Guid stream)
+        => _shardSubscription.Received.Count(x => x.StreamId == stream && x.Data is ShardCounted);
+
+    // Started, caught up (subscriptions included) and stopped
+    private async Task catchUpShardsAsync()
+    {
+        var daemon = await StartDaemonAsync();
+        await WaitForTheDaemonToCatchUpAsync(daemon, _shardTimeout);
+        await StopDaemonAsync();
+    }
+
+    /// <summary>
+    /// Marten's <c>stream_compacting_and_async_shards</c>, Polecat's <c>stream_compacting_and_async_shards_tests</c> and
+    /// Fisher's <c>compaction_and_async_shards</c>, all marten#6050: compacting deletes the events below the
+    /// <c>Compacted&lt;T&gt;</c>, so an async multi-stream projection or a subscription that had not reached them would
+    /// never see them. The compaction is refused, naming both shards, and nothing is compacted; once they catch up they
+    /// have seen every event.
+    /// </summary>
+    [Fact]
+    public async Task compaction_is_refused_while_an_async_projection_and_a_subscription_have_not_processed_the_events()
+    {
+        await useShardConfigurationAsync(_projectionAndSubscriptionConfiguration);
+        await ensureSubscriptionNoteStorageAsync();
+        var (stream, tally) = await threeCountedEventsAsync();
+
+        var refused = await Should.ThrowAsync<InvalidOperationException>(() => compactShardCounterAsync(stream));
+        refused.Message.ShouldContain(ComplianceShardTallyProjection.ProjectionName);
+        refused.Message.ShouldContain(ComplianceSubscription.SubscriptionName);
+        refused.Message.ShouldContain("Nothing was compacted");
+
+        (await countedEventsInAsync(stream)).ShouldBe(3);
+
+        await catchUpShardsAsync();
+
+        await using var query = OpenSession();
+        var document = (await LoadDocumentAsync<ComplianceDepartment>(query, tally)).ShouldNotBeNull();
+        document.AuditCount.ShouldBe(3);
+        document.HeadCount.ShouldBe(6);
+        countedEventsTheSubscriptionReceived(stream).ShouldBe(3);
+    }
+
+    /// <summary>The same three facts' second: a subscription alone is enough to refuse the compaction.</summary>
+    [Fact]
+    public async Task compaction_is_refused_while_only_a_subscription_is_behind()
+    {
+        await useShardConfigurationAsync(_subscriptionOnlyConfiguration);
+        await ensureSubscriptionNoteStorageAsync();
+        var (stream, _) = await threeCountedEventsAsync();
+
+        var refused = await Should.ThrowAsync<InvalidOperationException>(() => compactShardCounterAsync(stream));
+        refused.Message.ShouldContain(ComplianceSubscription.SubscriptionName);
+
+        (await countedEventsInAsync(stream)).ShouldBe(3);
+    }
+
+    /// <summary>
+    /// Once every shard has processed the events, the compaction goes ahead, and the shards go on with the events
+    /// appended after it without counting anything twice.
+    /// </summary>
+    [Fact]
+    public async Task compaction_proceeds_once_every_shard_has_processed_the_events()
+    {
+        await useShardConfigurationAsync(_projectionAndSubscriptionConfiguration);
+        await ensureSubscriptionNoteStorageAsync();
+        var (stream, tally) = await threeCountedEventsAsync();
+        await catchUpShardsAsync();
+
+        await compactShardCounterAsync(stream);
+        (await countedEventsInAsync(stream)).ShouldBe(0);
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).Append(stream, new ShardCounted(tally, 4), new ShardCounted(tally, 5));
+            await SaveChangesAsync(session);
+        }
+
+        await catchUpShardsAsync();
+
+        await using var query = OpenSession();
+        var document = (await LoadDocumentAsync<ComplianceDepartment>(query, tally)).ShouldNotBeNull();
+        document.AuditCount.ShouldBe(5);
+        document.HeadCount.ShouldBe(15);
+        countedEventsTheSubscriptionReceived(stream).ShouldBe(5);
+
+        (await EventsFor(query).AggregateStreamAsync<ComplianceShardCounter>(stream, token: Cancellation))
+            .ShouldNotBeNull().Total.ShouldBe(15);
+    }
+
+    /// <summary>
+    /// A single-stream projection of the compacted aggregate itself fast-forwards over the <c>Compacted&lt;T&gt;</c>, so its
+    /// shard being behind does not block the compaction, and it still arrives at the same document.
+    /// </summary>
+    [Fact]
+    public async Task the_compacted_aggregates_own_async_projection_being_behind_does_not_block_compaction()
+    {
+        await useShardConfigurationAsync(_ownSnapshotConfiguration);
+        var (stream, _) = await threeCountedEventsAsync();
+
+        await compactShardCounterAsync(stream);
+        (await countedEventsInAsync(stream)).ShouldBe(0);
+
+        await catchUpShardsAsync();
+
+        await using var query = OpenSession();
+        (await LoadDocumentAsync<ComplianceShardCounter>(query, stream)).ShouldNotBeNull().Total.ShouldBe(6);
+    }
+
+    /// <summary>
+    /// Another aggregate's async projection of the same stream reads the deleted events, not the snapshot, so it still
+    /// blocks the compaction. Only it is named: the compacted aggregate's own shard is exempt.
+    /// </summary>
+    [Fact]
+    public async Task another_aggregates_async_projection_of_the_stream_still_blocks_compaction()
+    {
+        await useShardConfigurationAsync(_anotherSnapshotConfiguration);
+        var (stream, _) = await threeCountedEventsAsync();
+
+        var refused = await Should.ThrowAsync<InvalidOperationException>(() => compactShardCounterAsync(stream));
+        refused.Message.ShouldContain(nameof(ComplianceShardCounterView));
+        refused.Message.ShouldNotContain(nameof(ComplianceShardCounter) + ":");
+
+        (await countedEventsInAsync(stream)).ShouldBe(3);
     }
 
     #endregion

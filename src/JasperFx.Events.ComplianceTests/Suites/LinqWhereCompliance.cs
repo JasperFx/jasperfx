@@ -32,7 +32,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// markers translate to.
 /// </para>
 /// </remarks>
-public abstract class LinqWhereCompliance<TFixture> : LinqComplianceSuite<TFixture>
+public abstract partial class LinqWhereCompliance<TFixture> : LinqComplianceSuite<TFixture>
     where TFixture : DocumentStorageComplianceFixture, new()
 {
     private static readonly string[] Names =

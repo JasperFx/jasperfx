@@ -2,6 +2,12 @@
 
 JasperFx includes a lightweight CLI framework for building commands that integrate with `Microsoft.Extensions.Hosting`.
 
+The database commands (`db-apply`, `db-assert`, `db-patch`, `db-dump` and `db-list`) come from Weasel and are documented in [its command line reference](https://weasel.jasperfx.net/cli/). [Ask Your Codebase: AI Skills and the Critter Stack Command Line](https://jasperfx.net/news/ai-skills-and-the-critter-stack-cli) shows the diagnostic commands answering real questions about an application.
+
+For a longer demonstration, see this video on the command line tools across the Critter Stack:
+
+@[youtube](3C5bacH0akU)
+
 ## Enabling the CLI
 
 Wire up the JasperFx command line by calling `ApplyJasperFxExtensions` on your host builder:

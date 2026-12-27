@@ -39,6 +39,7 @@
         "SmokeTestCommands",
         "Test",
         "TestAspire",
+        "TestAspNetCore",
         "TestCodegen",
         "TestCodegenFSharp",
         "TestCommandLine",

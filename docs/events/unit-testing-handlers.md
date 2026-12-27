@@ -10,6 +10,8 @@ public static void Handle(Withdraw command, [WriteAggregate] IEventStream<Accoun
 
 `StubEventStream<T>` is the stand-in. Construct one with the aggregate state the handler should see, call the handler, and assert on what it appended.
 
+[Tests Without a Host](https://jasperfx.net/tutorials/testing/without-a-host) covers this style of testing for handlers and endpoints in general.
+
 ## The subject
 
 <!-- snippet: sample_stub_event_stream_subject -->

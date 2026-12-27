@@ -24,7 +24,8 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     /// <para>
     /// Each option other than <see cref="ComplianceCoordinatorHostOptions.IncludeAncillaryStore" /> is set only by facts
     /// gated on its own flag: <see cref="SupportsCoordinatorHostDaemonModes" />, <see cref="SupportsHotColdCoordinatorHosts" />,
-    /// <see cref="SupportsRepeatedDaemonRegistration" /> and <see cref="SupportsCoordinatorPausedShardRestart" />.
+    /// <see cref="SupportsRepeatedDaemonRegistration" />, <see cref="SupportsCoordinatorPausedShardRestart" /> and
+    /// <see cref="SupportsCoordinatorHostLogging" />.
     /// </para>
     /// </remarks>
     protected virtual Task<IComplianceCoordinatorHost<TOperations>> StartCoordinatorHostAsync(
@@ -32,13 +33,14 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        if (options.Mode == DaemonMode.Solo && !options.RegisterDaemonTwice && !options.FastCoordinatorLoop)
+        if (options.Mode == DaemonMode.Solo && !options.RegisterDaemonTwice && !options.FastCoordinatorLoop &&
+            options.LoggerProvider == null)
         {
             return StartCoordinatorHostAsync(config, options.IncludeAncillaryStore);
         }
 
         throw new NotSupportedException(
-            $"{GetType().FullName} does not implement StartCoordinatorHostAsync(ComplianceStoreConfig, ComplianceCoordinatorHostOptions), so it cannot start a coordinator host in {options.Mode} mode, with the daemon registered twice, or with a fast coordinator loop (jasperfx#1493).");
+            $"{GetType().FullName} does not implement StartCoordinatorHostAsync(ComplianceStoreConfig, ComplianceCoordinatorHostOptions), so it cannot start a coordinator host in {options.Mode} mode, with the daemon registered twice, with a fast coordinator loop, or with a logging provider (jasperfx#1493).");
     }
 
     /// <summary>
