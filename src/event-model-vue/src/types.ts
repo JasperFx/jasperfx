@@ -391,6 +391,11 @@ export interface SpecificationBody {
   rule?: string | null
   note?: string | null
   givenEvents?: GivenEventDescriptor[] | null
+  /**
+   * Events another writer saves while the act runs, after it has read (jasperfx#1547): Bobcat's `WhileActing` /
+   * `WhileActingOn`. Absent when there are none, and from any producer below the JasperFx release that added it.
+   */
+  concurrentEvents?: GivenEventDescriptor[] | null
   context?: ContextReadModelDescriptor[] | null
   clock?: string | null
   tenant?: string | null

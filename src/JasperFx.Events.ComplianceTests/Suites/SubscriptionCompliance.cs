@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
 using Shouldly;
 using Xunit;
@@ -107,6 +108,13 @@ public partial class ComplianceSubscription
     public bool Fails { get; set; }
 
     /// <summary>
+    /// jasperfx#1549: while set, <see cref="Record" /> throws what this builds instead of recording, so a suite can fail
+    /// a page with a particular exception, such as the <see cref="TaskCanceledException" /> an <c>HttpClient</c>
+    /// timeout throws. Reaches every store through the same <see cref="Record" /> call as <see cref="Fails" />.
+    /// </summary>
+    public Func<Exception>? FailsWith { get; set; }
+
+    /// <summary>
     /// Optional read of the <em>committed</em> state, run from the change listener this
     /// subscription returns. Set by a suite before the act.
     /// </summary>
@@ -171,6 +179,7 @@ public partial class ComplianceSubscription
     protected void Record(IEnumerable<IEvent> events)
     {
         if (Fails) throw new InvalidOperationException("This subscription is failing on purpose (jasperfx#1493).");
+        if (FailsWith != null) throw FailsWith();
 
         lock (_lock)
         {
@@ -416,6 +425,16 @@ public abstract class SubscriptionCompliance<TFixture, TOperations, TQuerySessio
         return subscription;
     }
 
+    /// <summary>
+    /// A third instance whose every page fails as an <c>HttpClient</c> timeout does (jasperfx#1549).
+    /// </summary>
+    private static readonly ComplianceSubscription _timingOutSubscription = new()
+    {
+        FailsWith = () => new TaskCanceledException(
+            "The request was canceled due to the configured HttpClient.Timeout of 0.25 seconds elapsing.",
+            new TimeoutException("The operation was canceled."))
+    };
+
     private static void configureCore(ComplianceStoreConfig config)
     {
         config.SchemaName = "compliance_subscriptions";
@@ -437,6 +456,12 @@ public abstract class SubscriptionCompliance<TFixture, TOperations, TQuerySessio
         config.Subscribe(_filteredSubscription);
     };
 
+    private static readonly Action<ComplianceStoreConfig> _timingOutConfiguration = config =>
+    {
+        configureCore(config);
+        config.Subscribe(_timingOutSubscription);
+    };
+
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
 
     public override async ValueTask InitializeAsync()
@@ -445,6 +470,7 @@ public abstract class SubscriptionCompliance<TFixture, TOperations, TQuerySessio
 
         _subscription.Clear();
         _filteredSubscription.Clear();
+        _timingOutSubscription.Clear();
     }
 
     private void SkipUnlessDaemonIsSupported()
@@ -800,6 +826,47 @@ public abstract class SubscriptionCompliance<TFixture, TOperations, TQuerySessio
         received.Length.ShouldBe(2);
         received.ShouldAllBe(x => x.Data is BeaconDimmed);
         received.Select(x => ((BeaconDimmed)x.Data).Level).OrderBy(x => x).ShouldBe(new[] { 1, 2 });
+    }
+
+    #endregion
+
+    #region A failure that looks like a cancellation (jasperfx#1549)
+
+    /// <summary>
+    /// A subscription that calls another service and meets its <c>HttpClient</c> timeout throws a
+    /// <see cref="TaskCanceledException" />. Nobody asked the shard to stop, so it is a failure like any other: the
+    /// shard pauses, with a <see cref="ShardFailure" /> a supervisor reads as transient and restarts. It used to be
+    /// discarded as if it were the daemon's own cancellation, leaving the shard "running" with the page dropped
+    /// (marten#6056).
+    /// </summary>
+    /// <remarks>
+    /// From Marten's <c>subscription_timeouts_are_failures</c>. The store's subscription runner must let the exception
+    /// reach the shared execution: a runner that catches it, or wraps it in something no longer transient, fails here.
+    /// </remarks>
+    [Fact]
+    public async Task a_timeout_inside_the_subscription_pauses_the_shard_as_a_transient_failure()
+    {
+        SkipUnlessDaemonIsSupported();
+
+        await theFixture.ConfigureAsync(_timingOutConfiguration);
+        await theFixture.CleanEventDataAsync();
+        _timingOutSubscription.Clear();
+
+        var streamId = await aBeaconAsync(new BeaconLit("Erelas"), new BeaconDimmed(2));
+
+        var daemon = await StartDaemonAsync();
+        var shard = EventStore.RegisteredShardNames().Single().Identity;
+
+        var paused = await daemon.Tracker.WaitForShardCondition(
+            x => x.ShardName == shard && x.Action == ShardAction.Paused,
+            $"{shard} paused after its subscription timed out", _timeout);
+
+        var failure = paused.Failure.ShouldNotBeNull();
+        failure.IsTransient.ShouldBeTrue();
+        failure.Category.ShouldNotBe(ShardFailureCategory.ProgressionOutOfOrder);
+        failure.RootExceptionType.ShouldContain(nameof(TimeoutException));
+
+        _timingOutSubscription.Received.Where(x => x.StreamId == streamId).ShouldBeEmpty();
     }
 
     #endregion

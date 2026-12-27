@@ -48,6 +48,10 @@ public class InMemoryProjectionGraph
     }
 
     /// <inheritdoc />
+    /// <remarks>The in-memory store keeps its rollouts in <see cref="InMemoryProjectionRolloutStorage" />.</remarks>
+    protected override bool CanStoreRollouts => true;
+
+    /// <inheritdoc />
     protected override void onAddProjection(object projection)
     {
         if (projection is ProjectionBase projectionBase)

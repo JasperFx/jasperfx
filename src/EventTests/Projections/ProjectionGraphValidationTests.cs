@@ -192,6 +192,60 @@ public class ProjectionGraphValidationTests
         built.EventTypeName.ShouldBe(registry.EventMappingFor(typeof(PgvCounted)).EventTypeName);
     }
 
+    // ---- StartWhenReleased() on a store without rollouts (jasperfx#1504 follow-up) ----
+
+    [Fact]
+    public void a_version_that_waits_for_a_release_is_refused_on_a_store_without_rollouts()
+    {
+        var graph = new ValidationGraph();
+        var projection = new PgvTallyProjection();
+        projection.Options.StartWhenReleased();
+        graph.All.Add(projection);
+
+        var ex = Should.Throw<InvalidProjectionException>(() => graph.AssertValidity(new object()));
+
+        ex.Message.ShouldContain("does not store projection rollouts, so it could never be released");
+    }
+
+    [Fact]
+    public void a_version_that_waits_for_a_release_is_accepted_on_a_store_that_stores_rollouts()
+    {
+        var graph = new RolloutGraph();
+        var projection = new PgvTallyProjection();
+        projection.Options.StartWhenReleased();
+        graph.All.Add(projection);
+
+        graph.AssertValidity(new object());
+    }
+
+    [Fact]
+    public void an_inline_version_that_waits_gets_only_the_inline_message_on_a_store_without_rollouts()
+    {
+        var graph = new ValidationGraph();
+        var projection = new PgvTallyProjection { Lifecycle = ProjectionLifecycle.Inline };
+        projection.Options.StartWhenReleased();
+        graph.All.Add(projection);
+
+        var ex = Should.Throw<InvalidProjectionException>(() => graph.AssertValidity(new object()));
+
+        ex.Message.ShouldContain("Only an asynchronous projection");
+        ex.Message.ShouldNotContain("does not store projection rollouts");
+    }
+
+    private sealed class RolloutGraph : ProjectionGraph<IJasperFxProjection<FakeOperations>, FakeOperations, FakeSession>
+    {
+        public RolloutGraph() : base(Substitute.For<IEventRegistry>(), "tests")
+        {
+        }
+
+        protected override bool CanStoreRollouts => true;
+
+        protected override void onAddProjection(object projection)
+        {
+            // Nothing
+        }
+    }
+
     private sealed class ValidationGraph : ProjectionGraph<IJasperFxProjection<FakeOperations>, FakeOperations, FakeSession>
     {
         public ValidationGraph() : base(Substitute.For<IEventRegistry>(), "tests")
