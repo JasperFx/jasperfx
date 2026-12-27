@@ -41,6 +41,7 @@ public abstract class LinqComplianceSuite<TFixture> : DocumentStorageComplianceS
         config.AddDocumentType<ComplianceLinqCustomer>();
         config.AddDocumentType<ComplianceLinqOrder>();
         config.AddDocumentType<ComplianceLinqItem>();
+        config.AddDocumentType<ComplianceIndexedDocument>();
     };
 
     protected override Action<DocumentComplianceConfig> Configuration => _configuration;

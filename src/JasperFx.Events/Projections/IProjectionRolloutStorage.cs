@@ -31,9 +31,15 @@ public interface IProjectionRolloutStorage
     Task<bool> TryChangeStateAsync(ProjectionRolloutRecord record, string? expectedState, CancellationToken token);
 
     /// <summary>
-    ///     Store records whatever is there now. <see cref="ProjectionRolloutRecord.StateSince" /> only moves when the
+    ///     Store records whatever their state is now. <see cref="ProjectionRolloutRecord.StateSince" /> only moves when the
     ///     state differs, <see cref="ProjectionRolloutRecord.LastUpdated" /> always does. One round trip.
     /// </summary>
+    /// <remarks>
+    ///     A record with an <see cref="ProjectionRolloutRecord.ObservedAt" /> has that as its
+    ///     <see cref="ProjectionRolloutRecord.LastUpdated" />, or the time of the storage if that is earlier. It is skipped
+    ///     when the stored record was updated after that: the agents of a database move between nodes, and what the
+    ///     node that had them still has to say must not replace what the one that has them now said.
+    /// </remarks>
     Task WriteAsync(IReadOnlyList<ProjectionRolloutRecord> records, CancellationToken token);
 
     /// <summary>
@@ -90,9 +96,16 @@ public sealed record ProjectionRolloutRecord(string ProjectionName, uint Version
     public DateTimeOffset? StateSince { get; init; }
 
     /// <summary>
-    ///     When the record was last written, set by the storage.
+    ///     When the record was last written, or when it was observed if that is known, set by the storage.
     /// </summary>
     public DateTimeOffset? LastUpdated { get; init; }
+
+    /// <summary>
+    ///     For <see cref="IProjectionRolloutStorage.WriteAsync" />: when this was true, in the time of the storage
+    ///     (<see cref="ProjectionRolloutSnapshot.Now" />). Null is the moment it is written. Not stored by itself, it
+    ///     becomes the <see cref="LastUpdated" />.
+    /// </summary>
+    public DateTimeOffset? ObservedAt { get; init; }
 
     /// <summary>
     ///     The scope of what the application that runs the agents of a database reports about it.

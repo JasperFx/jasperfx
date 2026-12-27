@@ -69,7 +69,7 @@ namespace JasperFx.Events.ComplianceTests;
 /// <see cref="IVersioned.Version" />.
 /// </para>
 /// </remarks>
-public abstract class GuidOptimisticConcurrencyCompliance<TFixture> : DocumentStorageComplianceSuite<TFixture>
+public abstract partial class GuidOptimisticConcurrencyCompliance<TFixture> : DocumentStorageComplianceSuite<TFixture>
     where TFixture : DocumentStorageComplianceFixture, new()
 {
     private static readonly Action<DocumentComplianceConfig> _configuration = config =>
@@ -88,6 +88,17 @@ public abstract class GuidOptimisticConcurrencyCompliance<TFixture> : DocumentSt
         // The control. A type with no version member shares the store and must be untouched by any
         // of this.
         config.AddDocumentType<ComplianceWidget>();
+
+        // jasperfx#1503 — the version-checked deletes and expected-version assertions. A soft-deleted
+        // versioned type and a conjoined one, declared unconditionally like the mapped type above: a
+        // fixture that does not replay soft deletes or conjoined tenancy gets plain types, and those
+        // facts skip on their own flags.
+        config.AddDocumentType<ComplianceArchivedShipment>();
+        config.UseOptimisticConcurrency<ComplianceArchivedShipment>();
+        config.SoftDeleted<ComplianceArchivedShipment>();
+        config.AddDocumentType<ComplianceTenantShipment>();
+        config.UseOptimisticConcurrency<ComplianceTenantShipment>();
+        config.Conjoined<ComplianceTenantShipment>();
     };
 
     protected override Action<DocumentComplianceConfig> Configuration => _configuration;

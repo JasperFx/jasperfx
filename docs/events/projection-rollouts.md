@@ -66,7 +66,7 @@ dotnet run -- projections rollouts
 
 A store supports this with three things:
 
-1. Implement `IProjectionRolloutStorage` over a small table of its own, keyed by projection name, version and scope. A rebuild or a reset of event data must leave it alone.
+1. Implement `IProjectionRolloutStorage` over a small table of its own, keyed by projection name, version and scope. A rebuild or a reset of event data must leave it alone. A record with an `ObservedAt` never replaces one that was updated later: the agents of a database move between nodes, and a node that lost them may still have something to say.
 2. Build one `ProjectionRollouts.For(store, storage, logger)` and return it from `IEventStore.ProjectionRollouts`.
 3. In the projection coordinator, override `Rollouts` and give the distributor `StartableShards()` instead of `AllShards()`. If the store overrides `IEventStore.TryDescribeDatabasesAsync()`, call `RefreshAsync()` there too: a host that distributes agents asks for the databases right before the shards.
 
