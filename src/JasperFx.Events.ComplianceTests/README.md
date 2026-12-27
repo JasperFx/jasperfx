@@ -186,6 +186,75 @@ correctness fact about caching is vacuously true of a store that ignored the opt
 suite supplies its own `RecordingAggregateWriteCache` and asserts a nonzero hit count. Same reasoning
 as the gzipped serializer in `BinaryEventSerializationCompliance`.
 
+#### The write cache on every fetch path (jasperfx#1530)
+
+A second file of the same suite, `AggregateWriteCacheCompliance.FetchPaths.cs`, carries the facts Marten's and Polecat's
+`caching_aggregates_on_every_fetch_for_writing_path` and `caching_live_aggregates_for_writing`, Marten's
+`caching_async_aggregates_for_writing` and `aggregate_write_cache_session`, and Fisher's `aggregate_write_cache` and
+`aggregate_write_cache_interleaving` hold between them. Nothing new is enrolled. The facts run over three tallies,
+`WriteCacheInlineTally`, `WriteCacheAsyncTally` and `WriteCacheLiveTally` (one per lifecycle, all enrolled in the
+cache), added to the suite's standard configuration; the live one is registered as a live aggregation where
+`SupportsLiveAggregationRegistration` is true, which is why the suite now picks between two configuration delegates.
+A fact poisons an entry (a `Ticks` of 100 or more, which nothing folded from the stream reaches) to tell a hit from a
+refold, through two additions to `RecordingAggregateWriteCache`: `TryPeek` reads an entry's version without counting a
+take, and `BeforeNextTake` runs a commit once, inside the next `TryTake`.
+
+| Fact | Rows | Gated by |
+|---|---|---|
+| `each_hop_of_a_chain_starts_from_the_hop_before` | lifecycle x `AggregateWriteCachePath` | the path's flag; Live rows by `SupportsCachingLiveAggregatesForWriting` |
+| `a_cache_hit_is_folded_onto_the_cached_aggregate` | lifecycle x path | the same |
+| `a_cache_ahead_of_the_stream_is_not_used` | lifecycle x path | the same |
+| `a_stale_entry_still_yields_the_correct_aggregate` | lifecycle x path | the same |
+| `the_expected_version_is_checked_against_the_stream_not_the_cache` | lifecycle x the two expected-version paths | the same |
+| `an_archived_live_stream_is_not_served_from_the_cache` | every path, Live only | the same, and `ExcludesArchivedEventsFromLiveFetchesForWriting` |
+| `a_tombstoned_stream_is_not_served_from_the_cache` | lifecycle x plain, batched, fetch-many | the same, and `SupportsTombstoneStream` |
+| `fetch_many_for_writing_uses_each_streams_own_baseline` | lifecycle | `SupportsCachingFetchManyForWriting` |
+| `cached_aggregates_do_not_cross_tenants` | lifecycle, plain fetch, its own conjoined store | `SupportsConjoinedEventTenancy` |
+| `a_fetch_that_never_commits_writes_nothing_to_the_cache`, `a_failed_commit_writes_nothing_back` | lifecycle | `SupportsWriteCacheWriteBackOnCommit` |
+| `a_commit_between_the_reads_is_not_folded_twice` | lifecycle x cold or warm cache | `SupportsWriteCacheInterleaving` |
+
+`AggregateWriteCachePath` is `Plain` (`FetchForWriting(id)`, ungated: the path the rest of the suite already pins),
+`ExpectedVersion`, `Exclusive`, `Batched`, `BatchedWithExpectedVersion`, `BatchedExclusive` and `FetchMany`. The new
+flags, all on the fixture in `EventStoreComplianceFixture.WriteCachePaths.cs` and all default **false**. None has a
+hook: every path is already on `IEventStoreOperations` or `IComplianceBatch`, so a flag only says that the store
+consults the cache there.
+
+| Flag | Turns on |
+|---|---|
+| `SupportsCachingLiveAggregatesForWriting` | the Live rows |
+| `ExcludesArchivedEventsFromLiveFetchesForWriting` | with the Live flag, the archived-stream fact. On where a Live fetch leaves an archived stream's events out (Marten, Polecat); Fisher keeps them, so serving its entry gives the same answer and it leaves this off |
+| `SupportsCachingExpectedVersionFetchesForWriting` | `ExpectedVersion` rows |
+| `SupportsCachingExclusiveFetchesForWriting` | `Exclusive` rows |
+| `SupportsCachingBatchedFetchesForWriting` | the three batched rows; also needs `SupportsBatchedAggregateFetching` |
+| `SupportsCachingFetchManyForWriting` | `FetchMany` rows and the fetch-many baseline fact |
+| `SupportsWriteCacheWriteBackOnCommit` | the two facts that nothing is written without a commit the session owns |
+| `SupportsWriteCacheInterleaving` | the commit-between-the-reads facts. Only for a store whose fetching session holds no lock and no open transaction when it calls `TryTake`, since the hook commits from another session there and waits for it |
+
+What the facts leave out on purpose, because the stores differ and none is wrong: the version an entry is labelled
+with (Marten labels an Inline entry with the committed version, Polecat and Fisher with the version fetched), how many
+events a hit replays (a metric each store measures its own way, so the chain asserts the hit count and the state of
+every hop instead), whether an archived stream's events are in a Live fold (Fisher keeps them), and Marten's up-front
+stream lock under `FetchManyForWriting`. Folding the session's own events onto the instance the cache will get back is
+`reading_back_after_an_append_does_not_double_count_the_next_fetch_for_writing`; enrolling the suite under
+`UseIdentityMapForAggregatesAxis` runs it with the identity map for aggregates on, which is the shape of Marten's and
+Polecat's `folding_this_sessions_own_events*` tests. JasperFx/marten#6467 is still open and has no fact.
+
+**The async fetch races stay with Marten and Polecat.** Their `async_fetch_edge_cases`,
+`async_fetch_reads_in_a_safe_order` and `async_fetch_under_concurrent_writes` make the daemon write, advance or delete a
+snapshot, or an append commit, between an Async fetch's snapshot read and its events read. A shared
+"run this between the fetch's reads" hook cannot express how either store gets there. Marten sends both reads in one
+batched round trip, so its `PauseTheFirstRead` session logger holds the first *statement* on an advisory lock while the
+change commits, and relies on PostgreSQL's per-statement snapshot to make the change invisible to that read and visible
+to the next. Polecat sends the reads separately and runs the change from its session's `BeforeExecuteAsync` test seam,
+selected by SQL text. A hook taking a callback fits Polecat and not Marten, and one that held a statement would be
+Marten's logger behind an interface. Fisher folds the stream in one read and has no such race. The cache's own
+version of the race, a commit between the version read and the fold, is shared as
+`a_commit_between_the_reads_is_not_folded_twice`, because it needs no hook: `BeforeNextTake` runs where the store takes
+the cache.
+
+The in-memory reference store has no aggregate write cache and does not enroll the suite, so these facts have only
+compiled here. `InMemoryEventStoreTests/recording_aggregate_write_cache_tests.cs` covers `TryPeek` and `BeforeNextTake`.
+
 `SingleTagProjectionCompliance` (jasperfx#1420) is opt-in through
 `IComplianceStoreRegistrar.AddSingleTagProjection<TDoc, TTag, TId>(lifecycle)`. Each store's
 `SingleTagProjection` derives from its own `MultiStreamProjection<TDoc, TId>`, so the suite cannot name it, and

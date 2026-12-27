@@ -119,21 +119,25 @@ public partial class CachedLiveLedger
 /// feature being reintroduced, not a test needing a gate.
 /// </para>
 /// <para>
-/// <b>When an entry is written is not pinned here</b>, because not every store has moved to
-/// <see cref="AggregateWriteCacheSession" />, which writes back only after a commit. Marten's Async
-/// plan still stores at fetch time. The difference is observable: a fetch that appends nothing may
-/// never warm the cache at all. Every arrange step here therefore fetches, appends and commits, so it
-/// warms the cache under either policy.
+/// <b>When an entry is written is pinned only behind a flag.</b> A store on
+/// <see cref="AggregateWriteCacheSession" /> writes back only after a commit it owns, and says so with
+/// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsWriteCacheWriteBackOnCommit" />
+/// (jasperfx#1530). Every arrange step here fetches, appends and commits, so it warms the cache under
+/// either policy.
+/// </para>
+/// <para>
+/// <b>The fetch paths beyond the plain one</b> (jasperfx#1530) are the facts of the second file of this class,
+/// each path and the Live lifecycle behind its own flag: see <see cref="AggregateWriteCachePath" />.
 /// </para>
 /// </remarks>
-public abstract class AggregateWriteCacheCompliance<TFixture, TOperations, TQuerySession>
+public abstract partial class AggregateWriteCacheCompliance<TFixture, TOperations, TQuerySession>
     : EventStoreComplianceSuite<TFixture, TOperations, TQuerySession>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations
 {
     private static readonly RecordingAggregateWriteCache _cache = new();
 
-    private static readonly Action<ComplianceStoreConfig> _configuration = config =>
+    private static void configureStore(ComplianceStoreConfig config, bool registerLiveAggregations)
     {
         config.SchemaName = "compliance_aggregate_cache";
         config.Snapshot<CachedLedger>(SnapshotLifecycle.Inline);
@@ -144,9 +148,19 @@ public abstract class AggregateWriteCacheCompliance<TFixture, TOperations, TQuer
         // the store's opt-in check rather than about which cache it happened to be handed.
         config.CacheAggregatesForWriting<CachedLedger>(_cache);
         config.CacheAggregatesForWriting<CachedJournal>(_cache);
-    };
 
-    protected override Action<ComplianceStoreConfig> Configuration => _configuration;
+        // jasperfx#1530: the tallies the fetch-path facts use, one per lifecycle
+        configureTallies(config, registerLiveAggregations);
+    }
+
+    // Two delegates rather than one, because whether the live tally is registered as a live aggregation depends on
+    // the fixture, and the fixture keys its store on the delegate's identity
+    private static readonly Action<ComplianceStoreConfig> _registeredConfiguration = config => configureStore(config, true);
+    private static readonly Action<ComplianceStoreConfig> _unregisteredConfiguration = config => configureStore(config, false);
+
+    protected override Action<ComplianceStoreConfig> Configuration => theFixture.SupportsLiveAggregationRegistration
+        ? _registeredConfiguration
+        : _unregisteredConfiguration;
 
     protected RecordingAggregateWriteCache TheCache => _cache;
 
@@ -157,7 +171,7 @@ public abstract class AggregateWriteCacheCompliance<TFixture, TOperations, TQuer
 
     private static Action<ComplianceStoreConfig> liveConfiguration(bool register) => config =>
     {
-        _configuration(config);
+        configureStore(config, register);
         config.SchemaName = "compliance_aggregate_cache_live";
         if (register)
         {
