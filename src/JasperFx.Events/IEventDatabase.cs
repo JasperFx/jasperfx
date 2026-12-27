@@ -13,6 +13,14 @@ public interface IEventDatabase
     string Identifier { get; }
     
     Uri DatabaseUri { get; }
+
+    /// <summary>
+    ///     Identifies the database server, for what all databases on it share: the limit on building new projection
+    ///     versions (marten#6420). A store that knows the port returns
+    ///     <see cref="JasperFx.Descriptors.DatabaseDescriptor.ServerKey" />, because the default only has the host in
+    ///     <see cref="DatabaseUri" />, and takes two servers on one host for the same.
+    /// </summary>
+    string ServerKey => DatabaseUri.Authority;
     
     /// <summary>
     ///     *If* a projection daemon has been started for this database, this
