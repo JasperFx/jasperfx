@@ -206,4 +206,111 @@ public class DatabaseDescriptorTests
             Engine = "postgresql", ServerName = "server1", Port = 5432, DatabaseName = "db1"
         }.ShouldBeSerializable();
     }
+
+    private DatabaseDescriptor server(string serverName, int? port = null, string databaseName = "db1")
+        => new(this) { Engine = "postgresql", ServerName = serverName, Port = port, DatabaseName = databaseName };
+
+    [Fact]
+    public void the_server_key_is_the_host_and_the_port()
+        => server("localhost", 5432).ServerKey.ShouldBe("localhost:5432");
+
+    [Fact]
+    public void the_server_key_tells_co_hosted_clusters_apart()
+    {
+        // The reason it exists: neither DatabaseUri()'s host nor DatabaseId.Server carries the port, so
+        // these two look like one server to both.
+        var first = server("localhost", 5432);
+        var second = server("localhost", 5433);
+
+        first.DatabaseUri().Host.ShouldBe(second.DatabaseUri().Host);
+        new DatabaseId(first.ServerName, first.DatabaseName).Server
+            .ShouldBe(new DatabaseId(second.ServerName, second.DatabaseName).Server);
+
+        first.ServerKey.ShouldNotBe(second.ServerKey);
+    }
+
+    [Fact]
+    public void databases_on_one_server_share_the_server_key()
+        => server("db-host", 5432, "orders").ServerKey.ShouldBe(server("db-host", 5432, "billing").ServerKey);
+
+    [Fact]
+    public void a_null_port_leaves_the_host_alone()
+        => server("db-host").ServerKey.ShouldBe("db-host");
+
+    [Fact]
+    public void a_null_port_assumes_no_default_port()
+    {
+        // Unknown is not 5432: the two may or may not be the same server, and guessing would merge them.
+        server("db-host").ServerKey.ShouldNotBe(server("db-host", 5432).ServerKey);
+    }
+
+    [Fact]
+    public void a_sql_server_data_source_carries_its_port_in_the_server_name()
+        => server("db-host,1433").ServerKey.ShouldBe("db-host:1433");
+
+    [Fact]
+    public void a_sql_server_data_source_may_have_spaces_around_the_comma()
+        => server(" db-host , 1433 ").ServerKey.ShouldBe("db-host:1433");
+
+    [Fact]
+    public void a_port_in_the_server_name_matches_the_same_port_in_the_port_property()
+        => server("db-host,1433").ServerKey.ShouldBe(server("db-host", 1433).ServerKey);
+
+    [Fact]
+    public void sql_server_instances_on_one_host_on_different_ports_are_different_servers()
+        => server("db-host,1433").ServerKey.ShouldNotBe(server("db-host,1434").ServerKey);
+
+    [Fact]
+    public void the_port_property_wins_over_a_port_in_the_server_name()
+        => server("db-host,1433", 1500).ServerKey.ShouldBe("db-host:1500");
+
+    [Fact]
+    public void a_comma_without_a_number_is_dropped_with_no_port()
+        => server("db-host,").ServerKey.ShouldBe("db-host");
+
+    [Fact]
+    public void a_named_instance_stays_part_of_the_host()
+    {
+        server(@"db-host\SQLEXPRESS").ServerKey.ShouldBe(@"db-host\sqlexpress");
+        server(@"db-host\SQLEXPRESS").ServerKey.ShouldNotBe(server(@"db-host\OTHER").ServerKey);
+    }
+
+    [Fact]
+    public void the_host_is_not_case_sensitive()
+        => server("DB-Host", 5432).ServerKey.ShouldBe(server("db-host", 5432).ServerKey);
+
+    [Fact]
+    public void an_ipv6_host_is_bracketed_before_the_port()
+    {
+        server("::1", 5432).ServerKey.ShouldBe("[::1]:5432");
+        server("[::1]", 5432).ServerKey.ShouldBe("[::1]:5432");
+        server("::1").ServerKey.ShouldBe("::1");
+    }
+
+    [Fact]
+    public void the_server_key_is_empty_when_the_server_is_unknown()
+    {
+        server("").ServerKey.ShouldBeEmpty();
+        server("", 5432).ServerKey.ShouldBeEmpty();
+        new DatabaseDescriptor().ServerKey.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void the_server_key_changes_neither_the_database_uri_nor_the_database_id()
+    {
+        var descriptor = server("db-host,1433");
+        descriptor.DatabaseUri().ShouldBe(new Uri("postgresql://db-host/db1"));
+        new DatabaseId(descriptor.ServerName, descriptor.DatabaseName).Server.ShouldBe("db-host,1433");
+    }
+
+    [Fact]
+    public void the_server_key_is_not_serialized_but_survives_a_round_trip()
+    {
+        var descriptor = server("db-host", 5432);
+
+        var json = System.Text.Json.JsonSerializer.Serialize(descriptor);
+        json.ShouldNotContain(nameof(DatabaseDescriptor.ServerKey));
+
+        System.Text.Json.JsonSerializer.Deserialize<DatabaseDescriptor>(json)!.ServerKey.ShouldBe("db-host:5432");
+    }
 }

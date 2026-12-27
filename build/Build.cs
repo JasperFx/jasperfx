@@ -80,7 +80,7 @@ partial class Build : NukeBuild
                 .EnableNoRestore());
         });
 
-    Target Test => _ => _.DependsOn(TestCore, TestCodegen, TestCodegenFSharp, TestCommandLine, TestEvents, TestEventStore, TestInMemoryEventStore, TestStress, TestSourceGenerators, TestAspire, TestMicrosoftExtensionsAI, TestDynamicLinq, SmokeTestAot, SmokeTestBuildTargets);
+    Target Test => _ => _.DependsOn(TestCore, TestCodegen, TestCodegenFSharp, TestCommandLine, TestEvents, TestEventStore, TestInMemoryEventStore, TestStress, TestSourceGenerators, TestAspire, TestAspNetCore, TestMicrosoftExtensionsAI, TestDynamicLinq, SmokeTestAot, SmokeTestBuildTargets);
     
     Target TestCore => _ => _
         .DependsOn(Compile)
@@ -230,6 +230,21 @@ partial class Build : NukeBuild
             ReportRunTag("TestAspire");
             DotNetTest(c => c
                 .SetProcessAdditionalArguments("--project", Solution.src.JasperFx_Aspire_Tests)
+                .SetConfiguration(Configuration)
+                .EnableNoBuild()
+                .EnableNoRestore());
+        });
+
+    // jasperfx#1537: the store-neutral ETag, conditional-response and cursor-envelope logic the stores'
+    // ASP.NET Core packages share. Its own project so the shared framework never reaches EventTests.
+    Target TestAspNetCore => _ => _
+        .DependsOn(Compile)
+        .Executes(() =>
+        {
+            ReportRunTag("TestAspNetCore");
+            DotNetTest(c => c
+                .SetProcessAdditionalArguments("--project", Solution.src.JasperFx_Events_AspNetCore_Tests)
+                .SetFramework(Framework)
                 .SetConfiguration(Configuration)
                 .EnableNoBuild()
                 .EnableNoRestore());
@@ -701,7 +716,8 @@ partial class Build : NukeBuild
                 Solution.src.JasperFx_SourceGenerator,
                 Solution.src.JasperFx_Aspire,
                 Solution.src.JasperFx_Events_MicrosoftExtensionsAI,
-                Solution.src.JasperFx_Events_InMemory
+                Solution.src.JasperFx_Events_InMemory,
+                Solution.src.JasperFx_Events_AspNetCore
             };
 
             foreach (var project in projects)

@@ -29,7 +29,11 @@ public partial class InMemoryEventOperations : EventOperationsBase, IEventStoreO
 
     internal IReadOnlyList<StreamAction> PendingStreams => _streams.Values.ToList();
 
-    internal void ClearPendingStreams() => _streams.Clear();
+    internal void ClearPendingStreams()
+    {
+        _streams.Clear();
+        _versionsPinnedForCommit.Clear();
+    }
 
     /// <inheritdoc />
     public IEvent BuildEvent(object data) => Registry.BuildEvent(data);

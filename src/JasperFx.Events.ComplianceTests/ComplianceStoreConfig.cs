@@ -140,6 +140,17 @@ public sealed class ComplianceStoreConfig
     public bool EnableHeaders { get; set; }
 
     /// <summary>
+    /// Keep the aggregate <c>FetchForWriting</c> loaded for the session and hand it back to the session's next read
+    /// (jasperfx#1525). Off by default, and spelled differently in each store: Marten's
+    /// <c>Events.UseIdentityMapForAggregates</c>, Polecat's <c>Projections.UseIdentityMapForAggregates</c>. A fixture
+    /// honours it only when it declares
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsIdentityMapForAggregates" />; the
+    /// usual way to set it is
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.UseIdentityMapForAggregatesAxis" />.
+    /// </summary>
+    public bool UseIdentityMapForAggregates { get; set; }
+
+    /// <summary>
     /// Slice the event store by tenant within one database — "conjoined" tenancy, where every
     /// stream and event carries a tenant id and reads are scoped to one tenant.
     /// </summary>
@@ -157,6 +168,19 @@ public sealed class ComplianceStoreConfig
     /// </para>
     /// </remarks>
     public bool ConjoinedEventTenancy { get; set; }
+
+    /// <summary>
+    /// Store every document conjoined, with a tenant id on each row — Marten's, Polecat's and Fisher's
+    /// <c>Policies.AllDocumentsAreMultiTenanted()</c> (jasperfx#1534).
+    /// </summary>
+    /// <remarks>
+    /// A plain property the fixture resolves, for the same reason as <see cref="ConjoinedEventTenancy" />: every store
+    /// spells it the same way, on its own options. Only the conjoined facts of
+    /// <c>MultiDatabaseTenancyCompliance</c> set it, gated by
+    /// <c>EventStoreComplianceFixture.SupportsQueryAcrossConjoinedTenants</c>, so a fixture that has not turned that
+    /// flag on can ignore it.
+    /// </remarks>
+    public bool AllDocumentsConjoined { get; set; }
 
     /// <summary>
     /// Refuse the default tenant, so that every session and every reader has to name a tenant
