@@ -66,6 +66,9 @@ public class ConditionalWaiterTests
         public int Subscribers => Volatile.Read(ref _subscribers);
         public Event? PublishDuringSubscribe { get; init; }
 
+        // Holds up Dispose, as an observable that takes a lock to remove a subscriber can
+        public TimeSpan DisposeDelay { get; init; }
+
         public IDisposable Subscribe(IObserver<Event> observer)
         {
             Interlocked.Increment(ref _subscribers);
@@ -79,7 +82,9 @@ public class ConditionalWaiterTests
 
             public void Dispose()
             {
-                if (Interlocked.Exchange(ref _disposed, 1) == 0) Interlocked.Decrement(ref parent._subscribers);
+                if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+                if (parent.DisposeDelay > TimeSpan.Zero) Thread.Sleep(parent.DisposeDelay);
+                Interlocked.Decrement(ref parent._subscribers);
             }
         }
     }
@@ -93,6 +98,34 @@ public class ConditionalWaiterTests
         await Should.ThrowAsync<TimeoutException>(waiter.Completion);
 
         observable.Subscribers.ShouldBe(0);
+    }
+
+    // The waiter completed its task first and unsubscribed afterward, so a caller awaiting Completion could run, on
+    // another thread, while the waiter was still subscribed
+    [Fact]
+    public async Task a_waiter_whose_time_is_up_has_unsubscribed_by_the_time_it_reports_the_timeout()
+    {
+        var observable = new FakeObservable { DisposeDelay = TimeSpan.FromMilliseconds(250) };
+        var waiter = new ConditionalWaiter<Event, Event>(e => e.Name == "done", observable, TimeSpan.FromMilliseconds(50));
+
+        await Should.ThrowAsync<TimeoutException>(waiter.Completion);
+
+        observable.Subscribers.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task a_match_has_unsubscribed_by_the_time_it_reports_the_event()
+    {
+        var observable = new FakeObservable { DisposeDelay = TimeSpan.FromMilliseconds(250) };
+        var waiter = new ConditionalWaiter<Event, Event>(e => e.Name == "done", observable, TimeSpan.FromSeconds(30));
+
+        var match = Task.Run(() => waiter.OnNext(new Event("done")), TestContext.Current.CancellationToken);
+
+        (await waiter.Completion.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken)).Name
+            .ShouldBe("done");
+        observable.Subscribers.ShouldBe(0);
+
+        await match;
     }
 
     [Fact]
