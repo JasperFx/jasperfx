@@ -170,7 +170,7 @@ public enum ComplianceSessionKind
 /// inside a command handler, and it is easy to lose when a store optimises the snapshot read.
 /// </para>
 /// </remarks>
-public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
+public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
     : EventStoreComplianceSuite<TFixture, TOperations, TQuerySession>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations
@@ -234,6 +234,26 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
             config.AddEventType<SessionCounterBumped>();
             config.AddEventType<SessionCounterReplaced>();
         }
+
+        // jasperfx#1524: the ProjectLatestForCommit trace, registered the same way as the tab, and the event metadata it
+        // copies, so the facts can tell what the call stamped from what the commit did
+        if (_identity == StreamIdentity.AsString)
+        {
+            registerCounter<StringComplianceCommitTrace>(config, lifecycle);
+        }
+        else
+        {
+            registerCounter<ComplianceCommitTrace>(config, lifecycle);
+        }
+
+        if (lifecycle == ProjectionLifecycle.Live)
+        {
+            config.AddEventType<CommitTraceOpened>();
+            config.AddEventType<CommitTraceScanned>();
+        }
+
+        config.EnableCorrelationTracking = true;
+        config.EnableUserNameTracking = true;
     };
 
     private static void registerCounter<TCounter>(ComplianceStoreConfig config, ProjectionLifecycle lifecycle)
@@ -908,7 +928,7 @@ public abstract class FetchLatestComplianceBase<TFixture, TOperations, TQuerySes
 /// every item after it depends on it stopping in the right place.
 /// </para>
 /// </remarks>
-public abstract class AsyncFetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
+public abstract partial class AsyncFetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
     : FetchLatestComplianceBase<TFixture, TOperations, TQuerySession, TTab>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations

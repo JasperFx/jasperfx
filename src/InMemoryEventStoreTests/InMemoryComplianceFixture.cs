@@ -91,6 +91,18 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     private static InMemoryDocumentSession concrete(IInMemoryDocumentSession session) => (InMemoryDocumentSession)session;
 
+    // jasperfx#1524: the reference store's ProjectLatestForCommit, so the shared facts run here
+    public override bool SupportsProjectLatestForCommit => true;
+
+    public override ValueTask<T?> ProjectLatestForCommitAsync<T>(IInMemoryDocumentSession session, object streamId,
+        CancellationToken token) where T : class
+        => streamId is Guid id
+            ? concrete(session).Events.ProjectLatestForCommit<T>(id, token)
+            : concrete(session).Events.ProjectLatestForCommit<T>((string)streamId, token);
+
+    public override void EjectAllPendingChanges(IInMemoryDocumentSession session)
+        => concrete(session).EjectAllPendingChanges();
+
     public override IEventRegistry Registry => Store.Events;
 
     public override IEnumerable<Type> AllAggregateTypes() => Store.Projections.AllAggregateTypes();
@@ -124,6 +136,30 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
         ProjectionLagHealthCheckSettings settings)
         => ProjectionLagHealthCheck.CreateRegistration<InMemoryDocumentStore>(ProjectionLagHealthCheck.DefaultName,
             settings, store => store.Projections.All, (store, _) => store.AllDatabases(), ["InMemory", "AsyncDaemon"]);
+
+    // jasperfx#1532: the reference store for the shared parked-identities and high-water checks. Its progression
+    // carries no shard failure, so the parked check reads the running daemon's agents for a shard paused at the cap.
+    public override bool SupportsParkedIdentityHealthCheck => true;
+
+    public override HealthCheckRegistration ParkedIdentityHealthCheckRegistration()
+        => ParkedIdentityHealthCheck.CreateRegistration<InMemoryDocumentStore>(ParkedIdentityHealthCheck.DefaultName,
+            (store, _) => store.AllDatabases(),
+            (services, _, _) => new ValueTask<IReadOnlyList<IProjectionDaemon>>(
+                services.GetService(typeof(IProjectionDaemon)) is IProjectionDaemon daemon
+                    ? [daemon]
+                    : Array.Empty<IProjectionDaemon>()),
+            ["InMemory", "AsyncDaemon", "Parked"]);
+
+    public override bool SupportsHighWaterMarkHealthCheck => true;
+
+    public override HealthCheckRegistration HighWaterMarkHealthCheckRegistration(HighWaterMarkHealthSettings settings)
+        => HighWaterMarkHealthCheck.CreateRegistration<InMemoryDocumentStore>(HighWaterMarkHealthCheck.DefaultName,
+            settings,
+            store => HighWaterMarkHealth.ScopeFor(store.Projections.HasAnyAsyncProjections(), DaemonMode.Solo, false),
+            (_, store, _) => store.AllDatabases(),
+            observe: null,
+            coordinator: null,
+            ["InMemory", "AsyncDaemon", "HighWater"]);
 
     // jasperfx#1317: the reference implementation of the tag value listing
     public override bool SupportsTagValueListing => true;
@@ -205,6 +241,10 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // jasperfx#1527: an async projection is folded up to its shard's committed position, inside one commit. No
     // composites, so SupportsSingleTagProjectionsInComposites stays false.
     public override bool SupportsSingleTagRebuildOfAsyncProjections => true;
+
+    // jasperfx#1529: BuildEvent ends in EventRegistry's, which appends a union as its active case, and AddEventType
+    // registers a union's cases. The facts exist only on net11.0.
+    public override bool SupportsUnionTypes => true;
 
     // jasperfx#985: the store is an IEventStore
     public override IEventStore EventStore => Store;
