@@ -15,7 +15,7 @@ namespace JasperFx.Events.Projections;
 
 [UnconditionalSuppressMessage("Trimming", "IL2072:DynamicallyAccessedMembers",
     Justification = "Class-level: reflects on registered projection Type values via TypeExtensions.Closes(...). The projection types are preserved at the registration boundary on the caller side.")]
-public abstract class ProjectionGraph<TProjection, TOperations, TQuerySession> : DaemonSettings, IEventSubscriptionRegistrar
+public abstract partial class ProjectionGraph<TProjection, TOperations, TQuerySession> : DaemonSettings, IEventSubscriptionRegistrar
     where TOperations : TQuerySession, IStorageOperations
     where TProjection : IJasperFxProjection<TOperations>
 {

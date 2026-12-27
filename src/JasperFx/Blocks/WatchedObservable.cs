@@ -24,10 +24,9 @@ public class WatchedObservable<T> : IObservable<T>, IDisposable
 
     public IDisposable Subscribe(IObserver<T> observer)
     {
-        if (!_listeners.Contains(observer))
-        {
-            _listeners = _listeners.Add(observer);
-        }
+        // jasperfx#1541: a read, a change and a write with no lock lost one of two subscriptions made at once
+        ImmutableInterlocked.Update(ref _listeners,
+            static (listeners, o) => listeners.Contains(o) ? listeners : listeners.Add(o), observer);
 
         return new Unsubscriber(this, observer);
     }
@@ -72,7 +71,7 @@ public class WatchedObservable<T> : IObservable<T>, IDisposable
 
         public void Dispose()
         {
-            _tracker._listeners = _tracker._listeners.Remove(_observer);
+            ImmutableInterlocked.Update(ref _tracker._listeners, static (listeners, o) => listeners.Remove(o), _observer);
         }
     }
 }

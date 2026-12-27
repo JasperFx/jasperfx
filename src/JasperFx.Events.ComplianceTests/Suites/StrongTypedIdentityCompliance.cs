@@ -368,6 +368,73 @@ public abstract class StrongTypedIdentityCompliance<TFixture, TOperations, TQuer
         payment.Settled.ShouldBeTrue();
     }
 
+    /// <summary>
+    /// marten#6148 (jasperfx#1525): an inline aggregate with a strong-typed id, read by its stream's Guid in the session
+    /// that fetched it for writing. <c>ProjectLatest</c> evicted it from the identity map by the Guid, which the map is
+    /// not keyed by, so the commit folded the pending event onto the instance <c>ProjectLatest</c> had already folded
+    /// it onto, and stored the aggregate counted twice.
+    /// </summary>
+    [Theory]
+    [InlineData(ComplianceSessionKind.Lightweight)]
+    [InlineData(ComplianceSessionKind.Identity)]
+    public async Task project_latest_on_an_inline_strong_typed_id_aggregate_stores_the_committed_state(
+        ComplianceSessionKind kind)
+    {
+        if (kind == ComplianceSessionKind.Identity)
+        {
+            Assert.SkipUnless(theFixture.SupportsIdentitySessions, "This event store has no identity-map session.");
+        }
+
+        var streamId = await aPaymentAsync(new PaymentRaised(100m));
+
+        await using (var session = kind == ComplianceSessionKind.Identity
+                         ? theFixture.OpenIdentitySession()
+                         : OpenSession())
+        {
+            var stream = await EventsFor(session).FetchForWriting<CompliancePayment>(streamId, Cancellation);
+            stream.AppendOne(new PaymentSettled(25m));
+
+            var projected = await EventsFor(session).ProjectLatest<CompliancePayment>(streamId, Cancellation);
+            projected.ShouldNotBeNull();
+            projected.Id.Value.ShouldBe(streamId);
+            projected.Outstanding.ShouldBe(75m);
+
+            await SaveChangesAsync(session);
+        }
+
+        // The inline snapshot as stored, then a fold of the stream: settled once, not twice.
+        await using var reader = OpenSession();
+        var stored = await EventsFor(reader).FetchLatest<CompliancePayment>(streamId, Cancellation);
+        stored.ShouldNotBeNull();
+        stored.Id.Value.ShouldBe(streamId);
+        stored.Outstanding.ShouldBe(75m);
+
+        var live = await EventsFor(reader).AggregateStreamAsync<CompliancePayment>(streamId, token: Cancellation);
+        live.ShouldNotBeNull();
+        live.Outstanding.ShouldBe(75m);
+    }
+
+    /// <summary>
+    /// marten#6148's other half: <c>FetchLatest</c> and <c>ProjectLatest</c> of an inline strong-typed-id aggregate, by
+    /// the stream's Guid and by the wrapper, where a store with its aggregate identity map off refused the id type.
+    /// </summary>
+    [Fact]
+    public async Task fetch_latest_on_an_inline_strong_typed_id_aggregate()
+    {
+        var streamId = await aPaymentAsync(new PaymentRaised(100m));
+
+        await using var session = OpenSession();
+        (await EventsFor(session).FetchLatest<CompliancePayment>(streamId, Cancellation))
+            .ShouldNotBeNull().Outstanding.ShouldBe(100m);
+        (await EventsFor(session).FetchLatest<CompliancePayment, CompliancePaymentId>(
+                new CompliancePaymentId(streamId), Cancellation))
+            .ShouldNotBeNull().Outstanding.ShouldBe(100m);
+
+        EventsFor(session).Append(streamId, new PaymentSettled(40m));
+        (await EventsFor(session).ProjectLatest<CompliancePayment>(streamId, Cancellation))
+            .ShouldNotBeNull().Outstanding.ShouldBe(60m);
+    }
+
     // ---------- String-backed ----------
 
     [Fact]

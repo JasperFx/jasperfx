@@ -535,15 +535,34 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         var compactedMarker = slice.FastForwardForCompacting();
         var starting = slice.Snapshot;
 
+        TDoc? result = default;
+        ActionType action = default;
+        var determined = false;
+
         if (Projection.MatchesAnyDeleteType(slice.Events()))
         {
-            return new RefoldResult(ActionType.Delete, default,
-                slice.Events().LastOrDefault() ?? compactedMarker ?? lastPrefolded,
-                wouldArchiveStream(slice, starting != null)) { Slice = slice };
+            // jasperfx#1536: as in ApplyChangesAsync, a later event can create the document again after a
+            // DeleteEvent<T>() event; only a verdict that ends with a document leaves the delete short-circuit.
+            if (deleteIsFollowedByRecreatingEvents(slice.Events()))
+            {
+                (result, action) = await Projection.DetermineActionAsync(operations, starting, id, identitySetter,
+                    slice.Events(), cancellation).ConfigureAwait(false);
+                determined = recreatesTheDocument(result, action);
+            }
+
+            if (!determined)
+            {
+                return new RefoldResult(ActionType.Delete, default,
+                    slice.Events().LastOrDefault() ?? compactedMarker ?? lastPrefolded,
+                    wouldArchiveStream(slice, starting != null)) { Slice = slice };
+            }
         }
 
-        var (result, action) = await Projection.DetermineActionAsync(operations, starting, id, identitySetter,
-            slice.Events(), cancellation).ConfigureAwait(false);
+        if (!determined)
+        {
+            (result, action) = await Projection.DetermineActionAsync(operations, starting, id, identitySetter,
+                slice.Events(), cancellation).ConfigureAwait(false);
+        }
 
         if (action == ActionType.Nothing)
         {

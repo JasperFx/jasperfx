@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitepress'
 import { withMermaid } from 'vitepress-plugin-mermaid'
+import blockEmbedPlugin from 'markdown-it-block-embed'
 
 export default withMermaid(
   defineConfig({
@@ -29,9 +30,12 @@ export default withMermaid(
             { text: 'Marten', link: 'https://martendb.io' },
             { text: 'Wolverine', link: 'https://wolverinefx.io' },
             { text: 'Weasel', link: 'https://weasel.jasperfx.net' },
+            { text: 'Polecat', link: 'https://polecat.jasperfx.net' },
+            { text: 'Fisher', link: 'https://fisher.jasperfx.net' },
             { text: 'GitHub', link: 'https://github.com/JasperFx/jasperfx' }
           ]
-        }
+        },
+        { text: 'Support Plans', link: 'https://jasperfx.net/support-plans/' }
       ],
 
       sidebar: [
@@ -63,7 +67,8 @@ export default withMermaid(
             { text: 'Unit Testing Handlers', link: '/events/unit-testing-handlers' },
             { text: 'Tagging Events for DCB', link: '/events/dcb-tags' },
             { text: 'Parking a Failing Identity', link: '/events/parked-identities' },
-            { text: 'Releasing a Projection Version', link: '/events/projection-rollouts' }
+            { text: 'Releasing a Projection Version', link: '/events/projection-rollouts' },
+            { text: 'ASP.NET Core Helpers', link: '/events/aspnetcore' }
           ]
         },
         {
@@ -115,7 +120,8 @@ export default withMermaid(
           items: [
             { text: 'CritterStackDefaults', link: '/configuration/critter-stack-defaults' },
             { text: 'JasperFxOptions', link: '/configuration/jasperfx-options' },
-            { text: 'Tenant Id Casing', link: '/configuration/tenant-id-case' }
+            { text: 'Tenant Id Casing', link: '/configuration/tenant-id-case' },
+            { text: 'Database Descriptors', link: '/configuration/database-descriptors' }
           ]
         },
         {
@@ -178,6 +184,12 @@ export default withMermaid(
 
       search: {
         provider: 'local'
+      }
+    },
+
+    markdown: {
+      config: (md) => {
+        md.use(blockEmbedPlugin)
       }
     },
 
