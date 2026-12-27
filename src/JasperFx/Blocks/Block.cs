@@ -28,6 +28,12 @@ public class Block<T> : BlockBase<T>
     private uint _count = 0;
     private Exception? _failure;
 
+    // jasperfx#1539: 1 once WaitForCompletionAsync has started. A reader that sees the latch while it is set keeps going
+    // until nothing is left, where Complete() alone stops it at the latch. _drain is the one drain every caller awaits.
+    private int _draining;
+    private Task? _drain;
+    private readonly object _drainLock = new();
+
     // An unbounded block with several readers hands items over through a queue of its own instead of the channel
     // (wolverine#6183); null otherwise. See WorkQueue for why.
     private readonly WorkQueue? _queue;
@@ -136,8 +142,22 @@ public class Block<T> : BlockBase<T>
     /// </summary>
     public Exception? Failure => Volatile.Read(ref _failure);
 
-    public override async Task WaitForCompletionAsync()
+    public override Task WaitForCompletionAsync()
     {
+        // jasperfx#1539: every caller awaits the one drain. Each caller used to run a drain loop of its own, so a second
+        // caller ran items beside the first, two at once and out of order on a one-worker block.
+        lock (_drainLock)
+        {
+            return _drain ??= drainAsync();
+        }
+    }
+
+    private async Task drainAsync()
+    {
+        // jasperfx#1539: the readers do the draining, as many as the block has. They used to stop at the latch and leave
+        // the rest to a loop here that ran it one item at a time, however many workers the block had. Set before the
+        // latch, with a full fence, so a reader that sees the latch from here sees this too
+        Interlocked.Exchange(ref _draining, 1);
         Complete();
 
         if (_count == 0) return;
@@ -149,78 +169,28 @@ public class Block<T> : BlockBase<T>
         // should still complete quietly.
         if (_failure != null) return;
 
-        if (_queue != null)
-        {
-            // The readers stopped at the latch; whatever they left behind is drained here, as the channel's is below
-            while (!Cancellation.IsCancellationRequested && _queue.TryDequeue(out var queued))
-            {
-                try
-                {
-                    await _action(queued, Cancellation);
-                }
-                catch (Exception e)
-                {
-                    try
-                    {
-                        _onError(queued, e);
-                    }
-                    catch (Exception exception)
-                    {
-                        Debug.WriteLine("Unable to apply error handling on channel");
-                        Debug.WriteLine(exception);
-                    }
-                }
-                finally
-                {
-                    Interlocked.Decrement(ref _count);
-                }
-            }
+        // Readers that a Complete() before this call stopped at the latch left the rest behind (the daemon's
+        // StopAndDrainAsync calls Complete() first). Start as many as the block has again to finish it.
+        if (_count == 0 || Cancellation.IsCancellationRequested) return;
 
-            return;
+        var drainers = new Task[_tasks.Length];
+        for (var i = 0; i < drainers.Length; i++)
+        {
+            drainers[i] = _queue == null ? Task.Run(processAsync) : Task.Run(processQueueAsync);
         }
 
-        while (!Cancellation.IsCancellationRequested && _count > 0)
-        {
-            try
-            {
-                var isData = await _channel.Reader.WaitToReadAsync(_cancellation.Token);
-                if (!isData) return;
-            }
-            catch (TaskCanceledException )
-            {
-                return;
-            }
-
-            if (!_channel.Reader.TryRead(out var item))
-            {
-                continue;
-            }
-
-            try
-            {
-                await _action(item, Cancellation);
-            }
-            catch (Exception e)
-            {
-                try
-                {
-                    _onError(item, e);
-                }
-                catch (Exception exception)
-                {
-                    Debug.WriteLine("Unable to apply error handling on channel");
-                    Debug.WriteLine(exception);
-                }
-            }
-            finally
-            {
-                // jasperfx#1400: a leftover item that ran successfully is done too, as in the other two paths
-                Interlocked.Decrement(ref _count);
-            }
-        }
-        
-        
+        await Task.WhenAll(drainers);
     }
+
+    /// <summary>
+    /// Whether a reader stops now that the block is latched. Complete() alone stops it at the latch. While
+    /// WaitForCompletionAsync drains the block it keeps going until nothing is left, unless the block faulted or the
+    /// process is cancelled (jasperfx#1539)
+    /// </summary>
+    private bool stopsAtLatch()
+        => Volatile.Read(ref _latched)
+           && (Volatile.Read(ref _draining) == 0 || Volatile.Read(ref _failure) != null
+                                                 || Cancellation.IsCancellationRequested);
 
     /// <summary>
     /// Drop whatever <see cref="Activity" /> is ambient on this worker, so an item's action starts a
@@ -325,7 +295,7 @@ public class Block<T> : BlockBase<T>
 
                 if (!await executeAsync(item)) return;
 
-                if (_latched) return;
+                if (stopsAtLatch()) return;
             }
         }
         catch (OperationCanceledException)
@@ -355,7 +325,7 @@ public class Block<T> : BlockBase<T>
 
         try
         {
-            while (!_cancellation.IsCancellationRequested && !_latched)
+            while (!_cancellation.IsCancellationRequested && !stopsAtLatch())
             {
                 if (!queue.TryDequeue(out var item))
                 {
@@ -369,6 +339,7 @@ public class Block<T> : BlockBase<T>
                             searching = false;
                         }
 
+                        // Latched and nothing left: stopped, or done draining
                         if (_latched) return;
 
                         // Register as parked BEFORE the last look, so a write that lands after the look sees this
@@ -453,23 +424,34 @@ public class Block<T> : BlockBase<T>
         }
     }
 
-    public override void Post(T item)
+    public override void Post(T item) => TryPost(item);
+
+    /// <summary>
+    /// True once <see cref="WaitForCompletionAsync"/> has started draining this block (jasperfx#1540)
+    /// </summary>
+    internal bool IsDraining => Volatile.Read(ref _draining) == 1;
+
+    /// <summary>
+    /// <see cref="Post"/>, saying whether the block took the item. False when the block was completed, and the
+    /// item dropped as <see cref="Post"/> drops it quietly (jasperfx#1540)
+    /// </summary>
+    internal bool TryPost(T item)
     {
         assertNotFaulted();
 
-        if (_latched) return;
+        if (_latched) return false;
 
         Interlocked.Increment(ref _count);
 
         if (_queue != null)
         {
             _queue.Enqueue(item);
-            return;
+            return true;
         }
 
         if (_channel.Writer.TryWrite(item))
         {
-            return;
+            return true;
         }
 
         // The channel is bounded and currently full. Rather than silently dropping the item (the old
@@ -479,6 +461,7 @@ public class Block<T> : BlockBase<T>
         try
         {
             _channel.Writer.WriteAsync(item, _cancellation.Token).AsTask().GetAwaiter().GetResult();
+            return true;
         }
         catch (Exception e)
         {
@@ -489,7 +472,7 @@ public class Block<T> : BlockBase<T>
             assertNotFaulted();
 
             // jasperfx#1231: Complete() landed after the _latched check above. Same as posting after Complete()
-            if (completedWhileWriting(e)) return;
+            if (completedWhileWriting(e)) return false;
 
             try
             {
@@ -499,6 +482,8 @@ public class Block<T> : BlockBase<T>
             {
                 Trace.WriteLine($"Was not able to write {item} to the queue synchronously!");
             }
+
+            return false;
         }
     }
 
@@ -572,7 +557,8 @@ public class Block<T> : BlockBase<T>
 
         _channel.Writer.TryComplete();
 
-        // Parked readers wake, see the latch and stop, as readers of a completed channel do
+        // Parked readers wake, see the latch and stop, as readers of a completed channel do -- or, while
+        // WaitForCompletionAsync drains the block, take what is left (jasperfx#1539)
         _queue?.WakeAll();
     }
 
