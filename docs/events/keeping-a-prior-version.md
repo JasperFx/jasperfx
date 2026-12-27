@@ -121,7 +121,8 @@ final for the process, because its documents were configured without a prior ver
 Two versions need two sets of documents, so a store has to opt in. A store that does not refuses a projection with
 `KeepPriorVersion()` when it validates its configuration.
 
-1. Override `CanKeepPriorVersions` on your `ProjectionGraph`.
+1. Override `CanKeepPriorVersions` on your `ProjectionGraph`, next to the `CanStoreRollouts` of
+   [a store with rollouts](/events/projection-rollouts#for-event-store-authors).
 2. Await `ProjectionGraph.FindPriorVersionsAsync()` when the store is built, before anything looks at the projections. This is
    for `KeepPriorVersion()` without a number, and reads nothing if there is no such projection. Call `SkipPriorVersions()`
    instead for a tool that has no database.
