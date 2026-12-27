@@ -106,11 +106,26 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
         // Does the aggregate already exist before the events are applied?
         var exists = snapshot != null;
 
-        if (MatchesAnyDeleteType(events))
+        // jasperfx#1536: a DeleteEvent<T>() event drops the document AT THAT EVENT, and whatever follows it in
+        // the batch folds from nothing — exactly the generated DetermineAction's semantics, where the delete arm
+        // nulls the snapshot and the fold goes on. This used to check the whole batch for a delete type up front
+        // and return Delete, ignoring any later event that created the document again, so the explicit
+        // Evolve / EvolveAsync form gave a different answer depending on where a batch happened to end.
+        var lastDelete = indexOfLastDeleteEvent(events);
+        if (lastDelete >= 0)
         {
-            if (!exists) return (snapshot, ActionType.Nothing);
+            // Nothing ahead of the last delete can change the outcome, so it is not folded, and the delete
+            // event itself is never handed to Evolve: both exactly as before.
+            var recreating = eventsThatCanRecreate(events, lastDelete);
+            if (recreating != null)
+            {
+                var recreated = await _evolve(default, identity, session, recreating, cancellation);
+                if (recreated != null) return (recreated, ActionType.Store);
+            }
 
-            return new(snapshot, ActionType.Delete);
+            // The delete stands. Unchanged from before #1536, including handing back the snapshot the batch
+            // started from, which is what an inline side effect sees for the deleted document.
+            return exists ? (snapshot, ActionType.Delete) : (snapshot, ActionType.Nothing);
         }
 
         snapshot = await _evolve(snapshot, identity, session, events, cancellation);
@@ -121,6 +136,46 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
         }
 
         return (snapshot, ActionType.Store);
+    }
+
+    // The position of the last event whose type was registered with DeleteEvent<T>(), or -1. Matches on the
+    // exact event type, as MatchesAnyDeleteType always has.
+    private int indexOfLastDeleteEvent(IReadOnlyList<IEvent> events)
+    {
+        if (DeleteEvents.Count == 0) return -1;
+
+        for (var i = events.Count - 1; i >= 0; i--)
+        {
+            if (DeleteEvents.Contains(events[i].EventType)) return i;
+        }
+
+        return -1;
+    }
+
+    // The events after the last delete, or null when none of them could bring the document back. An Archived
+    // marker on its own cannot: "delete, then archive the stream" in one save is idiomatic, a conventional
+    // projection has no arm for Archived, and an explicit Evolve written as `snapshot ??= new ...` would
+    // otherwise recreate an empty document from the marker where it used to delete.
+    private static IReadOnlyList<IEvent>? eventsThatCanRecreate(IReadOnlyList<IEvent> events, int lastDelete)
+    {
+        var anythingButArchived = false;
+        for (var i = lastDelete + 1; i < events.Count; i++)
+        {
+            if (events[i] is IEvent<Archived>) continue;
+
+            anythingButArchived = true;
+            break;
+        }
+
+        if (!anythingButArchived) return null;
+
+        var remaining = new IEvent[events.Count - lastDelete - 1];
+        for (var i = 0; i < remaining.Length; i++)
+        {
+            remaining[i] = events[lastDelete + 1 + i];
+        }
+
+        return remaining;
     }
 
     /// <summary>

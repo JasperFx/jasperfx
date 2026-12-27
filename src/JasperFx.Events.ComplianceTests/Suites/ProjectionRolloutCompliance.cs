@@ -156,6 +156,32 @@ public abstract class ProjectionRolloutCompliance<TFixture, TOperations, TQueryS
     }
 
     [Fact]
+    public async Task a_report_never_replaces_a_newer_one()
+    {
+        var storage = await StorageAsync();
+        var name = AName();
+        var report = aRecord(name, scope: ProjectionRolloutRecord.DatabaseScope("one"));
+
+        var early = (await storage.FetchAsync(Cancellation)).Now;
+        await storage.WriteAsync([report with { State = "Promoted" }], Cancellation);
+        var newest = (await storedAsync(storage, name, 1, report.Scope)).ShouldNotBeNull();
+
+        // Another node saw this before that, and only gets to say so now. What else it says is stored
+        var other = aRecord(name, scope: ProjectionRolloutRecord.DatabaseScope("two")) with { ObservedAt = early };
+        await storage.WriteAsync([report with { ObservedAt = early }, other], Cancellation);
+        (await storedAsync(storage, name, 1, report.Scope)).ShouldBe(newest);
+        (await storedAsync(storage, name, 1, other.Scope)).ShouldNotBeNull().LastUpdated.ShouldBe(early);
+
+        // The clock of a node may be ahead, which must not shut out the others
+        await storage.WriteAsync([report with { State = "CaughtUp", ObservedAt = newest.LastUpdated!.Value.AddHours(1) }],
+            Cancellation);
+        var now = (await storage.FetchAsync(Cancellation)).Now;
+        var last = (await storedAsync(storage, name, 1, report.Scope)).ShouldNotBeNull();
+        last.State.ShouldBe("CaughtUp");
+        last.LastUpdated.ShouldNotBeNull().ShouldBeLessThanOrEqualTo(now);
+    }
+
+    [Fact]
     public async Task records_are_deleted_by_their_key()
     {
         var storage = await StorageAsync();

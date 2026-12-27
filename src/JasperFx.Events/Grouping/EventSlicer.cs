@@ -17,7 +17,19 @@ public class EventSlicer<TDoc, TId>: IEventSlicer<TDoc, TId> where TId : notnull
 
     public ValueTask SliceAsync(IReadOnlyList<IEvent> events, SliceGroup<TDoc, TId> grouping)
     {
-        grouping.ApplyFanOutRules(_beforeGroupingFanoutRules);
+        // jasperfx#1521: fan-out before grouping runs over the incoming events, as EventSlicer<TDoc, TId, TQuerySession>
+        // does, so the children can be routed. Run against the empty grouping it did nothing. The rules insert into the
+        // list they are given, so they work on a copy and leave the caller's events alone.
+        if (_beforeGroupingFanoutRules.Count > 0)
+        {
+            IReadOnlyList<IEvent> fannedOut = events.ToList();
+            foreach (var rule in _beforeGroupingFanoutRules)
+            {
+                fannedOut = rule.Apply(fannedOut);
+            }
+
+            events = fannedOut;
+        }
 
         foreach (var configuration in _configurations)
         {

@@ -6,6 +6,12 @@ queues and exchanges, cloud storage buckets, and the like. JasperFx models each 
 command (or one line of startup configuration) can set up, check, clear, or tear down every piece of
 infrastructure your application needs.
 
+Database schemas are applied through [Weasel](https://weasel.jasperfx.net/core/schema-migrations.html). For an overview, see [Clone n' Go with Stateful Resources and Weasel](https://jasperfx.net/news/stateful-resources-and-database-migrations), and [The F5 Experience, Even with Rabbit MQ, AWS SQS, or Azure Service Bus](https://jasperfx.net/news/f5-experience-with-wolverine-messaging) for the same idea applied to message brokers.
+
+This video introduces the model, using test code from CritterWatch as the example:
+
+@[youtube](hHCEX7dxMJI)
+
 ## The resources command
 
 The built-in `resources` command runs an action against every stateful resource in the application:

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Diagnostics.CodeAnalysis;
 using JasperFx.Events.Fetching;
 
@@ -108,6 +109,7 @@ public class RecordingAggregateWriteCache: IAggregateWriteCache
         lock (_locker)
         {
             _inner = new RecentlyUsedAggregateWriteCache();
+            BeforeNextTake = null;
             _stored.Clear();
             _taken.Clear();
             _hits = 0;
@@ -115,8 +117,39 @@ public class RecordingAggregateWriteCache: IAggregateWriteCache
         }
     }
 
+    /// <summary>
+    /// Read an entry without taking it and without touching the counters, so a fact can poison an entry at the
+    /// version the store labelled it with (jasperfx#1530).
+    /// </summary>
+    public bool TryPeek(AggregateCacheKey key, [NotNullWhen(true)] out object? aggregate, out long version)
+    {
+        if (!_inner.TryTake(key, out aggregate, out version))
+        {
+            return false;
+        }
+
+        _inner.Store(key, aggregate, version);
+        return true;
+    }
+
+    /// <summary>
+    /// jasperfx#1530 (fisher#486): run once, inside the next <see cref="TryTake" />, before the entry is taken. A
+    /// store that reads the stream version and then takes the cache runs it between its two reads, which makes the
+    /// race of a commit landing between them deterministic. Cleared when it runs. Only the facts gated by
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsWriteCacheInterleaving" /> set it.
+    /// </summary>
+    public Func<Task>? BeforeNextTake { get; set; }
+
     public bool TryTake(AggregateCacheKey key, [NotNullWhen(true)] out object? aggregate, out long version)
     {
+        if (BeforeNextTake is { } interleave)
+        {
+            BeforeNextTake = null;
+
+            // Off the caller's thread, so nothing the store's own code holds is re-entered
+            Task.Run(interleave).GetAwaiter().GetResult();
+        }
+
         var taken = _inner.TryTake(key, out aggregate, out version);
 
         lock (_locker)
