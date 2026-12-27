@@ -156,6 +156,36 @@ public abstract class EventDataMaskingCompliance<TFixture, TOperations, TQuerySe
         });
     };
 
+    /// <summary>jasperfx#1534: the archived rule again, over string stream identity.</summary>
+    private static readonly Action<ComplianceStoreConfig> _archivedStringConfiguration = config =>
+    {
+        config.SchemaName = "compliance_masking_archived_string";
+        config.StreamIdentity = StreamIdentity.AsString;
+
+        config.AddEventType<SubjectContacted>();
+
+        config.AddMaskingRule<SubjectContacted>(x =>
+        {
+            _subjectsARuleReached.Add(x.Subject);
+            x.Subject = Masked;
+        });
+    };
+
+    /// <summary>jasperfx#1534: the archived rule again, under conjoined tenancy.</summary>
+    private static readonly Action<ComplianceStoreConfig> _archivedConjoinedConfiguration = config =>
+    {
+        config.SchemaName = "compliance_masking_archived_tenants";
+        config.ConjoinedEventTenancy = true;
+
+        config.AddEventType<SubjectContacted>();
+
+        config.AddMaskingRule<SubjectContacted>(x =>
+        {
+            _subjectsARuleReached.Add(x.Subject);
+            x.Subject = Masked;
+        });
+    };
+
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
 
     private static object[] theSubjectEvents() =>
@@ -413,21 +443,204 @@ public abstract class EventDataMaskingCompliance<TFixture, TOperations, TQuerySe
         _subjectsARuleReached.ShouldContain(subject);
     }
 
-    private async Task<(Guid StreamId, string Subject)> anArchivedSubjectAsync()
-    {
-        Assert.SkipUnless(theFixture.SupportsMaskingArchivedEvents,
-            "This event store's masking does not read archived events yet");
+    // ---------- jasperfx#1534: the rest of Marten's and Polecat's masking_archived_events ----------
+    //
+    // Their copies read the stored row back with SQL, because the plain read is what cannot see an archived event.
+    // Here the rule records what it was handed instead, as the two facts above do. A live stream is read back,
+    // since a plain read reaches it.
 
+    /// <summary>Marten's and Polecat's <c>include_stream_by_guid_with_a_filter_reaches_an_archived_stream</c>.</summary>
+    [Fact]
+    public async Task an_included_stream_with_a_filter_reaches_archived_events()
+    {
+        var (streamId, subject) = await anArchivedSubjectAsync();
+
+        await theFixture.ApplyEventDataMaskingAsync(x => x.IncludeStream(streamId, e => e.Version == 1), Cancellation);
+
+        _subjectsARuleReached.ShouldContain(subject);
+    }
+
+    /// <summary>
+    /// Marten's and Polecat's <c>include_stream_by_key_reaches_an_archived_stream</c> and its filtered twin.
+    /// </summary>
+    [Fact]
+    public async Task an_included_string_stream_is_masked_after_it_is_archived()
+    {
+        skipUnlessArchivedMasking();
+        await theFixture.ConfigureAsync(_archivedStringConfiguration);
+
+        var plain = await archiveAKeyedSubjectAsync();
+        var filtered = await archiveAKeyedSubjectAsync();
+
+        await theFixture.ApplyEventDataMaskingAsync(x => x.IncludeStream(plain.StreamKey), Cancellation);
+        await theFixture.ApplyEventDataMaskingAsync(x => x.IncludeStream(filtered.StreamKey, e => e.Version == 1),
+            Cancellation);
+
+        _subjectsARuleReached.ShouldContain(plain.Subject);
+        _subjectsARuleReached.ShouldContain(filtered.Subject);
+    }
+
+    /// <summary>
+    /// Marten's <c>include_events_can_still_name_the_archived_events_on_its_own</c>, Polecat's
+    /// <c>include_events_can_name_the_archived_events_on_their_own</c>: <c>IsArchived</c> in the filter selects the
+    /// archived events, and only those.
+    /// </summary>
+    [Fact]
+    public async Task an_event_filter_can_name_the_archived_events_on_their_own()
+    {
+        skipUnlessArchivedMasking();
         await theFixture.ConfigureAsync(_archivedConfiguration);
 
-        var streamId = Guid.NewGuid();
-        var subject = $"subject-{streamId:N}";
+        var archived = await archiveASubjectAsync();
+        var live = await aLiveSubjectAsync();
+
+        await theFixture.ApplyEventDataMaskingAsync(x => x.IncludeEvents(e => e.IsArchived), Cancellation);
+
+        _subjectsARuleReached.ShouldContain(archived.Subject);
+        _subjectsARuleReached.ShouldNotContain(live.Subject);
+        (await liveSubjectAsync(live.StreamId)).ShouldBe(live.Subject);
+    }
+
+    /// <summary>Marten's and Polecat's <c>include_events_can_name_one_subjects_archived_events</c>.</summary>
+    [Fact]
+    public async Task an_event_filter_can_name_one_subjects_archived_events()
+    {
+        skipUnlessArchivedMasking();
+        await theFixture.ConfigureAsync(_archivedConfiguration);
+
+        var subject = await archiveASubjectAsync();
+        var other = await archiveASubjectAsync();
+
+        await theFixture.ApplyEventDataMaskingAsync(
+            x => x.IncludeEvents(e => e.StreamId == subject.StreamId && e.IsArchived), Cancellation);
+
+        _subjectsARuleReached.ShouldContain(subject.Subject);
+        _subjectsARuleReached.ShouldNotContain(other.Subject);
+    }
+
+    /// <summary>Marten's and Polecat's <c>include_events_can_still_rule_the_archived_events_out</c>.</summary>
+    [Fact]
+    public async Task an_event_filter_can_still_rule_the_archived_events_out()
+    {
+        skipUnlessArchivedMasking();
+        await theFixture.ConfigureAsync(_archivedConfiguration);
+
+        var archived = await archiveASubjectAsync();
+        var live = await aLiveSubjectAsync();
+
+        await theFixture.ApplyEventDataMaskingAsync(x => x.IncludeEvents(e => !e.IsArchived), Cancellation);
+
+        (await liveSubjectAsync(live.StreamId)).ShouldBe(Masked);
+        _subjectsARuleReached.ShouldNotContain(archived.Subject);
+    }
+
+    /// <summary>
+    /// Marten's and Polecat's <c>a_live_stream_is_still_masked</c>: reading archived events too must not cost the
+    /// stream that was never archived.
+    /// </summary>
+    [Fact]
+    public async Task a_live_stream_is_still_masked_by_a_store_that_reads_archived_events()
+    {
+        skipUnlessArchivedMasking();
+        await theFixture.ConfigureAsync(_archivedConfiguration);
+
+        var live = await aLiveSubjectAsync();
+
+        await theFixture.ApplyEventDataMaskingAsync(x => x.IncludeStream(live.StreamId), Cancellation);
+
+        (await liveSubjectAsync(live.StreamId)).ShouldBe(Masked);
+    }
+
+    /// <summary>
+    /// Polecat's <c>the_mask_survives_unarchiving_the_stream</c>: the archived row itself was rewritten, so the
+    /// event reads back masked once the stream is live again.
+    /// </summary>
+    [Fact]
+    public async Task the_mask_survives_unarchiving_the_stream()
+    {
+        Assert.SkipUnless(theFixture.SupportsUnarchiveStream,
+            "This event store does not implement IEventStoreOperations.UnArchiveStream");
+        var (streamId, _) = await anArchivedSubjectAsync();
+
+        await theFixture.ApplyEventDataMaskingAsync(x => x.IncludeStream(streamId), Cancellation);
 
         await using (var session = OpenSession())
         {
-            EventsFor(session).StartStream(streamId, new SubjectContacted { Subject = subject, Channel = "email" });
+            EventsFor(session).UnArchiveStream(streamId);
             await SaveChangesAsync(session);
         }
+
+        (await liveSubjectAsync(streamId)).ShouldBe(Masked);
+    }
+
+    /// <summary>
+    /// Marten's and Polecat's <c>only_the_named_tenants_archived_stream_is_masked</c>: two tenants archive a stream
+    /// with the same id, and a masking scoped to one of them reaches only its events.
+    /// </summary>
+    [Fact]
+    public async Task only_the_named_tenants_archived_stream_is_masked()
+    {
+        skipUnlessArchivedMasking();
+        Assert.SkipUnless(theFixture.SupportsConjoinedEventTenancy,
+            "This event store cannot slice one database by tenant.");
+        await theFixture.ConfigureAsync(_archivedConjoinedConfiguration);
+
+        var streamId = Guid.NewGuid();
+        var subjects = new Dictionary<string, string>();
+
+        foreach (var tenantId in new[] { "mask_red", "mask_blue" })
+        {
+            subjects[tenantId] = $"{tenantId}-{streamId:N}";
+
+            await using (var session = await openForTenantAsync(tenantId))
+            {
+                EventsFor(session).StartStream(streamId,
+                    new SubjectContacted { Subject = subjects[tenantId], Channel = "email" });
+                await SaveChangesAsync(session);
+            }
+
+            await using (var session = await openForTenantAsync(tenantId))
+            {
+                EventsFor(session).ArchiveStream(streamId);
+                await SaveChangesAsync(session);
+            }
+        }
+
+        await theFixture.ApplyEventDataMaskingAsync(x => x.ForTenant("mask_red").IncludeStream(streamId),
+            Cancellation);
+
+        _subjectsARuleReached.ShouldContain(subjects["mask_red"]);
+        _subjectsARuleReached.ShouldNotContain(subjects["mask_blue"]);
+    }
+
+    private void skipUnlessArchivedMasking()
+        => Assert.SkipUnless(theFixture.SupportsMaskingArchivedEvents,
+            "This event store's masking does not read archived events yet");
+
+    private async Task<(Guid StreamId, string Subject)> anArchivedSubjectAsync()
+    {
+        skipUnlessArchivedMasking();
+
+        await theFixture.ConfigureAsync(_archivedConfiguration);
+
+        return await archiveASubjectAsync();
+    }
+
+    private async Task<(Guid StreamId, string Subject)> aLiveSubjectAsync()
+    {
+        var streamId = Guid.NewGuid();
+        var subject = $"subject-{streamId:N}";
+
+        await using var session = OpenSession();
+        EventsFor(session).StartStream(streamId, new SubjectContacted { Subject = subject, Channel = "email" });
+        await SaveChangesAsync(session);
+
+        return (streamId, subject);
+    }
+
+    private async Task<(Guid StreamId, string Subject)> archiveASubjectAsync()
+    {
+        var (streamId, subject) = await aLiveSubjectAsync();
 
         await using (var session = OpenSession())
         {
@@ -436,5 +649,35 @@ public abstract class EventDataMaskingCompliance<TFixture, TOperations, TQuerySe
         }
 
         return (streamId, subject);
+    }
+
+    private async Task<(string StreamKey, string Subject)> archiveAKeyedSubjectAsync()
+    {
+        var streamKey = $"subject/{Guid.NewGuid():N}";
+        var subject = $"subject-{streamKey}";
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).StartStream(streamKey, new SubjectContacted { Subject = subject, Channel = "email" });
+            await SaveChangesAsync(session);
+        }
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).ArchiveStream(streamKey);
+            await SaveChangesAsync(session);
+        }
+
+        return (streamKey, subject);
+    }
+
+    private async Task<string> liveSubjectAsync(Guid streamId)
+        => (await eventsForAsync(streamId)).Select(x => x.Data).OfType<SubjectContacted>().Single().Subject;
+
+    private async Task<TOperations> openForTenantAsync(string tenantId)
+    {
+        var store = (IEventStore<TOperations, TQuerySession>)theFixture.EventStore;
+        var database = (await theFixture.EventStore.AllDatabases()).First();
+        return store.OpenSession(database, tenantId);
     }
 }

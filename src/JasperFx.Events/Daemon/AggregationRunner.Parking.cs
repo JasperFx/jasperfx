@@ -448,7 +448,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
 
             foreach (var (row, _) in unparks ?? [])
             {
-                map = map.Remove((row.TenantId, (TId)row.Identity));
+                map = map.Without((row.TenantId, (TId)row.Identity));
             }
 
             _parked = map;

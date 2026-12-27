@@ -223,6 +223,18 @@ var timeline = await store.RunMultiStreamProjectionForIdentityAsync("InvoiceTota
 
 `RunMultiStreamProjectionForIdentityAsync` slices the events the way the daemon does, keeps the identity's slice and steps it from a starting state, so a parked identity can be stepped from its stored document straight to the event that fails. A `ScanOnly` projection needs a `ScanWindow` on the request, and its pages are never exact.
 
+## Health checks
+
+Each store's `Add*ParkedIdentitiesHealthCheck` registers `ParkedIdentityHealthCheck` from `JasperFx.Events.Daemon`:
+
+- **Healthy** with nothing parked: `No projection identities are parked.`
+- **Degraded** while any identity is parked in any of the store's databases. The description counts them per projection and tenant and lists at most ten of each projection, as `id (natural key)` when the stream has one, for example `2 projection identities are parked: Orders (tenant *DEFAULT*): 2. Parked identities: Orders: order-1 (ORD-1001), order-2`. The result's `Data` carries the listed identities by projection name.
+- **Unhealthy** while a shard is paused at the cap (`ParkedLimitReached`), read from the progression's failure columns or from the daemons this process runs: `Paused at the parking cap: Orders:All. Fix the projection, replay or discard what's parked, then restart the shard.`
+
+Beside it, `HighWaterMarkHealthCheck` is the shared high-water check behind each store's `Add*HighWaterHealthCheck`. It catches what the projection-lag check (`ProjectionLagHealthCheck`) can't: a high-water agent that stopped, so the mark froze and the shards caught up to it. It is Unhealthy when the mark has sat at the same value for `StaleThreshold` (30 seconds by default) with more than `MinimumGap` events behind it, or when the store records a poll time its agent re-stamps every cycle and that time is older than `StaleThreshold`. With `AutoRestart`, an Unhealthy probe also restarts the agent through the projection coordinator, at most once per `StaleThreshold`; the mark is never advanced and the probe still reports Unhealthy. `HighWaterMarkHealth.Judge` is the decision on its own, as a pure function, for a store that reads its rows its own way.
+
+For event store authors: build the registration with `ParkedIdentityHealthCheck.CreateRegistration<TStore>` and `HighWaterMarkHealthCheck.CreateRegistration<TStore>`. Each carries its own memory between probes, so register once per store. `ProjectionLagHealthCheckCompliance` checks both against a real daemon, behind `SupportsParkedIdentityHealthCheck` and `SupportsHighWaterMarkHealthCheck`.
+
 ## Command line
 
 ```bash

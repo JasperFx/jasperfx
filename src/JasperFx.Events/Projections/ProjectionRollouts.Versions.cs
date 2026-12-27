@@ -9,6 +9,8 @@ namespace JasperFx.Events.Projections;
 // loop per process brings that to the storage and draws the conclusion for the whole store.
 public sealed partial class ProjectionRollouts : IAsyncDisposable
 {
+    // What still has to be brought to the storage. Every report is sent once: a daemon keeps reporting for as long as it
+    // runs the agents of a database, and after that this process has nothing to say about it anymore.
     private readonly ConcurrentDictionary<(VersionKey Key, string Database), Report> _reports = new();
     private readonly Guid _nodeId = Guid.NewGuid();
     private readonly object _watchLock = new();
@@ -22,7 +24,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     private readonly SemaphoreSlim _beating = new(1, 1);
 
     /// <summary>
-    ///     How often a process tells the storage that it is there, and repeats its reports.
+    ///     How often a process tells the storage that it is there, and brings the reports that contain no news.
     /// </summary>
     internal TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -259,8 +261,10 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         var key = new VersionKey(pair.ProjectionName, pair.Next);
         if (_snapshot.StateOf(key) is not { State: not (nameof(ProjectionRolloutState.Held) or nameof(ProjectionRolloutState.Retired)) } stored) return;
 
-        ReportDatabase(pair.ProjectionName, pair.Next, pair.Prior, database, ProjectionRolloutState.Building, 0, "rebuilding");
-        await _storage.WriteAsync([_reports[(key, database)].Record], token).ConfigureAwait(false);
+        // As of now, so whatever was seen before this doesn't count anymore
+        _reports.TryRemove((key, database), out _);
+        await _storage.WriteAsync([databaseRecord(key, pair.Prior, database, ProjectionRolloutState.Building, 0, "rebuilding")],
+            token).ConfigureAwait(false);
 
         if (stored.State != nameof(ProjectionRolloutState.Building))
         {
@@ -275,19 +279,29 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
     ///     What the daemon of a database knows about a new version there. Only remembered: the loop of this process brings
     ///     the reports of all its databases to the storage together.
     /// </summary>
+    /// <param name="readAt">
+    ///     The <see cref="Stopwatch" /> timestamp from right before the progress was read, now if it is left out. A
+    ///     report never replaces one of another node that looked later.
+    /// </param>
     internal void ReportDatabase(string projectionName, uint version, uint prior, string database,
-        ProjectionRolloutState state, long behind, string? detail)
+        ProjectionRolloutState state, long behind, string? detail, long? readAt = null)
     {
-        var record = new ProjectionRolloutRecord(projectionName, version, ProjectionRolloutRecord.DatabaseScope(database),
-            state.ToString()) { PriorVersion = prior, Behind = behind, Detail = detail };
+        var key = new VersionKey(projectionName, version);
 
-        _reports.AddOrUpdate((new VersionKey(projectionName, version), database), _ => new Report(record, true),
-            (_, last) => last.Record.State == record.State && !last.IsNews
-                ? new Report(record, false)
-                : new Report(record, true));
+        // The state is news if the others don't know it yet, the rest can wait for the heartbeat
+        var isNews = _snapshot.ReportOf(key, database)?.State != state.ToString();
+        _reports[(key, database)] = new Report(databaseRecord(key, prior, database, state, behind, detail), isNews,
+            readAt ?? Stopwatch.GetTimestamp());
 
-        if (_reports[(new VersionKey(projectionName, version), database)].IsNews) _news.TrySetResult();
+        if (isNews) _news.TrySetResult();
     }
+
+    private static ProjectionRolloutRecord databaseRecord(VersionKey key, uint prior, string database,
+        ProjectionRolloutState state, long behind, string? detail)
+        => new(key.Name, key.Version, ProjectionRolloutRecord.DatabaseScope(database), state.ToString())
+        {
+            PriorVersion = prior, Behind = behind, Detail = detail
+        };
 
     /// <summary>
     ///     Keep telling the storage which versions this process has, and keep up with what the others do, until
@@ -424,7 +438,7 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         try
         {
             if (_readAt == 0) await readAsync(token).ConfigureAwait(false);
-            await _storage.WriteAsync(_reports.Values.Select(x => x.Record).ToArray(), token).ConfigureAwait(false);
+            await writeAsync(_reports.ToArray(), [], token).ConfigureAwait(false);
 
             _settling = true;
             var goesOn = true;
@@ -456,22 +470,29 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
 
         var heartbeat = _registeredAt == 0 || Stopwatch.GetElapsedTime(_registeredAt) >= HeartbeatInterval;
         var reports = _reports.Where(x => heartbeat || x.Value.IsNews).ToArray();
-        var records = reports.Select(x => x.Value.Record).ToList();
-        if (heartbeat) records.AddRange(nodeRecords(_runsAgents ? "Runs" : "Reads"));
-
-        if (records.Count > 0)
-        {
-            await _storage.WriteAsync(records, token).ConfigureAwait(false);
-            if (heartbeat) _registeredAt = Stopwatch.GetTimestamp();
-
-            // Unless there is newer news by now
-            foreach (var (key, report) in reports) _reports.TryUpdate(key, report with { IsNews = false }, report);
-        }
+        await writeAsync(reports, heartbeat ? nodeRecords(_runsAgents ? "Runs" : "Reads") : [], token).ConfigureAwait(false);
+        if (heartbeat) _registeredAt = Stopwatch.GetTimestamp();
 
         await readAsync(token).ConfigureAwait(false);
 
         if (await concludeAsync(token).ConfigureAwait(false)) await readAsync(token).ConfigureAwait(false);
         if (heartbeat && isLeader()) await forgetGoneNodesAsync(token).ConfigureAwait(false);
+    }
+
+    private async Task writeAsync(IReadOnlyList<KeyValuePair<(VersionKey, string), Report>> reports,
+        IReadOnlyList<ProjectionRolloutRecord> nodes, CancellationToken token)
+    {
+        if (reports.Count + nodes.Count == 0) return;
+
+        // In the time of the storage, because that is the only clock that all nodes share
+        var records = reports.Select(x => x.Value.Record with
+        {
+            ObservedAt = _snapshot.Now + Stopwatch.GetElapsedTime(_snapshot.ReadAt, x.Value.ReadAt)
+        });
+        await _storage.WriteAsync(records.Concat(nodes).ToArray(), token).ConfigureAwait(false);
+
+        // Unless there is a newer one by now
+        foreach (var report in reports) _reports.TryRemove(report);
     }
 
     private async Task<bool> concludeAsync(ProjectionVersionPair pair, CancellationToken token)
@@ -558,12 +579,13 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         {
             try
             {
+                var readAt = Stopwatch.GetTimestamp();
                 var positions = await database.FetchProjectionPositionsAsync(key.Name, token).ConfigureAwait(false);
                 var prior = _snapshot.StateOf(key)?.PriorVersion;
                 if (positions.Any(x => x.Name.Version == prior && x.Sequence > 0)) continue;
 
                 ReportDatabase(key.Name, key.Version, prior ?? 0, database.Identifier, ProjectionRolloutState.Promoted, 0,
-                    "nothing to build");
+                    "nothing to build", readAt);
             }
             catch (Exception e) when (!token.IsCancellationRequested)
             {
@@ -588,5 +610,5 @@ public sealed partial class ProjectionRollouts : IAsyncDisposable
         if (gone.Count > 0) await _storage.DeleteAsync(gone, token).ConfigureAwait(false);
     }
 
-    private sealed record Report(ProjectionRolloutRecord Record, bool IsNews);
+    private sealed record Report(ProjectionRolloutRecord Record, bool IsNews, long ReadAt);
 }
