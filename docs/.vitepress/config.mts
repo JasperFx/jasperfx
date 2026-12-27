@@ -66,7 +66,8 @@ export default withMermaid(
             { text: 'Event Store Abstractions', link: '/events/' },
             { text: 'Unit Testing Handlers', link: '/events/unit-testing-handlers' },
             { text: 'Tagging Events for DCB', link: '/events/dcb-tags' },
-            { text: 'Parking a Failing Identity', link: '/events/parked-identities' }
+            { text: 'Parking a Failing Identity', link: '/events/parked-identities' },
+            { text: 'ASP.NET Core Helpers', link: '/events/aspnetcore' }
           ]
         },
         {
@@ -118,7 +119,8 @@ export default withMermaid(
           items: [
             { text: 'CritterStackDefaults', link: '/configuration/critter-stack-defaults' },
             { text: 'JasperFxOptions', link: '/configuration/jasperfx-options' },
-            { text: 'Tenant Id Casing', link: '/configuration/tenant-id-case' }
+            { text: 'Tenant Id Casing', link: '/configuration/tenant-id-case' },
+            { text: 'Database Descriptors', link: '/configuration/database-descriptors' }
           ]
         },
         {

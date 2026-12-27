@@ -32,6 +32,22 @@ opts.Events.RegisterTagType<BookingDay, DateOnly>(x => x.Value, "booking_day");
 
 `DateTime`, `DateTimeOffset` and `TimeOnly` are deliberately not supported. Their text forms don't make stable keys: `DateTime` carries a `Kind` and more precision than a database keeps, and two equal `DateTimeOffset` values can be written with different offsets. Use `DateOnly`, or a `string` you format yourself.
 
+### An unsupported value is refused where it is registered <Badge type="tip" text="3.39" />
+
+Every `RegisterTagType` overload on `EventRegistry` refuses a tag type wrapping anything else, before it registers anything, with an `InvalidOperationException` that names the value, the tag and the supported types:
+
+```cs
+public record struct BookingMoment(DateTime Value);
+
+// InvalidOperationException: Unsupported tag value type 'DateTime' for tag type 'BookingMoment'.
+// Supported types: String, Guid, Int32, Int64, Int16, DateOnly. ...
+opts.Events.RegisterTagType<BookingMoment>();
+```
+
+Marten, Polecat and Fisher each did this in their own `EventGraph` before; since JasperFx 3.39 it is `EventRegistry`'s, so it applies to every store, the in-memory one included, whichever member registers the tag. An application that registered such a tag on a store that didn't check before only failed later, when the store built its schema, so the refusal now comes earlier rather than for anything new.
+
+Tag type discovery (`AutoDiscoverTagTypes`) never refuses: a projection identity or `[DcbTag]` member type that wraps an unsupported value is passed over with a warning that says why, because an application shouldn't fail to start over a tag it may never use.
+
 Wherever a tag value has to be text -- the DCB concurrency check's version keys, HStore values, a stream key derived from a tag -- the stores use `TagValueCodec.Format`, and they read stored text back with `TagValueCodec.Parse`. The text never depends on the current culture:
 
 | Type | Text |
@@ -290,7 +306,7 @@ A boundary model with nothing to fold events with, no `Evolve` method and no `Ap
 
 ## For event store authors
 
-Format every tag value with `TagValueCodec.Format` wherever it becomes text, and parse stored text with `TagValueCodec.Parse(text, registration.SimpleType)` (or `TryParse` for an `After` value a caller handed you), rather than `ToString()` or `Convert.ChangeType`. Check a tag type's inner type against `TagValueCodec.IsSupportedValueType` when it is registered, and use `TagValueCodec.TryResolveWrapper` to rebuild a strong-typed tag from its value: it accepts a `BookingDay(DateOnly)` that `StrongTypedIdResolver`'s identity rules don't. For `[DcbTag]` discovery, call `EventRegistry.DiscoverTagTypesFrom` at startup as before, and if your store keeps its event type mappings outside the base `EventRegistry`, override `KnownEventTypes()` to return them.
+Format every tag value with `TagValueCodec.Format` wherever it becomes text, and parse stored text with `TagValueCodec.Parse(text, registration.SimpleType)` (or `TryParse` for an `After` value a caller handed you), rather than `ToString()` or `Convert.ChangeType`. The tag type registrations check a tag type's inner type for you (3.39): `EventRegistry.CanStoreTagValueType(Type)` decides, by default membership of `StorableTagValueTypes`, which is `TagValueCodec.SupportedValueTypes`. A store whose tag tables hold fewer types overrides `StorableTagValueTypes` (the refusal message lists it too), or `CanStoreTagValueType` for a rule that isn't a list. Call `EventRegistry.AssertTagTypesAreSupported()` when the store is built, to refuse a registration your own code added through `AddTagType`, which checks nothing; `ProjectionsForTagDiscovery(projections, logger)` filters out, with a warning, the projections whose identity can't be a tag, though `DiscoverTagTypesFrom` now applies the same rule itself. Use `TagValueCodec.TryResolveWrapper` to rebuild a strong-typed tag from its value: it accepts a `BookingDay(DateOnly)` that `StrongTypedIdResolver`'s identity rules don't. For `[DcbTag]` discovery, call `EventRegistry.DiscoverTagTypesFrom` at startup as before, and if your store keeps its event type mappings outside the base `EventRegistry`, override `KnownEventTypes()` to return them.
 
 Everything above lives in JasperFx.Events. A store gets it by calling `EventRegistry.ApplyEventTags(IEvent)` on the event its `BuildEvent` builds, for new event data and for an already built `IEvent` alike. The base `EventRegistry.BuildEvent` already does. The `DcbTagRuleCompliance`, `DcbTagAttributeCompliance` and `DcbIdentityFromTagCompliance` suites in `JasperFx.Events.ComplianceTests` are the contract; flip `SupportsTagRules` and `SupportsSharedTagSources` on your fixture once you're wired in.
 

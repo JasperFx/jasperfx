@@ -58,4 +58,21 @@ public interface IComplianceCompositeBuilder
     void KeepUnchangedMembers()
         => throw new System.NotSupportedException(
             $"{GetType().FullName} does not implement KeepUnchangedMembers(), so it cannot keep unchanged composite members.");
+
+    /// <summary>
+    /// jasperfx#1527: add the store's own <c>SingleTagProjection&lt;TDoc, TTag, TId&gt;</c>, bare, as a member of the
+    /// composite in the given 1-based stage. The document folds itself, as it does for
+    /// <see cref="IComplianceStoreRegistrar.AddSingleTagProjection{TDoc,TTag,TId}" />.
+    /// </summary>
+    /// <remarks>
+    /// Each store's single-tag projection derives from its own <c>MultiStreamProjection</c>, so the suite cannot build
+    /// one. The implementation is one line,
+    /// <c>_composite.Add(new SingleTagProjection&lt;TDoc, TTag, TId&gt;(), stageNumber)</c>. The default throws so
+    /// existing builders keep compiling; the facts that call it are gated on
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsSingleTagProjectionsInComposites" />.
+    /// </remarks>
+    void AddSingleTagProjection<TDoc, TTag, TId>(int stageNumber)
+        where TDoc : notnull where TTag : notnull where TId : notnull
+        => throw new System.NotSupportedException(
+            $"{GetType().FullName} does not implement AddSingleTagProjection<TDoc, TTag, TId>(int), so it cannot add a single-tag projection to a composite stage.");
 }

@@ -70,6 +70,23 @@ public partial class CachedJournal
     public void Apply(AmountReversed e) => Balance -= e.Amount;
 }
 
+/// <summary>
+/// Folded live, with no snapshot, and enrolled (jasperfx#1525). Only the fact that reads back after an append in the
+/// fetching session uses it, through a configuration of its own.
+/// </summary>
+public partial class CachedLiveLedger
+{
+    public Guid Id { get; set; }
+    public string Owner { get; set; } = string.Empty;
+    public decimal Balance { get; set; }
+
+    public static CachedLiveLedger Create(LedgerStarted e) => new() { Owner = e.Owner };
+
+    public void Apply(AmountPosted e) => Balance += e.Amount;
+
+    public void Apply(AmountReversed e) => Balance -= e.Amount;
+}
+
 #endregion
 
 /// <summary>
@@ -133,6 +150,24 @@ public abstract class AggregateWriteCacheCompliance<TFixture, TOperations, TQuer
 
     protected RecordingAggregateWriteCache TheCache => _cache;
 
+    // jasperfx#1525: the same store plus a live-folded, cached aggregate. Explicitly registered as a live aggregation
+    // where the store takes that, and left unregistered where it builds live aggregators itself.
+    private static readonly Action<ComplianceStoreConfig> _registeredLiveConfiguration = liveConfiguration(true);
+    private static readonly Action<ComplianceStoreConfig> _unregisteredLiveConfiguration = liveConfiguration(false);
+
+    private static Action<ComplianceStoreConfig> liveConfiguration(bool register) => config =>
+    {
+        _configuration(config);
+        config.SchemaName = "compliance_aggregate_cache_live";
+        if (register)
+        {
+            config.LiveAggregation<CachedLiveLedger>();
+        }
+
+        config.CacheAggregatesForWriting<CachedLiveLedger>(_cache);
+    };
+
+
     public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync();
@@ -171,6 +206,75 @@ public abstract class AggregateWriteCacheCompliance<TFixture, TOperations, TQuer
         stream.AppendOne(new AmountPosted(amount));
         await SaveChangesAsync(session);
     }
+
+    #region Reading back in the fetching session (jasperfx#1525)
+
+    /// <summary>
+    /// marten#6147: reading the aggregate back with <c>FetchLatest</c> or <c>ProjectLatest</c> after
+    /// <c>FetchForWriting</c> and an append folded the pending event onto the instance the write cache held for the
+    /// commit, still labelled with the version from before the append, so the next <c>FetchForWriting</c> applied the
+    /// same event again. Two rounds, so the second fetches from an entry the first round's commit wrote.
+    /// </summary>
+    [Theory]
+    [InlineData(ProjectionLifecycle.Inline, false)]
+    [InlineData(ProjectionLifecycle.Inline, true)]
+    [InlineData(ProjectionLifecycle.Async, false)]
+    [InlineData(ProjectionLifecycle.Async, true)]
+    [InlineData(ProjectionLifecycle.Live, false)]
+    [InlineData(ProjectionLifecycle.Live, true)]
+    public async Task reading_back_after_an_append_does_not_double_count_the_next_fetch_for_writing(
+        ProjectionLifecycle lifecycle, bool projectLatest)
+    {
+        switch (lifecycle)
+        {
+            case ProjectionLifecycle.Inline:
+                await readBackRoundsAsync<CachedLedger>(x => x.Balance, projectLatest);
+                break;
+            case ProjectionLifecycle.Async:
+                await readBackRoundsAsync<CachedJournal>(x => x.Balance, projectLatest);
+                break;
+            default:
+                await theFixture.ConfigureAsync(theFixture.SupportsLiveAggregationRegistration
+                    ? _registeredLiveConfiguration
+                    : _unregisteredLiveConfiguration);
+                await readBackRoundsAsync<CachedLiveLedger>(x => x.Balance, projectLatest);
+                break;
+        }
+    }
+
+    private async Task readBackRoundsAsync<T>(Func<T, decimal> balance, bool projectLatest) where T : class
+    {
+        var streamId = await anOpenVaultAsync<T>(new AmountPosted(1));
+
+        for (var round = 2; round <= 3; round++)
+        {
+            await using var session = OpenSession();
+            var stream = await EventsFor(session).FetchForWriting<T>(streamId, Cancellation);
+            balance(stream.Aggregate.ShouldNotBeNull()).ShouldBe(round - 1);
+            stream.StartingVersion.ShouldBe(round);
+            stream.AppendOne(new AmountPosted(1));
+
+            if (projectLatest)
+            {
+                balance((await EventsFor(session).ProjectLatest<T>(streamId, Cancellation)).ShouldNotBeNull())
+                    .ShouldBe(round);
+            }
+            else
+            {
+                // Live and async fold the pending event in here; inline answers the stored snapshot
+                await EventsFor(session).FetchLatest<T>(streamId, Cancellation);
+            }
+
+            await SaveChangesAsync(session);
+        }
+
+        await using var later = OpenSession();
+        var again = await EventsFor(later).FetchForWriting<T>(streamId, Cancellation);
+        balance(again.Aggregate.ShouldNotBeNull()).ShouldBe(3);
+        again.StartingVersion.ShouldBe(4);
+    }
+
+    #endregion
 
     #region The cache is real
 

@@ -111,6 +111,76 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override IDocumentStoreDiagnostics DocumentDiagnostics => _store;
 
+    // jasperfx#1522. The in-memory store has no batch or bulk-insert API of its own, but both have an observable
+    // contract small enough to give it honestly here: a batch answers nothing until it executes, and a bulk insert
+    // writes outside any caller's session, overwriting only when asked. That is all the facts read, so they run here
+    // rather than shipping unexecuted. Identity-map and dirty-tracked sessions, Include and patching stay off: this
+    // store has none of them, and faking them would assert the fake.
+    public override bool SupportsBatchedDocumentQueries => true;
+
+    public override IComplianceDocumentBatch CreateDocumentBatch(IDocumentReadOperations session)
+        => new InMemoryDocumentBatch(session);
+
+    public override bool SupportsBulkInsert => true;
+
+    public override async Task BulkInsertAsync<T>(IReadOnlyCollection<T> documents, bool overwriteExisting,
+        string? tenantId, CancellationToken token)
+    {
+        await using var session = tenantId == null ? _store.LightweightSession() : _store.LightweightSession(tenantId);
+        foreach (var document in documents)
+        {
+            if (overwriteExisting)
+            {
+                session.Store(document);
+            }
+            else
+            {
+                session.Insert(document);
+            }
+        }
+
+        await session.SaveChangesAsync(token);
+    }
+
+    private sealed class InMemoryDocumentBatch(IDocumentReadOperations session) : IComplianceDocumentBatch
+    {
+        private readonly List<Func<CancellationToken, Task>> _reads = new();
+
+        private Task<TResult> queue<TResult>(Func<CancellationToken, Task<TResult>> read)
+        {
+            var completion = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _reads.Add(async token => completion.SetResult(await read(token)));
+            return completion.Task;
+        }
+
+        public Task<T?> Load<T>(object id) where T : class
+            => queue(token => session.LoadAsync<T>(id, token));
+
+        public Task<IReadOnlyList<T>> LoadMany<T>(params object[] ids) where T : class
+            => queue<IReadOnlyList<T>>(async token =>
+            {
+                var loaded = new List<T>();
+                foreach (var id in ids)
+                {
+                    if (await session.LoadAsync<T>(id, token) is { } document) loaded.Add(document);
+                }
+
+                return loaded;
+            });
+
+        public Task<IReadOnlyList<T>> Query<T>(Expression<Func<T, bool>> filter) where T : class
+            => queue(token => session.Query<T>().Where(filter).ToListAsync(token));
+
+        public Task<T?> FirstOrDefault<T>(Expression<Func<T, bool>> filter) where T : class
+            => queue(token => session.Query<T>().Where(filter).FirstOrDefaultAsync(token));
+
+        public async Task ExecuteAsync(CancellationToken token)
+        {
+            foreach (var read in _reads) await read(token);
+            _reads.Clear();
+        }
+    }
+
     public override bool SupportsDocumentDiagnosticWrites => true;
 
     public override IDocumentStoreDiagnosticsWriter DocumentDiagnosticsWriter => _store;
@@ -165,6 +235,10 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override bool SupportsTenantScopedWrites => true;
 
+    // jasperfx#1502: a tenant scope reads its tenant's committed documents. The identity-map tenant-view facts still
+    // skip, because the store opens lightweight sessions only (SupportsIdentityMapSessions stays false).
+    public override bool SupportsTenantScopedReads => true;
+
     // jasperfx#1469: the store runs the shared save listeners, and refuses shared transaction participants because it
     // has no transaction for one to write in
     public override bool SupportsSharedSaveListeners => true;
@@ -188,6 +262,34 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
     /// false everywhere, never executed) would repeat jasperfx#903 knowingly.
     /// </summary>
     public override bool SupportsMappedConcurrencyMember => true;
+
+    // jasperfx#1503: version-checked deletes and expected-version assertions, Guid versions only. This store has
+    // no numeric revisions (SupportsNumericRevisions stays false), so the revision facts skip, and a revision check
+    // is refused the way a real store refuses one on a type that is not revisioned.
+    public override bool SupportsVersionCheckedDeletes => true;
+
+    public override bool SupportsExpectedVersionAssertions => true;
+
+    public override void DeleteExpectedVersion<T>(IDocumentWriteOperations session, object id, Guid version)
+        => ((InMemoryDocumentSession)session).DeleteExpectedVersion<T>(id, version);
+
+    public override void DeleteEntityExpectedVersion<T>(IDocumentWriteOperations session, T entity, Guid version)
+        => ((InMemoryDocumentSession)session).DeleteExpectedVersion<T>(InMemoryDocumentStore.IdentityOf(entity), version);
+
+    public override void DeleteExpectedRevision<T>(IDocumentWriteOperations session, object id, long revision)
+        => InMemoryDocumentSession.RefuseRevisionCheck<T>("DeleteExpectedRevision");
+
+    public override void DeleteEntityExpectedRevision<T>(IDocumentWriteOperations session, T entity, long revision)
+        => InMemoryDocumentSession.RefuseRevisionCheck<T>("DeleteExpectedRevision");
+
+    public override void AssertExpectedVersion<T>(IDocumentWriteOperations session, object id, Guid version)
+        => ((InMemoryDocumentSession)session).AssertExpectedVersion<T>(id, version);
+
+    public override void AssertEntityExpectedVersion<T>(IDocumentWriteOperations session, T entity, Guid version)
+        => ((InMemoryDocumentSession)session).AssertExpectedVersion<T>(InMemoryDocumentStore.IdentityOf(entity), version);
+
+    public override void AssertExpectedRevision<T>(IDocumentWriteOperations session, object id, long revision)
+        => InMemoryDocumentSession.RefuseRevisionCheck<T>("AssertExpectedRevision");
 
     // jasperfx#1473. The in-memory store answers LINQ through LINQ to Objects, which is the oracle the LINQ suites
     // compare against, so it claims every operator. RefusesUntranslatableLinqExpressions stays false: nothing is

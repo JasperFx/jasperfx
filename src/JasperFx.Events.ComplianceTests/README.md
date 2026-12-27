@@ -195,6 +195,22 @@ value it wraps. `DcbStreamIdentityTagCompliance` (jasperfx#1419) needs no seam: 
 calls `AsStreamIdentity()` on what `RegisterTagType` returns, so a store on the shared `EventBoundary<T>` flips
 `SupportsStreamIdentityTags` and is done.
 
+Two later gates on `SingleTagProjectionCompliance` (jasperfx#1527), both default **false**:
+
+- `SupportsSingleTagProjectionsInComposites` runs the composite facts: an `[AggregateByTag]` document, a single-tag
+  projection, and the two together as members of one composite. The single-tag member needs one more composite
+  builder member, `IComplianceCompositeBuilder.AddSingleTagProjection<TDoc, TTag, TId>(stageNumber)`, which carries a
+  throwing default; implement it as `_composite.Add(new SingleTagProjection<TDoc, TTag, TId>(), stageNumber)`. These facts
+  catch a composite that never reads the stored tags back for its tag-grouped members, which builds nothing for them.
+- `SupportsSingleTagRebuildOfAsyncProjections` runs `RebuildSingleTagAsync` over an `Async` single-tag projection: with
+  the daemon stopped it folds only up to the shard's committed position, so the daemon applies a later event once; with
+  the shard running in this process it goes through that daemon. The facts call the fixture's
+  `AgeStoppedShardsAsync(token)` after stopping the daemon. It does nothing by default; a store that counts a shard as
+  live for a while after its last progression write (Polecat) ages its progression rows there.
+
+A store with `SupportsIdentityLessTagDocuments` **off** now also has a fact that its store build refuses an
+identity-less `[AggregateByTag]` document with a message naming the missing identity member.
+
 `CompositeProjectionCompliance` (jasperfx#725) is opt-in through
 `IComplianceStoreRegistrar.AddCompositeProjection`. It needs a seam because a composite cannot be
 constructed by a suite at all: every product subclasses the shared
@@ -374,6 +390,46 @@ writing: a snapshot reader answers, a lock-based one blocks, and a probe that bl
 commit deadlocks against the hook holding the commit open. Hook order alone does not prove the
 boundary — the two would fire in that order even if both ran before the commit.
 
+### Version-checked deletes and expected-version assertions (jasperfx#1503)
+
+`DeleteExpectedVersion` / `DeleteExpectedRevision` (marten#6285) and `AssertExpectedVersion` /
+`AssertExpectedRevision` (marten#6379) are on each store's own session interface, not the shared document contract,
+so their facts sit behind two fixture flags, both default **false**, and seven hooks with throwing defaults
+(`DocumentStorageComplianceFixture.VersionChecks.cs`):
+
+| Flag | Hooks | Who has it |
+| --- | --- | --- |
+| `SupportsVersionCheckedDeletes` | `DeleteExpectedVersion<T>(session, object id, Guid)`, `DeleteEntityExpectedVersion<T>(session, T, Guid)`, `DeleteExpectedRevision<T>(session, object id, long)`, `DeleteEntityExpectedRevision<T>(session, T, long)` | Marten, Polecat, Fisher |
+| `SupportsExpectedVersionAssertions` | `AssertExpectedVersion<T>(session, object id, Guid)`, `AssertEntityExpectedVersion<T>(session, T, Guid)`, `AssertExpectedRevision<T>(session, object id, long)` | Marten, Polecat |
+
+Each hook is one line: cast `session` to your own document operations interface (not your session class: the
+tenancy facts pass the scope `ForTenant` returned) and forward to the `object` id overload or the entity overload.
+The refusal of a type that does not carry the version is part of the contract, so let your own
+`InvalidOperationException` through.
+
+```csharp
+public override bool SupportsVersionCheckedDeletes => true;
+
+public override void DeleteExpectedVersion<T>(IDocumentWriteOperations session, object id, Guid version)
+    => ((IDocumentOperations)session).DeleteExpectedVersion<T>(id, version);
+```
+
+The Guid facts are on `GuidOptimisticConcurrencyCompliance` and the revision facts on `NumericRevisionCompliance`, so
+an existing enrollment gains them and no new suite needs enrolling. Together they pin the contract Jeremy set on
+2026-12-22: the write happens only at the expected version, otherwise the whole unit of work fails with
+`ConcurrencyException` and rolls back; a missing or already-deleted row is a concurrency failure; a revision matches
+on equality only (neither 0 nor a later revision deletes a row at 1); a soft delete marks the row deleted without
+changing its version, and only matches a row that is not deleted yet; the check reads only the session's tenant on a
+conjoined table, through `ForTenant` where `SupportsTenantScopedWrites` is on; an assertion writes nothing; and a
+version-checked delete or an assertion shares one save with a revisioned write. Facts that need soft deletes, conjoined
+tenancy or Guid concurrency beside revisions also check those existing flags. The suites declare three more document
+types for this (`ComplianceArchivedShipment`, `ComplianceTenantShipment`, `ComplianceArchivedLedgerEntry`), so a store
+creating schema per suite gets those tables.
+
+What stays in each store: the overloads by identity type (`string`, `int`, `long`, strong-typed ids), which the hooks
+erase; the "new interface members have default bodies" facts; pending-changes and identity-map facts; session options
+such as Marten's disabled concurrency checks; and SQL-shape facts (Polecat's full-text trigger).
+
 ## Capability gates
 
 Where a store genuinely cannot support a behavior, override the `virtual bool Supports...` flags on
@@ -467,7 +523,7 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | Multi-stream projection grouping and fan-out | `MultiStreamProjectionCompliance` |
 | Snapshot lifecycle equivalence (Inline / Async / Live) | `SnapshotLifecycleCompliance` |
 | Strong-typed identifiers on aggregates | `StrongTypedIdentityCompliance` |
-| Stream compacting into a `Compacted<T>` snapshot | `StreamCompactingCompliance` |
+| Stream compacting into a `Compacted<T>` snapshot; refused while an async projection or subscription has not processed the events, except the compacted aggregate's own projection (jasperfx#1528, gated by `SupportsCompactionGuardForAsyncShards`) | `StreamCompactingCompliance` |
 | Batch data masking of stored events | `EventDataMaskingCompliance` |
 | Projection rebuild and catch-up semantics | `RebuildAndCatchUpCompliance` |
 | The projection error path and dead letters | `DeadLetterCompliance` |
@@ -481,7 +537,7 @@ shared interfaces (`IEventStoreOperations`, `IQueryEventStore`, `IEventRegistry`
 | Rebuilding one identity of a single-stream projection inside its running shard (jasperfx#1201), gated by `SupportsIdentityRebuild` | `IdentityRebuildCompliance` |
 | Rebuilding one stream's single-stream projection document from a `Type` or a projection name, `IEventStore.RebuildSingleStreamAsync` (jasperfx#1322): inline and daemon-less async projections rebuilt here, an async shard this process runs rebuilt through the daemon, refusals for unknown types, multi-stream projections and wrong identity types, gated by `SupportsSingleStreamRebuild` | `SingleStreamRebuildCompliance` |
 | Stream-identity DCB tags, `RegisterTagType<TTag>().AsStreamIdentity()` (jasperfx#1419): a boundary appends to the stream the tag value keys (Guid, or string on a string-identity store), a single-stream snapshot over it sees every event, several values refused unless one is primary, a stream-identity tag routes before a `ForAggregate` one and an undeclared tag routes as before, the DCB check guards the decision and a `FetchForWriting` holder's version check still fires, a string one on a Guid store refused at startup; gated by `SupportsStreamIdentityTags` | `DcbStreamIdentityTagCompliance` |
-| Single-tag projections (jasperfx#1420): the store's `SingleTagProjection` keyed by the tag and by the value it wraps (registered through `IComplianceStoreRegistrar.AddSingleTagProjection`), `[AggregateByTag]` documents with and without an identity member through `Snapshot<T>()`, and `IEventStore.RebuildSingleTagAsync`; gated by `SupportsSingleTagProjections`, the identity-less facts by `SupportsIdentityLessTagDocuments` and the rebuild facts by `SupportsSingleTagRebuild` | `SingleTagProjectionCompliance` |
+| Single-tag projections (jasperfx#1420): the store's `SingleTagProjection` keyed by the tag and by the value it wraps (registered through `IComplianceStoreRegistrar.AddSingleTagProjection`), `[AggregateByTag]` documents with and without an identity member through `Snapshot<T>()`, and `IEventStore.RebuildSingleTagAsync`; gated by `SupportsSingleTagProjections`, the identity-less facts by `SupportsIdentityLessTagDocuments` and the rebuild facts by `SupportsSingleTagRebuild`; jasperfx#1527 added composite members (`SupportsSingleTagProjectionsInComposites`) and rebuilds of an async projection (`SupportsSingleTagRebuildOfAsyncProjections`) | `SingleTagProjectionCompliance` |
 | Conjoined (per-tenant) event tenancy | `ConjoinedEventTenancyCompliance` |
 | The cross-stream event query (`QueryEventsAsync`) | `EventQueryCompliance` |
 | The stream-state queryable (`QueryStreamStates`) | `StreamStateQueryCompliance` |
@@ -772,12 +828,20 @@ flag, every one defaulting to false:
 | `RegisterDaemonTwice` | `SupportsRepeatedDaemonRegistration` | the host has the same hosted services as one registered once, and one coordinator per store |
 | `IncludeAncillaryStore` plus `IComplianceCoordinatorHost.OpenAncillarySession()` | `SupportsAncillaryCoordinatorSessions` | the ancillary coordinator runs the ancillary store's projections, and writes nothing into the primary store |
 | `FastCoordinatorLoop` plus `IComplianceCoordinatorHost.EventStore` | `SupportsCoordinatorPausedShardRestart` | a shard paused on an apply error is restarted by the coordinator once the cause has gone |
+| `LoggerProvider` plus `IComplianceCoordinatorHost.EventStore` (also needs `SupportsParkedIdentities`; the second fact also needs `SupportsCoordinatorHostDaemonModes`) | `SupportsCoordinatorHostLogging` | the hosted daemon logs a parked identity through the host's logging, and so does a daemon built with `IEventStore.BuildProjectionDaemonAsync(DatabaseId)` on an `ExternallyManaged` host, the way Wolverine builds one, along with the `ParkedLimitReachedException` that pauses its shard past the cap |
 
 `FastCoordinatorLoop` asks the fixture to apply `ComplianceDaemonTimings.ApplyCoordinatorTimings`
 (a 100 ms leadership poll, a 250 ms health check, a 100 ms agent pause) on top of the usual timings.
 It is off for every other fact, because a fast restart changes what a fact that watches a paused
 shard sees. With `SupportsAncillaryCoordinatorSessions`, the fixture replays the suite's
 configuration onto the ancillary store too.
+
+`LoggerProvider` is a `ComplianceLogCapture`, a thread-safe `ILoggerProvider` that keeps every entry.
+The fixture adds it to the host's logging the way an application adds its own provider
+(`builder.ConfigureLogging(x => x.AddProvider(options.LoggerProvider))`) and leaves the host's other
+providers and filters alone. The facts read only the lines JasperFx's shared daemon code writes: the
+warning for each parked identity, which carries `ParkedIdentityText.Format(id)` and the apply failure,
+and the `ParkedLimitReachedException`. Each store's own lines, categories and levels are not read.
 
 ### Subscriptions beyond delivery (jasperfx#768)
 
@@ -1054,6 +1118,26 @@ second tenant through `IDocumentWriteOperations.ForTenant` and commit with the s
 scope. All three stores have a `ForTenant` already; flip the flag once their sessions forward the
 contract member to it with an explicit implementation, because the return types differ.
 
+**Reads through a tenant view (jasperfx#1502).** Five more facts cover what one session shows through its
+`ForTenant()` views before it commits. They are lifted from Marten's `Bug_4801_identity_map_cross_tenant_load` and
+`Bug_4956_for_tenant_conjoined_isolation`, which stayed local while no shared fact read through a scope. No contract
+member was added: `IDocumentWriteOperations` derives from `IDocumentReadOperations`, so the scope `ForTenant` returns
+already has `LoadAsync` and `Query`, and each store's own `ITenantOperations` already implements them. The new flag is
+`SupportsTenantScopedReads` (default **false**), and it needs `SupportsTenantScopedWrites` too. The identity-map facts
+reuse `SupportsIdentityMapSessions` and `IdentitySession()` from jasperfx#1522 rather than adding a second hook.
+
+| Fact | Gate | Marten test it replaces |
+|---|---|---|
+| `reads_through_a_tenant_scope_answer_that_tenants_documents` | `SupportsTenantScopedReads` | `load_across_tenants_via_for_tenant_dirty_tracking`, `load_across_tenants_via_for_tenant_identity_only` |
+| `version_tracking_is_per_tenant_across_the_views_of_one_session` | `SupportsTenantScopedReads` and `SupportsOptimisticConcurrency` | `optimistic_concurrency_version_tracking_is_tenant_scoped` |
+| `each_tenant_view_keeps_its_own_identity_map` | `SupportsTenantScopedReads` and `SupportsIdentityMapSessions` | `store_across_tenants_does_not_overwrite_other_tenant_cache`, `delete_via_for_tenant_ejects_only_that_tenants_cache` |
+| `a_pending_write_is_visible_only_through_its_own_tenant_view` | `SupportsTenantScopedReads` and `SupportsIdentityMapSessions` | `base_session_cannot_see_other_tenants_pending_conjoined_write`, `same_tenant_view_sees_its_own_pending_conjoined_write` |
+| `a_tenant_view_of_the_sessions_own_tenant_shares_its_identity_map` | `SupportsTenantScopedReads` and `SupportsIdentityMapSessions` | `for_tenant_matching_the_sessions_own_tenant_shares_the_identity_map`, `for_tenant_matching_base_tenant_shares_pending_writes_both_directions` |
+
+`IdentitySession()` opens a session for the default tenant, so the last fact names
+`StorageConstants.DefaultTenantId` as the view's tenant and persists its document there. The in-memory reference
+store runs the first two facts; it has no identity map, so the other three skip there.
+
 `GuidOptimisticConcurrencyCompliance` carries a **second route to the same guard**, added by
 polecat#720: a document whose version member is named by the store's own metadata mapping
 (`Schema.For<T>().Metadata(m => m.Version.MapTo(x => x.Etag))`) rather than by `IVersioned`. It is
@@ -1190,6 +1274,26 @@ Marten's copies of them run the same code twice.
 event keeps the tags of the event it replaced: four tagged events, three on the compacted stream, leave two in a tag
 read.
 
+**Tag value types (jasperfx#1526).** Five facts pin that a tag type wrapping a value the store can't keep in a tag
+table (a `DateTime`) is refused where it is registered: by each `RegisterTagType` overload, leaving nothing
+registered; that each supported inner type registers, `DateOnly` included; that a store configured with one never
+finishes building; and that tag type discovery passes over a projection identity wrapping one, with a warning that
+says why, while keeping one it can store. They replace Marten's `Bug_6331_unsupported_tag_value_types_are_refused_at_registration`,
+Polecat's `Bug_1237_...` and Fisher's `unsupported_tag_value_types_are_refused_at_registration`, which carried the
+same nine tests. The check itself moved from the three stores' `EventGraph.TagTypes.cs` into `EventRegistry` in the
+same release (`CanStoreTagValueType`, `StorableTagValueTypes`, `UnsupportedTagValueTypeMessage`,
+`AssertTagTypesAreSupported`, `ProjectionsForTagDiscovery`), so the facts hold any store on JasperFx.Events 3.39 to
+it, including one that narrows the set.
+
+All but the build fact run on a new registry of the store's own kind, so the configured store is never changed. That
+is the one new seam, `CreateUnconfiguredEventRegistry()` (throwing default; Marten, Polecat and Fisher return
+`new StoreOptions().EventGraph`), gated by `SupportsTagValueTypeValidation` (default false). The discovery facts hand
+their own logger to `DiscoverTagTypesFrom` and `ProjectionsForTagDiscovery`, so no log capture is needed from the
+fixture. Marten's extra copy through `IEventStoreOptions` stays local, since that interface is Marten's own.
+
+`EventStoreComplianceFixture.ConfigureAsync` now forgets the last configuration until the new store is built, so a
+configuration a store refuses is followed by a real rebuild rather than by the store it left behind.
+
 ### DCB under conjoined tenancy (jasperfx#1472)
 
 `DcbConjoinedTenancyCompliance` scopes every DCB surface to the session's tenant: tag reads, `EventsExistAsync`,
@@ -1237,6 +1341,7 @@ public class quick_append_snapshot_lifecycle_compliance
 | `AppendModeAxis` | `AppendMode` (`EventAppendMode`) | `SupportsRichAppendMode`, `SupportsQuickAppendMode` |
 | `TagStorageAxis` | `TagStorage` (`ComplianceTagStorage.TagTables` / `HStore`) | `SupportsHStoreTagStorage` |
 | `TenantPartitionedAxis` | `TenantPartitionedEvents`, plus `ConjoinedEventTenancy` | `SupportsTenantPartitionedEvents` |
+| `UseIdentityMapForAggregatesAxis` (jasperfx#1525) | `UseIdentityMapForAggregates` | `SupportsIdentityMapForAggregates` |
 
 `ConfigureAsync` applies the axis after the suite's own configuration, and only where the suite left the setting
 alone. It moves the store into a schema of its own (the suite's schema plus `_quick`, `_hstore`, `_part` and so on),
@@ -1275,6 +1380,40 @@ Every fact registers fresh tenants, so the sequences start at 1 and no fact sees
 the products: the partition and sequence DDL, high-water internals (deleting a row to make a gap is not portable),
 the managed-tenant registry and sharded placement.
 
+### Reading again in the session that fetched for writing (jasperfx#1525)
+
+Two groups of near-copies in all three stores, both about one risk: a session that fetches an aggregate for writing,
+appends, and reads it again applies an event twice, or stores a snapshot too early. They extend existing suites, so
+nothing new is enrolled.
+
+| Facts | Where | Ported from |
+|---|---|---|
+| `project_latest_applies_the_appended_event_once`, `project_latest_answers_the_same_when_called_twice`, `project_latest_after_fetch_latest_applies_the_appended_event_once`, `committing_after_project_latest_leaves_the_aggregate_counted_once`, `reads_after_the_commit_include_the_committed_event`, `fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate`, `project_latest_applies_an_event_appended_after_the_commit` | `FetchLatestComplianceBase`, so every lifecycle and stream identity cell; each a theory over a mutable and an immutable counter, and a lightweight and an identity session | `reading_after_fetch_for_writing_in_the_same_session` (marten#6104, marten#6106, polecat#1094) |
+| `project_latest_in_an_identity_session_does_not_fold_onto_the_tracked_document` | `FetchLatestComplianceBase`, inline cells only | Polecat's `bug_1135_fetch_plan_folds` |
+| `project_latest_on_an_async_aggregate_leaves_the_snapshot_to_the_daemon` | `AsyncFetchLatestComplianceBase` | `*fetch_plan_folds` (marten#6145) |
+| `project_latest_on_an_inline_strong_typed_id_aggregate_stores_the_committed_state`, `fetch_latest_on_an_inline_strong_typed_id_aggregate` | `StrongTypedIdentityCompliance` | `*fetch_plan_folds` (marten#6148) |
+| `reading_back_after_an_append_does_not_double_count_the_next_fetch_for_writing` | `AggregateWriteCacheCompliance`, over inline, async and live | `*fetch_plan_folds` (marten#6147) |
+
+The counters are the four `*SessionCounter` types: mutable and immutable, Guid- and string-keyed. What
+`FetchLatest` answers *before* the commit stays unpinned, as the remarks on
+`fetch_latest_after_fetch_for_writing_and_save_is_not_stale` record; the facts pin only that `FetchLatest` and
+`ProjectLatest` do not feed each other.
+
+**To opt in to the rest**, two seams, both off by default:
+
+- `SupportsIdentitySessions` and `OpenIdentitySession()`: the store's `IdentitySession()`. Turns on the identity
+  session rows. Marten, Polecat and Fisher all have one.
+- `UseIdentityMapForAggregatesAxis`, with `SupportsIdentityMapForAggregates`: replay
+  `ComplianceStoreConfig.UseIdentityMapForAggregates` onto `Events.UseIdentityMapForAggregates` (Marten) or
+  `Projections.UseIdentityMapForAggregates` (Polecat), then subclass the fixture and enroll the fetch suites again
+  over it, as for any axis. Fisher declares the setting but reads it nowhere, so it leaves the flag off.
+
+The live cell of the write cache fact builds its own store, registering `CachedLiveLedger` as a live aggregation
+only where `SupportsLiveAggregationRegistration` is true. Left with the stores: the natural-key `ProjectLatest`
+facts (Marten only), Marten's dirty-tracked session rows, Polecat's nullable strong-typed id facts and its string
+strong-typed id twin, and the double count of a live aggregate under the write cache when `FetchLatest` follows the
+save (JasperFx/marten#6467), which waits for its fix.
+
 ### Patching, identities and hierarchies (jasperfx#1474, jasperfx#1471)
 
 Under the rule that a test duplicated across Marten, Polecat and Fisher belongs here, four document suites came in
@@ -1296,19 +1435,32 @@ asserting it rather than passing them loosely. Insert and update semantics are `
 `SoftDeleteCompliance`, `DocumentConjoinedTenancyCompliance` and `DocumentHierarchyCompliance` also gained facts for
 an implicit filter wrapping an OR predicate (Marten's `Bug_854` and `Bug_997`).
 
+### Masking archived events (jasperfx#1534)
+
+`EventDataMaskingCompliance` gained the rest of Marten's and Polecat's `masking_archived_events`, behind the existing
+`SupportsMaskingArchivedEvents`: the stream overloads with a filter and by string key reach an archived stream;
+`IsArchived` in an `IncludeEvents` filter can select the archived events alone, one subject's archived events, or rule
+them out; a live stream is still masked; the mask survives `UnArchiveStream` (also gated by `SupportsUnarchiveStream`);
+and `ForTenant` limits the pass to that tenant's archived stream (also gated by `SupportsConjoinedEventTenancy`). The
+stores' copies read the stored row back with SQL; here the rule records what it was handed, as the two earlier archived
+facts do, because a plain read is what cannot see an archived event. Masking under archive partitioning, skipped
+events and Marten's refusal of a stream named with the wrong identity type stay with the stores. Fisher's masking runs
+on the shared `EventDataMaskingBase` with its own archived reads and already sets the flag, so it runs these facts on
+its next package update.
+
 ### Document foreign keys and database-per-tenant tenancy (jasperfx#1488)
 
 | Suite | Gate | What a fixture supplies |
 |---|---|---|
 | `DocumentForeignKeyCompliance` | `SupportsDocumentForeignKeys`; `SupportsForeignKeyOnIdentity` for the key on a document's own id; `SupportsDocumentHierarchies` for the hierarchy fact; `SupportsExternalTableForeignKeys` for the external-table facts | replay `ForeignKeys` (with the cascade flag) and `ExternalForeignKeys` (create each external table, one integer key column, before the store builds its own); `ForeignKeyViolationExceptionType`; `InsertExternalRowsAsync` |
-| `MultiDatabaseTenancyCompliance` | `SupportsMultipleDatabases`; `SupportsQueryAcrossAllDatabases` for the query-across facts; `SupportsReadYourWrites` (and `SupportsAsyncDaemon`) for the position facts | replay `TenantDatabases` and `DatabaseForTenantAsync`, as for the explorer arms; `QueryAcrossAllDatabasesAsync`, forwarding to the store's `Advanced.QueryAcrossAllDatabasesAsync` |
+| `MultiDatabaseTenancyCompliance` | `SupportsMultipleDatabases`; `SupportsQueryAcrossAllDatabases` for the query-across facts; `SupportsReadYourWrites` (and `SupportsAsyncDaemon`) for the position facts | replay `TenantDatabases` and `DatabaseForTenantAsync`, as for the explorer arms; `QueryAcrossAllDatabasesAsync`, forwarding to the store's `Advanced.QueryAcrossAllDatabasesAsync`; for the conjoined facts (`SupportsQueryAcrossConjoinedTenants`), honour `AllDocumentsConjoined` and implement `QueryAllTenantsAcrossDatabasesAsync` and `QueryTenantsAcrossDatabasesAsync` |
 
 The foreign key suite pins three things: a write that would break a key is refused at `SaveChangesAsync`, the store
 orders one unit of work's inserts and deletes so a valid change set never trips a key whatever order the session got
 them in, and deleting a referenced document is refused by default and cascades when the key says so. The DDL (names,
 the index on the column, re-applying), cycle detection and keys on a custom identity member stay with the stores.
 
-The tenancy suite asks for three databases of its own (`MultiDatabaseTenancyCompliance.DatabaseNames`), so it never
+The tenancy suite asks for five databases of its own (`MultiDatabaseTenancyCompliance.DatabaseNames`), so it never
 shares one with the explorer arms; a consumer that wants them dropped after a run reads the names from there. Which
 database a tenant resolves to, that a tenant's documents and events land only there, that a session naming no tenant
 is refused, read-your-writes positions per database, and one query run across every database are in. How a store
@@ -1317,6 +1469,123 @@ store-neutral config cannot describe, and stays out. So does `hilo_set_floor_nev
 keep under that name: it holds a store's own hilo sequence subclass between reserving a block and installing it, and
 the shared half of it already lives in `Weasel.Core.Tests` against `HiloSequenceBase`, which this package cannot
 reference.
+
+**One query over every tenant (jasperfx#1534).** The query-across facts above put one tenant in each database, so
+they cannot tell "reads the database" from "reads every tenant in it". The conjoined facts reconfigure with two
+tenants sharing one database and a third alone in another, every document (`ComplianceStoreConfig.AllDocumentsConjoined`,
+the stores' `Policies.AllDocumentsAreMultiTenanted()`) and event conjoined, and pin what Marten, Polecat and Fisher each
+kept in `query_across_all_databases`: a plain query reads every tenant once per database; named tenants are read
+alone even when they share a database with others, through LINQ, `LoadAsync`, `LoadManyAsync` and `FetchStreamAsync`;
+`AnyTenant` and `TenantIsOneOf` still apply inside the query; load by id, `CheckExistsAsync`, `FetchStreamAsync` and
+`AggregateStreamAsync` read every tenant and keep each event's own tenant; and a session opened for one tenant
+afterwards still reads only that tenant. They are gated by `SupportsQueryAcrossConjoinedTenants` (default **false**).
+The two escapes are seams, `QueryAllTenantsAcrossDatabasesAsync` and `QueryTenantsAcrossDatabasesAsync`, for the reason
+the document suite's `QueryAllTenantsAsync` is one: Marten writes `Where(x => x.AnyTenant())`, Polecat and Fisher
+`Query<T>().AnyTenant()`. The raw-event LINQ reads the stores' copies also make (`QueryAllRawEvents`,
+`QueryRawEventDataOnly`), compiled queries and Fisher's `ForTenant` scope stay with the stores: none is on a shared
+contract.
+
+### Compaction and async shards that are behind (jasperfx#1528)
+
+Compacting deletes the events below the `Compacted<T>`, so an async multi-stream projection, another aggregate's
+projection of the stream or a subscription that had not reached them would never see them (marten#6050). Five facts in
+`StreamCompactingCompliance`, lifted from the near copies in all three stores, pin the guard: refused while an async
+projection and a subscription are behind (the message names both shards and says "Nothing was compacted", and nothing
+is), refused while only a subscription is behind, allowed once every shard has caught up (the shards then go on without
+counting anything twice), not blocked by the compacted aggregate's own async projection, which fast-forwards over the
+snapshot, and still blocked by another aggregate's.
+
+They are gated by `SupportsCompactionGuardForAsyncShards` (default **false**) and `SupportsStreamCompacting`, and need
+the registrar's `Subscribe` and a daemon the fixture can start, because each fact catches the shards up between the
+appends and the compaction. The multi-stream projection is `ComplianceShardTallyProjection`, on the
+`ComplianceMultiStreamProjectionBase` alias every consumer already declares, so no new alias or partial is needed. The
+open high water skip half (`stream_compacting_and_open_high_water_skips`) stays with Marten and Polecat: it depends on
+their skipped-range ledger, and Fisher has no equivalent.
+
+### Binary documents, extended (jasperfx#1522)
+
+`BinaryDocumentCompliance` gained the binary-document tests all three stores carried as near copies. Every fact
+observes the payload through the document, never through a column, so each store keeps its storage tests (the
+column's name and type, adding it by migration, the mapping's column list, the serializers' JSON, a metadata
+projection's SQL, compiled queries).
+
+| Fact | Gate | What a fixture supplies |
+|---|---|---|
+| `insert_update_and_store_all_write_the_payload`, `a_paged_query_carries_the_payload`, `linq_can_filter_on_whether_there_is_a_payload`, `works_with_a_string_identity` | `SupportsBinaryDocuments` only | nothing |
+| `linq_refuses_to_compare_the_payload_to_anything_but_null` | `RefusesBinaryPayloadComparisons` | nothing. Polecat and Fisher flip it; Marten translates the comparison against its search-only `bytea` field, so it leaves it off |
+| `batched_queries_carry_the_payload` | `SupportsBatchedDocumentQueries` | `CreateDocumentBatch(session)`, an `IComplianceDocumentBatch` forwarding to the store's own `session.CreateBatchQuery()` |
+| `bulk_insert_writes_the_payload` (and the third-tenant half of the conjoined fact) | `SupportsBulkInsert` | `BulkInsertAsync(documents, overwriteExisting, tenantId, token)`, forwarding to the store's own bulk insert, `BulkInsertMode.OverwriteExisting` when asked |
+| `patching_leaves_the_payload_alone` | `SupportsPatching` | `Patch<T>(session, id)`, as for `PatchingCompliance` |
+| `identity_map_returns_the_same_instance_with_the_payload` | `SupportsIdentityMapSessions` | `IdentitySession()`, the store's own |
+| `dirty_tracking_saves_a_change_to_the_payload_alone`, `dirty_tracking_follows_the_payload_after_a_save` | `SupportsDirtyTrackedSessions` | `DirtyTrackedSession()`, the store's own |
+| `dirty_tracking_writes_nothing_when_nothing_changed` | `SupportsDirtyTrackedSessions` and `SupportsOptimisticConcurrency` | as above; the fact reads the `IVersioned` version instead of a last-modified column |
+| `include_carries_the_payload_of_the_included_document` | `SupportsInclude` | `QueryWithIncludeAsync<T, TIncluded>(session, idSource, callback, token)`, forwarding to `Query<T>().Include<TIncluded>(idSource, callback).ToListAsync()` |
+| `soft_deleted_binary_documents_keep_their_payload` | `SupportsSoftDeleteOperators` | the soft-delete seam, as for `SoftDeleteCompliance` |
+| `conjoined_tenancy_keeps_each_tenants_payload` | `SupportsConjoinedDocuments` | replay `ConjoinedDocuments`, as for the tenancy suite |
+| `works_with_numeric_revisions` | `SupportsNumericRevisions` | nothing |
+| `works_with_optimistic_concurrency` | `SupportsOptimisticConcurrency` | replay `OptimisticConcurrencyTypes` |
+
+`DocumentHierarchyCompliance` gained the two hierarchy facts, gated on `SupportsDocumentHierarchies` and
+`SupportsBinaryDocuments`: the payload round trips through the root and the sub-class, and a binary sub-class under a
+root that is not binary is refused. The stores refuse that at different moments (building the store, or resolving the
+root's storage) and with different exception types, so the fact accepts any of those moments and reads the message,
+which must name the sub-class and `IBinaryDocument`.
+
+The six new flags (`RefusesBinaryPayloadComparisons`, `SupportsBatchedDocumentQueries`, `SupportsBulkInsert`,
+`SupportsIdentityMapSessions`, `SupportsDirtyTrackedSessions`, `SupportsInclude`) default to false and their hooks
+throw, so a store that takes the package stays green and opts in one feature at a time. None of the hooks is
+binary-specific; a later suite that needs batches, bulk inserts or tracked sessions reuses them. The facts each feature
+gates use their own document type and configuration, so a store without the feature never declares it. The in-memory
+reference store runs the batch and bulk-insert facts; it has no identity map, dirty tracking, Include or patching.
+
+### `DeleteEvent<T>()` with an explicit `Evolve` (jasperfx#1536)
+
+**Behavior change.** With an explicit `Evolve` or `EvolveAsync`, a `DeleteEvent<T>()` event now drops the document at
+that event, and the events after it in the same batch fold from nothing. If they create the document again, it is
+stored. Before, one delete event anywhere in a batch deleted the document (or did nothing when there was none) and the
+events behind it were ignored. That was not what conventional methods do, and it meant one save and two saves gave
+different answers. Conventional methods are unchanged: the generated `DetermineAction` already folds in order.
+
+What is the same as before:
+
+- A batch with no delete event folds as it always did.
+- A batch whose last delete event is followed by nothing, or only by an `Archived` marker, still deletes, or does
+  nothing when there was no document. The snapshot handed back with that `Delete` is still the one the batch started
+  with.
+- The delete event itself is never handed to `Evolve`. Nor is anything ahead of the last delete, since it cannot change
+  the outcome.
+
+Two facts in `MultiStreamProjectionCompliance` pin the inline side, both ungated:
+
+- `an_explicit_evolve_creates_the_document_again_after_a_delete_event_in_one_save_or_two`
+- `an_explicit_evolve_still_deletes_when_the_delete_event_comes_last`
+
+They use `ComplianceExplicitEvolveDepartmentProjection`, an inline multi-stream projection on the
+`ComplianceMultiStreamProjectionBase` alias every consumer already declares. It is deliberately not partial, so no
+generated dispatcher is involved. The path they cover lives entirely in JasperFx.Events: no store has its own copy, so
+a store needs no flag and no hook, and runs both facts on its next package update.
+
+**The async daemon folds in order too.** `AggregationRunner.ApplyChangesAsync` and the per-identity rebuild's fold used
+to delete a document whenever its slice held a delete event, before the projection saw anything, for the explicit and
+the conventional form alike. So an async projection deleted the document when a delete event and a later recreating
+event landed in one page, and kept it when they landed in two. Now, when anything other than an `Archived` marker
+follows the last delete event in a slice, the daemon asks the projection, which folds in order as above. Only a
+verdict that ends with a document (`Store` or `UnDeleteAndStore`) takes the slice down the ordinary write path. In
+every other case, including a delete that comes last, the delete short-circuit runs exactly as before, with its stream
+archiving, side effects, cache eviction and `ProjectionDeleted` fan-out to composite stages unchanged.
+
+**An explicit `Evolve` now loads every event in the async daemon.** The event types an aggregation projection reports
+are each store's async loader allow list, and an empty list means every event. An explicit `Evolve`, `EvolveAsync` or
+`DetermineAction` handles every event, so its list is empty, but `DeleteEvent<T>()` and `TransformsEvent<T>()` were
+concatenated onto it, which narrowed the loader to exactly those types. An async projection of that kind loaded the
+delete events and nothing else, so it never built a document. Inline was not affected, because it applies no loader
+filter. Those registrations now only extend an allow list that already exists, from `IncludeType<T>()` or the
+aggregate's own methods; with none, the list stays empty.
+
+One more fact covers both, gated only by the existing `SupportsAsyncDaemon`:
+
+- `the_async_daemon_creates_the_document_again_after_a_delete_event_in_the_same_page`, which also rebuilds the
+  projection and checks the result again.
 
 ## The duplication rule (jasperfx#1465)
 
@@ -1381,9 +1650,10 @@ jasperfx#1493 gave the rest of the duplicated daemon tests their seams: the coor
 (daemon modes, a second `HotCold` node, the daemon registered twice, sessions on the ancillary store, a
 paused shard restarted; see "The host's options" above), `ComplianceSubscription.StartsFromPresent` and
 `Fails` for the from-present subscription that fails before its first commit,
-`CreatePermanentDatabaseException` for a permanent native database error from projection code, and the
-failure's lifecycle and the parked count read back through `AllProjectionProgress`, which needed no seam.
-These stay with each store:
+`CreatePermanentDatabaseException` for a permanent native database error from projection code (the transient
+half was already `CreateTransientBatchBuildException`, from jasperfx#1482), the failure's lifecycle and the
+parked count read back through `AllProjectionProgress`, which needed no seam, and `LoggerProvider` with
+`SupportsCoordinatorHostLogging` for what a daemon logs through the host. These stay with each store:
 
 * **The failure columns themselves.** Marten's `Bug_5048_shard_failure_progression_columns` and Polecat's
   `shard_failure_progression_columns_tests` also read the progression row's failure columns directly: the
@@ -1402,10 +1672,14 @@ These stay with each store:
   and on another. Sharing them needs a coordinator host over master-table tenancy, a fixture seam that
   provisions a database per tenant on demand, and an agreed way to reach the store's
   `IDynamicTenantSource<T>` from the host. Each of those is a design decision, so it waits for one.
-* **What a daemon logs.** Polecat's and Fisher's `daemon_logging` check that a daemon built through
-  `BuildProjectionDaemonAsync(DatabaseId)` logs through the host's `ILoggerFactory`. The messages, categories
-  and levels are each store's, so a shared fact would need a shared logging vocabulary first; a log-capture
-  option on the coordinator host is the seam once there is one.
+* **What a store logs on its own.** Polecat's and Fisher's `daemon_logging` share two facts with
+  `ProjectionCoordinatorCompliance`: the hosted daemon, and a daemon built through
+  `BuildProjectionDaemonAsync(DatabaseId)`, log a park and the `ParkedLimitReachedException` through the host's
+  `ILoggerFactory`. The rest stays with each store: the identity access line each store writes when it builds a
+  daemon (worded differently in each), the daemon's logger category (each store's own daemon type), a daemon
+  handed its own logger through the store's `BuildProjectionDaemonAsync(logger:)` overload, and a store built
+  without a container having no logger factory (`Options.LogFactory`, `DefaultDaemonLogger()`). Those read each
+  product's own API and messages.
 * **Default error policies.** Marten's `error_handling_defaults`, Polecat's `polecat_6_default_tests` and
   Fisher's `restore_v1_defaults` read each product's defaults and its `RestoreVxDefaults()` switch, which are
   product configuration. What the daemon does under each policy is `DaemonErrorHandlingCompliance`,
@@ -1570,8 +1844,9 @@ all run on the in-memory reference store, which is the point of having one:
   change to this suite needs that run.
 * The 3 tenant-scoped-write facts of `DocumentConjoinedTenancyCompliance`, gated by
   `SupportsTenantScopedWrites` until each store's session forwards `IDocumentWriteOperations.ForTenant` to
-  its own `ForTenant`, which none of Marten, Polecat and Fisher does yet. They run in CI through
-  `EventStoreTests`.
+  its own `ForTenant`. Marten and Polecat now forward it; Fisher does not yet. They run in CI through
+  `EventStoreTests`. The 5 tenant-view facts beside them (jasperfx#1502) are also gated by
+  `SupportsTenantScopedReads`.
 * The identity-less tag-document fact of `SingleTagProjectionCompliance`, gated by
   `SupportsIdentityLessTagDocuments`: every Marten, Polecat and Fisher document needs an identity member,
   so this is a divergence the stores keep rather than a gap.

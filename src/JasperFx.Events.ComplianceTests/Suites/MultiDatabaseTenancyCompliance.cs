@@ -71,9 +71,26 @@ public abstract class MultiDatabaseTenancyCompliance<TFixture, TOperations, TQue
     public const string Green = "mdt_green";
     public const string Blue = "mdt_blue";
 
-    /// <summary>The logical database names this suite asks for, one per tenant.</summary>
+    /// <summary>
+    /// The logical database names this suite asks for: one per tenant, then the two the conjoined facts share their
+    /// tenants across (jasperfx#1534).
+    /// </summary>
     public static readonly IReadOnlyList<string> DatabaseNames =
-        ["compliance_mdt_red", "compliance_mdt_green", "compliance_mdt_blue"];
+    [
+        "compliance_mdt_red", "compliance_mdt_green", "compliance_mdt_blue",
+        "compliance_mdt_conjoined_one", "compliance_mdt_conjoined_two"
+    ];
+
+    /// <summary>jasperfx#1534: co-located with <see cref="Beta" /> in the first conjoined database.</summary>
+    public const string Alpha = "mdt_alpha";
+
+    /// <summary>jasperfx#1534: co-located with <see cref="Alpha" /> in the first conjoined database.</summary>
+    public const string Beta = "mdt_beta";
+
+    /// <summary>jasperfx#1534: alone in the second conjoined database.</summary>
+    public const string Gamma = "mdt_gamma";
+
+    private static readonly string[] ConjoinedTenants = [Alpha, Beta, Gamma];
 
     private static readonly string[] Tenants = [Red, Green, Blue];
 
@@ -91,6 +108,23 @@ public abstract class MultiDatabaseTenancyCompliance<TFixture, TOperations, TQue
         {
             config.AssignTenantToDatabase(Tenants[i], DatabaseNames[i]);
         }
+    };
+
+    /// <summary>
+    /// jasperfx#1534: several tenants per database, every document and event conjoined — what Marten, Polecat and Fisher
+    /// each set up by hand for their own <c>query_across_all_databases</c> conjoined and sharded classes.
+    /// </summary>
+    private static readonly Action<ComplianceStoreConfig> _conjoinedConfiguration = config =>
+    {
+        config.SchemaName = "compliance_multi_database_conjoined";
+        config.ConjoinedEventTenancy = true;
+        config.AllDocumentsConjoined = true;
+
+        config.AddEventType<MdtParcelShipped>();
+
+        config.AssignTenantToDatabase(Alpha, DatabaseNames[3]);
+        config.AssignTenantToDatabase(Beta, DatabaseNames[3]);
+        config.AssignTenantToDatabase(Gamma, DatabaseNames[4]);
     };
 
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
@@ -486,5 +520,183 @@ public abstract class MultiDatabaseTenancyCompliance<TFixture, TOperations, TQue
 
         await Should.ThrowAsync<ArgumentOutOfRangeException>(async () =>
             await queryAcrossAsync<int>((_, _, _) => Task.FromResult<IReadOnlyList<int>>([]), 0));
+    }
+
+    // ---------- jasperfx#1534: one query over every tenant in every database, under conjoined tenancy ----------
+    //
+    // The facts above hand the query one tenant per database, which cannot tell "reads the database" from "reads
+    // every tenant in it". These put two tenants in one database, as the stores' own conjoined and sharded classes do.
+    // That a tenant the store does not know is refused, and that naming no tenant is an empty result, are pinned
+    // above and do not depend on the layout.
+
+    private sealed record ConjoinedTenant(string TenantId, Guid ParcelId, Guid StreamId);
+
+    private async Task<IReadOnlyDictionary<string, ConjoinedTenant>> conjoinedTenantsAsync()
+    {
+        skipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsQueryAcrossAllDatabases && theFixture.SupportsQueryAcrossConjoinedTenants,
+            "This event store cannot run one query across every tenant of every database.");
+
+        await theFixture.ConfigureAsync(_conjoinedConfiguration);
+        await theFixture.CleanEventDataAsync();
+
+        var tenants = new Dictionary<string, ConjoinedTenant>();
+        foreach (var tenantId in ConjoinedTenants)
+        {
+            var tenant = new ConjoinedTenant(tenantId, Guid.NewGuid(), Guid.NewGuid());
+
+            await using var session = await openSessionAsync(tenantId);
+            StoreDocument(session, new MdtParcel { Id = tenant.ParcelId, Label = tenantId });
+            EventsFor(session).StartStream<MdtShipmentTally>(tenant.StreamId, new MdtParcelShipped(tenantId));
+            await SaveChangesAsync(session);
+
+            tenants[tenantId] = tenant;
+        }
+
+        return tenants;
+    }
+
+    private static IEnumerable<string> labels(IEnumerable<MdtParcel> parcels) => parcels.Select(x => x.Label).OrderBy(x => x);
+
+    /// <summary>
+    /// Marten's <c>a_plain_query_reads_every_tenant_in_every_database</c>, Polecat's
+    /// <c>a_plain_query_reads_every_tenant_in_every_database_once</c>, Fisher's
+    /// <c>a_plain_query_reads_every_tenant_in_every_file_once</c>.
+    /// </summary>
+    [Fact]
+    public async Task query_across_all_databases_reads_every_co_located_tenant_once()
+    {
+        await conjoinedTenantsAsync();
+
+        var visited = new List<string>();
+        var parcels = await queryAcrossAsync<MdtParcel>((session, database, ct) =>
+        {
+            lock (visited) visited.Add(database);
+            return allParcelsAsync(session, ct);
+        });
+
+        visited.Count.ShouldBe(2, "two databases, so two visits: once each");
+        visited.Distinct().Count().ShouldBe(2);
+        labels(parcels).ShouldBe([Alpha, Beta, Gamma]);
+    }
+
+    /// <summary>
+    /// Marten's, Polecat's and Fisher's <c>tenant_ids_read_only_those_tenants_in_only_their_databases</c> and
+    /// <c>tenant_ids_read_only_those_tenants</c>: a named tenant's database is visited, and the tenant it shares that
+    /// database with is still left out, through LINQ, load and the event store alike.
+    /// </summary>
+    [Fact]
+    public async Task query_across_named_tenants_reads_only_those_tenants_in_only_their_databases()
+    {
+        var tenants = await conjoinedTenantsAsync();
+
+        var visited = new List<string>();
+        var beta = await queryTenantsAsync<MdtParcel>((session, database, ct) =>
+        {
+            lock (visited) visited.Add(database);
+            return allParcelsAsync(session, ct);
+        }, Beta);
+
+        visited.ShouldBe([(await databaseForAsync(Beta)).Identifier]);
+        labels(beta).ShouldBe([Beta]);
+
+        // Alpha shares Beta's database, and is left out of a query that names only Beta and Gamma
+        var named = await queryTenantsAsync<MdtParcel>((session, _, ct) => allParcelsAsync(session, ct), Beta, Gamma);
+        labels(named).ShouldBe([Beta, Gamma]);
+
+        var loaded = await queryTenantsAsync<MdtParcel>((session, _, ct) =>
+            session.LoadManyAsync<MdtParcel>(tenants.Values.Select(x => x.ParcelId), ct), Beta, Gamma);
+        labels(loaded).ShouldBe([Beta, Gamma]);
+
+        var alpha = await queryTenantsAsync<MdtParcel>(async (session, _, ct) =>
+            await session.LoadAsync<MdtParcel>(tenants[Alpha].ParcelId, ct) is { } found ? [found] : [], Beta, Gamma);
+        alpha.ShouldBeEmpty();
+
+        var alphaStream = await queryTenantsAsync<IEvent>((session, _, ct) =>
+            session.Events.FetchStreamAsync(tenants[Alpha].StreamId, token: ct), Beta, Gamma);
+        alphaStream.ShouldBeEmpty();
+    }
+
+    /// <summary>
+    /// Marten's <c>any_tenant_finds_every_tenants_rows_on_every_shard</c> and
+    /// <c>tenant_is_one_of_in_the_query_still_applies</c>, Polecat's pair of the same, Fisher's
+    /// <c>any_tenant_and_tenant_is_one_of_in_the_query_still_apply</c>.
+    /// </summary>
+    [Fact]
+    public async Task any_tenant_and_tenant_is_one_of_still_apply_inside_a_query_across_databases()
+    {
+        await conjoinedTenantsAsync();
+
+        var any = await queryAcrossAsync<MdtParcel>((session, _, ct) =>
+            theFixture.QueryAllTenantsAcrossDatabasesAsync<MdtParcel>(session, ct));
+        labels(any).ShouldBe([Alpha, Beta, Gamma]);
+
+        var some = await queryAcrossAsync<MdtParcel>((session, _, ct) =>
+            theFixture.QueryTenantsAcrossDatabasesAsync<MdtParcel>(session, [Beta, Gamma], ct));
+        labels(some).ShouldBe([Beta, Gamma]);
+    }
+
+    /// <summary>Marten's, Polecat's and Fisher's <c>load_by_id_reads_every_tenant</c>.</summary>
+    [Fact]
+    public async Task load_by_id_reads_every_tenant_inside_a_query_across_databases()
+    {
+        var tenants = await conjoinedTenantsAsync();
+
+        var one = await queryAcrossAsync<MdtParcel>(async (session, _, ct) =>
+            await session.LoadAsync<MdtParcel>(tenants[Beta].ParcelId, ct) is { } found ? [found] : []);
+        labels(one).ShouldBe([Beta]);
+
+        var many = await queryAcrossAsync<MdtParcel>((session, _, ct) =>
+            session.LoadManyAsync<MdtParcel>(tenants.Values.Select(x => x.ParcelId), ct));
+        labels(many).ShouldBe([Alpha, Beta, Gamma]);
+
+        var exists = await queryAcrossAsync<bool>(async (session, _, ct) =>
+            [await session.CheckExistsAsync<MdtParcel>(tenants[Gamma].ParcelId, ct)]);
+        exists.Count(x => x).ShouldBe(1, "the document exists in exactly one database");
+    }
+
+    /// <summary>
+    /// Marten's and Polecat's <c>event_queries_read_every_tenant</c>, Fisher's
+    /// <c>event_reads_cover_every_tenant_and_keep_each_events_own_tenant</c>, through the shared event store reads.
+    /// </summary>
+    [Fact]
+    public async Task event_reads_inside_a_query_across_databases_cover_every_tenant_and_keep_each_events_tenant()
+    {
+        var tenants = await conjoinedTenantsAsync();
+
+        foreach (var tenant in tenants.Values)
+        {
+            var events = await queryAcrossAsync<IEvent>((session, _, ct) =>
+                session.Events.FetchStreamAsync(tenant.StreamId, token: ct));
+
+            var single = events.ShouldHaveSingleItem();
+            single.TenantId.ShouldBe(tenant.TenantId);
+            single.Data.ShouldBe(new MdtParcelShipped(tenant.TenantId));
+        }
+
+        var tally = await queryAcrossAsync<MdtShipmentTally>(async (session, _, ct) =>
+            await session.Events.AggregateStreamAsync<MdtShipmentTally>(tenants[Gamma].StreamId, token: ct) is { } found
+                ? [found]
+                : []);
+        tally.ShouldHaveSingleItem().Count.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// Polecat's and Fisher's <c>ordinary_sessions_still_read_their_own_tenant</c>: whatever the query across databases
+    /// did to read every tenant, a session opened for one tenant afterwards still reads only its own.
+    /// </summary>
+    [Fact]
+    public async Task ordinary_sessions_still_read_only_their_own_tenant_after_a_query_across_databases()
+    {
+        var tenants = await conjoinedTenantsAsync();
+
+        await queryAcrossAsync<MdtParcel>((session, _, ct) => allParcelsAsync(session, ct));
+
+        await using var alpha = await openSessionAsync(Alpha);
+        (await LoadDocumentAsync<MdtParcel>(alpha, tenants[Alpha].ParcelId)).ShouldNotBeNull().Label.ShouldBe(Alpha);
+        (await LoadDocumentAsync<MdtParcel>(alpha, tenants[Beta].ParcelId)).ShouldBeNull(
+            "Beta shares Alpha's database, and a session for Alpha must not read Beta's document");
+        (await EventsFor(alpha).FetchStreamAsync(tenants[Beta].StreamId, token: Cancellation)).ShouldBeEmpty();
+        (await EventsFor(alpha).FetchStreamAsync(tenants[Alpha].StreamId, token: Cancellation)).ShouldHaveSingleItem();
     }
 }
