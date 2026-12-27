@@ -44,7 +44,7 @@ public record AppendLedgerNoted(string Note);
 /// failure to assert. Nor Marten's <c>UseMandatoryStreamTypeDeclaration</c>, which no other store has.
 /// </para>
 /// </remarks>
-public abstract class EventAppendCompliance<TFixture, TOperations, TQuerySession>
+public abstract partial class EventAppendCompliance<TFixture, TOperations, TQuerySession>
     : EventStoreComplianceSuite<TFixture, TOperations, TQuerySession>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations

@@ -218,6 +218,10 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // composites, so SupportsSingleTagProjectionsInComposites stays false.
     public override bool SupportsSingleTagRebuildOfAsyncProjections => true;
 
+    // jasperfx#1529: BuildEvent ends in EventRegistry's, which appends a union as its active case, and AddEventType
+    // registers a union's cases. The facts exist only on net11.0.
+    public override bool SupportsUnionTypes => true;
+
     // jasperfx#985: the store is an IEventStore
     public override IEventStore EventStore => Store;
 

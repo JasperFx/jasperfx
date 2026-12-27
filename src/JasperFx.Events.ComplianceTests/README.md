@@ -1227,7 +1227,8 @@ from.
   suite to assert `ComplianceExceptionKind.ExistingStreamIdCollision`. The Guid-keyed missing-stream pair is in
   `EventFailureCategoryCompliance` (jasperfx#1469). No new seam. Its two `a_refused_append_at_an_expected_version_*`
   facts pin that an `Append(stream, expectedVersion, events)` refused for a version below the event count leaves nothing
-  in the session to save (jasperfx#1519).
+  in the session to save (jasperfx#1519). On .NET 11 it also holds the union event facts, behind `SupportsUnionTypes`
+  (jasperfx#1529; see "C# union types" below).
 - `StreamIdentityGuardCompliance`: `Guid.Empty`, `""` and `null` name no stream, so a read, a live fold, `FetchLatest`
   or `CompactStreamAsync` never treats them as a wildcard (marten#6283). No new seam.
 - `EventTypeMappingCompliance`: the event type name, not the CLR type, is what a store resolves. A "new build" of the
@@ -1487,7 +1488,7 @@ from the stores' own test projects. Each fact names the store test it was ported
 
 | Suite | Gate | What a fixture supplies |
 |---|---|---|
-| `PatchingCompliance` | `SupportsPatching`; the element-predicate overloads also need `SupportsPatchingByElementPredicate`; the remove-from-an-absent-member facts also need `PatchRemoveLeavesAnAbsentMemberAbsent` (jasperfx#1498); the remove-by-predicate `RemoveFirst` fact also needs `PatchRemoveByPredicateHonoursRemoveAction` (marten#6406) | `Patch<T>(session, id)` and `PatchWhere<T>(session, filter)`, the store's own `session.Patch<T>(...)`; `StoredMemberName` when the store's JSON is not cased as the C# member |
+| `PatchingCompliance` | `SupportsPatching`; the element-predicate overloads also need `SupportsPatchingByElementPredicate`; the remove-from-an-absent-member facts also need `PatchRemoveLeavesAnAbsentMemberAbsent` (jasperfx#1498); the remove-by-predicate `RemoveFirst` fact also needs `PatchRemoveByPredicateHonoursRemoveAction` (marten#6406); the two union facts (.NET 11 only) also need `SupportsUnionTypes` (jasperfx#1529) | `Patch<T>(session, id)` and `PatchWhere<T>(session, filter)`, the store's own `session.Patch<T>(...)`; `StoredMemberName` when the store's JSON is not cased as the C# member |
 | `StrongTypedDocumentIdCompliance` | `SupportsStrongTypedNumericAndStringIds` | replay `ValueTypes`; `DocumentIdTypeMismatchExceptionType` for the refusal facts |
 | `DocumentIdentityAssignmentCompliance` | none for `Guid`; `SupportsNumericIdentityAssignment` for `int` / `long` | nothing |
 | `DocumentHierarchyCompliance` | `SupportsDocumentHierarchies` | replay `SubClasses` |
@@ -1500,6 +1501,67 @@ asserting it rather than passing them loosely. Insert and update semantics are `
 (jasperfx#1469).
 `SoftDeleteCompliance`, `DocumentConjoinedTenancyCompliance` and `DocumentHierarchyCompliance` also gained facts for
 an implicit filter wrapping an OR predicate (Marten's `Bug_854` and `Bug_997`).
+
+### C# union types (jasperfx#1529)
+
+A C# union is stored as its bare active case, as System.Text.Json writes it, in documents and in the event stream. All
+three stores support unions in documents, LINQ, patching and events; these facts replace their local copies. They are
+facts in existing suites, not a suite of their own, so `ComplianceSuiteInventory` does not ask for a new enrolment.
+
+**Target frameworks.** C# unions exist only on .NET 11. Every file holding a union type or a union fact
+(`ComplianceUnions.cs`, `EventAppendCompliance.Unions.cs`, `LinqWhereCompliance.Unions.cs`,
+`PatchingCompliance.Unions.cs`) is wrapped in `#if NET11_0_OR_GREATER`, so a consumer's net9.0 or net10.0 build compiles
+none of it and runs none of it. The flags and the hook are declared on every target, so a fixture sets them from one
+source file. The unions are hand-written (`[Union]` structs implementing `IUnion`, one constructor per case) rather than
+declared with the C# 15 `union` keyword, because these sources compile at the package's C# 13 floor, where the keyword
+does not parse. JasperFx, the aggregate source generator, System.Text.Json and the stores' LINQ treat the two the same.
+Every query and every fold reaches the case through the union's `Value`: C# refuses a union pattern in an expression
+tree, and C# 13 has no union patterns.
+
+| Flag (default) | Fixture | Hook |
+|---|---|---|
+| `SupportsUnionTypes` (false) | `EventStoreComplianceFixture` | none |
+| `SupportsUnionTypes` (false) | `DocumentStorageComplianceFixture` | none |
+| `SupportsOverwritingStoredJson` (false) | `DocumentStorageComplianceFixture` | `OverwriteStoredJsonAsync<T>(id, json)`: replace a stored document's JSON body, as an earlier version of the application wrote it (an `UPDATE` of the data column); member names already follow `StoredMemberName` |
+
+Facts, each naming its sources:
+
+- `EventAppendCompliance` (`SupportsUnionTypes`): `an_appended_union_is_stored_as_its_active_case`,
+  `appending_a_union_to_an_existing_stream_unwraps_it_too`, `an_apply_over_the_union_folds_live_and_inline` (live and
+  an inline snapshot), `registering_a_union_registers_its_cases` (a store configured with only the union reads every case
+  back under the case's name; the stores' own copies read their list of known event types, which is not on a shared
+  contract) and `a_default_union_is_refused_on_append` (`InvalidOperationException`, at the append or at the commit;
+  nothing is written).
+- `LinqWhereCompliance` (`SupportsUnionTypes`): `a_document_with_a_union_member_round_trips` (an object case, two
+  primitive cases, the default union and a nullable union), `a_type_test_finds_the_documents_holding_that_case`,
+  `the_default_union_is_a_null_test`, `a_case_member_is_compared_and_matches_only_while_the_union_holds_that_case`,
+  `a_case_member_is_ordered_and_selected`, `a_primitive_case_is_compared_through_its_cast`,
+  `a_nullable_union_member_is_tested_through_its_value`, `one_case_whose_shape_contains_the_other_is_told_apart_by_what_it_lacks`
+  and `rows_stored_before_a_case_gained_a_property_are_still_that_case` (also `SupportsOverwritingStoredJson`;
+  marten#6329, polecat#1235). Four refusals, also behind `RefusesUntranslatableLinqExpressions`, assert only that the
+  query is refused with `BadLinqExpressionException`, never a store's wording:
+  `a_type_test_for_a_type_that_is_not_a_case_is_refused`, `a_type_test_between_two_primitive_cases_of_one_json_kind_is_refused`,
+  `the_union_compared_to_a_value_is_refused` and `ordering_by_the_whole_union_is_refused`.
+- `PatchingCompliance` (`SupportsPatching` and `SupportsUnionTypes`): `patching_through_the_value_of_a_union_is_refused_and_nothing_is_written`
+  (polecat#1234) and `patching_the_whole_union_member_writes_the_new_case`.
+
+The union facts run on a configuration of their own (`compliance_linq_unions`, `compliance_patching_unions`,
+`compliance_event_append_unions`), so a store that leaves the flag off never maps a union member. A guarded expression
+(`x.Tender.Value is Card && ((Card)x.Tender.Value).Last4 == "1234"`) answers the same in SQL and in LINQ to Objects, so
+every store runs it. The unguarded cast the stores' own tests pin, `((Card)x.Tender.Value).Last4 == "1234"`, reads the
+member only while the union holds that case in SQL and would throw in C#, so those halves, and the nullable-union fact,
+run only on a store that claims `RefusesUntranslatableLinqExpressions`. So does the fact over two object cases whose
+shapes overlap: System.Text.Json writes that union and cannot read it back (its structural classifier refuses a case
+another case shadows), so the fact only selects names, and a store that copies documents through JSON cannot hold one.
+The case-evolution fact's union has two distinguishable cases and carries the structural classifier, so it loads.
+
+**Left with the stores:** SQL text (Fisher's `the_sql_carries_the_json_type_test`, the `ToSql` halves of the
+case-evolution tests), serializer configuration (Marten's Newtonsoft refusal and round trips, casing theories, the case
+shapes taken from the serializer options and Polecat's `nativeJson` variants), concurrency (Marten's `Bug_6292`), and the
+refusals only one store makes or words differently (a union inside a child collection predicate, a nested union case, a
+member read off `Value` with no cast, an object case compared whole, object cases differing only by an omittable
+property). The in-memory reference store runs every union fact but the refusals, the unguarded casts, the overlapping
+cases and patching.
 
 ### Masking archived events (jasperfx#1534)
 
@@ -1771,6 +1833,9 @@ through `DocumentStorageComplianceFixture.LinqTerminators`, a `ComplianceLinqTer
 forwarding to its own extension methods. Many facts use LINQ to Objects as the oracle, as the stores' own ports did; the
 in-memory reference store answers through LINQ to Objects, so it runs every non-refusal fact. For the JVM port these
 suites need a translation into its property-path DSL rather than a port: they are the behavioural reference.
+
+`LinqWhereCompliance` also holds the LINQ facts over a C# union member, on .NET 11 only and behind
+`SupportsUnionTypes` (jasperfx#1529); see "C# union types" above.
 
 A `Where` after an anonymous-type or object-initializer `Select`, nested anonymous projections included, and a
 `Count(predicate)` / `Any(predicate)` after one (jasperfx#1490, marten#6389) sit behind `SupportsWhereAfterAnonymousSelect`:

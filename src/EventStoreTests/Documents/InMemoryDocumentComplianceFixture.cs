@@ -111,6 +111,24 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override IDocumentStoreDiagnostics DocumentDiagnostics => _store;
 
+    // jasperfx#1529: documents are copied through System.Text.Json, which writes and reads a union as its bare case, and
+    // LINQ runs as LINQ to Objects over the copies. The union facts exist only on net11.0; the unguarded case casts in
+    // them stay with the database stores (RefusesUntranslatableLinqExpressions is off here).
+    public override bool SupportsUnionTypes => true;
+
+    // jasperfx#1529: "the stored JSON" of this store is the document it keeps, so an overwrite reads the JSON into the
+    // type through System.Text.Json and stores the result over the existing row.
+    public override bool SupportsOverwritingStoredJson => true;
+
+    public override async Task OverwriteStoredJsonAsync<T>(object id, string json)
+    {
+        var document = System.Text.Json.JsonSerializer.Deserialize<T>(json)
+                       ?? throw new InvalidOperationException($"'{json}' is not a {typeof(T).Name}");
+        await using var session = _store.LightweightSession();
+        session.Store(document);
+        await session.SaveChangesAsync(Cancellation);
+    }
+
     // jasperfx#1522. The in-memory store has no batch or bulk-insert API of its own, but both have an observable
     // contract small enough to give it honestly here: a batch answers nothing until it executes, and a bulk insert
     // writes outside any caller's session, overwriting only when asked. That is all the facts read, so they run here
