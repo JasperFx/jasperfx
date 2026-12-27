@@ -154,6 +154,14 @@ public abstract partial class ProjectionGraph<TProjection, TOperations, TQuerySe
                Volatile.Read(ref _subscriptions).Any(x => x.Options.WaitsForRelease);
     }
 
+    /// <summary>
+    ///     marten#6420: whether this event store stores the rollout states that a version registered with
+    ///     <see cref="AsyncOptions.StartWhenReleased" /> waits for, through <see cref="IEventStore.ProjectionRollouts" />.
+    ///     False, the default, makes such a registration a configuration error, so the application fails at startup
+    ///     instead of running with a version that could never be released.
+    /// </summary>
+    protected virtual bool CanStoreRollouts => false;
+
     // By projection name, for the ones that keep the served version
     private readonly Dictionary<string, Exception> _priorVersionProblems = new();
 
@@ -1102,6 +1110,7 @@ public abstract partial class ProjectionGraph<TProjection, TOperations, TQuerySe
             .Concat(ResolveMappedNaturalKeys())
             .Concat(FindUnregisteredIdentityTagTypes())
             .Concat(findInlineProjectionsWaitingForRelease(all))
+            .Concat(findVersionsWaitingForReleaseWithoutRollouts(all, subscriptions))
             .Concat(_events is EventRegistry registry ? registry.ValidateStreamIdentityTags() : [])
             .ToArray();
 
@@ -1118,6 +1127,21 @@ public abstract partial class ProjectionGraph<TProjection, TOperations, TQuerySe
         {
             throw new InvalidProjectionException(messages);
         }
+    }
+
+    // marten#6420: on a store that cannot store rollouts, a version that waits for a release could never be released.
+    // An inline projection that waits already has its own message above.
+    private IEnumerable<string> findVersionsWaitingForReleaseWithoutRollouts(
+        IEnumerable<IProjectionSource<TOperations, TQuerySession>> all,
+        IEnumerable<ISubscriptionSource<TOperations, TQuerySession>> subscriptions)
+    {
+        if (CanStoreRollouts) return [];
+
+        return all.Where(x => x.Lifecycle != ProjectionLifecycle.Inline && x.Options.WaitsForRelease)
+            .Select(x => x.Name)
+            .Concat(subscriptions.Where(x => x.Options.WaitsForRelease).Select(x => x.Name))
+            .Select(name =>
+                $"Projection or subscription '{name}' is registered with {nameof(AsyncOptions.StartWhenReleased)}(), but this event store does not store projection rollouts, so it could never be released.");
     }
 
     // marten#6420: an inline projection runs inside the commit, where nothing could hold it

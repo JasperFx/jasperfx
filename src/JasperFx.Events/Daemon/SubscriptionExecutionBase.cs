@@ -216,7 +216,11 @@ public abstract class SubscriptionExecutionBase : ISubscriptionExecution, IHasLo
 
             range.Agent.Metrics.UpdateProcessed(range.Size);
         }
-        catch (OperationCanceledException)
+        // jasperfx#1549: a cancellation is only this execution stopping when its OWN token was cancelled. An
+        // OperationCanceledException from anything else -- HttpClient reports its timeout as a TaskCanceledException --
+        // is a failure like any other and falls through to ReportCriticalFailureAsync below, so the shard pauses
+        // (transient, through the TimeoutException inside it) instead of sitting "healthy" with the page dropped.
+        catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
         {
         }
         catch (Exception e) when (_cancellation.IsCancellationRequested)

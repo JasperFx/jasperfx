@@ -18,19 +18,29 @@ namespace JasperFx.Events.Daemon;
 public class ProgressionProgressOutOfOrderException: Exception
 {
     public ProgressionProgressOutOfOrderException(ShardName progressionOrShardName): base(
-        $"Progression '{progressionOrShardName}' is out of order. This may happen when multiple processes try to process the projection")
+        $"Progression '{progressionOrShardName}' is out of order." + Advice)
     {
         HelpLink = ErrorReferencePage;
     }
 
     public ProgressionProgressOutOfOrderException(string projectionName, long expectedFloor, long ceiling): base(
-        $"Progression for '{projectionName}' is out of order. Expected floor {expectedFloor} but it had already moved. Attempted ceiling: {ceiling}.")
+        $"Progression for '{projectionName}' is out of order. Expected floor {expectedFloor} but it had already moved. Attempted ceiling: {ceiling}." + Advice)
     {
         ProjectionName = projectionName;
         ExpectedFloor = expectedFloor;
         AttemptedCeiling = ceiling;
         HelpLink = ErrorReferencePage;
     }
+
+    /// <summary>
+    ///     What to do about it, in both messages (jasperfx#1550, from marten#6056). Supervisors classify this failure by
+    ///     its category and type, never by this text.
+    /// </summary>
+    internal const string Advice =
+        " This usually means that more than one process is running this projection or subscription. " +
+        "If your application runs on more than one node, use Wolverine-managed distribution " +
+        "(UseWolverineManagedEventSubscriptionDistribution), which runs each projection and subscription " +
+        "on exactly one node and can recover from this error.";
 
     private const string ErrorReferencePage =
         ExceptionHelpLink.JasperFxErrorReference + "progression-progress-out-of-order-exception";

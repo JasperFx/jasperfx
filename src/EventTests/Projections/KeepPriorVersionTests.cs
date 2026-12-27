@@ -127,6 +127,8 @@ public class KeepPriorVersionTests
 
         protected override bool CanKeepPriorVersions => KeepsVersionsApart;
 
+        protected override bool CanStoreRollouts => true;
+
         protected override void onAddProjection(object projection)
         {
             // Nothing
