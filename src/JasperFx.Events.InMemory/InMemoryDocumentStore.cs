@@ -838,6 +838,10 @@ public partial class InMemoryDocumentSession : IInMemoryDocumentSession, IMetada
         // this commit, and outside the commit gate, so a hook can read through a second session.
         await _hooks.BeforeSaveAsync(this, token).ConfigureAwait(false);
 
+        // jasperfx#1524: before anything is applied, so a refused commit leaves the store and this session's work as
+        // they were
+        Events.AssertVersionsPinnedForCommitAreUnchanged();
+
         var streams = Events.PendingStreams;
         var boundaries = Events.PendingBoundaries.ToArray();
         var changes = new InMemoryChangeSet();
@@ -913,6 +917,17 @@ public partial class InMemoryDocumentSession : IInMemoryDocumentSession, IMetada
                 change(changes);
             }
         }
+    }
+
+    /// <summary>
+    /// Forget every pending document change, event and tag boundary, so the next <see cref="SaveChangesAsync" /> writes
+    /// only what is added after this (jasperfx#1524). Marten's, Polecat's and Fisher's <c>EjectAllPendingChanges</c>.
+    /// </summary>
+    public void EjectAllPendingChanges()
+    {
+        _pending.Clear();
+        Events.ClearPendingStreams();
+        Events.ClearPendingBoundaries();
     }
 
     public ValueTask DisposeAsync()

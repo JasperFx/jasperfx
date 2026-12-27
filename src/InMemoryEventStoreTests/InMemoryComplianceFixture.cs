@@ -91,6 +91,18 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     private static InMemoryDocumentSession concrete(IInMemoryDocumentSession session) => (InMemoryDocumentSession)session;
 
+    // jasperfx#1524: the reference store's ProjectLatestForCommit, so the shared facts run here
+    public override bool SupportsProjectLatestForCommit => true;
+
+    public override ValueTask<T?> ProjectLatestForCommitAsync<T>(IInMemoryDocumentSession session, object streamId,
+        CancellationToken token) where T : class
+        => streamId is Guid id
+            ? concrete(session).Events.ProjectLatestForCommit<T>(id, token)
+            : concrete(session).Events.ProjectLatestForCommit<T>((string)streamId, token);
+
+    public override void EjectAllPendingChanges(IInMemoryDocumentSession session)
+        => concrete(session).EjectAllPendingChanges();
+
     public override IEventRegistry Registry => Store.Events;
 
     public override IEnumerable<Type> AllAggregateTypes() => Store.Projections.AllAggregateTypes();

@@ -1414,6 +1414,72 @@ facts (Marten only), Marten's dirty-tracked session rows, Polecat's nullable str
 strong-typed id twin, and the double count of a live aggregate under the write cache when `FetchLatest` follows the
 save (JasperFx/marten#6467), which waits for its fix.
 
+### `ProjectLatestForCommit` (jasperfx#1524)
+
+All three stores ship `ProjectLatestForCommit` (marten#6149 / marten#6146, polecat#1145, fisher#685): the aggregate as
+`SaveChangesAsync()` will write it, the pending events given at the call the versions, event ids, timestamps and
+session metadata the commit then keeps. The facts extend the FetchLatest suites, so nothing new is enrolled, and they
+run in every cell: inline, live and async, Guid- and string-keyed. They fold `ComplianceCommitTrace` (or
+`StringComplianceCommitTrace`), which copies the envelope of the last event it applied, so "the call returned what the
+commit wrote" is one record comparison. The suites now register it beside the tab and turn on
+`EnableCorrelationTracking` and `EnableUserNameTracking`.
+
+| Fact | Where | Ported from (M = Marten, P = Polecat, F = Fisher) |
+|---|---|---|
+| `project_latest_for_commit_returns_the_aggregate_the_commit_writes`, a theory over `FetchForWriting`, `StartStream` and `Append` with an expected version: the returned aggregate equals the fold of the stored events and `FetchLatest` after the commit, the stored versions run from one, and on the inline cells the stored snapshot equals it too | `FetchLatestComplianceBase` | `returns_the_aggregate_the_commit_writes` (MPF), F's `a_started_stream_numbers_from_one` |
+| `project_latest_for_commit_keeps_the_values_the_call_assigned`: version, event id, timestamp, correlation id and user name, though the clock and the session's metadata moved on before the commit | `FetchLatestComplianceBase` | `the_commit_keeps_the_values_the_call_assigned` (MPF), P's `the_commit_keeps_the_timestamp_even_when_the_clock_moved_on` |
+| `project_latest_for_commit_leaves_session_metadata_unset_at_the_call_to_the_commit` | `FetchLatestComplianceBase` | `session_metadata_unset_at_the_call_is_filled_at_commit` (MPF) |
+| `project_latest_for_commit_called_again_after_another_append_covers_the_new_event`: a second call with nothing new answers the same, a third after another append covers it, and the first call's event keeps its timestamp and id | `FetchLatestComplianceBase` | `calling_again_after_another_append_covers_the_new_event` (MP) |
+| `project_latest_for_commit_without_pending_events_is_fetch_latest`, also after a `FetchForWriting` that appended nothing | `FetchLatestComplianceBase` | `without_pending_events_it_is_fetch_latest` (MP), F's `without_pending_events_it_is_project_latest` |
+| `project_latest_for_commit_refuses_a_stream_whose_version_is_not_known`: an `Append` with no expected version is refused with an `InvalidOperationException` naming `FetchForWriting()`, its pending event is left unstamped, and the commit then stamps it as ever | `FetchLatestComplianceBase` | P's `refuses_a_stream_whose_version_is_not_known_without_touching_the_pending_events`, F's `refuses_a_stream_with_no_expected_version_and_leaves_its_events_alone`, M's `refuses_without_touching_the_pending_events` (its `FetchForWriting()` row) |
+| `project_latest_for_commit_refuses_a_commit_whose_expected_version_changed_after_the_call`: another writer commits, the session appends again at the expected version that accounts for it, and the commit is refused before anything is written | `FetchLatestComplianceBase` | `the_commit_refuses_a_stream_whose_expected_version_changed_after_the_call` (PF), M's `commit_refuses_a_stream_whose_expected_version_changed_after_the_call` (its `AppendWithExpectedVersion` row) |
+| `project_latest_for_commit_called_again_after_the_expected_version_changed_lets_the_commit_through` | `FetchLatestComplianceBase` | `calling_again_after_the_expected_version_changed_lets_the_commit_through` (MP) |
+| `project_latest_for_commit_then_appending_without_moving_the_expected_version_still_commits` | `FetchLatestComplianceBase` | M's `appending_to_the_guarded_stream_after_the_call_still_commits`, F's `appending_without_moving_the_expected_version_still_commits` |
+| `project_latest_for_commit_is_forgotten_when_the_pending_changes_are_ejected`: after another writer moves the stream, a fresh `FetchForWriting` in the same session commits | `FetchLatestComplianceBase` | `ejecting_the_pending_changes_forgets_the_call` (MPF), in Marten's shape |
+| `project_latest_for_commit_equals_the_snapshot_the_daemon_builds` | `AsyncFetchLatestComplianceBase` | M's `async_snapshot_built_by_the_daemon_equals_the_returned_aggregate`, F's `an_async_snapshot_built_by_the_daemon_equals_the_returned_aggregate` |
+
+**Where the copies differ, and what the facts do about it.**
+
+- *Appending after the call.* Marten's `appending_to_the_guarded_stream_after_the_call_still_commits` and Fisher's
+  `appending_without_moving_the_expected_version_still_commits` are the same rule: an event appended through the same
+  write handle after the call is not covered by it, does not change the expected version, and is numbered after the
+  covered ones at commit. One fact.
+- *An append with no expected version.* Polecat says the version "is not known", Fisher says "no expected version",
+  Marten's message reads like Polecat's. All three refuse with an `InvalidOperationException` that names
+  `FetchForWriting()` and leave the pending event alone, so the fact asserts that and no more of the wording.
+- *The commit refusal.* Marten throws its own `InvalidStreamOperationException` ("... `ProjectLatestForCommit()`
+  again"), Polecat and Fisher an `InvalidOperationException` ("... after `ProjectLatestForCommit()`"). The fact accepts
+  any exception that names `ProjectLatestForCommit()`. Fisher's copy changes the expected version without another
+  writer, which the commit would refuse anyway; the fact uses Polecat's shape, with a writer in between, where only the
+  pin stops the commit.
+- *Ejecting.* Polecat's and Fisher's copies append again at the same expected version, which would pass with the pin
+  left behind; the fact uses Marten's, which moves the stream first.
+- *Without pending events.* Fisher compares with `ProjectLatest`, Marten and Polecat with `FetchLatest`; the fact
+  checks both.
+- *Clocks.* Marten drives a `FakeTimeProvider`, Fisher a manual clock, Polecat waits. No shared seam sets the store's
+  clock, so the facts wait 50 ms where a store that stamped again would show a different timestamp.
+
+**Left with the stores**, because only one or two have them or they read the store's own storage: Marten's append mode
+rows (Quick refused, `QuickWithServerTimestamps`), `metadata_set_on_a_pending_event_is_kept` (Npgsql's timestamp
+rounding), `starting_a_stream_whose_id_already_exists`, `global_aggregate_through_a_for_tenant_session`,
+`strong_typed_id_aggregate`, `a_session_that_never_called_is_free_to_fetch_for_writing_again`,
+`a_refused_commit_sends_nothing_to_the_database`, `retrying_on_the_same_session_after_a_failed_commit` and the other
+`GuardChange` rows (`FetchForWriting` again, `AppendOptimistic`, `AppendExclusive`); Marten's and Polecat's
+`refuses_a_natural_key_without_touching_the_pending_events` (Fisher has no such test, and a natural-key overload is not
+on every store); Marten's and Polecat's `for_tenant_session_on_a_conjoined_store` (the FetchLatest cells are not
+conjoined; candidates for `ConjoinedEventTenancyCompliance` later); Polecat's identity-map rows of the agreement theory
+(they could follow on the identity-map axis).
+
+**To opt in**, `SupportsProjectLatestForCommit` (default false) and two hooks, both throwing by default:
+
+- `ProjectLatestForCommitAsync<T>(session, streamId, token)`: the store's
+  `session.Events.ProjectLatestForCommit<T>(id, token)`, the `Guid` overload on a Guid-keyed store and the `string`
+  one on a string-keyed store.
+- `EjectAllPendingChanges(session)`: the session's `EjectAllPendingChanges()`.
+
+The reference store implements both (`InMemoryEventOperations.ProjectLatestForCommit`, numbering ahead with the shared
+`ClientSideAppendPlanner`, and `InMemoryDocumentSession.EjectAllPendingChanges`), so every fact runs there.
+
 ### Patching, identities and hierarchies (jasperfx#1474, jasperfx#1471)
 
 Under the rule that a test duplicated across Marten, Polecat and Fisher belongs here, four document suites came in
