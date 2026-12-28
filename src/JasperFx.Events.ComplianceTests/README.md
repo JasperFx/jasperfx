@@ -400,16 +400,22 @@ written the row — repoint, then fail the transaction, or write the mapping thr
 does not roll back — so asserting only the exception would pass on a repointing store. The mapping is
 read back by stream id rather than by nullness, for the same reason.
 
-The cluster still contains more genuine disagreement than its matching test names suggest, and three
+The cluster still contains more genuine disagreement than its matching test names suggest, and two
 things stayed behind. The **miss on `FetchForWriting`** is three products and two contracts — Marten
 returns a null aggregate at version 0, Polecat throws `InvalidOperationException`, Fisher throws
 `UnknownNaturalKeyException` — so every "does not resolve" assertion in the suite is written against
 `FetchLatest`, the one miss Marten and Polecat spell identically. **Rollback of the key row** is real
-and shared but needs a poisoned unit of work, which no shared surface can produce on demand. And the
-**"live lifecycle" pair** shares a name across Marten and Polecat but not a precondition — Marten
-registers `LiveStreamAggregation<T>()`, Polecat's same-named tests register `Inline` with a comment
-saying the inline registration is what creates the lookup at all — so the shared precondition does
-not exist yet.
+and shared but needs a poisoned unit of work, which no shared surface can produce on demand.
+
+The **"live lifecycle" pair** (jasperfx#1562) shares a name across Marten and Polecat but not a
+precondition — Marten registers `LiveStreamAggregation<T>()`, Polecat's same-named tests register
+`Inline` with a comment saying the inline registration is what creates the lookup at all. So Marten's
+pair, `live_fetch_for_writing_by_natural_key` and `live_fetch_latest_by_natural_key`, runs against a store
+that registers the aggregate with `LiveAggregation<T>()` alone, behind its own flag,
+`SupportsLiveNaturalKeys` (default false, and only read when `SupportsNaturalKeys` is true). The append,
+exclusive, primitive-key and string-identity facts also assert the write handle's `CurrentVersion`, as
+Marten's `fetching_by_natural_key` does, and the append fact fetches for writing again after the commit and
+expects version 4.
 
 One thing consumers should expect: the source generator emits an assembly-level
 `NaturalKeyAggregateAttribute` for every type carrying a `[NaturalKey]` property, so a store may
@@ -1503,6 +1509,7 @@ public class quick_append_snapshot_lifecycle_compliance
 | `UseIdentityMapForAggregatesAxis` (jasperfx#1525) | `UseIdentityMapForAggregates` | `SupportsIdentityMapForAggregates` |
 | `DcbConflictScopeAxis` (marten#6412) | `DcbConflictScope` (`ComplianceDcbConflictScope.TagValue` / `TagValueAndEventType`) | `SupportsTagValueConflictScope` (only `TagValue` needs it) |
 | `ArchivedStreamPartitioningAxis` (marten#6412) | `UseArchivedStreamPartitioning` | `SupportsArchivedStreamPartitioning` |
+| `MasterTableTenancyAxis` (jasperfx#1562) | `TenantDatabasesThroughAMasterTable`, only when the suite assigned tenants to databases | `SupportsMasterTableTenancy` |
 
 `ConfigureAsync` applies the axis after the suite's own configuration, and only where the suite left the setting
 alone. It moves the store into a schema of its own (the suite's schema plus `_quick`, `_hstore`, `_part` and so on),
@@ -1855,9 +1862,13 @@ the index on the column, re-applying), cycle detection and keys on a custom iden
 The tenancy suite asks for five databases of its own (`MultiDatabaseTenancyCompliance.DatabaseNames`), so it never
 shares one with the explorer arms; a consumer that wants them dropped after a run reads the names from there. Which
 database a tenant resolves to, that a tenant's documents and events land only there, that a session naming no tenant
-is refused, read-your-writes positions per database, and one query run across every database are in. How a store
-provisions a tenant's database (single-server tenancy, a master table, a custom tenancy) is configuration the
-store-neutral config cannot describe, and stays out. So does `hilo_set_floor_never_steps_back`, which all three stores
+is refused, read-your-writes positions per database, and one query run across every database are in. Master-table
+tenancy is the `MasterTableTenancyAxis` (jasperfx#1562): a fixture that declares `SupportsMasterTableTenancy` replays
+`ComplianceStoreConfig.TenantDatabasesThroughAMasterTable` by registering each database in the store's master table
+(Marten's `MultiTenantedDatabasesWithMasterDatabaseTable`), and enrolls `MultiDatabaseTenancyCompliance` again over a
+fixture subclass with the axis on. That replaces Marten's `read_your_writes_per_database`, which ran the three
+read-your-writes facts under a master table. How else a store provisions a tenant's database (single-server tenancy,
+a custom tenancy) is configuration the store-neutral config cannot describe, and stays out. So does `hilo_set_floor_never_steps_back`, which all three stores
 keep under that name: it holds a store's own hilo sequence subclass between reserving a block and installing it, and
 the shared half of it already lives in `Weasel.Core.Tests` against `HiloSequenceBase`, which this package cannot
 reference.
