@@ -363,6 +363,8 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override bool SupportsAggregatesOverJoins => true;
 
+    public override bool SupportsChainedJoins => true;
+
     /// <summary>
     /// The in-memory store's terminators: LINQ to Objects, synchronously, over the store's queryable.
     /// </summary>
