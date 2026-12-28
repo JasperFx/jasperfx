@@ -124,6 +124,10 @@ Use `[Description]` on properties to provide help text displayed in the CLI:
 public string Configuration { get; set; } = "Debug";
 ```
 
+`help` writes descriptions exactly as you wrote them, square brackets included, so a description such as
+`"Adds an [assembly: ...] attribute"` is safe. They are text, not [Spectre.Console markup](https://spectreconsole.net/markup):
+a description cannot add color or style to the help output.
+
 ## Next Steps
 
 - [Writing Commands](/cli/writing-commands) -- Build commands using input classes
