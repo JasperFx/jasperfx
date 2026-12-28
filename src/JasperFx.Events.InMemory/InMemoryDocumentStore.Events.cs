@@ -191,6 +191,44 @@ public partial class InMemoryDocumentStore
     }
 
     /// <summary>
+    /// The events a boundary reads, and the position its check starts from, in one read: the highest sequence it read,
+    /// or under <see cref="DcbConflictsIgnoreEventTypes" /> the highest sequence of any event carrying one of the
+    /// query's tag values, read or not. Otherwise an unselected event that landed before the read would conflict with
+    /// every later boundary over the tag, forever.
+    /// </summary>
+    internal (IReadOnlyList<IEvent> Events, long LastSeenSequence) ReadBoundary(EventTagQuery query)
+    {
+        var conditions = resolve(query);
+
+        using (EnterReadGate())
+        {
+            var events = _events.Where(e => conditions.Any(c => c.Matches(e))).OrderBy(x => x.Sequence).ToList();
+            var lastSeen = events.Count == 0 ? 0 : events[^1].Sequence;
+
+            if (DcbConflictsIgnoreEventTypes)
+            {
+                foreach (var @event in _events)
+                {
+                    if (@event.Sequence > lastSeen && conditions.Any(c => c.Matches(@event, true)))
+                    {
+                        lastSeen = @event.Sequence;
+                    }
+                }
+            }
+
+            return (events, lastSeen);
+        }
+    }
+
+    /// <summary>
+    /// Check DCB boundaries by tag value alone, ignoring the event types a condition names (Marten's and Polecat's
+    /// <c>DcbConflictScope.TagValue</c>). Off: the store checks the DCB specification's append condition. Internal,
+    /// and only there so the shared compliance suites can run their TagValue conflict scope axis against the reference
+    /// store (marten#6412).
+    /// </summary>
+    internal bool DcbConflictsIgnoreEventTypes { get; set; }
+
+    /// <summary>
     /// Refuse a commit when any of its boundaries moved: a committed event above the sequence the boundary read
     /// matches its query. Called from inside the commit, which holds the gate.
     /// </summary>
@@ -210,7 +248,7 @@ public partial class InMemoryDocumentStore
                 var matched = false;
                 foreach (var condition in conditions)
                 {
-                    if (!condition.Matches(@event)) continue;
+                    if (!condition.Matches(@event, DcbConflictsIgnoreEventTypes)) continue;
 
                     matched = true;
                     var tag = new EventTag(condition.Condition.TagType, condition.Condition.TagValue);
@@ -274,9 +312,9 @@ public partial class InMemoryDocumentStore
 
         public EventTagQueryCondition Condition => condition;
 
-        public bool Matches(IEvent @event)
+        public bool Matches(IEvent @event, bool ignoreEventType = false)
         {
-            if (condition.EventType != null && @event.EventType != condition.EventType) return false;
+            if (!ignoreEventType && condition.EventType != null && @event.EventType != condition.EventType) return false;
             if (@event.Tags is not { Count: > 0 } tags) return false;
 
             foreach (var tag in tags)

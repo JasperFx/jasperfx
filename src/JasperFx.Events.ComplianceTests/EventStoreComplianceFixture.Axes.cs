@@ -55,6 +55,68 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool TenantPartitionedAxis => false;
 
     /// <summary>
+    /// What a DCB boundary's save is checked against in every suite over this fixture (marten#6412). Null, the default,
+    /// leaves the store on its own default. <see cref="ComplianceDcbConflictScope.TagValue" /> needs
+    /// <see cref="SupportsTagValueConflictScope" />.
+    /// </summary>
+    /// <remarks>
+    /// Meant for <see cref="DcbAppendConditionCompliance{TFixture,TOperations,TQuerySession}" /> and
+    /// <see cref="DcbTagLifecycleCompliance{TFixture,TOperations,TQuerySession}" />, whose facts read
+    /// <see cref="DcbConflictScopeInEffect" />: the facts that pin type-scoped precision skip under
+    /// <see cref="ComplianceDcbConflictScope.TagValue" />, and facts that pin the conservative scope run in their place.
+    /// Other DCB suites assume the type-scoped baseline and are not meant to be enrolled over it.
+    /// </remarks>
+    public virtual ComplianceDcbConflictScope? DcbConflictScopeAxis => null;
+
+    /// <summary>
+    /// True in a store that can check DCB boundaries by tag value alone,
+    /// <see cref="ComplianceDcbConflictScope.TagValue" /> (Marten's and Polecat's <c>DcbConflictScope.TagValue</c>), and
+    /// maps <see cref="ComplianceStoreConfig.DcbConflictScope" /> onto it. Gates
+    /// <see cref="DcbConflictScopeAxis" /> = <see cref="ComplianceDcbConflictScope.TagValue" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>. Every store's baseline is
+    /// <see cref="ComplianceDcbConflictScope.TagValueAndEventType" />, which needs no flag.
+    /// </remarks>
+    public virtual bool SupportsTagValueConflictScope => false;
+
+    /// <summary>
+    /// The DCB conflict scope the current store was built with: <see cref="ComplianceStoreConfig.DcbConflictScope" />
+    /// after the suite's configuration and the axes, and <see cref="ComplianceDcbConflictScope.TagValueAndEventType" />
+    /// when neither set one.
+    /// </summary>
+    public ComplianceDcbConflictScope DcbConflictScopeInEffect
+        => CurrentConfig?.DcbConflictScope ?? ComplianceDcbConflictScope.TagValueAndEventType;
+
+    /// <summary>
+    /// True to run every suite over this fixture against a store that keeps archived streams in partitions of their own
+    /// (marten#6412), through <see cref="ComplianceStoreConfig.UseArchivedStreamPartitioning" />. False by default.
+    /// Needs <see cref="SupportsArchivedStreamPartitioning" />.
+    /// </summary>
+    /// <remarks>
+    /// The suites worth enrolling over it are the ones that archive: <c>StreamArchivingCompliance</c>,
+    /// <c>DcbTagLifecycleCompliance</c>, <c>DcbConjoinedTenancyCompliance</c>, <c>AggregateStreamStatsCompliance</c>,
+    /// <c>EventRangeCountCompliance</c>, <c>PendingEventAgeCompliance</c>, <c>TagValueListingCompliance</c>,
+    /// <c>StreamStateQueryCompliance</c> and <c>EventDataMaskingCompliance</c>.
+    /// </remarks>
+    public virtual bool ArchivedStreamPartitioningAxis => false;
+
+    /// <summary>
+    /// True in a store that can keep archived streams in partitions of their own (Marten's and Polecat's
+    /// <c>Events.UseArchivedStreamPartitioning</c>) and maps <see cref="ComplianceStoreConfig.UseArchivedStreamPartitioning" />
+    /// onto it. Gates <see cref="ArchivedStreamPartitioningAxis" /> and the partitioned facts of
+    /// <see cref="StreamArchivingCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    /// <remarks>Defaults to <strong>false</strong>. Fisher and the in-memory store have no partitions.</remarks>
+    public virtual bool SupportsArchivedStreamPartitioning => false;
+
+    /// <summary>
+    /// True when the current store was built with <see cref="ComplianceStoreConfig.UseArchivedStreamPartitioning" />,
+    /// by the suite or by <see cref="ArchivedStreamPartitioningAxis" />.
+    /// </summary>
+    public bool ArchivedStreamPartitioningInEffect => CurrentConfig?.UseArchivedStreamPartitioning == true;
+
+    /// <summary>
     /// True in a store that can append with <see cref="EventAppendMode.Rich" />: every event's version, sequence and
     /// timestamp assigned before the inline projections see it. Marten's default; Polecat and Fisher default to quick.
     /// </summary>
@@ -152,6 +214,31 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
             config.TenantPartitionedEvents = true;
             config.ConjoinedEventTenancy = true;
             config.SchemaName = axisSchema(config.SchemaName, "part");
+        }
+
+        if (DcbConflictScopeAxis is { } scope && config.DcbConflictScope == null)
+        {
+            if (scope == ComplianceDcbConflictScope.TagValue && !SupportsTagValueConflictScope)
+            {
+                throw new InvalidOperationException(
+                    $"{GetType().FullName} asks for the TagValue DCB conflict scope axis but does not declare {nameof(SupportsTagValueConflictScope)}");
+            }
+
+            config.DcbConflictScope = scope;
+            config.SchemaName = axisSchema(config.SchemaName,
+                scope == ComplianceDcbConflictScope.TagValue ? "tvscope" : "tvetscope");
+        }
+
+        if (ArchivedStreamPartitioningAxis && !config.UseArchivedStreamPartitioning)
+        {
+            if (!SupportsArchivedStreamPartitioning)
+            {
+                throw new InvalidOperationException(
+                    $"{GetType().FullName} asks for the archived stream partitioning axis but does not declare {nameof(SupportsArchivedStreamPartitioning)}");
+            }
+
+            config.UseArchivedStreamPartitioning = true;
+            config.SchemaName = axisSchema(config.SchemaName, "archpart");
         }
 
         // jasperfx#1525, declared in EventStoreComplianceFixture.RepeatedReads.cs

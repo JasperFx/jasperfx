@@ -128,7 +128,11 @@ public partial class ComplianceLedgerDeletionRecorder: ComplianceEventProjection
 /// </para>
 /// <para>
 /// Physical partition movement (Marten's archived event partition and Polecat's equivalent) is
-/// explicitly out of scope — that is storage layout, and it stays in each product's own tests.
+/// explicitly out of scope — that is storage layout, and it stays in each product's own tests. The
+/// <em>behaviour</em> of a partitioned store is not (marten#6412): a store that declares
+/// <c>SupportsArchivedStreamPartitioning</c> runs the partitioned fact at the end of this suite, and
+/// enrolls the suite again over its <c>ArchivedStreamPartitioningAxis</c> fixture so every fact here runs
+/// against a partitioned store.
 /// </para>
 /// </remarks>
 public abstract class StreamArchivingCompliance<TFixture, TOperations, TQuerySession>
@@ -242,6 +246,14 @@ public abstract class StreamArchivingCompliance<TFixture, TOperations, TQuerySes
     private const string TenantB = "archiving_b";
 
     private static readonly TimeSpan _timeout = TimeSpan.FromSeconds(60);
+
+    // marten#6412: the suite's own store again, over archived stream partitioning
+    private static readonly Action<ComplianceStoreConfig> _partitionedConfiguration = config =>
+    {
+        _configuration(config);
+        config.SchemaName = "compliance_archiving_archpart";
+        config.UseArchivedStreamPartitioning = true;
+    };
 
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
 
@@ -1335,5 +1347,57 @@ public abstract class StreamArchivingCompliance<TFixture, TOperations, TQuerySes
             EventsFor(session).Append(streamId, new LedgerEntryPosted(10));
             await SaveChangesAsync(session);
         });
+    }
+
+    // ---------- Over archived stream partitioning (marten#6412) ----------
+
+    /// <summary>
+    /// A partitioned store moves an archived stream's row and its events into the archived partitions, and
+    /// un-archiving moves them back. What a caller sees has to be exactly what it sees on an unpartitioned store:
+    /// the state still answers with the version reached, the events leave the stream read, the neighbour is left
+    /// alone, and after un-archiving the stream is whole and appendable again.
+    /// </summary>
+    [Fact]
+    public async Task over_archived_partitioning_an_archived_stream_keeps_its_state_and_comes_back_whole()
+    {
+        Assert.SkipUnless(theFixture.SupportsArchivedStreamPartitioning,
+            "This store does not keep archived streams in partitions of their own.");
+        await theFixture.ConfigureAsync(_partitionedConfiguration);
+
+        var streamId = await aLedgerAsync();
+        var neighbour = await aLedgerAsync("Neighbour");
+
+        await archiveAsync(streamId);
+
+        await using (var session = OpenSession())
+        {
+            var state = await EventsFor(session).FetchStreamStateAsync(streamId, Cancellation);
+            state.ShouldNotBeNull();
+            state.IsArchived.ShouldBeTrue();
+            state.Version.ShouldBe(3);
+
+            (await EventsFor(session).FetchStreamAsync(streamId, token: Cancellation)).ShouldBeEmpty();
+            (await EventsFor(session).FetchStreamAsync(neighbour, token: Cancellation)).Count.ShouldBe(3);
+        }
+
+        if (!theFixture.SupportsUnarchiveStream) return;
+
+        await unarchiveAsync(streamId);
+
+        await using (var session = OpenSession())
+        {
+            var events = await EventsFor(session).FetchStreamAsync(streamId, token: Cancellation);
+            events.Count.ShouldBe(3);
+            events.ShouldAllBe(x => !x.IsArchived);
+
+            EventsFor(session).Append(streamId, new LedgerEntryPosted(10));
+            await SaveChangesAsync(session);
+        }
+
+        await using var reader = OpenSession();
+        var after = await EventsFor(reader).FetchStreamStateAsync(streamId, Cancellation);
+        after.ShouldNotBeNull();
+        after.IsArchived.ShouldBeFalse();
+        after.Version.ShouldBe(4);
     }
 }

@@ -495,6 +495,11 @@ tenancy or Guid concurrency beside revisions also check those existing flags. Th
 types for this (`ComplianceArchivedShipment`, `ComplianceTenantShipment`, `ComplianceArchivedLedgerEntry`), so a store
 creating schema per suite gets those tables.
 
+The same rule holds for events. A stale expected version on `FetchForWriting` is asserted as the shared
+`ConcurrencyException`, of which `EventStreamUnexpectedMaxEventIdException` is a subtype, so a store passes whichever it
+throws. jasperfx#1556 brought `StrongTypedIdentityCompliance.fetch_for_writing_by_the_strong_typed_id_itself_and_an_expected_version`
+into line: it expected the derived type, which Marten does not throw there.
+
 What stays in each store: the overloads by identity type (`string`, `int`, `long`, strong-typed ids), which the hooks
 erase; the "new interface members have default bodies" facts; pending-changes and identity-map facts; session options
 such as Marten's disabled concurrency checks; and SQL-shape facts (Polecat's full-text trigger).
@@ -802,7 +807,9 @@ conflict, it reports false ones. It still fails `an_event_of_a_type_the_conditio
 and its siblings, because those false conflicts are exactly what #5887's reporter hit in production:
 reminders on a loan failing every return decision. Marten 9.x checks tag values by default
 (`DcbConflictScope.TagValue`), but it consumes JasperFx 2.x and never sees this suite. From 10.0
-Marten's default is `TagValueAndEventType`.
+Marten's default is `TagValueAndEventType`. A store that still offers the tag-value check as a setting runs the
+suite again over the `DcbConflictScopeAxis` (see "The TagValue conflict scope" below), where those facts skip and
+their conservative counterparts run.
 
 The in-flight fact (`an_event_in_flight_below_what_the_decision_read_still_conflicts`) reuses the
 `HoldAppendOpenAsync` seam from `AsyncDaemonCompliance`, handing it an `IEvent` that already carries
@@ -1476,12 +1483,14 @@ public class quick_append_snapshot_lifecycle_compliance
 | `TagStorageAxis` | `TagStorage` (`ComplianceTagStorage.TagTables` / `HStore`) | `SupportsHStoreTagStorage` |
 | `TenantPartitionedAxis` | `TenantPartitionedEvents`, plus `ConjoinedEventTenancy` | `SupportsTenantPartitionedEvents` |
 | `UseIdentityMapForAggregatesAxis` (jasperfx#1525) | `UseIdentityMapForAggregates` | `SupportsIdentityMapForAggregates` |
+| `DcbConflictScopeAxis` (marten#6412) | `DcbConflictScope` (`ComplianceDcbConflictScope.TagValue` / `TagValueAndEventType`) | `SupportsTagValueConflictScope` (only `TagValue` needs it) |
+| `ArchivedStreamPartitioningAxis` (marten#6412) | `UseArchivedStreamPartitioning` | `SupportsArchivedStreamPartitioning` |
 
 `ConfigureAsync` applies the axis after the suite's own configuration, and only where the suite left the setting
 alone. It moves the store into a schema of its own (the suite's schema plus `_quick`, `_hstore`, `_part` and so on),
 so two cells never migrate each other's tables. An axis asked of a fixture that does not declare the mode refuses
 to build rather than skip: a fixture that ignored the setting would run one configuration twice and report it as
-two. The flags all default to false. Marten declares all four. Polecat and Fisher default to quick appends, so
+two. The flags all default to false. Marten declares the first four; the conflict-scope and archived-partitioning flags (JasperFx 3.42) are for Marten and Polecat to turn on. Polecat and Fisher default to quick appends, so
 their extra cell, where they have one, is the rich mode.
 
 A fixture replays the three config properties onto its own options, the same way as `StreamIdentity`: Marten's
@@ -1513,6 +1522,59 @@ excused) holds what only a partitioned store has, ported from Marten's `TenantPa
 Every fact registers fresh tenants, so the sequences start at 1 and no fact sees another fact's progress. Left with
 the products: the partition and sequence DDL, high-water internals (deleting a row to make a gap is not portable),
 the managed-tenant registry and sharded placement.
+
+### The TagValue conflict scope, archived partitioning, and a document load in a tag-query batch (marten#6412)
+
+Three things Marten kept local tests for, because no shared fixture could reach them. All three are behind flags that
+default to **false**, so a store that upgrades without opting in skips every new fact.
+
+**The TagValue conflict scope.** Marten and Polecat can check a DCB boundary by tag value alone
+(`DcbConflictScope.TagValue`): conservative, it never misses a conflict, and it reports one the DCB specification
+would not, an event of a type the condition does not select. `ComplianceDcbConflictScope` is the store-neutral mirror
+of the stores' enum, as `ComplianceTagStorage` mirrors `DcbStorageMode`; it is not lifted into `JasperFx.Events`,
+because both stores already declare a public `DcbConflictScope` in a namespace their users import beside it. A store
+declares `SupportsTagValueConflictScope`, maps `ComplianceStoreConfig.DcbConflictScope` onto its own setting, and
+enrolls `DcbAppendConditionCompliance` and `DcbTagLifecycleCompliance` over a fixture whose `DcbConflictScopeAxis` is
+`TagValue`:
+
+```csharp
+public class MartenTagValueScopeComplianceFixture : MartenComplianceFixture
+{
+    public override ComplianceDcbConflictScope? DcbConflictScopeAxis => ComplianceDcbConflictScope.TagValue;
+}
+```
+
+Over it, the facts that pin type-scoped precision skip (`an_event_of_a_type_the_condition_does_not_name_does_not_conflict`,
+`a_condition_naming_several_types_conflicts_with_each_of_them_only`,
+`concurrent_decisions_appending_types_the_others_do_not_select_all_commit`), `a_raced_username_is_claimed_exactly_once`
+asserts never two claims instead of exactly one, and three facts that skip everywhere else pin the conservative
+scope: `under_the_tag_value_scope_an_event_of_a_type_the_condition_does_not_name_still_conflicts`,
+`under_the_tag_value_scope_an_unselected_type_with_another_tag_value_does_not_conflict` and
+`under_the_tag_value_scope_decisions_appending_types_the_others_do_not_select_elect_one_winner`. Every other fact in
+both suites holds under either scope. Facts read the scope through `DcbConflictScopeInEffect`, which is
+`TagValueAndEventType` unless the suite or the axis set one. The other DCB suites assume the type-scoped baseline and
+are not meant for this fixture. The in-memory reference store runs both suites over it through an internal switch.
+
+**Archived stream partitioning.** Marten's and Polecat's `Events.UseArchivedStreamPartitioning` moves an archived
+stream's row, its events and their tags into partitions of their own. That is storage, so nothing a fact asserts may
+differ because of it, and every bug the setting has had was a read or a write that forgot one of the partitions. A
+store declares `SupportsArchivedStreamPartitioning`, maps `ComplianceStoreConfig.UseArchivedStreamPartitioning`, and
+enrolls the suites that archive over a fixture whose `ArchivedStreamPartitioningAxis` is true: `StreamArchivingCompliance`,
+`DcbTagLifecycleCompliance`, `DcbConjoinedTenancyCompliance`, `AggregateStreamStatsCompliance`, `EventRangeCountCompliance`,
+`PendingEventAgeCompliance`, `TagValueListingCompliance`, `StreamStateQueryCompliance` and `EventDataMaskingCompliance`.
+Three facts configure a partitioned store themselves, so they run without the axis, behind the same flag:
+
+- `StreamArchivingCompliance.over_archived_partitioning_an_archived_stream_keeps_its_state_and_comes_back_whole`
+- `DcbTagLifecycleCompliance.over_archived_partitioning_tag_reads_leave_out_an_archived_streams_events` (Marten's
+  `Bug_5675.tag_queries_exclude_archived_events`, its partitioned rows)
+- `DcbTagLifecycleCompliance.over_archived_partitioning_un_archiving_a_tagged_stream_brings_it_back_to_the_tag_reads`
+
+**A document load in a tag-query batch.** `IComplianceBatch.Load<T>(object id)` is a default member that throws, gated
+by `SupportsBatchedDocumentLoads`. The adapter forwards to the store's own `batch.Load<T>(id)`. The fact,
+`DcbTagQueryAndConsistencyCompliance.a_query_session_batch_loads_a_document_beside_its_tag_reads`, is the whole of
+Marten's `dcb_tag_queries_in_a_batch.query_and_aggregate_by_tags_in_a_query_session_batch`: a batch from
+`OpenQuerySession()` loads a stored `ComplianceBatchedNote` and an unknown id, and answers `QueryByTags` and
+`AggregateByTags<T>` in the same round trip. It also needs `SupportsBatchedTagQueries`.
 
 ### Reading again in the session that fetched for writing (jasperfx#1525)
 

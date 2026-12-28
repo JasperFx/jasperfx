@@ -22,6 +22,10 @@ namespace JasperFx.Events.ComplianceTests;
 /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsBatchedAggregateFetching" />,
 /// and until it does the batched rows of the fetch suites skip.
 /// </para>
+/// <para>
+/// The document load (marten#6412) is a default member that throws for the same reason, gated by
+/// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsBatchedDocumentLoads" />.
+/// </para>
 /// </remarks>
 public interface IComplianceBatch
 {
@@ -54,6 +58,24 @@ public interface IComplianceBatch
     /// </summary>
     Task<T?> AggregateByTags<T>(EventTagQuery query) where T : class => throw tagReadsNotImplemented();
 
+    /// <summary>
+    /// The batched document load, <c>batch.Load&lt;T&gt;(id)</c> (marten#6412), so one batch can read a document
+    /// beside its event reads. A batch from a query session is enough. Ids are a <see cref="Guid" /> or a
+    /// <see cref="string" /> (the facts use <see cref="Guid" />), forwarded to the store's own overload:
+    /// </summary>
+    /// <remarks>
+    /// <code>
+    /// public Task&lt;T?&gt; Load&lt;T&gt;(object id) where T : class =&gt; id switch
+    /// {
+    ///     Guid guid =&gt; _batch.Load&lt;T&gt;(guid),
+    ///     string text =&gt; _batch.Load&lt;T&gt;(text),
+    ///     _ =&gt; throw new ArgumentOutOfRangeException(nameof(id))
+    /// };
+    /// </code>
+    /// Gated by <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsBatchedDocumentLoads" />.
+    /// </remarks>
+    Task<T?> Load<T>(object id) where T : class => throw documentLoadsNotImplemented();
+
     /// <summary>The batched <c>FetchForWriting&lt;T&gt;(string)</c>, on a string-keyed store.</summary>
     Task<IEventStream<T>> FetchForWriting<T>(string key) where T : class => throw notImplemented();
 
@@ -71,6 +93,9 @@ public interface IComplianceBatch
 
     private static NotSupportedException tagReadsNotImplemented()
         => new("This compliance batch adapter does not implement the batched tag reads. Implement QueryByTags and AggregateByTags and set SupportsBatchedTagQueries on the fixture.");
+
+    private static NotSupportedException documentLoadsNotImplemented()
+        => new("This compliance batch adapter does not implement the batched document load. Implement Load and set SupportsBatchedDocumentLoads on the fixture.");
 
     private static NotSupportedException notImplemented()
         => new("This compliance batch adapter does not implement the batched aggregate fetches. Implement them and set SupportsBatchedAggregateFetching on the fixture.");

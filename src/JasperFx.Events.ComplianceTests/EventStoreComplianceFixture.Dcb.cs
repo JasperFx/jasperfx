@@ -19,6 +19,19 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsBatchedTagQueries => false;
 
     /// <summary>
+    /// True in a store whose <see cref="CreateBatch" /> adapter implements <see cref="IComplianceBatch.Load{T}" />, a
+    /// document load queued in the same batch as the tag reads (marten#6412). Gates
+    /// <c>a_query_session_batch_loads_a_document_beside_its_tag_reads</c> in
+    /// <see cref="DcbTagQueryAndConsistencyCompliance{TFixture,TOperations,TQuerySession}" />, together with
+    /// <see cref="SupportsBatchedTagQueries" />.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <strong>false</strong>: the member is a default interface member that throws. Every store's batched
+    /// query already has <c>Load&lt;T&gt;(id)</c>, so the adapter forwards one call.
+    /// </remarks>
+    public virtual bool SupportsBatchedDocumentLoads => false;
+
+    /// <summary>
     /// True in a store whose registrar implements
     /// <see cref="IComplianceStoreRegistrar.RegisterTagType{TTag,TInner}" />, the trim and AOT safe registration with an
     /// explicit unwrapper (jasperfx#1472). Gates the explicit registration fact of

@@ -126,6 +126,14 @@ public class CourseSubscriptions
 /// fact, whose look-ups would otherwise knock out every claimant.
 /// </para>
 /// <para>
+/// A store that offers that check as a setting (Marten's and Polecat's <c>DcbConflictScope.TagValue</c>) runs this
+/// suite again over a fixture whose
+/// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.DcbConflictScopeAxis" /> is
+/// <see cref="ComplianceDcbConflictScope.TagValue" /> (marten#6412). There the facts that pin type-scoped precision
+/// skip, the raced username fact asserts never two claims rather than exactly one, and the facts under "The TagValue
+/// conflict scope" pin the conservative conflicts instead.
+/// </para>
+/// <para>
 /// Left with the products, because they are storage rather than behaviour: the version rows a
 /// check may or may not move, alternative tag storage layouts, and any rollout setting a store
 /// offers for moving to type-scoped checks.
@@ -166,6 +174,25 @@ public abstract class DcbAppendConditionCompliance<TFixture, TOperations, TQuery
     };
 
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
+
+    /// <summary>
+    /// True when the store checks by tag value alone, through
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.DcbConflictScopeAxis" /> (marten#6412).
+    /// </summary>
+    private bool tagValueScope => theFixture.DcbConflictScopeInEffect == ComplianceDcbConflictScope.TagValue;
+
+    /// <summary>
+    /// Skip a fact that pins type-scoped precision: under the TagValue scope an event of an unselected type is a
+    /// conflict, by design. Its counterpart in "The TagValue conflict scope" pins that instead.
+    /// </summary>
+    private void skipUnderTheTagValueScope()
+        => Assert.SkipWhen(tagValueScope,
+            "Under the TagValue DCB conflict scope an event of a type the condition does not select conflicts, by design");
+
+    /// <summary>The counterpart: a fact that only means something under the TagValue scope.</summary>
+    private void skipUnlessTheTagValueScope()
+        => Assert.SkipUnless(tagValueScope,
+            "This fact pins the TagValue DCB conflict scope; the store is checking by tag value and event type");
 
     private IEvent Tagged(TOperations session, object data, params object[] tags)
     {
@@ -414,6 +441,8 @@ public abstract class DcbAppendConditionCompliance<TFixture, TOperations, TQuery
     [Fact]
     public async Task an_event_of_a_type_the_condition_does_not_name_does_not_conflict()
     {
+        skipUnderTheTagValueScope();
+
         var loan = new LoanTag(Guid.NewGuid());
 
         await using var session = OpenSession();
@@ -458,6 +487,8 @@ public abstract class DcbAppendConditionCompliance<TFixture, TOperations, TQuery
     [Fact]
     public async Task a_condition_naming_several_types_conflicts_with_each_of_them_only()
     {
+        skipUnderTheTagValueScope();
+
         var loan = new LoanTag(Guid.NewGuid());
         var query = new EventTagQuery().Or(loan).AndEventsOfType<LoanBookReturned, LoanReminderSent>();
 
@@ -813,6 +844,8 @@ public abstract class DcbAppendConditionCompliance<TFixture, TOperations, TQuery
     [Fact]
     public async Task concurrent_decisions_appending_types_the_others_do_not_select_all_commit()
     {
+        skipUnderTheTagValueScope();
+
         const int racers = 16;
 
         for (var round = 0; round < 20; round++)
@@ -890,7 +923,8 @@ public abstract class DcbAppendConditionCompliance<TFixture, TOperations, TQuery
     // dcb.events "unique username", raced. One tag value, two selected types, and look-ups -- an
     // UNSELECTED type on the same tag value -- landing throughout. Exactly one claim wins, and nothing
     // but a DcbConcurrencyException is ever thrown. A store that ignored the condition's types would
-    // let look-ups knock out claimants, and could end a round with no claim at all.
+    // let look-ups knock out claimants, and could end a round with no claim at all. That is the TagValue
+    // scope's documented false conflict (marten#5887), so under it the fact asserts never two claims.
     [Fact]
     public async Task a_raced_username_is_claimed_exactly_once()
     {
@@ -925,7 +959,15 @@ public abstract class DcbAppendConditionCompliance<TFixture, TOperations, TQuery
             (await lookUps).ShouldBeEmpty();
             (await claims).ShouldAllBe(e => IsDcbConflict(e));
 
-            (await CountAsync(new EventTagQuery().Or(username).AndEventsOfType<UsernameClaimed>())).ShouldBe(1);
+            var claimed = await CountAsync(new EventTagQuery().Or(username).AndEventsOfType<UsernameClaimed>());
+            if (tagValueScope)
+            {
+                claimed.ShouldBeLessThanOrEqualTo(1);
+            }
+            else
+            {
+                claimed.ShouldBe(1);
+            }
         }
     }
 
@@ -1031,6 +1073,79 @@ public abstract class DcbAppendConditionCompliance<TFixture, TOperations, TQuery
         all.GroupBy(x => x.CourseId).ShouldAllBe(g => g.Count() <= courseCapacity);
         all.GroupBy(x => x.StudentId).ShouldAllBe(g => g.Count() <= studentLimit);
         all.GroupBy(x => (x.CourseId, x.StudentId)).ShouldAllBe(g => g.Count() == 1);
+    }
+
+    #endregion
+
+    #region The TagValue conflict scope (marten#6412)
+
+    // Only under DcbConflictScopeAxis = TagValue: a check by tag value alone is conservative. An event of a type
+    // the condition does not select still conflicts when it carries the condition's tag value. These are the
+    // counterparts of the facts above that skip under that scope. Ported from the TagValue rows Marten kept in
+    // dcb_append_condition_exploration.
+
+    [Fact]
+    public async Task under_the_tag_value_scope_an_event_of_a_type_the_condition_does_not_name_still_conflicts()
+    {
+        skipUnlessTheTagValueScope();
+
+        var loan = new LoanTag(Guid.NewGuid());
+
+        await using var session = OpenSession();
+        var boundary = await EventsFor(session).FetchForWritingByTags<LoanState>(ReturnsOf(loan), Cancellation);
+
+        await AppendElsewhereAsync(new LoanReminderSent(1), loan);
+
+        boundary.AppendOne(Tagged(session, new LoanBookReturned(0), loan));
+        await ShouldFailWithAsync<DcbConcurrencyException>(() => SaveChangesAsync(session));
+    }
+
+    // An event carrying another value of the tag is still not a conflict, whatever the scope
+    [Fact]
+    public async Task under_the_tag_value_scope_an_unselected_type_with_another_tag_value_does_not_conflict()
+    {
+        skipUnlessTheTagValueScope();
+
+        var loan = new LoanTag(Guid.NewGuid());
+        var other = new LoanTag(Guid.NewGuid());
+
+        await using var session = OpenSession();
+        var boundary = await EventsFor(session).FetchForWritingByTags<LoanState>(ReturnsOf(loan), Cancellation);
+
+        await AppendElsewhereAsync(new LoanReminderSent(1), other);
+
+        boundary.AppendOne(Tagged(session, new LoanBookReturned(0), loan));
+        await Should.NotThrowAsync(() => SaveChangesAsync(session));
+    }
+
+    // The raced form of the first: every decision reads the loan's returns and appends a reminder on the same loan.
+    // Each reminder carries the tag value the others read, so the first to commit wins and every other loses, only
+    // ever with a DcbConcurrencyException.
+    [Fact]
+    public async Task under_the_tag_value_scope_decisions_appending_types_the_others_do_not_select_elect_one_winner()
+    {
+        skipUnlessTheTagValueScope();
+
+        const int racers = 16;
+
+        for (var round = 0; round < 20; round++)
+        {
+            var loan = new LoanTag(Guid.NewGuid());
+            await AppendElsewhereAsync(new LoanBookReturned(0), loan);
+
+            var gate = new AsyncGate(racers);
+            var failures = await RaceAsync(racers, async () =>
+            {
+                await using var session = OpenSession();
+                var boundary = await EventsFor(session).FetchForWritingByTags<LoanState>(ReturnsOf(loan), Cancellation);
+                await gate.ArriveAndWaitAsync();
+                boundary.AppendOne(Tagged(session, new LoanReminderSent(1), loan));
+                await SaveChangesAsync(session);
+            });
+
+            failures.Count.ShouldBe(racers - 1);
+            failures.ShouldAllBe(e => IsDcbConflict(e));
+        }
     }
 
     #endregion
