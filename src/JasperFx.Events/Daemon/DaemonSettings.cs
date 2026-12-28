@@ -304,7 +304,8 @@ public class DaemonSettings: IReadOnlyDaemonSettings
     /// <summary>
     ///     marten#6420: how often the daemon of a database compares the two versions of a projection that keeps a prior
     ///     version, while the new one is on its way. One query for each such projection. Once the new version has taken
-    ///     over everywhere it is six times as slow. The default is 5 seconds.
+    ///     over everywhere it is six times as slow. A daemon that runs one version while the version with the side effects
+    ///     runs on another node looks every second, because it may not get past that one. The default is 5 seconds.
     /// </summary>
     public TimeSpan VersionComparisonTime { get; set; } = 5.Seconds();
 
