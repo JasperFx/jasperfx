@@ -218,17 +218,18 @@ public partial class ComplianceNaturalKeyTicket
 /// and Fisher's lookup-table column assertion are all DDL and partitioning, which the library keeps
 /// permanently out of scope.
 /// </description></item>
-/// <item><description>
-/// <b>The "live lifecycle" pair.</b> <c>live_fetch_for_writing_by_natural_key</c> and
+/// </list>
+/// <para>
+/// <b>The "live lifecycle" pair</b> (jasperfx#1562). <c>live_fetch_for_writing_by_natural_key</c> and
 /// <c>live_fetch_latest_by_natural_key</c> are two of the nine identically-named facts, but the
 /// names are coincidence: Marten registers <c>LiveStreamAggregation&lt;T&gt;()</c>, while Polecat's
 /// same-named tests register the projection <c>Inline</c> with a comment saying the inline
-/// registration is what creates the lookup at all. The two stores disagree about whether a
-/// live-only registration populates a natural key index, so the shared precondition does not exist
-/// yet. Lifecycle equivalence itself is already
-/// <see cref="SnapshotLifecycleCompliance{TFixture,TOperations,TQuerySession}"/>'s job.
-/// </description></item>
-/// </list>
+/// registration is what creates the lookup at all. The stores disagree about whether a live-only
+/// registration populates a natural key index, so Marten's pair is here behind a flag of its own,
+/// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsLiveNaturalKeys" />, and
+/// runs against a store that registers the aggregate with
+/// <see cref="ComplianceStoreConfig.LiveAggregation{TDoc}" /> and nothing else.
+/// </para>
 /// <para>
 /// <b>Uniqueness across streams was the one open question, and it is now settled</b> (jasperfx#764).
 /// Fisher refused a second stream claiming a live key while Polecat's <c>MERGE</c> repointed it at
@@ -329,6 +330,20 @@ public abstract class NaturalKeyCompliance<TFixture, TOperations, TQuerySession>
         config.Snapshot<ComplianceNaturalKeyOrder>(SnapshotLifecycle.Inline);
     };
 
+    /// <summary>
+    /// jasperfx#1562: the aggregate registered as a live aggregation and nothing else, so no snapshot is ever stored and
+    /// the natural key lookup can only come from the append path. Marten's <c>LiveStreamAggregation&lt;T&gt;()</c>.
+    /// </summary>
+    private static readonly Action<ComplianceStoreConfig> _liveConfiguration = config =>
+    {
+        config.SchemaName = "compliance_natural_key_live";
+
+        addEventTypes(config);
+
+        config.RegisterValueType<ComplianceOrderNumber>();
+        config.LiveAggregation<ComplianceNaturalKeyOrder>();
+    };
+
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
 
     /// <summary>
@@ -413,6 +428,8 @@ public abstract class NaturalKeyCompliance<TFixture, TOperations, TQuerySession>
         {
             var stream = await EventsFor(session)
                 .FetchForWriting<ComplianceNaturalKeyOrder, ComplianceOrderNumber>(number, Cancellation);
+            stream.Aggregate.ShouldNotBeNull();
+            stream.CurrentVersion.ShouldBe(1);
 
             stream.AppendOne(new NaturalKeyOrderItemAdded("Gadget", 19.99m));
             stream.AppendOne(new NaturalKeyOrderItemAdded("Doohickey", 5.50m));
@@ -427,6 +444,15 @@ public abstract class NaturalKeyCompliance<TFixture, TOperations, TQuerySession>
         order.ShouldNotBeNull();
         order.Total.ShouldBe(25.49m);
         order.Complete.ShouldBeTrue();
+
+        // jasperfx#1562, Marten's fetching_by_natural_key: fetched for writing again, the handle is at the new version
+        await using var verify = OpenSession();
+        var again = await EventsFor(verify)
+            .FetchForWriting<ComplianceNaturalKeyOrder, ComplianceOrderNumber>(number, Cancellation);
+        again.Aggregate.ShouldNotBeNull();
+        again.Aggregate.Total.ShouldBe(25.49m);
+        again.Aggregate.Complete.ShouldBeTrue();
+        again.CurrentVersion.ShouldBe(4);
     }
 
     [Fact]
@@ -480,6 +506,7 @@ public abstract class NaturalKeyCompliance<TFixture, TOperations, TQuerySession>
             stream.Aggregate.Number.ShouldBe(number);
             stream.Aggregate.Total.ShouldBe(42.00m);
             stream.Id.ShouldBe(streamId);
+            stream.CurrentVersion.ShouldBe(2);
 
             stream.AppendOne(new NaturalKeyOrderCompleted());
             await SaveChangesAsync(session);
@@ -513,6 +540,7 @@ public abstract class NaturalKeyCompliance<TFixture, TOperations, TQuerySession>
         stream.Aggregate.ShouldNotBeNull();
         stream.Aggregate.Amount.ShouldBe(250.00m);
         stream.Id.ShouldBe(streamId);
+        stream.CurrentVersion.ShouldBe(1);
 
         var latest = await EventsFor(query)
             .FetchLatest<ComplianceNaturalKeyInvoice, string>(code, Cancellation);
@@ -814,6 +842,7 @@ public abstract class NaturalKeyCompliance<TFixture, TOperations, TQuerySession>
         stream.Aggregate.Customer.ShouldBe("Iris");
         stream.Aggregate.Total.ShouldBe(12.50m);
         stream.Key.ShouldBe(streamKey);
+        stream.CurrentVersion.ShouldBe(2);
     }
 
     [Fact]
@@ -842,6 +871,58 @@ public abstract class NaturalKeyCompliance<TFixture, TOperations, TQuerySession>
         order.Number.ShouldBe(number);
         order.Customer.ShouldBe("Jack");
         order.Total.ShouldBe(8.00m);
+    }
+
+    // ---------- the live lifecycle (jasperfx#1562) ----------
+
+    private async Task useTheLiveConfigurationAsync()
+    {
+        Assert.SkipUnless(theFixture.SupportsLiveNaturalKeys,
+            "This event store keeps no natural key lookup for an aggregate registered only as a live aggregation");
+        await useConfigurationAsync(_liveConfiguration);
+    }
+
+    /// <summary>Marten's <c>fetching_by_natural_key.live_fetch_for_writing_by_natural_key</c>.</summary>
+    [Fact]
+    public async Task live_fetch_for_writing_by_natural_key()
+    {
+        SkipUnlessNaturalKeysAreSupported();
+        await useTheLiveConfigurationAsync();
+
+        var number = aNumber("ORD-LIVE");
+        var streamId = await anOrderAsync(number, new NaturalKeyOrderItemAdded("Sprocket", 7.77m));
+
+        await using var session = OpenSession();
+        var stream = await EventsFor(session)
+            .FetchForWriting<ComplianceNaturalKeyOrder, ComplianceOrderNumber>(number, Cancellation);
+
+        stream.Aggregate.ShouldNotBeNull();
+        stream.Aggregate.Number.ShouldBe(number);
+        stream.Aggregate.Customer.ShouldBe("Alice");
+        stream.Aggregate.Total.ShouldBe(7.77m);
+        stream.Id.ShouldBe(streamId);
+        stream.CurrentVersion.ShouldBe(2);
+    }
+
+    /// <summary>Marten's <c>fetching_by_natural_key.live_fetch_latest_by_natural_key</c>.</summary>
+    [Fact]
+    public async Task live_fetch_latest_by_natural_key()
+    {
+        SkipUnlessNaturalKeysAreSupported();
+        await useTheLiveConfigurationAsync();
+
+        var number = aNumber("ORD-LIVE");
+        await anOrderAsync(number, new NaturalKeyOrderItemAdded("Cog", 3.33m), new NaturalKeyOrderCompleted());
+
+        await using var session = OpenSession();
+        var order = await EventsFor(session)
+            .FetchLatest<ComplianceNaturalKeyOrder, ComplianceOrderNumber>(number, Cancellation);
+
+        order.ShouldNotBeNull();
+        order.Number.ShouldBe(number);
+        order.Customer.ShouldBe("Alice");
+        order.Total.ShouldBe(3.33m);
+        order.Complete.ShouldBeTrue();
     }
 
     // ---------- tombstoning ----------

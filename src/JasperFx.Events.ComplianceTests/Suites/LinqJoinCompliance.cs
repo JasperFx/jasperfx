@@ -25,8 +25,10 @@ namespace JasperFx.Events.ComplianceTests;
 /// <para>
 /// A projection that reads the nullable side of a left or right join guards it (<c>o == null ? null : o.Status</c>),
 /// which is how Polecat and Fisher write it. Marten also accepts the unguarded <c>(decimal?)o.Amount</c> and reads null
-/// for the unmatched row, and Polecat pins the same (its <c>Bug_1243</c>), but that form throws under LINQ to Objects, so
-/// it stays in the stores' own suites. <c>Include</c> is store-specific API and stays there too.
+/// for the unmatched row, and Polecat pins the same (its <c>Bug_1243</c>), but that form throws under LINQ to Objects. The
+/// <c>*_without_a_null_check</c> facts cover it behind
+/// <see cref="DocumentStorageComplianceFixture.SupportsUnguardedReadsOfAnUnmatchedJoinSide" /> (jasperfx#1562), with the
+/// expected rows written out. <c>Include</c> is store-specific API and stays in the stores' own suites.
 /// </para>
 /// </remarks>
 [RequiresCapability(nameof(DocumentStorageComplianceFixture.SupportsLinqJoins))]
@@ -515,6 +517,137 @@ public abstract class LinqJoinCompliance<TFixture> : LinqComplianceSuite<TFixtur
                 (c, o) => new LinqJoinRow(c == null ? null : c.Name, o.Status, o.Amount)));
 
         rows.ShouldBe([new LinqJoinRow("Alice", "Active", 100m), new LinqJoinRow(null, "Active", 300m)], ignoreOrder: true);
+    }
+
+    // ---------------------------------------------------------------- jasperfx#1562: the unguarded missing side
+
+    // The left and right join facts above with the null checks taken out: the result selector reads the missing side
+    // as it would the matched one, and a store that translates it reads null. LINQ to Objects throws on that form, so
+    // the expected rows are written out. The '!' only quiets the compiler; it is not in the expression tree.
+    private void requireUnguardedReads()
+    {
+        requireJoins();
+        Require(theFixture.SupportsUnguardedReadsOfAnUnmatchedJoinSide,
+            nameof(DocumentStorageComplianceFixture.SupportsUnguardedReadsOfAnUnmatchedJoinSide));
+    }
+
+    // Ported from: Marten Operators/group_join_operator.cs::GroupJoin_DefaultIfEmpty_left_join
+    [Fact]
+    public async Task group_join_with_default_if_empty_reads_the_unmatched_side_without_a_null_check()
+    {
+        requireUnguardedReads();
+        await seedAsync();
+
+        var rows = await joinAsync(s => s.Query<ComplianceLinqCustomer>()
+            .GroupJoin(s.Query<ComplianceLinqOrder>(), c => c.Id, o => o.CustomerId, (c, orders) => new { c, orders })
+            .SelectMany(x => x.orders.DefaultIfEmpty(),
+                (x, o) => new { CustomerName = x.c.Name, OrderAmount = (decimal?)o!.Amount }));
+
+        // All customers appear, Charlie with no orders included: Alice(2) + Bob(1) + Charlie(1 null)
+        rows.Count.ShouldBe(4);
+        rows.Count(r => r.CustomerName == "Alice").ShouldBe(2);
+        rows.Count(r => r.CustomerName == "Bob").ShouldBe(1);
+        rows.Count(r => r.CustomerName == "Charlie").ShouldBe(1);
+    }
+
+    // Ported from: Marten Operators/join_operators.cs::left_join_keeps_an_unmatched_outer_with_a_null_inner,
+    // count_over_a_left_join, left_join_with_where_before_and_ordering_after, left_join_then_a_where_on_the_outer_side;
+    // Polecat Bug_1243_left_join_dereferencing_the_unmatched_side.cs::left_join_reads_a_member_of_the_unmatched_side_as_null
+    [Fact]
+    public async Task left_join_reads_the_unmatched_side_without_a_null_check()
+    {
+        requireUnguardedReads();
+        await seedAsync();
+
+        await using var s = QuerySession();
+
+        var rows = await s.Query<ComplianceLinqCustomer>()
+            .LeftJoin(s.Query<ComplianceLinqOrder>(), c => c.Id, o => o.CustomerId,
+                (c, o) => new LinqJoinRow(c.Name, o!.Status, (decimal?)o.Amount))
+            .ToListAsync(Cancellation);
+
+        rows.ShouldBe([..theInnerJoin, new LinqJoinRow("Charlie", null, null)], ignoreOrder: true);
+
+        var charlie = rows.Single(x => x.Customer == "Charlie");
+        charlie.Status.ShouldBeNull();
+        charlie.Amount.ShouldBeNull();
+
+        (await s.Query<ComplianceLinqCustomer>()
+            .LeftJoin(s.Query<ComplianceLinqOrder>(), c => c.Id, o => o.CustomerId,
+                (c, o) => new { c.Name, Amount = (decimal?)o!.Amount })
+            .CountAsync(Cancellation)).ShouldBe(4);
+
+        var seattle = await s.Query<ComplianceLinqCustomer>()
+            .Where(c => c.City == "Seattle")
+            .LeftJoin(s.Query<ComplianceLinqOrder>(), c => c.Id, o => o.CustomerId,
+                (c, o) => new LinqJoinRow(c.Name, o!.Status, (decimal?)o.Amount))
+            .OrderBy(x => x.Customer)
+            .ToListAsync(Cancellation);
+
+        seattle.Select(x => x.Customer).ShouldBe(["Alice", "Alice", "Charlie"]);
+        seattle.Last().Amount.ShouldBeNull();
+
+        // A filter on the kept side means the same before and after the join
+        (await s.Query<ComplianceLinqCustomer>()
+                .LeftJoin(s.Query<ComplianceLinqOrder>(), c => c.Id, o => o.CustomerId,
+                    (c, o) => new LinqJoinRow(c.Name, o!.Status, (decimal?)o.Amount))
+                .Where(x => x.Customer == "Charlie")
+                .ToListAsync(Cancellation))
+            .ShouldBe([new LinqJoinRow("Charlie", null, null)]);
+    }
+
+    // Ported from: Marten Operators/join_operators.cs::right_join_keeps_an_unmatched_inner_with_a_null_outer,
+    // right_join_filters_both_sources; Polecat Bug_1243_left_join_dereferencing_the_unmatched_side.cs::
+    // right_join_reads_a_member_of_the_unmatched_outer_side_as_null
+    [Fact]
+    public async Task right_join_reads_the_unmatched_side_without_a_null_check()
+    {
+        requireUnguardedReads();
+        await seedAsync();
+
+        var rows = await joinAsync(s => s.Query<ComplianceLinqCustomer>()
+            .RightJoin(s.Query<ComplianceLinqOrder>(), c => c.Id, o => o.CustomerId,
+                (c, o) => new LinqJoinRow(c!.Name, o.Status, o.Amount)));
+
+        rows.ShouldBe([..theInnerJoin, new LinqJoinRow(null, "Orphaned", 400m)], ignoreOrder: true);
+
+        var orphan = rows.Single(x => x.Status == "Orphaned");
+        orphan.Customer.ShouldBeNull();
+        orphan.Amount.ShouldBe(400m);
+        rows.ShouldNotContain(x => x.Customer == "Charlie");
+
+        // The Where on the customers keeps every order, and blanks the customer of the ones it removes
+        var filtered = await joinAsync(s => s.Query<ComplianceLinqCustomer>()
+            .Where(c => c.City == "Seattle")
+            .RightJoin(s.Query<ComplianceLinqOrder>().Where(o => o.Status == "Active"), c => c.Id, o => o.CustomerId,
+                (c, o) => new LinqJoinRow(c!.Name, o.Status, o.Amount)));
+
+        filtered.ShouldBe([new LinqJoinRow("Alice", "Active", 100m), new LinqJoinRow(null, "Active", 300m)],
+            ignoreOrder: true);
+        filtered.Single(x => x.Amount == 300m).Customer.ShouldBeNull();
+    }
+
+    // ---------------------------------------------------------------- jasperfx#1562: chained Where()s on the inner side
+
+    // Ported from: Marten Operators/group_join_operator.cs::GroupJoin_inner_join_with_multiple_wheres_on_inner_source
+    [Fact]
+    public async Task two_wheres_chained_on_the_inner_source_of_an_inner_join()
+    {
+        requireJoins();
+        Require(theFixture.SupportsChainedWheresOnAJoinedSource,
+            nameof(DocumentStorageComplianceFixture.SupportsChainedWheresOnAJoinedSource));
+        await seedAsync();
+
+        // Two Where calls chained on the inner source: Active AND Amount > 200
+        var rows = await joinAsync(s => s.Query<ComplianceLinqCustomer>()
+            .GroupJoin(s.Query<ComplianceLinqOrder>().Where(o => o.Status == "Active").Where(o => o.Amount > 200m),
+                c => c.Id, o => o.CustomerId, (c, orders) => new { c, orders })
+            .SelectMany(x => x.orders, (x, o) => new { x.c.Name, o.Amount }));
+
+        // Only Bob's Active order with Amount=300 qualifies
+        rows.Count.ShouldBe(1);
+        rows.Single().Name.ShouldBe("Bob");
+        rows.Single().Amount.ShouldBe(300m);
     }
 
 #if NET11_0_OR_GREATER

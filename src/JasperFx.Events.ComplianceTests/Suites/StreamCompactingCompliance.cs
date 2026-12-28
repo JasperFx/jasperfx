@@ -86,6 +86,22 @@ public partial class ComplianceClosableMeter
 }
 
 /// <summary>
+/// <see cref="ComplianceClosableMeter" /> on a string-keyed store (jasperfx#1562): the same fold, keyed by the stream's
+/// key.
+/// </summary>
+public partial class ComplianceStringClosableMeter
+{
+    public string Id { get; set; } = string.Empty;
+    public int Total { get; set; }
+
+    public static ComplianceStringClosableMeter Create(MeterInstalled e) => new();
+
+    public void Apply(MeterRead e) => Total += e.Reading;
+
+    public bool ShouldDelete(MeterRetired _) => true;
+}
+
+/// <summary>
 /// The same fold again, under a type this suite deliberately never registers as a snapshot — the
 /// aggregate for the jasperfx#800 inference fact. Identical members to <see cref="ComplianceMeter"/>
 /// so a failure is about the registration and nothing else.
@@ -686,6 +702,16 @@ public abstract class StreamCompactingCompliance<TFixture, TOperations, TQuerySe
         config.AddEventType<MeterRetired>();
     };
 
+    // jasperfx#1562: stream identity is a store-level setting, so the string-keyed fold-to-nothing fact needs its own store
+    private static readonly Action<ComplianceStoreConfig> _stringClosableConfiguration = config =>
+    {
+        config.SchemaName = "compliance_compacting_closable_string";
+        config.StreamIdentity = StreamIdentity.AsString;
+        config.AddEventType<MeterInstalled>();
+        config.AddEventType<MeterRead>();
+        config.AddEventType<MeterRetired>();
+    };
+
     private static readonly Action<ComplianceStoreConfig> _asyncRebuildConfiguration = config =>
     {
         config.SchemaName = "compliance_compacting_async_rebuild";
@@ -729,6 +755,33 @@ public abstract class StreamCompactingCompliance<TFixture, TOperations, TQuerySe
         });
 
         var state = await EventsFor(session).FetchStreamStateAsync(streamId, Cancellation);
+        state.ShouldNotBeNull().CompactedVersion.ShouldBe(0);
+    }
+
+    /// <summary>
+    /// Marten's <c>stream_compacting_safety.a_string_stream_folding_to_null_keeps_every_event</c> (jasperfx#1562): the
+    /// string-keyed half of <see cref="a_stream_folding_to_nothing_keeps_every_event" />.
+    /// </summary>
+    [Fact]
+    public async Task a_string_keyed_stream_folding_to_nothing_keeps_every_event()
+    {
+        await theFixture.ConfigureAsync(_stringClosableConfiguration);
+        var streamKey = $"meter/{Guid.NewGuid():N}";
+
+        await using var session = OpenSession();
+        EventsFor(session).StartStream<ComplianceStringClosableMeter>(streamKey, theRetiredStream());
+        await SaveChangesAsync(session);
+
+        await EventsFor(session).CompactStreamAsync<ComplianceStringClosableMeter>(streamKey);
+        await SaveChangesAsync(session);
+
+        var events = await EventsFor(session).FetchStreamAsync(streamKey, token: Cancellation);
+        events.Select(x => x.Data.GetType()).ShouldBe(new[]
+        {
+            typeof(MeterInstalled), typeof(MeterRead), typeof(MeterRead), typeof(MeterRetired)
+        });
+
+        var state = await EventsFor(session).FetchStreamStateAsync(streamKey, Cancellation);
         state.ShouldNotBeNull().CompactedVersion.ShouldBe(0);
     }
 

@@ -616,6 +616,79 @@ public abstract class LinqGroupByCompliance<TFixture> : LinqComplianceSuite<TFix
                 .Select(g => new LinqGroupByRollup { Name = g.Key, Total = g.Sum(x => x.Number) })
                 .OrderBy(x => x.Smallest));
     }
+
+    // ---------------------------------------------------------------- jasperfx#1562: anonymous-type projections
+
+    private void requireAnonymousProjections()
+    {
+        requireGroupBy();
+        Require(theFixture.SupportsAnonymousTypeGroupByProjections,
+            nameof(DocumentStorageComplianceFixture.SupportsAnonymousTypeGroupByProjections));
+    }
+
+    // The member-init facts above, projected into anonymous types instead, which a store may parse separately.
+    // Ported from: Marten Operators/group_by_operator.cs::group_by_simple_key_with_multiple_aggregates;
+    // Fisher grouping_queries.cs (anonymous projections of a group's aggregates)
+    [Fact]
+    public async Task several_aggregates_over_one_group_into_an_anonymous_type()
+    {
+        requireAnonymousProjections();
+        await seedAsync();
+
+        var rows = await QueryAsync((IQueryable<ComplianceLinqTarget> q) => q.GroupBy(x => x.Color).Select(g => new
+        {
+            Color = g.Key,
+            Count = g.Count(),
+            Total = g.Sum(x => x.Number),
+            Min = g.Min(x => x.Number),
+            Max = g.Max(x => x.Number)
+        }));
+
+        rows.Count.ShouldBe(3);
+
+        var blue = rows.Single(x => x.Color == ComplianceLinqColor.Blue);
+        blue.Count.ShouldBe(2);
+        blue.Total.ShouldBe(30);
+        blue.Min.ShouldBe(10);
+        blue.Max.ShouldBe(20);
+
+        var green = rows.Single(x => x.Color == ComplianceLinqColor.Green);
+        green.Count.ShouldBe(3);
+        green.Total.ShouldBe(120);
+        green.Min.ShouldBe(30);
+        green.Max.ShouldBe(50);
+    }
+
+    // Ported from: Marten Operators/group_by_operator.cs::group_by_with_average
+    [Fact]
+    public async Task average_over_a_group_into_an_anonymous_type()
+    {
+        requireAnonymousProjections();
+        await seedAsync();
+
+        var rows = await QueryAsync((IQueryable<ComplianceLinqTarget> q) =>
+            q.GroupBy(x => x.Color).Select(g => new { Color = g.Key, Avg = g.Average(x => x.Double) }));
+
+        rows.Count.ShouldBe(3);
+        rows.Single(x => x.Color == ComplianceLinqColor.Blue).Avg.ShouldBe(2.0, tolerance: 0.01);
+        rows.Single(x => x.Color == ComplianceLinqColor.Green).Avg.ShouldBe(4.5, tolerance: 0.01);
+        rows.Single(x => x.Color == ComplianceLinqColor.Red).Avg.ShouldBe(6.5, tolerance: 0.01);
+    }
+
+    // Ported from: Marten Operators/group_by_operator.cs::group_by_with_long_count
+    [Fact]
+    public async Task long_count_over_a_group_into_an_anonymous_type()
+    {
+        requireAnonymousProjections();
+        await seedAsync();
+
+        var rows = await QueryAsync((IQueryable<ComplianceLinqTarget> q) =>
+            q.GroupBy(x => x.Color).Select(g => new { Color = g.Key, Count = g.LongCount() }));
+
+        rows.Count.ShouldBe(3);
+        rows.Single(x => x.Color == ComplianceLinqColor.Blue).Count.ShouldBe(2L);
+        rows.Single(x => x.Color == ComplianceLinqColor.Green).Count.ShouldBe(3L);
+    }
 }
 
 public class LinqGroupByColorCount

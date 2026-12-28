@@ -55,10 +55,16 @@ public class MdtParcel
 /// that wants them dropped after a run finds them in <see cref="DatabaseNames" />.
 /// </para>
 /// <para>
+/// Master-table tenancy is an axis (jasperfx#1562): a fixture that declares
+/// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsMasterTableTenancy" /> and turns on
+/// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.MasterTableTenancyAxis" /> runs every fact here
+/// again against a store that reads the tenant-to-database map from its master table. That is the only coverage of
+/// Marten's <c>read_your_writes_per_database</c>, which ran its three facts under master-table tenancy.
+/// </para>
+/// <para>
 /// Left with the stores: how a store provisions a tenant's database (single-server tenancy creating databases
-/// on demand, master-table tenancy, a custom tenancy), and whether a tenant may be moved onto a session for
-/// another database. Those are configuration shapes the store-neutral config cannot describe, not behaviour of
-/// an already-built store.
+/// on demand, a custom tenancy), and whether a tenant may be moved onto a session for another database. Those are
+/// configuration shapes the store-neutral config cannot describe, not behaviour of an already-built store.
 /// </para>
 /// </remarks>
 [RequiresCapability("SupportsMultipleDatabases")]

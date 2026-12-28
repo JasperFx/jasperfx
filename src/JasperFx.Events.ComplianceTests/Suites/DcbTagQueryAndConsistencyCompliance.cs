@@ -172,7 +172,7 @@ public partial class HelpdeskTicket
 /// Dynamic Consistency Boundary behavior: tagging events, querying and aggregating across streams
 /// by tag, and the FetchForWritingByTags optimistic consistency check -- direct and batched.
 /// </summary>
-public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations, TQuerySession>
+public abstract partial class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations, TQuerySession>
     : EventStoreComplianceSuite<TFixture, TOperations, TQuerySession>
     where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
     where TOperations : TQuerySession, IStorageOperations

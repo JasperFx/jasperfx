@@ -332,6 +332,20 @@ public sealed class ComplianceStoreConfig
         return this;
     }
 
+    /// <summary>
+    /// True to register <see cref="TenantDatabases" /> in the store's master tenant table rather than statically
+    /// (jasperfx#1562): Marten's <c>MultiTenantedDatabasesWithMasterDatabaseTable</c>, where the store finds a tenant's
+    /// database by reading that table. False by default. Set by
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.MasterTableTenancyAxis" />, and only when the
+    /// suite assigned tenants to databases; a fixture replays it only when it declares
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsMasterTableTenancy" />.
+    /// </summary>
+    /// <remarks>
+    /// The logical database names and what a suite may assume about them are unchanged: the fixture still owns the
+    /// physical databases, and only how the store learns the tenant-to-database map differs.
+    /// </remarks>
+    public bool TenantDatabasesThroughAMasterTable { get; set; }
+
     public List<Type> EventTypes { get; } = new();
 
     public List<(Type Tag, string Suffix, Type? Aggregate)> TagTypes { get; } = new();

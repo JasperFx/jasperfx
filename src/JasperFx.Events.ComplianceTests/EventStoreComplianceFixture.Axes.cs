@@ -243,6 +243,9 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
 
         // jasperfx#1525, declared in EventStoreComplianceFixture.RepeatedReads.cs
         applyIdentityMapAxis(config);
+
+        // jasperfx#1562, declared in EventStoreComplianceFixture.Issue1562B.cs
+        applyMasterTableTenancyAxis(config);
     }
 
     private static string axisSchema(string? schemaName, string suffix) => $"{schemaName ?? "compliance"}_{suffix}";

@@ -18,6 +18,10 @@ public partial class InMemoryEventOperations : EventOperationsBase, IEventStoreO
     private readonly InMemoryDocumentSession _session;
     private readonly Dictionary<object, StreamAction> _streams = new();
 
+    // marten#6507: the write handle FetchForWriting handed out, by aggregate type and stream, which the session's next
+    // read starts from. Marten's aggregate identity map.
+    private readonly Dictionary<(Type, object), object> _held = new();
+
     internal InMemoryEventOperations(InMemoryDocumentSession session)
     {
         _session = session;
@@ -33,6 +37,9 @@ public partial class InMemoryEventOperations : EventOperationsBase, IEventStoreO
     {
         _streams.Clear();
         _versionsPinnedForCommit.Clear();
+
+        // A read after the commit, or after the pending changes are ejected, starts from what is stored
+        _held.Clear();
     }
 
     /// <inheritdoc />

@@ -389,6 +389,40 @@ public abstract class DocumentHierarchyCompliance<TFixture> : DocumentStorageCom
         (await session.LoadAsync<ComplianceTruck>(_truck1.Id, Cancellation)).ShouldBeNull();
     }
 
+    /// <summary>
+    /// A root-type document deleted in an identity-map session, by document or by id, is gone from that session's map.
+    /// </summary>
+    /// <remarks>
+    /// Marten's <c>persist_and_load_for_hierarchy_Tests.persist_and_delete_top</c> (by id) and
+    /// <c>persist_and_delete_top_2</c> (by document), jasperfx#1562. <see cref="persist_and_delete_top_level" /> reads back
+    /// through a new session; these load in the identity session that deleted, which a map that still held the stored
+    /// instance would answer.
+    /// </remarks>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task an_identity_session_forgets_a_deleted_root_type_document(bool byDocument)
+    {
+        skipUnlessIdentitySessionsAreSupported();
+
+        await using var session = theFixture.IdentitySession();
+        session.Store(_car1);
+        await session.SaveChangesAsync(Cancellation);
+
+        if (byDocument)
+        {
+            session.Delete(_car1);
+        }
+        else
+        {
+            session.Delete<ComplianceVehicle>(_car1.Id);
+        }
+
+        await session.SaveChangesAsync(Cancellation);
+
+        (await session.LoadAsync<ComplianceVehicle>(_car1.Id, Cancellation)).ShouldBeNull();
+    }
+
     // Marten delete_by_where_for_hierarchy_Tests.can_delete_all_subclass
     [Fact]
     public async Task can_delete_all_of_a_subclass()

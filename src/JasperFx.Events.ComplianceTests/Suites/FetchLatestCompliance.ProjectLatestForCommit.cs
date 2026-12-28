@@ -464,6 +464,11 @@ public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, T
     // Another writer commits an event after the call, and the session then appends again with the expected version
     // that accounts for it. Without the pin the commit would go through, writing the call's events one version later
     // than the aggregate it returned says. Polecat's shape; Marten's GuardChange.AppendWithExpectedVersion.
+    //
+    // The other writer appends with an expected version too (marten#6507). Without one, a store whose append mode
+    // numbers events in the database (Marten's Quick modes) hands its inline projection the event at version 0, so the
+    // stored snapshot records "Goole@0" while the stream says 3. That is documented store behaviour, not what these facts
+    // are about: they are about the pin and the second call.
     private async Task<TOperations> appendAfterAnotherWriterAsync<TTrace>(object streamId, bool callAgain)
         where TTrace : class
     {
@@ -473,7 +478,8 @@ public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, T
 
         await using (var other = OpenSession())
         {
-            ComplianceStreams.Append(EventsFor(other), streamId, new CommitTraceScanned("Goole"));
+            // The stream is at 2, so the other writer's event is 3
+            ComplianceStreams.Append(EventsFor(other), streamId, 3, new CommitTraceScanned("Goole"));
             await SaveChangesAsync(other);
         }
 

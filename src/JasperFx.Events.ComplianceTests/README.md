@@ -400,16 +400,22 @@ written the row — repoint, then fail the transaction, or write the mapping thr
 does not roll back — so asserting only the exception would pass on a repointing store. The mapping is
 read back by stream id rather than by nullness, for the same reason.
 
-The cluster still contains more genuine disagreement than its matching test names suggest, and three
+The cluster still contains more genuine disagreement than its matching test names suggest, and two
 things stayed behind. The **miss on `FetchForWriting`** is three products and two contracts — Marten
 returns a null aggregate at version 0, Polecat throws `InvalidOperationException`, Fisher throws
 `UnknownNaturalKeyException` — so every "does not resolve" assertion in the suite is written against
 `FetchLatest`, the one miss Marten and Polecat spell identically. **Rollback of the key row** is real
-and shared but needs a poisoned unit of work, which no shared surface can produce on demand. And the
-**"live lifecycle" pair** shares a name across Marten and Polecat but not a precondition — Marten
-registers `LiveStreamAggregation<T>()`, Polecat's same-named tests register `Inline` with a comment
-saying the inline registration is what creates the lookup at all — so the shared precondition does
-not exist yet.
+and shared but needs a poisoned unit of work, which no shared surface can produce on demand.
+
+The **"live lifecycle" pair** (jasperfx#1562) shares a name across Marten and Polecat but not a
+precondition — Marten registers `LiveStreamAggregation<T>()`, Polecat's same-named tests register
+`Inline` with a comment saying the inline registration is what creates the lookup at all. So Marten's
+pair, `live_fetch_for_writing_by_natural_key` and `live_fetch_latest_by_natural_key`, runs against a store
+that registers the aggregate with `LiveAggregation<T>()` alone, behind its own flag,
+`SupportsLiveNaturalKeys` (default false, and only read when `SupportsNaturalKeys` is true). The append,
+exclusive, primitive-key and string-identity facts also assert the write handle's `CurrentVersion`, as
+Marten's `fetching_by_natural_key` does, and the append fact fetches for writing again after the commit and
+expects version 4.
 
 One thing consumers should expect: the source generator emits an assembly-level
 `NaturalKeyAggregateAttribute` for every type carrying a `[NaturalKey]` property, so a store may
@@ -1235,6 +1241,24 @@ store runs the first two facts; it has no identity map, so the other four skip t
 is an accepted outcome. Either way the other view keeps its own instance, and a store that takes the replacement
 must replace only the view's own.
 
+**A new instance through a view that has never seen the id (jasperfx#1562).**
+`storing_a_new_instance_through_a_tenant_view_leaves_another_views_cached_copy_alone` is #4801's own shape, from
+Marten's `Bug_4801_identity_map_cross_tenant_load.store_across_tenants_does_not_overwrite_other_tenant_cache`: A's view
+loads the id, B's view stores a new instance under it, and A's view still hands back its own. Every store accepts that
+`Store`, because B's map does not hold the id. Gated like the identity-map facts above; its dirty-tracked row also
+needs `SupportsDirtyTrackedSessions`, since Marten's copy ran on a `DirtyTrackedSession`.
+
+**List-partitioned conjoined documents (jasperfx#1562).** The axis `ListPartitionedConjoinedDocumentsAxis`, with the
+capability `SupportsListPartitionedConjoinedDocuments` (both default **false**), runs the suite over conjoined tables
+list-partitioned by tenant id. Under it `DocumentComplianceConfig.ListPartitionConjoinedDocuments` is true and
+`ListPartitionTenants` names the tenants with a partition of their own (the suite declares `acme` and `globex`); every
+other tenant, the default tenant included, lands in the store's default partition. The store replays both onto each
+conjoined type (Marten: `MultiTenantedWithPartitioning(x => x.ByList().AddPartition(...))`), and the axis builds in a
+schema suffixed `_listpart`. Subclass the fixture, turn the axis on, and enroll `DocumentConjoinedTenancyCompliance`
+over the subclass. `writes_through_several_tenant_scopes_of_one_session_land_in_each_tenant`, Marten's partitioned
+`write_to_tenant`, runs in both enrolments: a default-tenant session writes through three tenant scopes, two
+partitioned and one not, and each tenant counts its own.
+
 `GuidOptimisticConcurrencyCompliance` carries a **second route to the same guard**, added by
 polecat#720: a document whose version member is named by the store's own metadata mapping
 (`Schema.For<T>().Metadata(m => m.Version.MapTo(x => x.Etag))`) rather than by `IVersioned`. It is
@@ -1446,6 +1470,25 @@ jasperfx#1531 adds `a_tag_goes_from_a_tenant_with_its_own_last_carrier_and_stays
 `a_tag_is_erased_from_one_tenant_and_kept_by_another_and_by_another_stream`: another stream of the same tenant keeps
 the tag, another tenant's stream neither keeps it nor loses it, and only the tombstoned tenant's boundary loses.
 
+jasperfx#1562 adds `over_archived_partitioning_assign_tag_where_can_tag_an_archived_event`:
+`assign_tag_where_can_tag_an_archived_event` on a store that keeps archived streams in partitions of their own, gated
+by `SupportsArchivedStreamPartitioning`. It builds that store itself (`compliance_dcb_conjoined_archpart`), so a
+fixture's `TagStorageAxis` still applies on top. A store that enrolls this suite over its HStore fixture, as Marten
+does, gets HStore tags over archived partitioning with no fixture of its own for the pair: that is the archived row of
+Marten's `Bug_6080_assign_tag_where_stays_in_its_tenant.assign_tag_where_can_tag_an_archived_event`. The axes compose
+in general: one fixture subclass can override both `TagStorageAxis` and `ArchivedStreamPartitioningAxis`, and its
+schema takes both suffixes.
+
+### Negative numeric tags under another culture (jasperfx#1562)
+
+Two facts in `DcbTagQueryAndConsistencyCompliance`, from Marten's `Bug_6342_tag_values_do_not_change_with_the_culture`:
+negative `int`, `long` and `short` tags (`CultureIntTag`, `CultureLongTag`, `CultureShortTag`) appended under a culture
+whose minus sign is `~` are found under the invariant culture, and the other way round, by `QueryByTagsAsync` and
+`EventsExistAsync`. The culture is a clone of the invariant culture with its `NegativeSign` changed, so the facts do not
+depend on the cultures the machine has, and each fact first checks that `(-42).ToString(culture)` is `~42`. They use a
+store of their own (`compliance_dcb_culture`) and no flag. Marten's rows (tag tables with quick appends, HStore with
+quick and with rich appends) are the store's axis fixtures enrolling the suite.
+
 ### Batched tag reads and several boundaries in one session (jasperfx#1472)
 
 `IComplianceBatch` gains `QueryByTags` and `AggregateByTags<T>`, default members that throw, gated by
@@ -1485,6 +1528,7 @@ public class quick_append_snapshot_lifecycle_compliance
 | `UseIdentityMapForAggregatesAxis` (jasperfx#1525) | `UseIdentityMapForAggregates` | `SupportsIdentityMapForAggregates` |
 | `DcbConflictScopeAxis` (marten#6412) | `DcbConflictScope` (`ComplianceDcbConflictScope.TagValue` / `TagValueAndEventType`) | `SupportsTagValueConflictScope` (only `TagValue` needs it) |
 | `ArchivedStreamPartitioningAxis` (marten#6412) | `UseArchivedStreamPartitioning` | `SupportsArchivedStreamPartitioning` |
+| `MasterTableTenancyAxis` (jasperfx#1562) | `TenantDatabasesThroughAMasterTable`, only when the suite assigned tenants to databases | `SupportsMasterTableTenancy` |
 
 `ConfigureAsync` applies the axis after the suite's own configuration, and only where the suite left the setting
 alone. It moves the store into a schema of its own (the suite's schema plus `_quick`, `_hstore`, `_part` and so on),
@@ -1585,15 +1629,28 @@ nothing new is enrolled.
 | Facts | Where | Ported from |
 |---|---|---|
 | `project_latest_applies_the_appended_event_once`, `project_latest_answers_the_same_when_called_twice`, `project_latest_after_fetch_latest_applies_the_appended_event_once`, `committing_after_project_latest_leaves_the_aggregate_counted_once`, `reads_after_the_commit_include_the_committed_event`, `fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate`, `project_latest_applies_an_event_appended_after_the_commit` | `FetchLatestComplianceBase`, so every lifecycle and stream identity cell; each a theory over a mutable and an immutable counter, and a lightweight and an identity session | `reading_after_fetch_for_writing_in_the_same_session` (marten#6104, marten#6106, polecat#1094) |
-| `project_latest_in_an_identity_session_does_not_fold_onto_the_tracked_document` | `FetchLatestComplianceBase`, inline cells only | Polecat's `bug_1135_fetch_plan_folds` |
+| `project_latest_in_an_identity_session_folds_onto_the_tracked_document_once` (was `project_latest_in_an_identity_session_does_not_fold_onto_the_tracked_document` until marten#6507) | `FetchLatestComplianceBase`, inline cells only | Polecat's `bug_1135_fetch_plan_folds` |
 | `project_latest_on_an_async_aggregate_leaves_the_snapshot_to_the_daemon` | `AsyncFetchLatestComplianceBase` | `*fetch_plan_folds` (marten#6145) |
 | `project_latest_on_an_inline_strong_typed_id_aggregate_stores_the_committed_state`, `fetch_latest_on_an_inline_strong_typed_id_aggregate` | `StrongTypedIdentityCompliance` | `*fetch_plan_folds` (marten#6148) |
 | `reading_back_after_an_append_does_not_double_count_the_next_fetch_for_writing` | `AggregateWriteCacheCompliance`, over inline, async and live | `*fetch_plan_folds` (marten#6147) |
 
-The counters are the four `*SessionCounter` types: mutable and immutable, Guid- and string-keyed. What
-`FetchLatest` answers *before* the commit stays unpinned, as the remarks on
-`fetch_latest_after_fetch_for_writing_and_save_is_not_stale` record; the facts pin only that `FetchLatest` and
-`ProjectLatest` do not feed each other.
+The counters are the four `*SessionCounter` types: mutable and immutable, Guid- and string-keyed.
+
+**The facts follow Marten's behaviour** (marten#6507). It is a performance optimization, and every store is expected
+to match it:
+
+- *`ProjectLatest` folds onto the instance the session already holds.* That is the write handle's `stream.Aggregate`,
+  or on an inline aggregate the document the session tracks, rather than a fresh read. So a mutable aggregate (`void
+  Apply`) comes back from the write handle, and from the tracked document, with the pending events applied. An
+  immutable one is left as committed. The store then lets go of the instance it folded onto, so a second read and the
+  commit start again from what is stored, and the event is applied once. `project_latest_applies_the_appended_event_once`
+  and `project_latest_in_an_identity_session_folds_onto_the_tracked_document_once` pin both halves.
+- *`FetchLatest` before the commit depends on the lifecycle.* Inline answers the snapshot as loaded. On Live and Async,
+  the first `FetchLatest` folds the write handle's pending events onto its aggregate and lets go of it, so it shows them.
+  Every read after that answers the committed state. `project_latest_after_fetch_latest_applies_the_appended_event_once`
+  pins that call order. The shortcut exists for the read after the commit, which needs no query. No store promises
+  that `FetchLatest` shows unsaved events, as the remarks on `fetch_latest_after_fetch_for_writing_and_save_is_not_stale`
+  record.
 
 **To opt in to the rest**, two seams, both off by default:
 
@@ -1628,8 +1685,8 @@ commit wrote" is one record comparison. The suites now register it beside the ta
 | `project_latest_for_commit_called_again_after_another_append_covers_the_new_event`: a second call with nothing new answers the same, a third after another append covers it, and the first call's event keeps its timestamp and id | `FetchLatestComplianceBase` | `calling_again_after_another_append_covers_the_new_event` (MP) |
 | `project_latest_for_commit_without_pending_events_is_fetch_latest`, also after a `FetchForWriting` that appended nothing | `FetchLatestComplianceBase` | `without_pending_events_it_is_fetch_latest` (MP), F's `without_pending_events_it_is_project_latest` |
 | `project_latest_for_commit_refuses_a_stream_whose_version_is_not_known`: an `Append` with no expected version is refused with an `InvalidOperationException` naming `FetchForWriting()`, its pending event is left unstamped, and the commit then stamps it as ever | `FetchLatestComplianceBase` | P's `refuses_a_stream_whose_version_is_not_known_without_touching_the_pending_events`, F's `refuses_a_stream_with_no_expected_version_and_leaves_its_events_alone`, M's `refuses_without_touching_the_pending_events` (its `FetchForWriting()` row) |
-| `project_latest_for_commit_refuses_a_commit_whose_expected_version_changed_after_the_call`: another writer commits, the session appends again at the expected version that accounts for it, and the commit is refused before anything is written | `FetchLatestComplianceBase` | `the_commit_refuses_a_stream_whose_expected_version_changed_after_the_call` (PF), M's `commit_refuses_a_stream_whose_expected_version_changed_after_the_call` (its `AppendWithExpectedVersion` row) |
-| `project_latest_for_commit_called_again_after_the_expected_version_changed_lets_the_commit_through` | `FetchLatestComplianceBase` | `calling_again_after_the_expected_version_changed_lets_the_commit_through` (MP) |
+| `project_latest_for_commit_refuses_a_commit_whose_expected_version_changed_after_the_call`: another writer commits (with an expected version, since marten#6507), the session appends again at the expected version that accounts for it, and the commit is refused before anything is written | `FetchLatestComplianceBase` | `the_commit_refuses_a_stream_whose_expected_version_changed_after_the_call` (PF), M's `commit_refuses_a_stream_whose_expected_version_changed_after_the_call` (its `AppendWithExpectedVersion` row) |
+| `project_latest_for_commit_called_again_after_the_expected_version_changed_lets_the_commit_through`: the same writer in between, then a second call at the new versions | `FetchLatestComplianceBase` | `calling_again_after_the_expected_version_changed_lets_the_commit_through` (MP) |
 | `project_latest_for_commit_then_appending_without_moving_the_expected_version_still_commits` | `FetchLatestComplianceBase` | M's `appending_to_the_guarded_stream_after_the_call_still_commits`, F's `appending_without_moving_the_expected_version_still_commits` |
 | `project_latest_for_commit_is_forgotten_when_the_pending_changes_are_ejected`: after another writer moves the stream, a fresh `FetchForWriting` in the same session commits | `FetchLatestComplianceBase` | `ejecting_the_pending_changes_forgets_the_call` (MPF), in Marten's shape |
 | `project_latest_for_commit_equals_the_snapshot_the_daemon_builds` | `AsyncFetchLatestComplianceBase` | M's `async_snapshot_built_by_the_daemon_equals_the_returned_aggregate`, F's `an_async_snapshot_built_by_the_daemon_equals_the_returned_aggregate` |
@@ -1648,6 +1705,10 @@ commit wrote" is one record comparison. The suites now register it beside the ta
   any exception that names `ProjectLatestForCommit()`. Fisher's copy changes the expected version without another
   writer, which the commit would refuse anyway; the fact uses Polecat's shape, with a writer in between, where only the
   pin stops the commit.
+- *The writer in between appends with an expected version* (marten#6507). Without one, Marten's Quick append modes
+  hand its inline projection the event at version 0, which is documented Marten behaviour. The stored snapshot would
+  then disagree with the stream about that writer's event, and the second-call fact would fail for a reason it is not
+  about.
 - *Ejecting.* Polecat's and Fisher's copies append again at the same expected version, which would pass with the pin
   left behind; the fact uses Marten's, which moves the stream first.
 - *Without pending events.* Fisher compares with `ProjectLatest`, Marten and Polecat with `FetchLatest`; the fact
@@ -1696,6 +1757,11 @@ asserting it rather than passing them loosely. Insert and update semantics are `
 (jasperfx#1469).
 `SoftDeleteCompliance`, `DocumentConjoinedTenancyCompliance` and `DocumentHierarchyCompliance` also gained facts for
 an implicit filter wrapping an OR predicate (Marten's `Bug_854` and `Bug_997`).
+
+`DocumentHierarchyCompliance.an_identity_session_forgets_a_deleted_root_type_document`, a theory over deleting by
+document and by id (jasperfx#1562), ports Marten's `persist_and_delete_top` and `persist_and_delete_top_2`: a root-type
+document deleted in an identity session is gone from that session's own map. It needs `SupportsIdentityMapSessions`
+as well as `SupportsDocumentHierarchies`, like the sub-class twin `an_identity_session_forgets_a_deleted_subclass`.
 
 ### C# union types (jasperfx#1529)
 
@@ -1815,9 +1881,13 @@ the index on the column, re-applying), cycle detection and keys on a custom iden
 The tenancy suite asks for five databases of its own (`MultiDatabaseTenancyCompliance.DatabaseNames`), so it never
 shares one with the explorer arms; a consumer that wants them dropped after a run reads the names from there. Which
 database a tenant resolves to, that a tenant's documents and events land only there, that a session naming no tenant
-is refused, read-your-writes positions per database, and one query run across every database are in. How a store
-provisions a tenant's database (single-server tenancy, a master table, a custom tenancy) is configuration the
-store-neutral config cannot describe, and stays out. So does `hilo_set_floor_never_steps_back`, which all three stores
+is refused, read-your-writes positions per database, and one query run across every database are in. Master-table
+tenancy is the `MasterTableTenancyAxis` (jasperfx#1562): a fixture that declares `SupportsMasterTableTenancy` replays
+`ComplianceStoreConfig.TenantDatabasesThroughAMasterTable` by registering each database in the store's master table
+(Marten's `MultiTenantedDatabasesWithMasterDatabaseTable`), and enrolls `MultiDatabaseTenancyCompliance` again over a
+fixture subclass with the axis on. That replaces Marten's `read_your_writes_per_database`, which ran the three
+read-your-writes facts under a master table. How else a store provisions a tenant's database (single-server tenancy,
+a custom tenancy) is configuration the store-neutral config cannot describe, and stays out. So does `hilo_set_floor_never_steps_back`, which all three stores
 keep under that name: it holds a store's own hilo sequence subclass between reserving a block and installing it, and
 the shared half of it already lives in `Weasel.Core.Tests` against `HiloSequenceBase`, which this package cannot
 reference.
@@ -1853,6 +1923,15 @@ appends and the compaction. The multi-stream projection is `ComplianceShardTally
 `ComplianceMultiStreamProjectionBase` alias every consumer already declares, so no new alias or partial is needed. The
 open high water skip half (`stream_compacting_and_open_high_water_skips`) stays with Marten and Polecat: it depends on
 their skipped-range ledger, and Fisher has no equivalent.
+
+### A string-keyed stream that folds to nothing (jasperfx#1562)
+
+`StreamCompactingCompliance.a_string_keyed_stream_folding_to_nothing_keeps_every_event` is the string-keyed half of
+`a_stream_folding_to_nothing_keeps_every_event`, ported from Marten's
+`stream_compacting_safety.a_string_stream_folding_to_null_keeps_every_event`. A string-keyed stream whose aggregate
+(`ComplianceStringClosableMeter`) deletes itself is compacted, and every event stays, with no compacted version. It
+builds its own store (`compliance_compacting_closable_string`), because stream identity is a store setting. No new flag:
+it runs wherever the suite does.
 
 ### Binary documents, extended (jasperfx#1522)
 
@@ -2070,6 +2149,24 @@ the `Where` were not there (what Marten did before marten#6389) is a failure eve
 A join of a join (fisher#804) is refused by Marten and Polecat, and `a_join_of_a_join_is_refused` pins that. Fisher
 translates chained joins on purpose, so `SupportsChainedJoins` (default `false`) turns the refusal into a skip and runs
 `a_join_of_a_join_answers_every_joined_row` instead, which checks every joined row. The in-memory reference store claims it.
+
+Three shapes Marten kept local tests for after marten#6412 (jasperfx#1562), each behind a flag that defaults to `false`
+in `DocumentStorageComplianceFixture.Issue1562D.cs`:
+
+* `SupportsAnonymousTypeGroupByProjections`: a `GroupBy` whose `Select` projects into an anonymous type, which Marten
+  parses separately from a member-init class. `several_aggregates_over_one_group_into_an_anonymous_type`,
+  `average_over_a_group_into_an_anonymous_type` and `long_count_over_a_group_into_an_anonymous_type` are the member-init
+  facts again in that form (Marten's `group_by_operator`). Marten and Fisher project groups into anonymous types in their
+  own tests; Polecat projects a count.
+* `SupportsUnguardedReadsOfAnUnmatchedJoinSide`: a left or right join whose result selector reads the missing side
+  with no null check, `(c, o) => new LinqJoinRow(c.Name, o!.Status, (decimal?)o.Amount)`, and reads null for it.
+  `group_join_with_default_if_empty_reads_the_unmatched_side_without_a_null_check`,
+  `left_join_reads_the_unmatched_side_without_a_null_check` and `right_join_reads_the_unmatched_side_without_a_null_check`
+  are Marten's `group_join_operator` and `join_operators` rows, with Polecat's `Bug_1243` for the same rule. LINQ to
+  Objects throws on that form, so the expected rows are written out and the in-memory store leaves the flag off.
+* `SupportsChainedWheresOnAJoinedSource`: two `Where()`s chained on a join's inner source both apply.
+  `two_wheres_chained_on_the_inner_source_of_an_inner_join`, Marten's
+  `GroupJoin_inner_join_with_multiple_wheres_on_inner_source`.
 
 ### Indexing into document arrays (jasperfx#1523)
 
