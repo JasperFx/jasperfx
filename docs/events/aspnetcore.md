@@ -1,15 +1,17 @@
 # ASP.NET Core Helpers
 
 `JasperFx.Events.AspNetCore` holds the HTTP logic that the ASP.NET Core integrations of Marten,
-Polecat and Fisher share: entity tags, conditional responses, and the keyset ("cursor") page envelope.
+Polecat and Fisher share: entity tags, conditional responses, the keyset ("cursor") page envelope, and
+the stream and event response shapes.
 Applications normally use it through `Marten.AspNetCore`, `Polecat.AspNetCore` or `Fisher.AspNetCore`,
 whose `StreamOne<T>`, `StreamAggregate<T>`, `StreamPagedByCursor<T>` and other results call into it.
 A store or library author writing a new streaming result can call it directly.
 
-It holds **logic, not response types**. Each store's public result and response types
-(`StreamOne<T>`, `StreamPagedByCursor<T>`, `CursorPagedResult<T>`, `StreamStateResponse`,
-`EventResponse` and the rest) stay in the store's own namespace, because assemblies compiled against
-a store look them up there.
+It holds **logic, plus the two response records every store declared field for field**:
+`StreamStateResponse` and `EventResponse` (see below). Each store's result types (`StreamOne<T>`,
+`StreamPagedByCursor<T>`, `CursorPagedResult<T>` and the rest) stay in the store's own namespace, and so
+do the stores' own `StreamStateResponse` and `EventResponse` records, because assemblies compiled
+against a store look them up there.
 
 ## Entity tags: `HttpETags`
 
@@ -85,6 +87,34 @@ await CursorPageEnvelope.WriteAsync(httpContext, page.ItemsUtf8, page.NextCursor
   else, so a cursor in the stores' `v1:` base64 format comes out exactly as each store wrote it before.
   `EncodeCursor` exposes the encoding.
 
+## Stream and event responses: `StreamStateResponse` and `EventResponse` <Badge type="tip" text="3.42" />
+
+The bodies `StreamEventState` and `StreamEvents` write. Neither `StreamState` nor `IEvent` goes on the
+wire directly: both carry a `System.Type`, which System.Text.Json refuses to serialize and which would
+leak an assembly-qualified name into an API. The aggregate type goes out as its simple name, and an
+event is told apart by its `EventTypeName` alias, never its .NET type name.
+
+```csharp
+using JasperFx.Events.AspNetCore;
+
+var state = await session.Events.FetchStreamStateAsync(streamId);
+var body = StreamStateResponse.From(state);    // Id, Key, Version, AggregateTypeName, LastTimestamp, Created, IsArchived
+
+var events = await session.Events.FetchStreamAsync(streamId);
+var bodies = EventResponse.From(events);       // one EventResponse per event, in order
+```
+
+`EventResponse` carries `Id`, `Version`, `Sequence`, `StreamId`, `StreamKey`, `EventTypeName`,
+`Timestamp`, `TenantId`, `IsArchived`, `CausationId`, `CorrelationId`, `Headers` and `Data`. The JSON is
+the same as each store's own record of the same name writes, property for property, so moving a store's
+results onto these changes nothing a client sees.
+
+Marten, Polecat and Fisher each declared these two records in their own ASP.NET Core package
+(`EventStreamResponses.cs`). Those stay, so code compiled against `Marten.AspNetCore.EventResponse` and
+its siblings keeps working. A store moves onto the shared records by writing them from its results, and
+marking its own `[Obsolete]` with a pointer here. The store's own records can then be removed in its
+next major version.
+
 ## Adopting it in a store
 
 Each store keeps its public types and header names, and swaps their bodies for calls into this
@@ -99,7 +129,10 @@ package:
 4. Replace the envelope writing in `StreamPagedByCursor<T>` with `CursorPageEnvelope.WriteAsync`,
    passing the store's existing continuation header constant. `CursorPagedResult<T>` stays as the store's
    OpenAPI type.
-5. Run the store's enrollment in `StreamingResultsCompliance` (`JasperFx.Events.ComplianceTests.DotNet`):
+5. Have `StreamEventState` and `StreamEvents` write `StreamStateResponse` and `EventResponse` from this
+   package, and mark the store's own records of those names `[Obsolete]`, pointing here. Keep them, with
+   their `From` methods, until a major version.
+6. Run the store's enrollment in `StreamingResultsCompliance` (`JasperFx.Events.ComplianceTests.DotNet`):
    its results should not change.
 
 Two behaviors become the same in every store: an empty tag never matches (Marten's rule; Polecat and
