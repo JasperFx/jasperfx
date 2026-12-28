@@ -1585,15 +1585,28 @@ nothing new is enrolled.
 | Facts | Where | Ported from |
 |---|---|---|
 | `project_latest_applies_the_appended_event_once`, `project_latest_answers_the_same_when_called_twice`, `project_latest_after_fetch_latest_applies_the_appended_event_once`, `committing_after_project_latest_leaves_the_aggregate_counted_once`, `reads_after_the_commit_include_the_committed_event`, `fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate`, `project_latest_applies_an_event_appended_after_the_commit` | `FetchLatestComplianceBase`, so every lifecycle and stream identity cell; each a theory over a mutable and an immutable counter, and a lightweight and an identity session | `reading_after_fetch_for_writing_in_the_same_session` (marten#6104, marten#6106, polecat#1094) |
-| `project_latest_in_an_identity_session_does_not_fold_onto_the_tracked_document` | `FetchLatestComplianceBase`, inline cells only | Polecat's `bug_1135_fetch_plan_folds` |
+| `project_latest_in_an_identity_session_folds_onto_the_tracked_document_once` (was `project_latest_in_an_identity_session_does_not_fold_onto_the_tracked_document` until marten#6507) | `FetchLatestComplianceBase`, inline cells only | Polecat's `bug_1135_fetch_plan_folds` |
 | `project_latest_on_an_async_aggregate_leaves_the_snapshot_to_the_daemon` | `AsyncFetchLatestComplianceBase` | `*fetch_plan_folds` (marten#6145) |
 | `project_latest_on_an_inline_strong_typed_id_aggregate_stores_the_committed_state`, `fetch_latest_on_an_inline_strong_typed_id_aggregate` | `StrongTypedIdentityCompliance` | `*fetch_plan_folds` (marten#6148) |
 | `reading_back_after_an_append_does_not_double_count_the_next_fetch_for_writing` | `AggregateWriteCacheCompliance`, over inline, async and live | `*fetch_plan_folds` (marten#6147) |
 
-The counters are the four `*SessionCounter` types: mutable and immutable, Guid- and string-keyed. What
-`FetchLatest` answers *before* the commit stays unpinned, as the remarks on
-`fetch_latest_after_fetch_for_writing_and_save_is_not_stale` record; the facts pin only that `FetchLatest` and
-`ProjectLatest` do not feed each other.
+The counters are the four `*SessionCounter` types: mutable and immutable, Guid- and string-keyed.
+
+**The facts follow Marten's behaviour** (marten#6507). It is a performance optimization, and every store is expected
+to match it:
+
+- *`ProjectLatest` folds onto the instance the session already holds.* That is the write handle's `stream.Aggregate`,
+  or on an inline aggregate the document the session tracks, rather than a fresh read. So a mutable aggregate (`void
+  Apply`) comes back from the write handle, and from the tracked document, with the pending events applied. An
+  immutable one is left as committed. The store then lets go of the instance it folded onto, so a second read and the
+  commit start again from what is stored, and the event is applied once. `project_latest_applies_the_appended_event_once`
+  and `project_latest_in_an_identity_session_folds_onto_the_tracked_document_once` pin both halves.
+- *`FetchLatest` before the commit depends on the lifecycle.* Inline answers the snapshot as loaded. On Live and Async,
+  the first `FetchLatest` folds the write handle's pending events onto its aggregate and lets go of it, so it shows them.
+  Every read after that answers the committed state. `project_latest_after_fetch_latest_applies_the_appended_event_once`
+  pins that call order. The shortcut exists for the read after the commit, which needs no query. No store promises
+  that `FetchLatest` shows unsaved events, as the remarks on `fetch_latest_after_fetch_for_writing_and_save_is_not_stale`
+  record.
 
 **To opt in to the rest**, two seams, both off by default:
 
@@ -1628,8 +1641,8 @@ commit wrote" is one record comparison. The suites now register it beside the ta
 | `project_latest_for_commit_called_again_after_another_append_covers_the_new_event`: a second call with nothing new answers the same, a third after another append covers it, and the first call's event keeps its timestamp and id | `FetchLatestComplianceBase` | `calling_again_after_another_append_covers_the_new_event` (MP) |
 | `project_latest_for_commit_without_pending_events_is_fetch_latest`, also after a `FetchForWriting` that appended nothing | `FetchLatestComplianceBase` | `without_pending_events_it_is_fetch_latest` (MP), F's `without_pending_events_it_is_project_latest` |
 | `project_latest_for_commit_refuses_a_stream_whose_version_is_not_known`: an `Append` with no expected version is refused with an `InvalidOperationException` naming `FetchForWriting()`, its pending event is left unstamped, and the commit then stamps it as ever | `FetchLatestComplianceBase` | P's `refuses_a_stream_whose_version_is_not_known_without_touching_the_pending_events`, F's `refuses_a_stream_with_no_expected_version_and_leaves_its_events_alone`, M's `refuses_without_touching_the_pending_events` (its `FetchForWriting()` row) |
-| `project_latest_for_commit_refuses_a_commit_whose_expected_version_changed_after_the_call`: another writer commits, the session appends again at the expected version that accounts for it, and the commit is refused before anything is written | `FetchLatestComplianceBase` | `the_commit_refuses_a_stream_whose_expected_version_changed_after_the_call` (PF), M's `commit_refuses_a_stream_whose_expected_version_changed_after_the_call` (its `AppendWithExpectedVersion` row) |
-| `project_latest_for_commit_called_again_after_the_expected_version_changed_lets_the_commit_through` | `FetchLatestComplianceBase` | `calling_again_after_the_expected_version_changed_lets_the_commit_through` (MP) |
+| `project_latest_for_commit_refuses_a_commit_whose_expected_version_changed_after_the_call`: another writer commits (with an expected version, since marten#6507), the session appends again at the expected version that accounts for it, and the commit is refused before anything is written | `FetchLatestComplianceBase` | `the_commit_refuses_a_stream_whose_expected_version_changed_after_the_call` (PF), M's `commit_refuses_a_stream_whose_expected_version_changed_after_the_call` (its `AppendWithExpectedVersion` row) |
+| `project_latest_for_commit_called_again_after_the_expected_version_changed_lets_the_commit_through`: the same writer in between, then a second call at the new versions | `FetchLatestComplianceBase` | `calling_again_after_the_expected_version_changed_lets_the_commit_through` (MP) |
 | `project_latest_for_commit_then_appending_without_moving_the_expected_version_still_commits` | `FetchLatestComplianceBase` | M's `appending_to_the_guarded_stream_after_the_call_still_commits`, F's `appending_without_moving_the_expected_version_still_commits` |
 | `project_latest_for_commit_is_forgotten_when_the_pending_changes_are_ejected`: after another writer moves the stream, a fresh `FetchForWriting` in the same session commits | `FetchLatestComplianceBase` | `ejecting_the_pending_changes_forgets_the_call` (MPF), in Marten's shape |
 | `project_latest_for_commit_equals_the_snapshot_the_daemon_builds` | `AsyncFetchLatestComplianceBase` | M's `async_snapshot_built_by_the_daemon_equals_the_returned_aggregate`, F's `an_async_snapshot_built_by_the_daemon_equals_the_returned_aggregate` |
@@ -1648,6 +1661,10 @@ commit wrote" is one record comparison. The suites now register it beside the ta
   any exception that names `ProjectLatestForCommit()`. Fisher's copy changes the expected version without another
   writer, which the commit would refuse anyway; the fact uses Polecat's shape, with a writer in between, where only the
   pin stops the commit.
+- *The writer in between appends with an expected version* (marten#6507). Without one, Marten's Quick append modes
+  hand its inline projection the event at version 0, which is documented Marten behaviour. The stored snapshot would
+  then disagree with the stream about that writer's event, and the second-call fact would fail for a reason it is not
+  about.
 - *Ejecting.* Polecat's and Fisher's copies append again at the same expected version, which would pass with the pin
   left behind; the fact uses Marten's, which moves the stream first.
 - *Without pending events.* Fisher compares with `ProjectLatest`, Marten and Polecat with `FetchLatest`; the fact

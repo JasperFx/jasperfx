@@ -368,11 +368,13 @@ public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, T
     /// still in the session, and returning that pre-append instance would be silently wrong.
     /// </summary>
     /// <remarks>
-    /// What this deliberately does NOT assert is visibility of <em>unsaved</em> events. Neither
-    /// product promises that, and neither delivers it: Marten's own test for this path saves before
-    /// reading back. Two earlier drafts of this test asserted the stronger claim — first through a
-    /// bare <c>Append</c>, then through the write handle — and both were wrong about the contract
-    /// rather than finding a bug. Recorded here so the next reader does not re-litigate it.
+    /// What this deliberately does NOT assert is visibility of <em>unsaved</em> events. No store
+    /// promises that: Marten's own test for this path saves before reading back. A Live or Async
+    /// aggregate does show them to the first read before the commit, as a side effect of the shortcut
+    /// that makes the read after the commit cheap; <see cref="project_latest_after_fetch_latest_applies_the_appended_event_once" />
+    /// pins that call order (marten#6507). Two earlier drafts of this test asserted the stronger claim —
+    /// first through a bare <c>Append</c>, then through the write handle — and both were wrong about the
+    /// contract rather than finding a bug. Recorded here so the next reader does not re-litigate it.
     /// </remarks>
     [Theory]
     [InlineData(FetchStyle.Direct)]
@@ -708,6 +710,20 @@ public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, T
     /// marten#6104: <c>ProjectLatest</c> after <c>FetchForWriting</c> and an append in the same session applied the
     /// appended event twice, once onto the aggregate the write handle had left in the session and once more on top.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>ProjectLatest</c> folds the pending events onto the aggregate the session already holds, the write handle's
+    /// <c>stream.Aggregate</c>, rather than reading a fresh one. That is Marten's behaviour and the standard for every
+    /// store (marten#6507): it is a performance optimization, since the session has the committed state in hand and
+    /// reading it again would cost a round trip or a replay. So a mutable aggregate, one with <c>void Apply</c> methods,
+    /// comes back from the write handle with the pending event applied. An immutable one cannot be changed, and the write
+    /// handle keeps what was committed.
+    /// </para>
+    /// <para>
+    /// What the fact still pins is that the event is applied once. The store lets go of the instance it folded onto, so
+    /// a second read does not find its own earlier fold and apply the event again.
+    /// </para>
+    /// </remarks>
     [Theory]
     [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Lightweight)]
     [InlineData(ComplianceAggregateShape.Immutable, ComplianceSessionKind.Lightweight)]
@@ -725,8 +741,13 @@ public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, T
 
         (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
 
-        // The fold is the read's own: the write handle still holds what was committed.
-        reads.CountOf(stream.Aggregate!).ShouldBe(1);
+        // The fold landed on the instance the write handle holds: a mutable aggregate now shows the pending event, an
+        // immutable one is as committed
+        reads.CountOf(stream.Aggregate!).ShouldBe(shape == ComplianceAggregateShape.Mutable ? 2 : 1,
+            "ProjectLatest folds the pending events onto the write handle's aggregate (marten#6507)");
+
+        // And a second read in the same session does not find its own earlier fold
+        (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
     }
 
     [Theory]
@@ -748,10 +769,30 @@ public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, T
     }
 
     /// <remarks>
-    /// What <c>FetchLatest</c> answers before the commit is deliberately not pinned, as
-    /// <see cref="fetch_latest_after_fetch_for_writing_and_save_is_not_stale" /> records. What is pinned is that the
-    /// two reads do not feed each other: <c>ProjectLatest</c> applies the pending event once after a
-    /// <c>FetchLatest</c>, and <c>FetchLatest</c> answers the same after a <c>ProjectLatest</c> as before it.
+    /// <para>
+    /// <c>FetchLatest</c> before the commit, in the session that fetched for writing and appended, answers by the
+    /// aggregate's lifecycle (marten#6507, Marten's behaviour):
+    /// </para>
+    /// <list type="bullet">
+    /// <item><description>
+    /// Inline: the snapshot document as the write handle loaded it, without the pending event.
+    /// </description></item>
+    /// <item><description>
+    /// Live and Async: the first <c>FetchLatest</c> folds the events the write handle holds, which are still pending,
+    /// onto the write handle's aggregate, and the session then lets go of the write handle's aggregate. So that first
+    /// read shows the pending event. Every read after it finds nothing held and answers the committed state.
+    /// </description></item>
+    /// </list>
+    /// <para>
+    /// The session keeps the write handle's aggregate so that <c>FetchLatest</c> after the commit answers without a
+    /// query: by then the events the handle holds are committed, and folding them is the committed state
+    /// (<see cref="reads_after_the_commit_include_the_committed_event" />). Before the commit the same shortcut shows
+    /// pending events once. <see cref="fetch_latest_after_fetch_for_writing_and_save_is_not_stale" /> still holds: no
+    /// store promises that <c>FetchLatest</c> shows unsaved events, and this fact does not ask for it.
+    /// </para>
+    /// <para>
+    /// Whatever <c>FetchLatest</c> answered, <c>ProjectLatest</c> after it applies the pending event once.
+    /// </para>
     /// </remarks>
     [Theory]
     [InlineData(ComplianceAggregateShape.Mutable, ComplianceSessionKind.Lightweight)]
@@ -767,10 +808,14 @@ public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, T
         var stream = await reads.FetchForWritingAsync(EventsFor(session), streamId, Cancellation);
         stream.AppendOne(new SessionCounterBumped());
 
-        var before = await reads.FetchLatestAsync(EventsFor(session), streamId, Cancellation);
+        // Inline answers the snapshot as loaded; Live and Async fold the write handle's pending event, once
+        (await reads.FetchLatestAsync(EventsFor(session), streamId, Cancellation))
+            .ShouldBe(Lifecycle == ProjectionLifecycle.Inline ? 1 : 2);
 
         (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(2);
-        (await reads.FetchLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(before);
+
+        // Nothing is held any more, so FetchLatest answers the committed state on every lifecycle
+        (await reads.FetchLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(1);
     }
 
     [Theory]
@@ -866,13 +911,25 @@ public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, T
 
     /// <summary>
     /// polecat#1135: in an identity session that already tracks an inline aggregate's document, <c>ProjectLatest</c>
-    /// must not fold the pending events onto the tracked instance, or the inline projection's load at commit hands that
-    /// instance back and folds them a second time.
+    /// folds the pending events onto the tracked instance once, and the commit applies them once more onto what it
+    /// stores, not a second time onto that instance.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Was <c>project_latest_in_an_identity_session_does_not_fold_onto_the_tracked_document</c> until marten#6507.
+    /// </para>
+    /// <para>
+    /// The fold lands on the document the session tracks, which is the instance the write handle holds. That is
+    /// Marten's behaviour and the standard for every store: a performance optimization, since the session already has
+    /// the committed snapshot and loading it again would cost a round trip. The store then lets go of that instance, in
+    /// the identity map and in the session's tracking, so a second read and the commit's inline projection both start
+    /// again from the stored snapshot. That is what keeps the pending event from being applied twice.
+    /// </para>
+    /// </remarks>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task project_latest_in_an_identity_session_does_not_fold_onto_the_tracked_document(bool loadFirst)
+    public async Task project_latest_in_an_identity_session_folds_onto_the_tracked_document_once(bool loadFirst)
     {
         Assert.SkipUnless(Lifecycle == ProjectionLifecycle.Inline, "Only an inline aggregate has a document to track.");
         var (reads, streamId) =
@@ -896,7 +953,8 @@ public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, T
 
             if (tracked != null)
             {
-                reads.CountOf(tracked).ShouldBe(1, "ProjectLatest folded the pending event onto the tracked document");
+                reads.CountOf(tracked).ShouldBe(2,
+                    "ProjectLatest folds the pending events onto the document the session tracks (marten#6507)");
             }
 
             // And a second read in the same session does not find its own earlier fold

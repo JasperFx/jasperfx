@@ -147,7 +147,12 @@ public partial class InMemoryEventOperations
                 .ConfigureAwait(false);
         }
 
-        return new InMemoryEventStream<T>(this, trackForWriting(streamId, version), aggregate, token);
+        var stream = new InMemoryEventStream<T>(this, trackForWriting(streamId, version), aggregate, token);
+
+        // marten#6507: kept for the session's next read, as Marten's aggregate identity map keeps it
+        _held[(typeof(T), streamId)] = stream;
+
+        return stream;
     }
 
     private StreamAction trackForWriting(object streamId, long? version)
@@ -192,19 +197,69 @@ public partial class InMemoryEventOperations
             var key => FetchLatest<T>((string)key, cancellation)
         };
 
+    private async ValueTask<T?> fetchLatestAsync<T>(object streamId, CancellationToken token) where T : class
+        => (await readLatestAsync<T>(streamId, token).ConfigureAwait(false)).Aggregate;
+
+    private bool isInline<T>()
+        => Store.Projections.TryFindAggregate(typeof(T), out var projection)
+           && projection.Lifecycle == ProjectionLifecycle.Inline;
+
     // An aggregate kept current by an Inline snapshot is read as the stored document; anything else is
     // folded from its events.
-    private async ValueTask<T?> fetchLatestAsync<T>(object streamId, CancellationToken token) where T : class
+    //
+    // marten#6507: Marten's FetchForReading, which every store follows. When this session fetched the aggregate for
+    // writing, the read starts from the instance the write handle holds instead of reading it again. Inline answers
+    // that instance as it is, the stored snapshot. Live folds the events the handle holds onto it and lets go of it,
+    // so this first read shows events still pending and every later read answers the committed state.
+    // FoldedEvents is the list the read folded, so ProjectLatest does not fold it a second time.
+    private async ValueTask<(T? Aggregate, IReadOnlyList<IEvent>? FoldedEvents)> readLatestAsync<T>(object streamId,
+        CancellationToken token) where T : class
     {
-        if (Store.Projections.TryFindAggregate(typeof(T), out var projection)
-            && projection.Lifecycle == ProjectionLifecycle.Inline)
+        var inline = isInline<T>();
+        var key = (typeof(T), streamId);
+
+        if (_held.TryGetValue(key, out var raw) && raw is IEventStream<T> held)
         {
-            // The snapshot is keyed on the aggregate's own identity, which may wrap the stream id
-            return await _session.LoadAsync<T>(InMemoryAggregateIdentity.DocumentIdFor(typeof(T), streamId), token)
-                .ConfigureAwait(false);
+            if (!inline)
+            {
+                var events = held.Events;
+                var starting = held.Aggregate;
+                var aggregate = events.Count == 0
+                    ? starting
+                    : await foldAsync(events, starting, streamId, token).ConfigureAwait(false);
+
+                if (starting != null && events.Count > 0)
+                {
+                    _held.Remove(key);
+                }
+
+                return (aggregate, events);
+            }
+
+            if (held.Aggregate != null)
+            {
+                return (held.Aggregate, null);
+            }
         }
 
-        return await aggregateStreamAsync<T>(streamId, 0, null, null, 0, token).ConfigureAwait(false);
+        if (inline)
+        {
+            // The snapshot is keyed on the aggregate's own identity, which may wrap the stream id
+            return (await _session.LoadAsync<T>(InMemoryAggregateIdentity.DocumentIdFor(typeof(T), streamId), token)
+                .ConfigureAwait(false), null);
+        }
+
+        return (await aggregateStreamAsync<T>(streamId, 0, null, null, 0, token).ConfigureAwait(false), null);
+    }
+
+    private async ValueTask<T?> foldAsync<T>(IReadOnlyList<IEvent> events, T? starting, object streamId,
+        CancellationToken token) where T : class
+    {
+        var aggregate = await Store.Projections.AggregatorFor<T>()
+            .BuildAsync(events, _session, starting, token).ConfigureAwait(false);
+
+        if (aggregate is not null) InMemoryAggregateIdentity.TrySetIdentity(aggregate, streamId);
+        return aggregate;
     }
 
     /// <inheritdoc />
@@ -221,18 +276,27 @@ public partial class InMemoryEventOperations
         return projectLatestAsync<T>(id, cancellation);
     }
 
-    // The committed fold, with this session's not-yet-committed events for the stream folded on top.
+    // The committed state, with this session's not-yet-committed events for the stream folded on top.
+    //
+    // marten#6507: Marten's ProjectLatest, which every store follows. The committed state is what readLatestAsync
+    // answers, so the pending events land on the instance the write handle holds when there is one: a performance
+    // optimization, which changes a mutable aggregate the caller holds. The session then lets go of that instance, so
+    // the next read starts from what is stored and the events are applied once.
     private async ValueTask<T?> projectLatestAsync<T>(object streamId, CancellationToken token) where T : class
     {
-        var committed = await aggregateStreamAsync<T>(streamId, 0, null, null, 0, token).ConfigureAwait(false);
+        var (snapshot, foldedByRead) = await readLatestAsync<T>(streamId, token).ConfigureAwait(false);
 
-        if (!_streams.TryGetValue(streamId, out var pending) || pending.Events.Count == 0) return committed;
+        if (!_streams.TryGetValue(streamId, out var pending) || pending.Events.Count == 0) return snapshot;
 
-        var projected = await Store.Projections.AggregatorFor<T>()
-            .BuildAsync(pending.Events, _session, committed, token).ConfigureAwait(false);
+        if (!ReferenceEquals(pending.Events, foldedByRead))
+        {
+            snapshot = await foldAsync(pending.Events, snapshot, streamId, token).ConfigureAwait(false);
+        }
 
-        if (projected is not null) InMemoryAggregateIdentity.TrySetIdentity(projected, streamId);
-        return projected;
+        // Inline: Marten's EjectFoldedInstance. Live has already let go of it in readLatestAsync.
+        if (isInline<T>()) _held.Remove((typeof(T), streamId));
+
+        return snapshot;
     }
 
     private object unwrap<T, TId>(TId id) where TId : notnull
