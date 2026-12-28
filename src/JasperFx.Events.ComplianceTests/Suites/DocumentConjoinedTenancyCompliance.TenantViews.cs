@@ -114,6 +114,12 @@ public abstract partial class DocumentConjoinedTenancyCompliance<TFixture>
     /// Marten's <c>store_across_tenants_does_not_overwrite_other_tenant_cache</c> and
     /// <c>delete_via_for_tenant_ejects_only_that_tenants_cache</c>, with the same-instance checks that make the
     /// map's key visible.
+    /// <para>
+    /// The writes go through the instance each view handed back. Storing a <em>different</em> instance under an id a
+    /// map already holds is refused by Marten, Polecat and Fisher on purpose (weasel#740), so that is its own fact,
+    /// <see cref="storing_a_different_instance_through_a_tenant_view_leaves_other_views_alone" />, where the refusal
+    /// is an accepted outcome (jasperfx#1502 follow-up).
+    /// </para>
     /// </remarks>
     [Fact]
     public async Task each_tenant_view_keeps_its_own_identity_map()
@@ -134,16 +140,56 @@ public abstract partial class DocumentConjoinedTenancyCompliance<TFixture>
         (await session.ForTenant(TenantA).LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldBeSameAs(a);
         (await session.ForTenant(TenantB).LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldBeSameAs(b);
 
-        // A Store through B's view replaces B's instance only.
-        var replacement = new ComplianceWidget { Id = shared, Name = "Replaced", Color = TenantB, Weight = 20 };
-        session.ForTenant(TenantB).Store(replacement);
+        // A Store through B's view keeps B's instance and leaves A's alone.
+        b.Name = "Stored";
+        session.ForTenant(TenantB).Store(b);
 
         (await session.ForTenant(TenantA).LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldBeSameAs(a);
+        (await session.ForTenant(TenantB).LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldBeSameAs(b);
 
         // A Delete through A's view ejects A's instance only.
         session.ForTenant(TenantA).Delete(a);
 
-        (await session.ForTenant(TenantB).LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldBeSameAs(replacement);
+        (await session.ForTenant(TenantB).LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldBeSameAs(b);
+    }
+
+    /// <summary>
+    /// Storing a different instance, under an id another tenant view's identity map also holds, touches only the
+    /// view it went through: it either replaces that view's instance or is refused, and the other view keeps its own.
+    /// </summary>
+    /// <remarks>
+    /// Split out of <see cref="each_tenant_view_keeps_its_own_identity_map" /> (Q14, decided 2026-12-27: allow the
+    /// throw). Marten, Polecat and Fisher refuse a second instance under a mapped id with an
+    /// <see cref="InvalidOperationException" /> (weasel#740, "Store the instance the session handed you, or call
+    /// Eject"); a store that replaces the mapped instance instead must replace only the view's own.
+    /// </remarks>
+    [Fact]
+    public async Task storing_a_different_instance_through_a_tenant_view_leaves_other_views_alone()
+    {
+        SkipUnlessTenantViewIdentityMapsAreSupported();
+
+        var shared = await ArrangeSharedWidgetAsync();
+
+        await using var session = theFixture.IdentitySession();
+
+        var a = (await session.ForTenant(TenantA).LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldNotBeNull();
+        var b = (await session.ForTenant(TenantB).LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldNotBeNull();
+
+        var replacement = new ComplianceWidget { Id = shared, Name = "Replaced", Color = TenantB, Weight = 20 };
+        var refusal = Record.Exception(() => session.ForTenant(TenantB).Store(replacement));
+
+        if (refusal != null)
+        {
+            refusal.ShouldBeAssignableTo<InvalidOperationException>(
+                "a store may refuse a second instance under a mapped id, but with an InvalidOperationException");
+        }
+
+        // Accepted or refused, A's view keeps A's instance.
+        (await session.ForTenant(TenantA).LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldBeSameAs(a);
+
+        // B's view holds the replacement if the store took it, and its own instance if it refused it.
+        (await session.ForTenant(TenantB).LoadAsync<ComplianceWidget>(shared, Cancellation))
+            .ShouldBeSameAs(refusal == null ? replacement : b);
     }
 
     /// <summary>
