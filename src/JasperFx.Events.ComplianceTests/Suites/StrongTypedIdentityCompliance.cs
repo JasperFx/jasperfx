@@ -474,6 +474,9 @@ public abstract class StrongTypedIdentityCompliance<TFixture, TOperations, TQuer
             .ShouldNotBeNull().Outstanding.ShouldBe(60m);
     }
 
+    // jasperfx#1556: the stale expected version is asserted as the shared ConcurrencyException base, as every other
+    // expected-version fact does. EventStreamUnexpectedMaxEventIdException derives from it, so a store that throws the
+    // derived type passes too; Marten throws the base here.
     [Fact]
     public async Task fetch_for_writing_by_the_strong_typed_id_itself_and_an_expected_version()
     {
@@ -489,7 +492,7 @@ public abstract class StrongTypedIdentityCompliance<TFixture, TOperations, TQuer
         }
 
         await using var stale = OpenSession();
-        await Should.ThrowAsync<EventStreamUnexpectedMaxEventIdException>(() => EventsFor(stale)
+        await ShouldFailWithAsync<ConcurrencyException>(() => EventsFor(stale)
             .FetchForWriting<CompliancePayment, CompliancePaymentId>(id, 5, Cancellation));
     }
 
