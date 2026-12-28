@@ -318,6 +318,77 @@ public abstract class DocumentHierarchyCompliance<TFixture> : DocumentStorageCom
         (await query.LoadAsync<ComplianceVehicle>(_car2.Id, Cancellation)).ShouldBeNull();
     }
 
+    // ------------------------------------------------------------ identity-map sessions (marten#6412)
+
+    private void skipUnlessIdentitySessionsAreSupported()
+    {
+        skipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsIdentityMapSessions, "This store does not implement IdentitySession.");
+    }
+
+    /// <summary>
+    /// An identity-map session that stored a sub-class hands back that same instance whether it is loaded through the
+    /// root or through the sub-class; another session reads its own copy.
+    /// </summary>
+    /// <remarks>
+    /// Marten's <c>persist_and_load_for_hierarchy_Tests.persist_and_load_subclass</c> (and its async twin) and
+    /// <c>persist_and_load_top_level</c>, which run on an identity session: the facts above use lightweight ones, so the
+    /// map's key, root type or sub-class, was never visible.
+    /// </remarks>
+    [Fact]
+    public async Task an_identity_session_hands_back_the_stored_instance_through_the_root_and_the_subclass()
+    {
+        skipUnlessIdentitySessionsAreSupported();
+
+        await using var session = theFixture.IdentitySession();
+        session.Store(_truck1);
+        session.Store(_car1);
+        await session.SaveChangesAsync(Cancellation);
+
+        (await session.LoadAsync<ComplianceVehicle>(_truck1.Id, Cancellation)).ShouldBeSameAs(_truck1);
+        (await session.LoadAsync<ComplianceTruck>(_truck1.Id, Cancellation)).ShouldBeSameAs(_truck1);
+        (await session.LoadAsync<ComplianceVehicle>(_car1.Id, Cancellation)).ShouldBeSameAs(_car1);
+
+        await using var query = QuerySession();
+        (await query.LoadAsync<ComplianceTruck>(_truck1.Id, Cancellation)).ShouldNotBeNull().ShouldNotBeSameAs(_truck1);
+        (await query.LoadAsync<ComplianceVehicle>(_truck1.Id, Cancellation)).ShouldNotBeNull().ShouldNotBeSameAs(_truck1);
+    }
+
+    /// <summary>
+    /// A sub-class deleted in an identity-map session, by document or by id, is gone from that session's map through
+    /// the root and the sub-class alike.
+    /// </summary>
+    /// <remarks>
+    /// Marten's <c>persist_and_load_for_hierarchy_Tests.persist_and_delete_subclass</c> and
+    /// <c>persist_and_delete_subclass_2</c>, which load in the session that deleted, where a map keyed by the
+    /// sub-class alone would still answer the root's load.
+    /// </remarks>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task an_identity_session_forgets_a_deleted_subclass(bool byDocument)
+    {
+        skipUnlessIdentitySessionsAreSupported();
+
+        await using var session = theFixture.IdentitySession();
+        session.Store(_truck1);
+        await session.SaveChangesAsync(Cancellation);
+
+        if (byDocument)
+        {
+            session.Delete(_truck1);
+        }
+        else
+        {
+            session.Delete<ComplianceTruck>(_truck1.Id);
+        }
+
+        await session.SaveChangesAsync(Cancellation);
+
+        (await session.LoadAsync<ComplianceVehicle>(_truck1.Id, Cancellation)).ShouldBeNull();
+        (await session.LoadAsync<ComplianceTruck>(_truck1.Id, Cancellation)).ShouldBeNull();
+    }
+
     // Marten delete_by_where_for_hierarchy_Tests.can_delete_all_subclass
     [Fact]
     public async Task can_delete_all_of_a_subclass()
