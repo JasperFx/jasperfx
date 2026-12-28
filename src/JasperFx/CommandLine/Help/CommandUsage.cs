@@ -25,7 +25,8 @@ public class CommandUsage
             .Select(x => x.ToUsageDescription())
             .Join(" ");
 
-        AnsiConsole.MarkupLine($"[bold]{appName}[/] [bold]{commandName}[/] [cyan][{arguments}][/]");
+        AnsiConsole.MarkupLine(
+            $"[bold]{appName.EscapeMarkup()}[/] [bold]{commandName.EscapeMarkup()}[/] [cyan]{arguments.EscapeMarkup()}[/]");
     }
 
 

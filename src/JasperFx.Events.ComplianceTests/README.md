@@ -946,7 +946,10 @@ stayed "running", and the next page failed the position check (marten#6056).
 `ComplianceSubscription.FailsWith` and expects a paused shard whose `ShardFailure` is transient and not
 `ProgressionOutOfOrder`. It is not gated. The fix is in the shared `SubscriptionExecutionBase`, so the
 fact fails only for a store whose own subscription runner catches the exception or wraps it into
-something that no longer reads as transient.
+something that no longer reads as transient. On a tenant-partitioned store the shard runs once per
+tenant (`ComplianceSubscription:All:<tenant>`), so the fact waits through `ComplianceShardNames.RunsAs`,
+which matches the registered shard or any tenant's partition of it (jasperfx#1553). A fact of your own
+that waits on a registered shard can use the same helper.
 
 Rewind is pinned in both forms — from scratch, and to a sequence floor — and the second is also how
 the suite reaches a **start position floor** at all. A configuration-time floor
@@ -1197,7 +1200,7 @@ second tenant through `IDocumentWriteOperations.ForTenant` and commit with the s
 scope. All three stores have a `ForTenant` already; flip the flag once their sessions forward the
 contract member to it with an explicit implementation, because the return types differ.
 
-**Reads through a tenant view (jasperfx#1502).** Five more facts cover what one session shows through its
+**Reads through a tenant view (jasperfx#1502).** Six more facts cover what one session shows through its
 `ForTenant()` views before it commits. They are lifted from Marten's `Bug_4801_identity_map_cross_tenant_load` and
 `Bug_4956_for_tenant_conjoined_isolation`, which stayed local while no shared fact read through a scope. No contract
 member was added: `IDocumentWriteOperations` derives from `IDocumentReadOperations`, so the scope `ForTenant` returns
@@ -1210,12 +1213,20 @@ reuse `SupportsIdentityMapSessions` and `IdentitySession()` from jasperfx#1522 r
 | `reads_through_a_tenant_scope_answer_that_tenants_documents` | `SupportsTenantScopedReads` | `load_across_tenants_via_for_tenant_dirty_tracking`, `load_across_tenants_via_for_tenant_identity_only` |
 | `version_tracking_is_per_tenant_across_the_views_of_one_session` | `SupportsTenantScopedReads` and `SupportsOptimisticConcurrency` | `optimistic_concurrency_version_tracking_is_tenant_scoped` |
 | `each_tenant_view_keeps_its_own_identity_map` | `SupportsTenantScopedReads` and `SupportsIdentityMapSessions` | `store_across_tenants_does_not_overwrite_other_tenant_cache`, `delete_via_for_tenant_ejects_only_that_tenants_cache` |
+| `storing_a_different_instance_through_a_tenant_view_leaves_other_views_alone` | `SupportsTenantScopedReads` and `SupportsIdentityMapSessions` | `store_across_tenants_does_not_overwrite_other_tenant_cache` (the second-instance half) |
 | `a_pending_write_is_visible_only_through_its_own_tenant_view` | `SupportsTenantScopedReads` and `SupportsIdentityMapSessions` | `base_session_cannot_see_other_tenants_pending_conjoined_write`, `same_tenant_view_sees_its_own_pending_conjoined_write` |
 | `a_tenant_view_of_the_sessions_own_tenant_shares_its_identity_map` | `SupportsTenantScopedReads` and `SupportsIdentityMapSessions` | `for_tenant_matching_the_sessions_own_tenant_shares_the_identity_map`, `for_tenant_matching_base_tenant_shares_pending_writes_both_directions` |
 
 `IdentitySession()` opens a session for the default tenant, so the last fact names
 `StorageConstants.DefaultTenantId` as the view's tenant and persists its document there. The in-memory reference
-store runs the first two facts; it has no identity map, so the other three skip there.
+store runs the first two facts; it has no identity map, so the other four skip there.
+
+`each_tenant_view_keeps_its_own_identity_map` writes through the instance each view handed back. Storing a
+*different* instance under an id a map already holds is refused by Marten, Polecat and Fisher on purpose
+(weasel#740: "Store the instance the session handed you, or call Eject"), so that case is its own fact,
+`storing_a_different_instance_through_a_tenant_view_leaves_other_views_alone`, where an `InvalidOperationException`
+is an accepted outcome. Either way the other view keeps its own instance, and a store that takes the replacement
+must replace only the view's own.
 
 `GuidOptimisticConcurrencyCompliance` carries a **second route to the same guard**, added by
 polecat#720: a document whose version member is named by the store's own metadata mapping
@@ -1993,6 +2004,10 @@ A `Where` after an anonymous-type or object-initializer `Select`, nested anonymo
 Polecat and Marten 10.6 translate them, Fisher refuses them. One fact runs with no flag,
 `a_where_after_a_projection_is_applied_or_refused_never_dropped`: a store may refuse such a query, but answering as though
 the `Where` were not there (what Marten did before marten#6389) is a failure everywhere.
+
+A join of a join (fisher#804) is refused by Marten and Polecat, and `a_join_of_a_join_is_refused` pins that. Fisher
+translates chained joins on purpose, so `SupportsChainedJoins` (default `false`) turns the refusal into a skip and runs
+`a_join_of_a_join_answers_every_joined_row` instead, which checks every joined row. The in-memory reference store claims it.
 
 ### Indexing into document arrays (jasperfx#1523)
 
