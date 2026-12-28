@@ -132,16 +132,18 @@ public class UsageGraph
             return;
         }
 
-        var tree = new Tree(new Markup($"[bold]{CommandName}[/] - [italic]{Description}[/]"));
+        // Descriptions, names and usages are the application's text, not Spectre markup: a description that says
+        // "[assembly: ...]" must not be read as a style tag (wolverine#7034).
+        var tree = new Tree(new Markup($"[bold]{CommandName.EscapeMarkup()}[/] - [italic]{Description.EscapeMarkup()}[/]"));
 
         foreach (var usage in Usages)
         {
-            var usageNode = tree.AddNode(usage.Description);
+            var usageNode = tree.AddNode(usage.Description.EscapeMarkup());
             var text =
-                $"[italic]{appName} {CommandName}[/] {usage.Arguments.Select(x => x.ToUsageDescription()).Join(" ")}";
+                $"[italic]{appName.EscapeMarkup()} {CommandName.EscapeMarkup()}[/] {usage.Arguments.Select(x => x.ToUsageDescription()).Join(" ").EscapeMarkup()}";
             var execution = usageNode.AddNode(text);
             foreach (var flag in usage.ValidFlags)
-                execution.AddNode(new Markup($"[cyan][{flag.ToUsageDescription()}][/]"));
+                execution.AddNode(new Markup($"[cyan]{flag.ToUsageDescription().EscapeMarkup()}[/]"));
         }
 
         AnsiConsole.Write(tree);
@@ -155,9 +157,9 @@ public class UsageGraph
         table.AddColumns("Usage", "Description");
         table.Columns[0].Alignment = Justify.Right;
 
-        foreach (var argument in Arguments) table.AddRow(argument.MemberName.ToLowerInvariant(), argument.Description);
+        foreach (var argument in Arguments) table.AddRow(argument.MemberName.ToLowerInvariant().EscapeMarkup(), argument.Description.EscapeMarkup());
 
-        foreach (var flag in Flags) table.AddRow("[" + flag.ToUsageDescription() + "]", flag.Description);
+        foreach (var flag in Flags) table.AddRow(flag.ToUsageDescription().EscapeMarkup(), flag.Description.EscapeMarkup());
 
         AnsiConsole.Write(table);
     }
