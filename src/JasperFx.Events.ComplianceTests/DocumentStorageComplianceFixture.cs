@@ -57,6 +57,9 @@ public abstract partial class DocumentStorageComplianceFixture : IAsyncLifetime
         var config = new DocumentComplianceConfig();
         configure(config);
 
+        // jasperfx#1562, declared in DocumentStorageComplianceFixture.Issue1562A.cs
+        applyListPartitionAxis(config);
+
         await BuildStoreAsync(config).ConfigureAwait(false);
 
         _lastConfiguration = configure;

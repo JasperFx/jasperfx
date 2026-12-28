@@ -79,6 +79,10 @@ public abstract partial class DocumentConjoinedTenancyCompliance<TFixture> : Doc
 
         config.UseOptimisticConcurrency<ComplianceShipment>();
         config.UseNumericRevisions<ComplianceLedgerEntry>();
+
+        // Read only under DocumentStorageComplianceFixture.ListPartitionedConjoinedDocumentsAxis (jasperfx#1562). TenantC
+        // and the default tenant have no partition of their own, so they land in the default partition.
+        config.PartitionTenantsByList(TenantA, TenantB);
     };
 
     protected override Action<DocumentComplianceConfig> Configuration => _configuration;
@@ -425,6 +429,58 @@ public abstract partial class DocumentConjoinedTenancyCompliance<TFixture> : Doc
 
         (await read.LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldNotBeNull().Name.ShouldBe("B");
         (await read.LoadAsync<ComplianceWidget>(onlyB, Cancellation)).ShouldNotBeNull().Name.ShouldBe("OnlyB");
+    }
+
+    /// <summary>
+    /// A session of the default tenant writing through three tenant scopes commits each tenant's documents to that
+    /// tenant, and each tenant then counts its own.
+    /// </summary>
+    /// <remarks>
+    /// Marten's <c>conjoined_multi_tenancy_with_partitioning.write_to_tenant</c> (jasperfx#1562), which ran on a
+    /// list-partitioned table. Enrolled over a fixture with
+    /// <see cref="DocumentStorageComplianceFixture.ListPartitionedConjoinedDocumentsAxis" />, two of the tenants have a
+    /// partition of their own and the third lands in the default partition, as Marten's <c>Green</c> does.
+    /// </remarks>
+    [Fact]
+    public async Task writes_through_several_tenant_scopes_of_one_session_land_in_each_tenant()
+    {
+        SkipUnlessTenantScopedWritesAreSupported();
+
+        ComplianceWidget[] widgets(string tenant, int count) => Enumerable.Range(0, count)
+            .Select(i => new ComplianceWidget { Id = Guid.NewGuid(), Name = $"{tenant}-{i}", Color = tenant, Weight = i })
+            .ToArray();
+
+        var a = widgets(TenantA, 5);
+        var b = widgets(TenantB, 7);
+        var c = widgets(TenantC, 3);
+
+        await using (var session = LightweightSession())
+        {
+            session.ForTenant(TenantA).Store(a);
+            session.ForTenant(TenantB).Store(b);
+            session.ForTenant(TenantC).Store(c);
+
+            await session.SaveChangesAsync(Cancellation);
+        }
+
+        await using (var query = QuerySession(TenantA))
+        {
+            (await query.Query<ComplianceWidget>().CountAsync(Cancellation)).ShouldBe(5);
+        }
+
+        await using (var query = QuerySession(TenantB))
+        {
+            (await query.Query<ComplianceWidget>().CountAsync(Cancellation)).ShouldBe(7);
+        }
+
+        await using (var query = QuerySession(TenantC))
+        {
+            (await query.Query<ComplianceWidget>().CountAsync(Cancellation)).ShouldBe(3);
+        }
+
+        // And the session's own tenant wrote nothing
+        await using var own = QuerySession();
+        (await own.Query<ComplianceWidget>().CountAsync(Cancellation)).ShouldBe(0);
     }
 
     /// <summary>

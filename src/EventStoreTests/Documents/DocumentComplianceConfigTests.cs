@@ -126,6 +126,35 @@ public class DocumentComplianceConfigTests
     }
 
     /// <remarks>
+    /// jasperfx#1562: the conjoined suite names the tenants that get a list partition of their own, but the store only
+    /// partitions when the fixture's axis asks for it.
+    /// </remarks>
+    [Fact]
+    public void conjoined_documents_are_not_list_partitioned_until_the_axis_asks()
+    {
+        var config = new DocumentComplianceConfig();
+        ExposedDocumentConjoinedTenancyCompliance.TheConfiguration(config);
+
+        config.ListPartitionConjoinedDocuments.ShouldBeFalse();
+        config.ListPartitionTenants.ShouldBe(["acme", "globex"]);
+    }
+
+    [Fact]
+    public async Task the_list_partition_axis_is_refused_by_a_store_that_does_not_declare_it()
+    {
+        await using var fixture = new ListPartitionedWithoutTheCapability();
+
+        var refusal = await Should.ThrowAsync<InvalidOperationException>(() =>
+            fixture.ConfigureAsync(ExposedDocumentConjoinedTenancyCompliance.TheConfiguration));
+        refusal.Message.ShouldContain(nameof(DocumentStorageComplianceFixture.SupportsListPartitionedConjoinedDocuments));
+    }
+
+    private class ListPartitionedWithoutTheCapability : InMemoryDocumentComplianceFixture
+    {
+        public override bool ListPartitionedConjoinedDocumentsAxis => true;
+    }
+
+    /// <remarks>
     /// Not public, so xunit never collects the inherited facts — the in-memory reference store is
     /// document-only and could not run this suite. All that is wanted is the configuration delegate.
     /// </remarks>

@@ -193,6 +193,53 @@ public abstract partial class DocumentConjoinedTenancyCompliance<TFixture>
     }
 
     /// <summary>
+    /// Storing a new instance through a tenant view whose identity map does not hold the id yet leaves another view's
+    /// cached instance of that id alone.
+    /// </summary>
+    /// <remarks>
+    /// Marten's <c>Bug_4801_identity_map_cross_tenant_load.store_across_tenants_does_not_overwrite_other_tenant_cache</c>
+    /// (jasperfx#1562), #4801's own shape: a <c>Store</c> through one tenant clobbering another tenant's entry in a map
+    /// keyed by id alone. The facts above store again only through a view that already holds the id, where Marten,
+    /// Polecat and Fisher refuse a second instance; here the storing view has never seen the id, so every store accepts
+    /// it. Marten's copy runs on a dirty-tracked session, so the fact runs on that kind too where the store has one.
+    /// Only tenant A holds the id in the database, as in Marten's copy.
+    /// </remarks>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task storing_a_new_instance_through_a_tenant_view_leaves_another_views_cached_copy_alone(
+        bool dirtyTracked)
+    {
+        SkipUnlessTenantViewIdentityMapsAreSupported();
+        if (dirtyTracked)
+        {
+            Assert.SkipUnless(theFixture.SupportsDirtyTrackedSessions,
+                "This store does not implement DirtyTrackedSession.");
+        }
+
+        var shared = Guid.NewGuid();
+        await PersistForAsync(TenantA,
+            new ComplianceWidget { Id = shared, Name = "Shared", Color = TenantA, Weight = 1 });
+
+        await using var session = dirtyTracked ? theFixture.DirtyTrackedSession() : theFixture.IdentitySession();
+
+        // Cache tenant A's instance in A's view
+        var a = (await session.ForTenant(TenantA).LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldNotBeNull();
+        a.Color.ShouldBe(TenantA);
+
+        // Storing a new instance for the same id through B's view, which has never loaded it, must not clobber A's
+        var b = new ComplianceWidget { Id = shared, Name = "Shared", Color = TenantB, Weight = 10 };
+        session.ForTenant(TenantB).Store(b);
+
+        var stillA = (await session.ForTenant(TenantA).LoadAsync<ComplianceWidget>(shared, Cancellation))
+            .ShouldNotBeNull();
+        stillA.Color.ShouldBe(TenantA);
+        stillA.ShouldBeSameAs(a);
+
+        (await session.ForTenant(TenantB).LoadAsync<ComplianceWidget>(shared, Cancellation)).ShouldBeSameAs(b);
+    }
+
+    /// <summary>
     /// A document stored through a tenant view of an identity-map session is visible, before the commit, through
     /// that view only.
     /// </summary>

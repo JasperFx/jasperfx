@@ -1235,6 +1235,24 @@ store runs the first two facts; it has no identity map, so the other four skip t
 is an accepted outcome. Either way the other view keeps its own instance, and a store that takes the replacement
 must replace only the view's own.
 
+**A new instance through a view that has never seen the id (jasperfx#1562).**
+`storing_a_new_instance_through_a_tenant_view_leaves_another_views_cached_copy_alone` is #4801's own shape, from
+Marten's `Bug_4801_identity_map_cross_tenant_load.store_across_tenants_does_not_overwrite_other_tenant_cache`: A's view
+loads the id, B's view stores a new instance under it, and A's view still hands back its own. Every store accepts that
+`Store`, because B's map does not hold the id. Gated like the identity-map facts above; its dirty-tracked row also
+needs `SupportsDirtyTrackedSessions`, since Marten's copy ran on a `DirtyTrackedSession`.
+
+**List-partitioned conjoined documents (jasperfx#1562).** The axis `ListPartitionedConjoinedDocumentsAxis`, with the
+capability `SupportsListPartitionedConjoinedDocuments` (both default **false**), runs the suite over conjoined tables
+list-partitioned by tenant id. Under it `DocumentComplianceConfig.ListPartitionConjoinedDocuments` is true and
+`ListPartitionTenants` names the tenants with a partition of their own (the suite declares `acme` and `globex`); every
+other tenant, the default tenant included, lands in the store's default partition. The store replays both onto each
+conjoined type (Marten: `MultiTenantedWithPartitioning(x => x.ByList().AddPartition(...))`), and the axis builds in a
+schema suffixed `_listpart`. Subclass the fixture, turn the axis on, and enroll `DocumentConjoinedTenancyCompliance`
+over the subclass. `writes_through_several_tenant_scopes_of_one_session_land_in_each_tenant`, Marten's partitioned
+`write_to_tenant`, runs in both enrolments: a default-tenant session writes through three tenant scopes, two
+partitioned and one not, and each tenant counts its own.
+
 `GuidOptimisticConcurrencyCompliance` carries a **second route to the same guard**, added by
 polecat#720: a document whose version member is named by the store's own metadata mapping
 (`Schema.For<T>().Metadata(m => m.Version.MapTo(x => x.Etag))`) rather than by `IVersioned`. It is
@@ -1713,6 +1731,11 @@ asserting it rather than passing them loosely. Insert and update semantics are `
 (jasperfx#1469).
 `SoftDeleteCompliance`, `DocumentConjoinedTenancyCompliance` and `DocumentHierarchyCompliance` also gained facts for
 an implicit filter wrapping an OR predicate (Marten's `Bug_854` and `Bug_997`).
+
+`DocumentHierarchyCompliance.an_identity_session_forgets_a_deleted_root_type_document`, a theory over deleting by
+document and by id (jasperfx#1562), ports Marten's `persist_and_delete_top` and `persist_and_delete_top_2`: a root-type
+document deleted in an identity session is gone from that session's own map. It needs `SupportsIdentityMapSessions`
+as well as `SupportsDocumentHierarchies`, like the sub-class twin `an_identity_session_forgets_a_deleted_subclass`.
 
 ### C# union types (jasperfx#1529)
 
