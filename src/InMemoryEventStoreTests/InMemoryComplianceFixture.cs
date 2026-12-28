@@ -53,6 +53,9 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
         // jasperfx#1222: a backfill declaration is refused unless a job host manages the store
         store.Events.HasJobHost = config.HasJobHost;
 
+        // marten#6412: the TagValue conflict scope axis
+        store.DcbConflictsIgnoreEventTypes = config.DcbConflictScope == ComplianceDcbConflictScope.TagValue;
+
         store.Events.UserNameEnabled = config.EnableUserNameTracking;
         store.Events.HeadersEnabled = config.EnableHeaders;
 
@@ -181,6 +184,9 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     public override bool SupportsSharedTagSources => true;
 
     public override bool SupportsDcbConflictDetails => true;
+
+    // marten#6412: InMemoryTagValueScopeComplianceFixture runs the DCB suites over it
+    public override bool SupportsTagValueConflictScope => true;
 
     // jasperfx#1349 / #1350: the reference store for tag type discovery and for the tag queries through a query session
     public override bool SupportsTagTypeDiscovery => true;

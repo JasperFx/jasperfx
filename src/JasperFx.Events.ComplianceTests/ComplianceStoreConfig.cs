@@ -87,6 +87,40 @@ public sealed class ComplianceStoreConfig
     public ComplianceTagStorage? TagStorage { get; set; }
 
     /// <summary>
+    /// What a DCB boundary's save is checked against (marten#6412). Null leaves the store on its own default, which is
+    /// <see cref="ComplianceDcbConflictScope.TagValueAndEventType" /> in every store today.
+    /// </summary>
+    /// <remarks>
+    /// Normally set by <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.DcbConflictScopeAxis" />; see
+    /// <see cref="AppendMode" />. A plain property for the same reason: the store's setting (Marten's and Polecat's
+    /// <c>Events.DcbConflictScope</c>) hangs off its own options. Suites read the scope in effect through
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.DcbConflictScopeInEffect" />.
+    /// </remarks>
+    public ComplianceDcbConflictScope? DcbConflictScope { get; set; }
+
+    /// <summary>
+    /// Keep archived streams and their events in partitions of their own (marten#6412): Marten's and Polecat's
+    /// <c>Events.UseArchivedStreamPartitioning</c>. False leaves the store on its own default, which is unpartitioned
+    /// in every store today.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Normally set by <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.ArchivedStreamPartitioningAxis" />,
+    /// so the archiving, tag and progression suites run again over a partitioned store, and by the facts of
+    /// <see cref="StreamArchivingCompliance{TFixture,TOperations,TQuerySession}" /> that only mean something on one. A
+    /// fixture honours it only when it declares
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsArchivedStreamPartitioning" />.
+    /// </para>
+    /// <para>
+    /// The partitioning is storage, not behaviour: nothing a suite asserts may differ because of it. That is the point
+    /// of the axis. Archiving moves rows between partitions, and every bug the setting has had (tag rows left behind,
+    /// stream statistics and range counts that missed the archived partition) was a read or a write that forgot one of
+    /// them.
+    /// </para>
+    /// </remarks>
+    public bool UseArchivedStreamPartitioning { get; set; }
+
+    /// <summary>
     /// Partition the event storage by tenant, each tenant with its own event sequence (jasperfx#1468): Marten's and
     /// Polecat's <c>Events.UseTenantPartitionedEvents</c>, which the shared contract reports through
     /// <see cref="IEventStore.DistributesAgentsPerTenant" />.

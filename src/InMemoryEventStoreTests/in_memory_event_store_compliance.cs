@@ -154,6 +154,18 @@ public class dcb_tag_lifecycle_compliance
 public class dcb_conjoined_tenancy_compliance
     : DcbConjoinedTenancyCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// marten#6412: the TagValue DCB conflict scope axis, over the reference store's internal tag-value-only check
+public class InMemoryTagValueScopeComplianceFixture : InMemoryComplianceFixture
+{
+    public override ComplianceDcbConflictScope? DcbConflictScopeAxis => ComplianceDcbConflictScope.TagValue;
+}
+
+public class tag_value_scope_dcb_append_condition_compliance
+    : DcbAppendConditionCompliance<InMemoryTagValueScopeComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class tag_value_scope_dcb_tag_lifecycle_compliance
+    : DcbTagLifecycleCompliance<InMemoryTagValueScopeComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 public class assign_tag_where_compliance
     : AssignTagWhereCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 

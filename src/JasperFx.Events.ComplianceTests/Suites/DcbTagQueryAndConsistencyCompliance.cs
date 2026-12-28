@@ -39,6 +39,15 @@ public record StudentGraded(StudentId StudentId, CourseId CourseId, int Grade);
 /// </summary>
 public record SystemNotification(string Message);
 
+/// <summary>
+/// A plain document, loaded in the same batch as a tag read (marten#6412): Marten's <c>Bug6310Note</c>.
+/// </summary>
+public class ComplianceBatchedNote
+{
+    public Guid Id { get; set; }
+    public string Text { get; set; } = "";
+}
+
 #region sample_compliance_dcb_aggregate
 
 public partial class StudentCourseEnrollment
@@ -851,8 +860,8 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
     #region Batched tag reads (jasperfx#1472)
 
     // Ported from Marten's dcb_tag_queries_in_a_batch (Polecat has a same-named class with the same facts). The
-    // tenant fact is in DcbConjoinedTenancyCompliance. Marten's first fact also loads a document in the same batch,
-    // which IComplianceBatch has no member for; the tag half is here.
+    // tenant fact is in DcbConjoinedTenancyCompliance. Marten's first fact also loads a document in the same batch:
+    // that is a_query_session_batch_loads_a_document_beside_its_tag_reads, behind IComplianceBatch.Load (marten#6412).
 
     private void SkipUnlessBatchedTagQueries()
     {
@@ -912,6 +921,60 @@ public abstract class DcbTagQueryAndConsistencyCompliance<TFixture, TOperations,
         enrollment.Assignments.ShouldBe(["HW1"]);
 
         (await missing).ShouldBeNull();
+    }
+
+    // Marten dcb_tag_queries_in_a_batch.query_and_aggregate_by_tags_in_a_query_session_batch, whole (marten#6412): a
+    // batch opened from a query session loads a document and answers the tag reads in the same round trip.
+    [Fact]
+    public async Task a_query_session_batch_loads_a_document_beside_its_tag_reads()
+    {
+        SkipUnlessBatchedTagQueries();
+        Assert.SkipUnless(theFixture.SupportsBatchedDocumentLoads,
+            "This store's compliance batch does not implement the batched document load (marten#6412).");
+
+        var studentId = new StudentId(Guid.NewGuid());
+        var courseId = new CourseId(Guid.NewGuid());
+        await AppendOnTwoStreamsAsync(studentId, courseId, "Alice", "HW1");
+
+        var note = new ComplianceBatchedNote { Id = Guid.NewGuid(), Text = "batched with the tag reads" };
+        await using (var session = OpenSession())
+        {
+            StoreDocument(session, note);
+            await SaveChangesAsync(session);
+        }
+
+        var query = theFixture.OpenQuerySession();
+        try
+        {
+            var batch = CreateBatch(query);
+            var loaded = batch.Load<ComplianceBatchedNote>(note.Id);
+            var unknown = batch.Load<ComplianceBatchedNote>(Guid.NewGuid());
+            var queried = batch.QueryByTags(new EventTagQuery().Or<StudentId>(studentId));
+            var aggregated = batch.AggregateByTags<StudentCourseEnrollment>(
+                new EventTagQuery().Or<StudentId>(studentId).Or<CourseId>(courseId));
+            var missing = batch.AggregateByTags<StudentCourseEnrollment>(
+                new EventTagQuery().Or<StudentId>(new StudentId(Guid.NewGuid())));
+            await batch.Execute(Cancellation);
+
+            (await loaded).ShouldNotBeNull().Text.ShouldBe(note.Text);
+            (await unknown).ShouldBeNull();
+
+            var events = await queried;
+            events.Count.ShouldBe(2);
+            events[0].Data.ShouldBeOfType<StudentEnrolled>().StudentName.ShouldBe("Alice");
+            events[1].Data.ShouldBeOfType<AssignmentSubmitted>().AssignmentName.ShouldBe("HW1");
+
+            var enrollment = await aggregated;
+            enrollment.ShouldNotBeNull();
+            enrollment.StudentName.ShouldBe("Alice");
+            enrollment.Assignments.ShouldBe(["HW1"]);
+
+            (await missing).ShouldBeNull();
+        }
+        finally
+        {
+            await DisposeQuerySessionAsync(query);
+        }
     }
 
     // Marten dcb_tag_queries_in_a_batch.a_batched_aggregate_by_tags_adds_no_boundary_check_to_the_save: a batched

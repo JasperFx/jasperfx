@@ -160,7 +160,24 @@ public abstract class DcbTagLifecycleCompliance<TFixture, TOperations, TQuerySes
         config.RegisterTagType<LifecycleMoment, DateTime>(x => x.Value, "lifecycle_moment");
     };
 
+    // marten#6412: the suite's own store again, over archived stream partitioning, for the facts that only mean
+    // something on a partitioned store. Under the ArchivedStreamPartitioningAxis every other fact runs there too.
+    private static readonly Action<ComplianceStoreConfig> _partitionedConfiguration = config =>
+    {
+        _configuration(config);
+        config.SchemaName = "compliance_dcb_lifecycle_archpart";
+        config.UseArchivedStreamPartitioning = true;
+    };
+
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
+
+    private async Task usePartitionedStoreAsync()
+    {
+        Assert.SkipUnless(theFixture.SupportsArchivedStreamPartitioning,
+            "This store does not keep archived streams in partitions of their own.");
+        skipUnlessArchives();
+        await theFixture.ConfigureAsync(_partitionedConfiguration);
+    }
 
     private void skipUnlessTombstones() => Assert.SkipUnless(theFixture.SupportsTombstoneStream,
         "This store does not implement IEventStoreOperations.TombstoneStream.");
@@ -977,6 +994,70 @@ public abstract class DcbTagLifecycleCompliance<TFixture, TOperations, TQuerySes
     {
         var query = new EventTagQuery().Or(tag);
         return byEventType ? query.AndEventsOfType<LifecycleHappened>() : query;
+    }
+
+    #endregion
+
+    #region Over archived stream partitioning (marten#6412)
+
+    // Marten Bug_5675_archiving_a_tagged_stream.tag_queries_exclude_archived_events, its partitioned rows. On a
+    // partitioned store each tag table is partitioned too, and archiving a tagged stream once failed outright
+    // (marten#5675: the tag rows were left behind and the delete was refused) and then left its events in the tag reads
+    // (marten#5677). Archiving moves the events and their tags together, and every tag read leaves them out.
+    [Fact]
+    public async Task over_archived_partitioning_tag_reads_leave_out_an_archived_streams_events()
+    {
+        await usePartitionedStoreAsync();
+
+        var tag = new LifecycleTagId(Guid.NewGuid());
+        var onlyArchived = new LifecycleTagId(Guid.NewGuid());
+        var archived = await appendAsync(tag);
+        var kept = await appendAsync(tag);
+        var archivedOnly = await appendAsync(onlyArchived);
+
+        await archiveAsync(archived);
+        await archiveAsync(archivedOnly);
+
+        await using var session = OpenSession();
+        var events = await EventsFor(session).QueryByTagsAsync(new EventTagQuery().Or(tag), Cancellation);
+        events.Count.ShouldBe(1);
+        events[0].StreamId.ShouldBe(kept);
+
+        (await existsAsync(tag)).ShouldBeTrue();
+        (await existsAsync(onlyArchived)).ShouldBeFalse();
+
+        var boundary = await fetchAsync(session, new EventTagQuery().Or(onlyArchived));
+        boundary.Events.Count.ShouldBe(0);
+        boundary.Aggregate.ShouldBeNull();
+    }
+
+    // The way back: un-archiving moves the events and their tags back into the live partition, so the tag reads and
+    // a boundary over the tag see them again.
+    [Fact]
+    public async Task over_archived_partitioning_un_archiving_a_tagged_stream_brings_it_back_to_the_tag_reads()
+    {
+        await usePartitionedStoreAsync();
+        skipUnlessUnarchives();
+
+        var tag = new LifecycleTagId(Guid.NewGuid());
+        var other = new LifecycleEmail("partitioned-" + Guid.NewGuid().ToString("N"));
+        var streamId = await appendAsync(tag, other);
+
+        await archiveAsync(streamId);
+        (await countAsync(tag)).ShouldBe(0);
+        (await countAsync(other)).ShouldBe(0);
+
+        await unArchiveAsync(streamId);
+        (await countAsync(tag)).ShouldBe(1);
+        (await countAsync(other)).ShouldBe(1);
+
+        await using var decision = OpenSession();
+        var boundary = await fetchAsync(decision, new EventTagQuery().Or(tag));
+        boundary.Aggregate!.Count.ShouldBe(1);
+        boundary.AppendOne(happened(decision, tag));
+        await SaveChangesAsync(decision);
+
+        (await countAsync(tag)).ShouldBe(2);
     }
 
     #endregion

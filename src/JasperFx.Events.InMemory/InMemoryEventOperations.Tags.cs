@@ -66,14 +66,14 @@ public partial class InMemoryEventOperations
                 + "would assert nothing on save.", nameof(query));
         }
 
-        var events = await QueryByTagsAsync(query, cancellation).ConfigureAwait(false);
+        var (events, lastSeen) = Store.ReadBoundary(query);
         var aggregate = events.Count == 0
             ? null
             : await Store.Projections.AggregatorFor<T>().BuildAsync(events, _session, null, cancellation)
                 .ConfigureAwait(false);
 
         var boundary = new EventBoundary<T>(this, Registry, Registry.TagTypes, aggregate, events);
-        _boundaries.Add((query, boundary.LastSeenSequence));
+        _boundaries.Add((query, lastSeen));
 
         return boundary;
     }
