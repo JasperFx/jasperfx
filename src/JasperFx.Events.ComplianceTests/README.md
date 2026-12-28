@@ -2150,6 +2150,24 @@ A join of a join (fisher#804) is refused by Marten and Polecat, and `a_join_of_a
 translates chained joins on purpose, so `SupportsChainedJoins` (default `false`) turns the refusal into a skip and runs
 `a_join_of_a_join_answers_every_joined_row` instead, which checks every joined row. The in-memory reference store claims it.
 
+Three shapes Marten kept local tests for after marten#6412 (jasperfx#1562), each behind a flag that defaults to `false`
+in `DocumentStorageComplianceFixture.Issue1562D.cs`:
+
+* `SupportsAnonymousTypeGroupByProjections`: a `GroupBy` whose `Select` projects into an anonymous type, which Marten
+  parses separately from a member-init class. `several_aggregates_over_one_group_into_an_anonymous_type`,
+  `average_over_a_group_into_an_anonymous_type` and `long_count_over_a_group_into_an_anonymous_type` are the member-init
+  facts again in that form (Marten's `group_by_operator`). Marten and Fisher project groups into anonymous types in their
+  own tests; Polecat projects a count.
+* `SupportsUnguardedReadsOfAnUnmatchedJoinSide`: a left or right join whose result selector reads the missing side
+  with no null check, `(c, o) => new LinqJoinRow(c.Name, o!.Status, (decimal?)o.Amount)`, and reads null for it.
+  `group_join_with_default_if_empty_reads_the_unmatched_side_without_a_null_check`,
+  `left_join_reads_the_unmatched_side_without_a_null_check` and `right_join_reads_the_unmatched_side_without_a_null_check`
+  are Marten's `group_join_operator` and `join_operators` rows, with Polecat's `Bug_1243` for the same rule. LINQ to
+  Objects throws on that form, so the expected rows are written out and the in-memory store leaves the flag off.
+* `SupportsChainedWheresOnAJoinedSource`: two `Where()`s chained on a join's inner source both apply.
+  `two_wheres_chained_on_the_inner_source_of_an_inner_join`, Marten's
+  `GroupJoin_inner_join_with_multiple_wheres_on_inner_source`.
+
 ### Indexing into document arrays (jasperfx#1523)
 
 `LinqChildCollectionCompliance` carries the rest of the stores' indexing tests (Marten's

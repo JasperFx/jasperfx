@@ -337,6 +337,12 @@ public class InMemoryDocumentComplianceFixture : DocumentStorageComplianceFixtur
 
     public override bool SupportsLinqJoins => true;
 
+    // jasperfx#1562. LINQ to Objects projects groups into anonymous types and applies chained Where()s. It throws on an
+    // unguarded read of a join's missing side, so SupportsUnguardedReadsOfAnUnmatchedJoinSide stays false.
+    public override bool SupportsAnonymousTypeGroupByProjections => true;
+
+    public override bool SupportsChainedWheresOnAJoinedSource => true;
+
     public override bool SupportsDatePartMembers => true;
 
     public override bool ComposesRepeatedPaging => true;
