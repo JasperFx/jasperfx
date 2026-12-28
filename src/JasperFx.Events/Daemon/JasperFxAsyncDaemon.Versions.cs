@@ -149,6 +149,14 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
     }
 
+    // The version with the side effects goes on elsewhere, and nobody here tells its follower how far it is any more
+    private void lookForStoppedOwner(string shardIdentity)
+    {
+        if (!_followers.ContainsKey(shardIdentity)) return;
+
+        lock (_versionsLock) _compareNow.TrySetResult();
+    }
+
     // This application started when there was only one version. Another one came along since, and took over
     private async Task noticeVersionsAsync()
     {
@@ -315,8 +323,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             }
 
             follower.MarkOwnerPosition(owner.Sequence);
-            if (!_agents.TryFind(owner.Name.Identity, out _)
-                && silent.Sequence >= owner.Sequence)
+            if (!_agents.TryFind(owner.Name.Identity, out _))
             {
                 pause = min(1.Seconds(), _projections.VersionComparisonTime);
             }
