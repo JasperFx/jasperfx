@@ -59,6 +59,16 @@ public abstract class DcbConjoinedTenancyCompliance<TFixture, TOperations, TQuer
         config.LiveAggregation<StudentCourseEnrollment>();
     };
 
+    // jasperfx#1562: the suite's own store again, over archived stream partitioning, for the archived assignment fact.
+    // A fixture's TagStorageAxis still applies on top, so over Marten's HStore fixture this is HStore tags with archived
+    // partitioning, a combination no fixture had.
+    private static readonly Action<ComplianceStoreConfig> _partitionedConfiguration = config =>
+    {
+        _configuration(config);
+        config.SchemaName = "compliance_dcb_conjoined_archpart";
+        config.UseArchivedStreamPartitioning = true;
+    };
+
     protected override Action<ComplianceStoreConfig> Configuration => _configuration;
 
     public override async ValueTask InitializeAsync()
@@ -470,6 +480,33 @@ public abstract class DcbConjoinedTenancyCompliance<TFixture, TOperations, TQuer
         Assert.SkipUnless(theFixture.SupportsStreamArchiving && theFixture.SupportsUnarchiveStream,
             "This store does not implement IEventStoreOperations.ArchiveStream and UnArchiveStream.");
 
+        await assignTagWhereTagsAnArchivedEventAsync();
+    }
+
+    /// <summary>
+    /// jasperfx#1562: <see cref="assign_tag_where_can_tag_an_archived_event" /> on a store that keeps archived streams in
+    /// partitions of their own, so the archived event and its tag live in the archived partition. Configures that store
+    /// itself, so it runs under every tag storage axis a store enrolls this suite over: over HStore tags it is the
+    /// archived row of Marten's <c>Bug_6080_assign_tag_where_stays_in_its_tenant.assign_tag_where_can_tag_an_archived_event</c>.
+    /// </summary>
+    [Fact]
+    public async Task over_archived_partitioning_assign_tag_where_can_tag_an_archived_event()
+    {
+        skipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsArchivedStreamPartitioning,
+            "This store does not keep archived streams in partitions of their own.");
+        Assert.SkipUnless(theFixture.SupportsStreamArchiving && theFixture.SupportsUnarchiveStream,
+            "This store does not implement IEventStoreOperations.ArchiveStream and UnArchiveStream.");
+
+        // Cleaned, because the assignment's predicate matches every OrderPlaced the tenant has in the schema
+        await theFixture.ConfigureAsync(_partitionedConfiguration);
+        await theFixture.CleanEventDataAsync();
+
+        await assignTagWhereTagsAnArchivedEventAsync();
+    }
+
+    private async Task assignTagWhereTagsAnArchivedEventAsync()
+    {
         var archived = await appendAsync(TenantA, new OrderPlaced("Alice", 1m));
         await appendAsync(TenantA, new OrderPlaced("Bob", 2m));
 

@@ -1470,6 +1470,25 @@ jasperfx#1531 adds `a_tag_goes_from_a_tenant_with_its_own_last_carrier_and_stays
 `a_tag_is_erased_from_one_tenant_and_kept_by_another_and_by_another_stream`: another stream of the same tenant keeps
 the tag, another tenant's stream neither keeps it nor loses it, and only the tombstoned tenant's boundary loses.
 
+jasperfx#1562 adds `over_archived_partitioning_assign_tag_where_can_tag_an_archived_event`:
+`assign_tag_where_can_tag_an_archived_event` on a store that keeps archived streams in partitions of their own, gated
+by `SupportsArchivedStreamPartitioning`. It builds that store itself (`compliance_dcb_conjoined_archpart`), so a
+fixture's `TagStorageAxis` still applies on top. A store that enrolls this suite over its HStore fixture, as Marten
+does, gets HStore tags over archived partitioning with no fixture of its own for the pair: that is the archived row of
+Marten's `Bug_6080_assign_tag_where_stays_in_its_tenant.assign_tag_where_can_tag_an_archived_event`. The axes compose
+in general: one fixture subclass can override both `TagStorageAxis` and `ArchivedStreamPartitioningAxis`, and its
+schema takes both suffixes.
+
+### Negative numeric tags under another culture (jasperfx#1562)
+
+Two facts in `DcbTagQueryAndConsistencyCompliance`, from Marten's `Bug_6342_tag_values_do_not_change_with_the_culture`:
+negative `int`, `long` and `short` tags (`CultureIntTag`, `CultureLongTag`, `CultureShortTag`) appended under a culture
+whose minus sign is `~` are found under the invariant culture, and the other way round, by `QueryByTagsAsync` and
+`EventsExistAsync`. The culture is a clone of the invariant culture with its `NegativeSign` changed, so the facts do not
+depend on the cultures the machine has, and each fact first checks that `(-42).ToString(culture)` is `~42`. They use a
+store of their own (`compliance_dcb_culture`) and no flag. Marten's rows (tag tables with quick appends, HStore with
+quick and with rich appends) are the store's axis fixtures enrolling the suite.
+
 ### Batched tag reads and several boundaries in one session (jasperfx#1472)
 
 `IComplianceBatch` gains `QueryByTags` and `AggregateByTags<T>`, default members that throw, gated by
@@ -1904,6 +1923,15 @@ appends and the compaction. The multi-stream projection is `ComplianceShardTally
 `ComplianceMultiStreamProjectionBase` alias every consumer already declares, so no new alias or partial is needed. The
 open high water skip half (`stream_compacting_and_open_high_water_skips`) stays with Marten and Polecat: it depends on
 their skipped-range ledger, and Fisher has no equivalent.
+
+### A string-keyed stream that folds to nothing (jasperfx#1562)
+
+`StreamCompactingCompliance.a_string_keyed_stream_folding_to_nothing_keeps_every_event` is the string-keyed half of
+`a_stream_folding_to_nothing_keeps_every_event`, ported from Marten's
+`stream_compacting_safety.a_string_stream_folding_to_null_keeps_every_event`. A string-keyed stream whose aggregate
+(`ComplianceStringClosableMeter`) deletes itself is compacted, and every event stays, with no compacted version. It
+builds its own store (`compliance_compacting_closable_string`), because stream identity is a store setting. No new flag:
+it runs wherever the suite does.
 
 ### Binary documents, extended (jasperfx#1522)
 
