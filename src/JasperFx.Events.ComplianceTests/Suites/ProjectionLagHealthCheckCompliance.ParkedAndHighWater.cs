@@ -368,8 +368,14 @@ public abstract partial class ProjectionLagHealthCheckCompliance<TFixture, TOper
             await EventuallyAsync(() => Task.FromResult(_daemon.StatusFor(shard) == AgentStatus.Paused),
                 "the shard never paused at the parking cap");
 
-            var result = await ProbeAsync<ParkedIdentityHealthCheck>(registration);
-            result.Status.ShouldBe(HealthStatus.Unhealthy);
+            // The daemon reports Paused before a store that reads the pause from its progression has written it
+            HealthCheckResult result = default;
+            await EventuallyAsync(async () =>
+            {
+                result = await ProbeAsync<ParkedIdentityHealthCheck>(registration);
+                return result.Status == HealthStatus.Unhealthy;
+            }, "the check never reported the shard paused at the parking cap");
+
             result.Description.ShouldNotBeNull().ShouldStartWith($"Paused at the parking cap: {shard}.");
             result.Exception.ShouldBeNull();
         }
