@@ -138,8 +138,10 @@ public class BlueGreenSideEffectGateTests
         await harness.WaitForProgressAsync("Trips:V2:All", HighWater);
     }
 
-    [Fact]
-    public async Task a_version_keeps_following_one_that_moves_to_another_node()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task a_version_keeps_following_one_that_moves_to_another_node(bool afterFailure)
     {
         await using var harness = harnessWhereTheNewVersionHasTheSideEffects();
         await harness.Daemon.StartAllAsync().WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
@@ -147,7 +149,18 @@ public class BlueGreenSideEffectGateTests
         await harness.WaitForProgressAsync("Trips:V2:All", HighWater);
         await Task.Delay(500, TestContext.Current.CancellationToken);
 
-        await harness.Daemon.StopAgentAsync(ShardName.Compose("Trips", version: 3));
+        if (afterFailure)
+        {
+            var agent = harness.Daemon.CurrentAgents().Single(x => x.Name.Version == 3).ShouldBeOfType<SubscriptionAgent>();
+            await agent.ReportCriticalFailureAsync(new DivideByZeroException());
+            await harness.Daemon.EjectPausedShardAsync("Trips:V3:All");
+        }
+        else
+        {
+            await harness.Daemon.StopAgentAsync(ShardName.Compose("Trips", version: 3));
+        }
+
+        harness.Daemon.CurrentAgents().Single().Name.Version.ShouldBe(2u);
         await harness.MarkHighWaterAsync(2000);
         harness.SetProgress("Trips:V3:All", 2000);
 
