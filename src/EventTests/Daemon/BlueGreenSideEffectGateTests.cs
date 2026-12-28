@@ -116,6 +116,54 @@ public class BlueGreenSideEffectGateTests
         started.SideEffectsSuppressed.ShouldBeTrue();
     }
 
+    // marten#6420: a version without the side effects may not get past the one that has them, and readers may be served
+    // from it. When the other one runs on another node its progress row is all there is to go by, so looking at it only
+    // once in a while makes this version stand still for as long.
+    private static readonly TimeSpan OnceInAWhile = TimeSpan.FromMinutes(5);
+
+    [Fact]
+    public async Task a_version_that_is_behind_keeps_following_one_on_another_node()
+    {
+        await using var harness = harnessWhereTheNewVersionHasTheSideEffects();
+        harness.SetProgress("Trips:V3:All", 1000);
+
+        // Still busy when the versions are compared
+        harness.Loader.HoldPages();
+        await harness.Daemon.StartAgentAsync(ShardName.Compose("Trips", version: 2), TestContext.Current.CancellationToken);
+        await Task.Delay(500, TestContext.Current.CancellationToken);
+        harness.Loader.ReleasePages();
+        await harness.WaitForProgressAsync("Trips:V2:All", 1000);
+
+        harness.SetProgress("Trips:V3:All", HighWater);
+        await harness.WaitForProgressAsync("Trips:V2:All", HighWater);
+    }
+
+    [Fact]
+    public async Task a_version_keeps_following_one_that_moves_to_another_node()
+    {
+        await using var harness = harnessWhereTheNewVersionHasTheSideEffects();
+        await harness.Daemon.StartAllAsync().WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
+        await harness.WaitForProgressAsync("Trips:V3:All", HighWater);
+        await harness.WaitForProgressAsync("Trips:V2:All", HighWater);
+        await Task.Delay(500, TestContext.Current.CancellationToken);
+
+        await harness.Daemon.StopAgentAsync(ShardName.Compose("Trips", version: 3));
+        await harness.MarkHighWaterAsync(2000);
+        harness.SetProgress("Trips:V3:All", 2000);
+
+        await harness.WaitForProgressAsync("Trips:V2:All", 2000);
+    }
+
+    private static GateHarness harnessWhereTheNewVersionHasTheSideEffects()
+    {
+        var harness = new GateHarness(ShardName.Compose("Trips", version: 3), behindKeptPriorVersion: true,
+            comparison: OnceInAWhile, runsPriorVersion: true);
+        harness.SetProgress("Trips:V2:All", 500, new SideEffectRight(1, null));
+        harness.SetProgress("Trips:V3:All", 500, new SideEffectRight(1, 500));
+
+        return harness;
+    }
+
     [Fact]
     public async Task no_page_ever_straddles_the_prior_version_mark()
     {
@@ -428,15 +476,17 @@ public class BlueGreenSideEffectGateTests
     private sealed class GateHarness : IAsyncDisposable
     {
         private readonly ConcurrentDictionary<string, long> _progress = new();
+        private readonly ConcurrentDictionary<string, SideEffectRight> _rights = new();
+        private readonly StubDetector _detector = new() { Mark = HighWater };
+        private readonly ShardStateTracker _tracker = new(new NulloLogger());
         private readonly ConcurrentBag<ShardState> _states = new();
         private volatile bool _failPriorVersionLookup;
 
         public GateHarness(ShardName shardName, Action<AsyncOptions>? configureOptions = null,
-            bool withReplayExecutor = false, bool behindKeptPriorVersion = false)
+            bool withReplayExecutor = false, bool behindKeptPriorVersion = false, TimeSpan? comparison = null,
+            bool runsPriorVersion = false)
         {
             Loader = new StubPageLoader();
-
-            var detector = new StubDetector { Mark = HighWater };
 
             var store = Substitute.For<IEventStore<FakeOperations, FakeSession>>();
             Store = store;
@@ -457,15 +507,22 @@ public class BlueGreenSideEffectGateTests
             {
                 PriorVersion = behindKeptPriorVersion ? shardName.Version - 1 : null
             };
-            store.AllShards().Returns([shard]);
+            var shards = new List<AsyncShard<FakeOperations, FakeSession>> { shard };
+            if (runsPriorVersion)
+            {
+                var prior = ShardName.Compose(shardName.Name, version: shardName.Version - 1);
+                shards.Add(new AsyncShard<FakeOperations, FakeSession>(options, ShardRole.Projection, prior,
+                    new SingleExecutionFactory(new RecordingExecution(this, prior, false)), new EventFilterable()));
+            }
+
+            store.AllShards().Returns(shards);
 
             var database = Substitute.For<IEventDatabase>();
             database.Identifier.Returns("db1");
             database.DatabaseUri.Returns(new Uri("fake://db1"));
 
-            var tracker = new ShardStateTracker(new NulloLogger());
-            tracker.Subscribe(new RecordingObserver(_states));
-            database.Tracker.Returns(tracker);
+            _tracker.Subscribe(new RecordingObserver(_states));
+            database.Tracker.Returns(_tracker);
 
             database.ProjectionProgressFor(Arg.Any<ShardName>(), Arg.Any<CancellationToken>())
                 .Returns(info => Task.FromResult(_progress.GetValueOrDefault(info.Arg<ShardName>().Identity)));
@@ -483,14 +540,16 @@ public class BlueGreenSideEffectGateTests
 
             var projections = new FakeProjectionGraph
             {
-                MaxConcurrentEventLoadsPerDatabase = 0, VersionComparisonTime = TimeSpan.FromMilliseconds(50)
+                MaxConcurrentEventLoadsPerDatabase = 0, VersionComparisonTime = comparison ?? TimeSpan.FromMilliseconds(50)
             };
 
             if (behindKeptPriorVersion)
             {
                 database.FetchProjectionPositionsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
                     .Returns(_ => Task.FromResult<IReadOnlyList<ProjectionPosition>>(_progress
-                        .Select(x => ShardName.TryParse(x.Key, out var name) ? new ProjectionPosition(name!, x.Value) : null)
+                        .Select(x => ShardName.TryParse(x.Key, out var name)
+                            ? new ProjectionPosition(name!, x.Value) { SideEffects = _rights.GetValueOrDefault(x.Key) }
+                            : null)
                         .OfType<ProjectionPosition>().ToArray()));
                 store.AllDatabases().Returns(ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([database]));
                 var rollouts = ProjectionRollouts.For(store, new InMemoryProjectionRolloutStorage(), new NulloLogger());
@@ -498,7 +557,7 @@ public class BlueGreenSideEffectGateTests
             }
 
             Daemon = new JasperFxAsyncDaemon<FakeOperations, FakeSession, IJasperFxProjection<FakeOperations>>(
-                store, database, new NulloLogger(), detector, projections);
+                store, database, new NulloLogger(), _detector, projections);
         }
 
         public IEventStore<FakeOperations, FakeSession> Store { get; }
@@ -508,6 +567,33 @@ public class BlueGreenSideEffectGateTests
         public JasperFxAsyncDaemon<FakeOperations, FakeSession, IJasperFxProjection<FakeOperations>> Daemon { get; }
 
         public void SetProgress(string shardIdentity, long sequence) => _progress[shardIdentity] = sequence;
+
+        public void SetProgress(string shardIdentity, long sequence, SideEffectRight right)
+        {
+            _rights[shardIdentity] = right;
+            SetProgress(shardIdentity, sequence);
+        }
+
+        public async Task MarkHighWaterAsync(long sequence)
+        {
+            _detector.Mark = sequence;
+            await _tracker.MarkHighWaterAsync(sequence);
+        }
+
+        public async Task WaitForProgressAsync(string shardIdentity, long sequence)
+        {
+            using var timeout = new CancellationTokenSource(TestTimeout);
+            while (ProgressFor(shardIdentity) < sequence)
+            {
+                if (timeout.IsCancellationRequested)
+                {
+                    throw new TimeoutException(
+                        $"'{shardIdentity}' is at {ProgressFor(shardIdentity)} and should be at {sequence}");
+                }
+
+                await Task.Delay(20, CancellationToken.None);
+            }
+        }
 
         public long ProgressFor(string shardIdentity) => _progress.GetValueOrDefault(shardIdentity);
 
