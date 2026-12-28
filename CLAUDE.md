@@ -58,6 +58,45 @@ src/
 
 Build configuration: `build/Build.cs`
 
+### The local gate (jasperfx#1557)
+
+`./build.sh LocalGate` runs everything `dotnet.yml` runs, on this machine, as one command: it builds the solution
+once (`Compile`, as CI does), runs every test project `Test` depends on as a unit of one Bobcat gate
+(`build/LocalGate.cs`, on Bobcat.Supervisor), longest first, then the extras: `SmokeTestAot`, `SmokeTestAotCli`,
+`SmokeTestAotEventModel`, `SmokeTestBuildTargets`, `SmokeTestCommands` and `CompileDocSamples`. Every one runs
+even when an earlier one is red, and Nuke's summary names each with its verdict and duration.
+
+```bash
+./build.sh LocalGate --framework net11.0          # every suite on net11.0 (the net10.0-only ones on net10.0)
+./build.sh LocalGate --framework all              # every framework, the CI matrix
+./build.sh LocalGate                              # each suite on its newest framework
+./build.sh LocalGate --gate-only EventTests       # only the suites and extras whose name contains it
+./build.sh LocalGate --gate-workers 6             # a smaller worker budget (default: half the cores)
+./build.sh LocalGateSuites --framework net11.0    # the suites alone, no extras
+```
+
+- **No containers.** No JasperFx suite talks to a database or a broker, so nothing needs to be running. The
+  AOT extras need the native toolchain (Xcode's command line tools on macOS, `clang` on Linux).
+- Each unit runs under its CI target's policy: one attempt per test, no retries, one process with xUnit's own
+  parallelism. StressTests and EventTests never overlap (the `stress` track), for the reason StressTests is its
+  own project (#1148).
+- `--framework <one>` also moves what CI pins to one framework (the CodegenTests.FSharp unit, `SmokeTestCommands`,
+  `SmokeTestAot`'s run) onto that framework; without it they stay on `--single-framework` (net10.0), as in CI.
+  The source generator suites, `SmokeTestAotCli`, `SmokeTestAotEventModel` and DocSamples target net10.0 alone in
+  their project files, so they run on net10.0 whatever `--framework` says.
+- **Visibility.** Every unit's run is published to a Bobcat monitor when one answers at `BOBCAT_MONITOR_URL`
+  (default `http://localhost:5525`, critterstack), tagged `{BOBCAT_RUN_TAG}/{project}.{framework}`, so a
+  critterstack plan's gate can wait on it: set `BOBCAT_RUN_TAG={plan}/{node}` exactly as the plan gives it. The
+  whole gate is reported there as one progress ("JasperFx LocalGate"), a step per target with the gate's units
+  under `LocalGateSuites`. `BOBCAT_MONITOR=0` turns it off; on a CI runner nothing listens and nothing is sent.
+- The gate's report and unit durations go to `artifacts/local-gate/` (`gate.report.txt`, `gate-durations.json`,
+  which orders the next run).
+- **Every test project is in the gate.** `Compile` depends on `VerifyLocalGateCoverage`, which fails when a project
+  referencing `xunit.v3` (in `jasperfx.slnx` or under `src/`) is neither in `GateSuites` nor in `NotGated`
+  (`build/LocalGate.cs`). A new suite gets a CI test target that `Test` depends on and a `GateSuites` row.
+- **The rule:** on a day CI is off, a push to `main` is gated by a green `./build.sh LocalGate --framework all`
+  (or `--framework net11.0` when net11.0 is the only framework being gated locally) on the commit being pushed.
+
 ## Key Entry Points
 
 | Concern | Start Here |

@@ -14,6 +14,13 @@
   <ItemGroup>
     <PackageReference Include="Nuke.Common" Version="10.1.0" />
 
+    <!-- The local gate (build/LocalGate.cs, jasperfx#1557): every CI suite as a unit of one Bobcat gate, each
+         published to a Bobcat monitor when one answers. The same version Wolverine's build uses. -->
+    <PackageReference Include="Bobcat.Supervisor" Version="1.5.0" />
+    <!-- GHSA-r5w3-c3gf-w53h (HIGH, NU1903) covers YamlDotNet below 18.1.2, and Nuke.Common brings 16.3.0 (through Nuke.Utilities.Text.Yaml).
+         Pinned up directly, as Wolverine pins it. -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
+
     <!--
       Nuke.Common 10.1.0 (the latest release) pulls NuGet.Packaging 6.12.1, which in turn pulls
       System.Security.Cryptography.Xml 9.0.0 - seven high-severity advisories (NU1903). Nuke can't
