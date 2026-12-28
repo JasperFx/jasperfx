@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using JasperFx.CommandLine;
 using JasperFx.CommandLine.Help;
 using Shouldly;
@@ -34,7 +35,11 @@ public class help_escapes_markup_in_descriptions : IDisposable
         AnsiConsole.Console = theOriginalAnsiConsole;
     }
 
-    private string written => theOutput.ToString();
+    /// <summary>
+    /// What was written, without ANSI escape codes. Spectre turns ANSI on under CI (GITHUB_ACTIONS) even when told not
+    /// to, which puts bold codes between "app" and the command name; these facts are about the text, not its styling.
+    /// </summary>
+    private string written => Regex.Replace(theOutput.ToString(), @"\x1b\[[0-9;]*m", string.Empty);
 
     [Fact]
     public void a_flag_description_with_square_brackets_renders_as_written()
