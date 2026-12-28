@@ -1165,6 +1165,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 finally
                 {
                     _agents = _agents.RebuiltWithout(shardName);
+                    lookForStoppedOwner(shardName);
                     syncTenantPolling();
                     await disposeAgentAsync(agent).ConfigureAwait(false);
 
@@ -1703,6 +1704,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             if (_agents.TryFind(shardName, out var agent) && agent.Status == AgentStatus.Paused)
             {
                 _agents = _agents.RebuiltWithout(shardName);
+                lookForStoppedOwner(shardName);
                 syncTenantPolling();
                 ejected = agent;
             }
