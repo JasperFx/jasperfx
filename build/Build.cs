@@ -70,8 +70,10 @@ partial class Build : NukeBuild
                 .SetProjectFile(Solution));
         });
 
+    // jasperfx#1557: a test project neither in LocalGate's table nor in its NotGated list fails the build
+    // here, so a new suite can't be silently left out of the local gate (build/LocalGate.cs).
     Target Compile => _ => _
-        .DependsOn(Restore)
+        .DependsOn(Restore, VerifyLocalGateCoverage)
         .Executes(() =>
         {
             DotNetBuild(s => s
@@ -280,20 +282,24 @@ partial class Build : NukeBuild
                 .EnableNoRestore());
         });
 
+    // On PinnedFramework (build/LocalGate.cs): SingleFramework unless --framework names exactly one, which
+    // is how `./build.sh LocalGate --framework net11.0` runs these on net11.0. CI passes no --framework here.
     Target SmokeTestCommands => _ => _.DependsOn(Compile)
+        .ProceedAfterFailure()
+        .OnlyWhenDynamic(() => gateExtraSelected(nameof(SmokeTestCommands)))
         .Executes(() =>
         {
             ReportRunTag("SmokeTestCommands");
-            DotNet($"run --framework {SingleFramework} -- check-env", Solution.TestHarnesses.CommandLineRunner.Directory);
-            DotNet($"run --framework {SingleFramework} -- describe", Solution.TestHarnesses.CommandLineRunner.Directory);
-            DotNet($"run --framework {SingleFramework} -- describe --file description.txt", Solution.TestHarnesses.CommandLineRunner.Directory);
-            DotNet($"run --framework {SingleFramework} -- describe --environment Testing --applicationName Different --contentRoot /bin", Solution.TestHarnesses.CommandLineRunner.Directory);
-            DotNet($"run --framework {SingleFramework} -- describe --environment=Testing --applicationName=Different --contentRoot=/bin", Solution.TestHarnesses.CommandLineRunner.Directory);
-            DotNet($"run --framework {SingleFramework} -- codegen preview --start", Solution.TestHarnesses.GeneratorTarget.Directory);
+            DotNet($"run --framework {PinnedFramework} -- check-env", Solution.TestHarnesses.CommandLineRunner.Directory);
+            DotNet($"run --framework {PinnedFramework} -- describe", Solution.TestHarnesses.CommandLineRunner.Directory);
+            DotNet($"run --framework {PinnedFramework} -- describe --file description.txt", Solution.TestHarnesses.CommandLineRunner.Directory);
+            DotNet($"run --framework {PinnedFramework} -- describe --environment Testing --applicationName Different --contentRoot /bin", Solution.TestHarnesses.CommandLineRunner.Directory);
+            DotNet($"run --framework {PinnedFramework} -- describe --environment=Testing --applicationName=Different --contentRoot=/bin", Solution.TestHarnesses.CommandLineRunner.Directory);
+            DotNet($"run --framework {PinnedFramework} -- codegen preview --start", Solution.TestHarnesses.GeneratorTarget.Directory);
 
             // Validate the `--language fsharp` codegen flag is wired through the CLI and emits F#.
             // (Compilable/runnable pre-generated F# is proven downstream against real handler chains.)
-            DotNet($"run --framework {SingleFramework} -- codegen preview --language fsharp --start", Solution.TestHarnesses.GeneratorTarget.Directory);
+            DotNet($"run --framework {PinnedFramework} -- codegen preview --language fsharp --start", Solution.TestHarnesses.GeneratorTarget.Directory);
         });
 
     /// <summary>
@@ -307,6 +313,8 @@ partial class Build : NukeBuild
     /// </summary>
     Target SmokeTestAot => _ => _
         .DependsOn(Compile)
+        .ProceedAfterFailure()
+        .OnlyWhenDynamic(() => gateExtraSelected(nameof(SmokeTestAot)))
         .Executes(() =>
         {
             DotNetBuild(s => s
@@ -314,7 +322,7 @@ partial class Build : NukeBuild
                 .SetConfiguration(Configuration)
                 .EnableNoRestore());
 
-            DotNet("run --framework net10.0 --no-build", Solution.TestHarnesses.JasperFx_AotSmoke.Directory);
+            DotNet($"run --framework {PinnedFramework} --no-build", Solution.TestHarnesses.JasperFx_AotSmoke.Directory);
         });
 
     /// <summary>
@@ -366,6 +374,8 @@ partial class Build : NukeBuild
     /// dotnet.yml, and weekly beside smoke-test-aot-roots in aot-roots.yml.
     /// </summary>
     Target SmokeTestAotEventModel => _ => _
+        .ProceedAfterFailure()
+        .OnlyWhenDynamic(() => gateExtraSelected(nameof(SmokeTestAotEventModel)))
         .Executes(() =>
         {
             var project = RootDirectory / "src" / "JasperFx.EventModelAotSmoke" / "JasperFx.EventModelAotSmoke.csproj";
@@ -403,6 +413,8 @@ partial class Build : NukeBuild
     /// under `dotnet run`. Runs on every PR from its own job in dotnet.yml.
     /// </summary>
     Target SmokeTestAotCli => _ => _
+        .ProceedAfterFailure()
+        .OnlyWhenDynamic(() => gateExtraSelected(nameof(SmokeTestAotCli)))
         .Executes(() =>
         {
             var project = RootDirectory / "src" / "JasperFx.AotCliSmoke" / "JasperFx.AotCliSmoke.csproj";
@@ -553,6 +565,8 @@ partial class Build : NukeBuild
     /// </para>
     /// </remarks>
     Target SmokeTestBuildTargets => _ => _
+        .ProceedAfterFailure()
+        .OnlyWhenDynamic(() => gateExtraSelected(nameof(SmokeTestBuildTargets)))
         .Executes(() =>
         {
             var scratch = TemporaryDirectory / "targets-smoke";

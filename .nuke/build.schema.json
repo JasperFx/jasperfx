@@ -27,6 +27,9 @@
         "AssertVersionIsUnpublished",
         "Clean",
         "Compile",
+        "CompileDocSamples",
+        "LocalGate",
+        "LocalGateSuites",
         "NugetPack",
         "NugetPush",
         "Pack",
@@ -50,7 +53,8 @@
         "TestInMemoryEventStore",
         "TestMicrosoftExtensionsAI",
         "TestSourceGenerators",
-        "TestStress"
+        "TestStress",
+        "VerifyLocalGateCoverage"
       ]
     },
     "Verbosity": {
@@ -143,6 +147,21 @@
         "Framework": {
           "type": "string",
           "description": "Run the test targets on one target framework, e.g. net10.0. Default: every framework the test project declares"
+        },
+        "GateOnly": {
+          "type": "array",
+          "description": "LocalGate: run only the suites (by test project name) and extras (by target name) containing one of these, e.g. --gate-only EventTests SmokeTestAot",
+          "items": {
+            "type": "string"
+          }
+        },
+        "GateWorkers": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "LocalGate: worker processes across every unit at once. Default: half the cores",
+          "format": "int32"
         },
         "NugetApiKey": {
           "type": "string",
