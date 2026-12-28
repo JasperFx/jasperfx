@@ -855,11 +855,13 @@ public abstract class SubscriptionCompliance<TFixture, TOperations, TQuerySessio
         var streamId = await aBeaconAsync(new BeaconLit("Erelas"), new BeaconDimmed(2));
 
         var daemon = await StartDaemonAsync();
-        var shard = EventStore.RegisteredShardNames().Single().Identity;
+        var shard = EventStore.RegisteredShardNames().Single();
 
+        // A tenant-partitioned store runs the shard once per tenant (Name:All:tenant), so wait for whichever of them
+        // pauses rather than for the store-wide name alone (jasperfx#1553).
         var paused = await daemon.Tracker.WaitForShardCondition(
-            x => x.ShardName == shard && x.Action == ShardAction.Paused,
-            $"{shard} paused after its subscription timed out", _timeout);
+            x => ComplianceShardNames.RunsAs(x.ShardName, shard) && x.Action == ShardAction.Paused,
+            $"{shard.Identity} (or a tenant partition of it) paused after its subscription timed out", _timeout);
 
         var failure = paused.Failure.ShouldNotBeNull();
         failure.IsTransient.ShouldBeTrue();
