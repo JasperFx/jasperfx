@@ -641,12 +641,35 @@ public abstract class LinqJoinCompliance<TFixture> : LinqComplianceSuite<TFixtur
     public async Task a_join_of_a_join_is_refused()
     {
         requireJoins();
+        Assert.SkipWhen(theFixture.SupportsChainedJoins,
+            $"{typeof(TFixture).Name} translates a join of a join (SupportsChainedJoins); a_join_of_a_join_answers_every_joined_row covers it");
         await seedAsync();
 
-        await shouldBeRefusedAsync(s => s.Query<ComplianceLinqCustomer>()
-            .Join(s.Query<ComplianceLinqOrder>(), c => c.Id, o => o.CustomerId, (c, o) => new LinqJoinCityAmount { City = c.City, Amount = o.Amount })
-            .Join(s.Query<ComplianceLinqCustomer>(), x => x.City, e => e.City, (x, e) => new LinqJoinAmount { Customer = e.Name, Amount = x.Amount }));
+        await shouldBeRefusedAsync(joinOfAJoin);
     }
+
+    // fisher#804: Fisher's chained joins (its #55), which it keeps rather than refusing. Every order's city joined back to
+    // every customer in that city: Alice and Charlie live in Seattle, where Alice's two orders are; Bob in Portland.
+    [Fact]
+    public async Task a_join_of_a_join_answers_every_joined_row()
+    {
+        requireJoins();
+        Require(theFixture.SupportsChainedJoins, nameof(DocumentStorageComplianceFixture.SupportsChainedJoins));
+        await seedAsync();
+
+        var rows = await joinAsync(joinOfAJoin);
+
+        rows.Select(x => (x.Customer, x.Amount)).ShouldBe(new[]
+        {
+            ("Alice", 100m), ("Charlie", 100m),
+            ("Alice", 200m), ("Charlie", 200m),
+            ("Bob", 300m)
+        }, ignoreOrder: true);
+    }
+
+    private static IQueryable<LinqJoinAmount> joinOfAJoin(IDocumentReadOperations s) => s.Query<ComplianceLinqCustomer>()
+        .Join(s.Query<ComplianceLinqOrder>(), c => c.Id, o => o.CustomerId, (c, o) => new LinqJoinCityAmount { City = c.City, Amount = o.Amount })
+        .Join(s.Query<ComplianceLinqCustomer>(), x => x.City, e => e.City, (x, e) => new LinqJoinAmount { Customer = e.Name, Amount = x.Amount });
 
     // Ported from: Marten Operators/join_operators_are_refused.cs::a_where_on_the_inner_side_after_a_left_join_is_refused;
     // Polecat join_operator_tests.cs::left_join_where_after_on_the_inner_side_is_refused,

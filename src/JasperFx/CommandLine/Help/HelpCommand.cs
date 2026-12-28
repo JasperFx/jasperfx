@@ -58,7 +58,7 @@ public class HelpCommand : JasperFxCommand<HelpInput>
 
         table.AddColumns("Alias", "Description");
         foreach (var type in input.CommandTypes.OrderBy(CommandFactory.CommandNameFor))
-            table.AddRow(CommandFactory.CommandNameFor(type), CommandFactory.DescriptionFor(type));
+            table.AddRow(CommandFactory.CommandNameFor(type).EscapeMarkup(), CommandFactory.DescriptionFor(type).EscapeMarkup());
 
         AnsiConsole.Write(table);
         AnsiConsole.WriteLine();
@@ -69,7 +69,7 @@ public class HelpCommand : JasperFxCommand<HelpInput>
     private void writeInvalidCommand(string commandName)
     {
         AnsiConsole.WriteLine();
-        AnsiConsole.MarkupLine($"[red]'{commandName}' is not a command.  See available commands.[/]");
+        AnsiConsole.MarkupLine($"[red]'{commandName.EscapeMarkup()}' is not a command.  See available commands.[/]");
         AnsiConsole.WriteLine();
         AnsiConsole.WriteLine();
     }

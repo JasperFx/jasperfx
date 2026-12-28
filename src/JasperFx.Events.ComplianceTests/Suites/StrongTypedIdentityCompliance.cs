@@ -435,6 +435,126 @@ public abstract class StrongTypedIdentityCompliance<TFixture, TOperations, TQuer
             .ShouldNotBeNull().Outstanding.ShouldBe(60m);
     }
 
+    // ---------- The <T, TId> overloads (marten#6412, from Marten's Bug_5144) ----------
+    //
+    // Every fact above passes the stream's raw Guid or string. These call the overloads that take the strong-typed id
+    // itself, where a TId that is neither Guid nor string once planned down the natural-key branch with no identity
+    // strategy and died with a NullReferenceException (marten#5144).
+
+    [Theory]
+    [InlineData(SnapshotLifecycle.Inline)]
+    [InlineData(SnapshotLifecycle.Async)]
+    public async Task fetch_for_writing_by_the_strong_typed_id_itself(SnapshotLifecycle lifecycle)
+    {
+        if (lifecycle == SnapshotLifecycle.Async)
+        {
+            Assert.SkipUnless(theFixture.SupportsAsyncDaemon,
+                "This event store does not support the async projection daemon under test");
+            await theFixture.ConfigureAsync(_asyncConfiguration);
+        }
+
+        var streamId = await aPaymentAsync(new PaymentRaised(100m));
+
+        await using (var session = OpenSession())
+        {
+            var stream = await EventsFor(session)
+                .FetchForWriting<CompliancePayment, CompliancePaymentId>(new CompliancePaymentId(streamId), Cancellation);
+
+            stream.Aggregate.ShouldNotBeNull();
+            stream.Aggregate.Id.Value.ShouldBe(streamId);
+            stream.Aggregate.Outstanding.ShouldBe(100m);
+            stream.StartingVersion.ShouldBe(1);
+
+            stream.AppendOne(new PaymentSettled(40m));
+            await SaveChangesAsync(session);
+        }
+
+        await using var reader = OpenSession();
+        (await EventsFor(reader).AggregateStreamAsync<CompliancePayment>(streamId, token: Cancellation))
+            .ShouldNotBeNull().Outstanding.ShouldBe(60m);
+    }
+
+    [Fact]
+    public async Task fetch_for_writing_by_the_strong_typed_id_itself_and_an_expected_version()
+    {
+        var streamId = await aPaymentAsync(new PaymentRaised(100m));
+        var id = new CompliancePaymentId(streamId);
+
+        await using (var session = OpenSession())
+        {
+            var stream = await EventsFor(session)
+                .FetchForWriting<CompliancePayment, CompliancePaymentId>(id, 1, Cancellation);
+
+            stream.Aggregate.ShouldNotBeNull().Outstanding.ShouldBe(100m);
+        }
+
+        await using var stale = OpenSession();
+        await Should.ThrowAsync<EventStreamUnexpectedMaxEventIdException>(() => EventsFor(stale)
+            .FetchForWriting<CompliancePayment, CompliancePaymentId>(id, 5, Cancellation));
+    }
+
+    [Fact]
+    public async Task fetch_for_exclusive_writing_by_the_strong_typed_id_itself()
+    {
+        var streamId = await aPaymentAsync(new PaymentRaised(60m));
+
+        await using (var session = OpenSession())
+        {
+            var stream = await EventsFor(session)
+                .FetchForExclusiveWriting<CompliancePayment, CompliancePaymentId>(new CompliancePaymentId(streamId),
+                    Cancellation);
+
+            stream.Aggregate.ShouldNotBeNull();
+            stream.Aggregate.Id.Value.ShouldBe(streamId);
+            stream.Aggregate.Outstanding.ShouldBe(60m);
+
+            stream.AppendOne(new PaymentSettled(60m));
+            await SaveChangesAsync(session);
+        }
+
+        await using var reader = OpenSession();
+        (await EventsFor(reader).FetchLatest<CompliancePayment>(streamId, Cancellation))
+            .ShouldNotBeNull().Settled.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task fetch_for_writing_an_unknown_strong_typed_id_itself_yields_an_empty_handle()
+    {
+        await using var session = OpenSession();
+        var stream = await EventsFor(session)
+            .FetchForWriting<CompliancePayment, CompliancePaymentId>(new CompliancePaymentId(Guid.NewGuid()),
+                Cancellation);
+
+        stream.Aggregate.ShouldBeNull();
+        stream.StartingVersion.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task fetch_for_writing_by_a_string_backed_strong_typed_id_itself()
+    {
+        await theFixture.ConfigureAsync(_stringConfiguration);
+
+        var key = await anInvoiceAsync(new InvoiceIssued("Ada"));
+
+        await using (var session = OpenSession())
+        {
+            var stream = await EventsFor(session)
+                .FetchForWriting<ComplianceInvoice, ComplianceInvoiceId>(new ComplianceInvoiceId(key), Cancellation);
+
+            stream.Aggregate.ShouldNotBeNull();
+            stream.Aggregate.Id.Value.ShouldBe(key);
+            stream.Aggregate.Customer.ShouldBe("Ada");
+
+            stream.AppendOne(new InvoicePaid());
+            await SaveChangesAsync(session);
+        }
+
+        await using var reader = OpenSession();
+        (await EventsFor(reader).FetchLatest<ComplianceInvoice, ComplianceInvoiceId>(new ComplianceInvoiceId(key),
+                Cancellation))
+            .ShouldNotBeNull().Paid.ShouldBeTrue();
+    }
+
     // ---------- String-backed ----------
 
     [Fact]
