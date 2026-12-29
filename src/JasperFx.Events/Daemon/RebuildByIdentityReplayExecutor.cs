@@ -120,7 +120,9 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
     {
         var source = _store.RebuildByIdentitySourceFor(_database);
 
-        var plan = await source.PrepareAsync(new RebuildByIdentityRequest(agent.Name, ceiling,
+        // One plan for each tenant with identities to rebuild. That is a single plan everywhere but under conjoined
+        // tenancy, where this one shard reads every tenant's events.
+        var plans = await source.PrepareAsync(new RebuildByIdentityRequest(agent.Name, ceiling,
             _projection.IdentityAccess)
         {
             IdentityType = typeof(TId),
@@ -130,19 +132,34 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
             ErrorHandling = request.ErrorHandling
         }, stopping).ConfigureAwait(false);
 
+        if (plans.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"{source.GetType().FullName} prepared no plan for the rebuild by identity of '{agent.Name.Identity}'. A rebuild with nothing to do still has one, with an empty queue.");
+        }
+
+        // They are finished together, by moving the shard's one progression to the one ceiling they share
+        var first = plans[0];
+        if (plans.FirstOrDefault(x => x.Ceiling != first.Ceiling || x.Resumed != first.Resumed) is { } odd)
+        {
+            throw new InvalidOperationException(
+                $"{source.GetType().FullName} prepared plans for the rebuild by identity of '{agent.Name.Identity}' that are not one rebuild: tenant '{first.TenantId}' up to sequence {first.Ceiling} ({(first.Resumed ? "resumed" : "new")}) and tenant '{odd.TenantId}' up to sequence {odd.Ceiling} ({(odd.Resumed ? "resumed" : "new")}).");
+        }
+
         // From here on a page has to be committed every so often
         idle.CancelAfter(IdleTimeout);
         var cancellation = idle.Token;
 
-        // A store that keeps no count of the events answers null. A new plan has applied none yet, so this run can
-        // count them all the same. What a resumed plan applied before isn't known.
-        var progress = plan.Status;
-        if (!plan.Resumed && progress.EventsApplied == null) progress = progress with { EventsApplied = 0 };
+        // What is published is the shard's rebuild: its plans taken together. A store that keeps no count of the
+        // events answers null. New plans have applied none yet, so this run can count them all the same. What resumed
+        // ones applied before isn't known.
+        var progress = RebuildByIdentityStatus.RollUp(agent.Name, plans.Select(x => x.Status).ToArray())!;
+        if (!first.Resumed && progress.EventsApplied == null) progress = progress with { EventsApplied = 0 };
 
         Logger.LogInformation(
-            "{Action} the rebuild by identity of {Shard} up to sequence {Ceiling}: {Remaining} of {Total} identities to do",
-            plan.Resumed ? "Resuming" : "Starting", agent.Name.Identity, plan.Ceiling, progress.Remaining,
-            progress.Total);
+            "{Action} the rebuild by identity of {Shard} up to sequence {Ceiling}: {Remaining} of {Total} identities to do, in {Plans} tenant plan(s)",
+            first.Resumed ? "Resuming" : "Starting", agent.Name.Identity, first.Ceiling, progress.Remaining,
+            progress.Total, plans.Count);
         await agent.MarkRebuildProgressAsync(progress).ConfigureAwait(false);
 
         await using var runner = new AggregationRunner<TDoc, TId, TOperations, TQuerySession>(_store, _database,
@@ -150,63 +167,79 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
 
         var pageSize = _projection.Options.RebuildByIdentityPageSize;
 
-        // Pages are finished strictly in queue order, so the last ticket of one is where the next begins. A run, new
-        // or resumed, begins at the start of the queue.
-        RebuildIdentityTicket? after = null;
-        IReadOnlyList<RebuildIdentityOutcome> outcomes = [];
-        while (true)
+        // One tenant's plan after the other, in the order the source gave them: a rebuild has one runner
+        foreach (var plan in plans)
         {
-            cancellation.ThrowIfCancellationRequested();
+            // Nothing queued, or finished by the run this one resumes. Were that wrong, completing refuses.
+            if (plan.Status.Remaining == 0) continue;
 
-            var tickets = await source.NextIdentitiesAsync(plan, after, pageSize, cancellation).ConfigureAwait(false);
-            if (tickets.Count == 0) break;
-
-            // A source that hands out what the page before finished would have this loop write that page forever
-            if (tickets.FirstOrDefault(t => outcomes.Any(x => isSameIdentity(x.Ticket, t))) is { } repeated)
+            // Pages are finished strictly in queue order, so the last ticket of one is where the next begins. A run,
+            // new or resumed, begins at the start of each plan's queue.
+            RebuildIdentityTicket? after = null;
+            IReadOnlyList<RebuildIdentityOutcome> outcomes = [];
+            while (true)
             {
-                throw new InvalidOperationException(
-                    $"{source.GetType().FullName} returned identity '{repeated.Identity}' (tenant '{repeated.TenantId}', ordinal {repeated.Ordinal}) of '{plan.Shard.Identity}' again after its page was committed, so the rebuild by identity can't make progress. A committed identity must leave the queue, and nothing at or before the ticket the page is asked after may come back.");
+                cancellation.ThrowIfCancellationRequested();
+
+                var tickets = await source.NextIdentitiesAsync(plan, after, pageSize, cancellation)
+                    .ConfigureAwait(false);
+                if (tickets.Count == 0) break;
+
+                // A source that hands out what the page before finished would have this loop write that page forever
+                if (tickets.FirstOrDefault(t => outcomes.Any(x => isSameIdentity(x.Ticket, t))) is { } repeated)
+                {
+                    throw new InvalidOperationException(
+                        $"{source.GetType().FullName} returned identity '{repeated.Identity}' (tenant '{repeated.TenantId}', ordinal {repeated.Ordinal}) of '{plan.Shard.Identity}' again after its page was committed, so the rebuild by identity can't make progress. A committed identity must leave the queue, and nothing at or before the ticket the page is asked after may come back.");
+                }
+
+                // The fold takes a ticket's tenant for the tenant of its document
+                if (tickets.FirstOrDefault(t => t.TenantId != plan.TenantId) is { } stray)
+                {
+                    throw new InvalidOperationException(
+                        $"{source.GetType().FullName} returned identity '{stray.Identity}' of tenant '{stray.TenantId}' for the plan of tenant '{plan.TenantId}' in the rebuild by identity of '{plan.Shard.Identity}'. A plan queues one tenant's identities.");
+                }
+
+                outcomes = await rebuildPageAsync(source, plan, progress, tickets, runner, request, agent,
+                    cancellation).ConfigureAwait(false);
+                after = outcomes[^1].Ticket;
+
+                var applied = outcomes.Sum(x => x.EventsApplied);
+                progress = progress with
+                {
+                    Completed = progress.Completed + outcomes.Count(x => !x.Parked),
+                    Failed = progress.Failed + outcomes.Count(x => x.Parked),
+                    EventsApplied = progress.EventsApplied + applied,
+                    LastPageAt = _store.TimeProvider.GetUtcNow()
+                };
+
+                agent.Metrics.UpdateProcessed(applied);
+                await agent.MarkRebuildProgressAsync(progress).ConfigureAwait(false);
+
+                // A page is done: the idle clock starts again
+                idle.CancelAfter(IdleTimeout);
             }
-
-            outcomes = await rebuildPageAsync(source, plan, progress, tickets, runner, request, agent, cancellation)
-                .ConfigureAwait(false);
-            after = outcomes[^1].Ticket;
-
-            var applied = outcomes.Sum(x => x.EventsApplied);
-            progress = progress with
-            {
-                Completed = progress.Completed + outcomes.Count(x => !x.Parked),
-                Failed = progress.Failed + outcomes.Count(x => x.Parked),
-                EventsApplied = progress.EventsApplied + applied,
-                LastPageAt = _store.TimeProvider.GetUtcNow()
-            };
-
-            agent.Metrics.UpdateProcessed(applied);
-            await agent.MarkRebuildProgressAsync(progress).ConfigureAwait(false);
-
-            // A page is done: the idle clock starts again
-            idle.CancelAfter(IdleTimeout);
         }
 
-        await source.CompleteAsync(plan, cancellation).ConfigureAwait(false);
+        // Every tenant's queue is empty. Only now does the shard's progression move, once, for all of them.
+        await source.CompleteAsync(plans, cancellation).ConfigureAwait(false);
         idle.CancelAfter(Timeout.InfiniteTimeSpan);
 
         progress = progress with { State = RebuildByIdentityState.Completed };
         await agent.MarkRebuildProgressAsync(progress).ConfigureAwait(false);
-        await agent.MarkSuccessAsync(plan.Ceiling).ConfigureAwait(false);
+        await agent.MarkSuccessAsync(first.Ceiling).ConfigureAwait(false);
 
         if (progress.Failed > 0)
         {
             // The rebuild is done and the caller is told so, but these identities are not
             Logger.LogWarning(
                 "Finished the rebuild by identity of {Shard} at sequence {Ceiling} with {Failed} identities parked: they have no document until they are replayed or discarded. {Completed} identities were rebuilt",
-                agent.Name.Identity, plan.Ceiling, progress.Failed, progress.Completed);
+                agent.Name.Identity, first.Ceiling, progress.Failed, progress.Completed);
         }
         else
         {
             Logger.LogInformation(
                 "Finished the rebuild by identity of {Shard} at sequence {Ceiling}: {Completed} identities rebuilt",
-                agent.Name.Identity, plan.Ceiling, progress.Completed);
+                agent.Name.Identity, first.Ceiling, progress.Completed);
         }
     }
 

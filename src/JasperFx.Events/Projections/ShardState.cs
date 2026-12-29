@@ -258,7 +258,9 @@ public class ShardState
     /// <summary>
     /// jasperfx#1321: how far a <see cref="Projections.RebuildStrategy.ByIdentity" /> rebuild of this shard is,
     /// published when it starts and after each page. Null otherwise. <see cref="Sequence" /> doesn't move while such
-    /// a rebuild runs: the progression goes to the ceiling in one step at the end.
+    /// a rebuild runs: the progression goes to the ceiling in one step at the end. Under conjoined tenancy the
+    /// rebuild is one plan per tenant, and this is all of them taken together
+    /// (<see cref="RebuildByIdentityStatus.RollUp" />).
     /// </summary>
     public RebuildByIdentityStatus? RebuildProgress { get; set; }
 

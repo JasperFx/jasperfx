@@ -308,6 +308,11 @@ public interface IProjectionDaemon: IDisposable
     /// ready and starts again with every page. A rebuild that runs into it throws a <see cref="TimeoutException" />
     /// and keeps its queue. A rebuild by sequence is under the timeout as a whole, as before.
     /// </para>
+    /// <para>
+    /// Under conjoined tenancy a shard's rebuild is one plan for each tenant, and they are resumed, and abandoned,
+    /// together: one tenant of such a shard can't be taken by itself, because the shard has one progression for all
+    /// of them. <paramref name="tenantId" /> names a tenant that has a shard of its own.
+    /// </para>
     /// </remarks>
     /// <param name="projectionName"></param>
     /// <param name="tenantId">The tenant whose shard to resume under tenant-partitioned events, or null for every

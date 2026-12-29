@@ -542,6 +542,230 @@ public class RebuildByIdentityTests
         logger.Count(LogLevel.Warning, "Finished the rebuild").ShouldBe(0);
     }
 
+    #region one plan for each tenant
+
+    // Under conjoined tenancy one shard reads every tenant's events, and its rebuild is a plan for each tenant. The
+    // executor is run by itself here, over a shard without a tenant.
+    private static (RebuildHarness Harness, FakeRebuildSource Source,
+        RebuildByIdentityReplayExecutor<RebuiltCount, Guid, FakeOperations, FakeSession> Executor, ISubscriptionAgent
+        Agent, List<RebuildByIdentityStatus> Published) aConjoinedShard()
+    {
+        var harness = new RebuildHarness([], [], gated: false);
+        var source = new FakeRebuildSource(harness);
+        var projection = new RebuiltCountProjection();
+        projection.AssembleAndAssertValidity();
+
+        var agent = anAgentFor(Projection, projection.Options);
+        var published = new List<RebuildByIdentityStatus>();
+        agent.MarkRebuildProgressAsync(Arg.Do<RebuildByIdentityStatus>(published.Add));
+
+        var executor = new RebuildByIdentityReplayExecutor<RebuiltCount, Guid, FakeOperations, FakeSession>(
+            harness.Store, harness.Database, projection);
+        return (harness, source, executor, agent, published);
+    }
+
+    [Fact]
+    public async Task every_tenant_of_a_conjoined_shard_has_its_own_plan_and_they_run_one_after_the_other()
+    {
+        var (harness, source, executor, agent, published) = aConjoinedShard();
+        await using var _ = harness;
+        var red = source.Add("red", 3);
+        var blue = source.Add("blue", 2);
+        var shard = new ShardName(Projection);
+
+        await executor.StartAsync(aRebuildUpTo(9), agent, Cancellation);
+
+        await agent.DidNotReceiveWithAnyArgs().ReportCriticalFailureAsync(default!);
+        source.DocumentsOf("red").ShouldBe(red, ignoreOrder: true);
+        source.DocumentsOf("blue").ShouldBe(blue, ignoreOrder: true);
+
+        // A plan each, with its own queue numbered from 1, and one rebuild between them
+        var redPlan = source.PlanOf(shard, "red");
+        var bluePlan = source.PlanOf(shard, "blue");
+        (redPlan.Total, redPlan.Completed, redPlan.State).ShouldBe((3, 3, RebuildByIdentityState.Completed));
+        (bluePlan.Total, bluePlan.Completed, bluePlan.State).ShouldBe((2, 2, RebuildByIdentityState.Completed));
+        (redPlan.Ceiling, bluePlan.Ceiling).ShouldBe((9, 9));
+        redPlan.StartedAt.ShouldBe(bluePlan.StartedAt);
+
+        // One tenant after the other, in the order the source gave them, and no page with two tenants in it
+        source.Pages.ShouldBe([("blue", null), ("blue", 2), ("red", null), ("red", 2), ("red", 3)]);
+        source.Loads.ShouldAllBe(x => x.Length == 1);
+        source.Loads.Select(x => x[0]).ShouldBe(["blue", "red", "red"]);
+
+        // The progression moves once, when every tenant is done
+        source.Completions.ShouldHaveSingleItem().ShouldBe(["blue", "red"]);
+        await agent.Received(1).MarkSuccessAsync(9);
+
+        // What is published is the shard's rebuild, not a tenant's
+        published.ShouldAllBe(x => x.Plans == 2 && x.TenantId == null && x.Total == 5);
+        published.Select(x => x.Completed).Distinct().ShouldBe([0, 2, 4, 5]);
+        published[^1].State.ShouldBe(RebuildByIdentityState.Completed);
+    }
+
+    [Fact]
+    public async Task a_resumed_rebuild_passes_over_the_tenants_that_are_done()
+    {
+        var (harness, source, executor, agent, published) = aConjoinedShard();
+        await using var _ = harness;
+        source.Add("red", 3);
+        source.Add("blue", 2);
+        source.Add("green", 2);
+        var shard = new ShardName(Projection);
+        source.Seed(shard, 7, RebuildByIdentityState.Rebuilding, done: 0,
+            doneOf: new Dictionary<string, int> { ["blue"] = 2, ["green"] = 1 });
+
+        await executor.StartAsync(aRebuildUpTo(100), agent, Cancellation);
+
+        // Nothing is asked of a plan with nothing left, however many tenants there are
+        source.Pages.Select(x => x.Tenant).Distinct().ShouldBe(["green", "red"]);
+        source.DocumentsOf("blue").ShouldBeEmpty();
+        source.DocumentsOf("green").Count.ShouldBe(1);
+        source.DocumentsOf("red").Count.ShouldBe(3);
+
+        // Up to the ceiling the rebuild started with, and completed with every plan, the finished one too
+        await agent.Received(1).MarkSuccessAsync(7);
+        source.Completions.ShouldHaveSingleItem().ShouldBe(["blue", "green", "red"]);
+        published[0].Completed.ShouldBe(3);
+        published[^1].Completed.ShouldBe(7);
+    }
+
+    // The shard has one progression. A tenant whose plan is done has its documents, and still no shard that keeps
+    // them up to date.
+    [Fact]
+    public async Task nothing_is_completed_while_another_tenant_has_identities_left()
+    {
+        var (harness, source, executor, agent, _) = aConjoinedShard();
+        await using var __ = harness;
+        source.Add("blue", 2);
+        var poisoned = Guid.NewGuid();
+        source.AddIdentity("red", poisoned.ToString("D"),
+            [new Event<Counted>(new Counted("poison")) { StreamId = poisoned, Sequence = 5, TenantId = "red" }]);
+        var shard = new ShardName(Projection);
+
+        await executor.StartAsync(aRebuildUpTo(9), agent, Cancellation);
+
+        await agent.Received(1).ReportCriticalFailureAsync(Arg.Any<ApplyEventException>());
+        await agent.DidNotReceiveWithAnyArgs().MarkSuccessAsync(default);
+        source.Completions.ShouldBeEmpty();
+        source.Failures.ShouldHaveSingleItem();
+
+        var bluePlan = source.PlanOf(shard, "blue");
+        (bluePlan.State, bluePlan.Remaining).ShouldBe((RebuildByIdentityState.Rebuilding, 0));
+        source.PlanOf(shard, "red").Remaining.ShouldBe(1);
+
+        // Which is what keeps the shard from starting
+        var status = (await harness.Database.ReadRebuildByIdentityStatusAsync(shard, Cancellation)).ShouldNotBeNull();
+        status.IsUnfinished.ShouldBeTrue();
+        (status.Plans, status.Total, status.Completed).ShouldBe((2, 3, 2));
+    }
+
+    // The fold takes a ticket's tenant for the tenant of its document
+    [Fact]
+    public async Task a_plan_that_hands_out_another_tenants_identities_stops_the_rebuild()
+    {
+        var (harness, source, executor, agent, _) = aConjoinedShard();
+        await using var __ = harness;
+        source.Add("red", 1);
+        source.Add("blue", 1);
+        source.HandsOutTheIdentitiesOf = "red";
+
+        await executor.StartAsync(aRebuildUpTo(9), agent, Cancellation);
+
+        await agent.Received(1).ReportCriticalFailureAsync(Arg.Is<Exception>(e =>
+            e is InvalidOperationException && e.Message.Contains("A plan queues one tenant's identities")));
+        source.Documents.ShouldBeEmpty();
+        source.Completions.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task plans_that_are_not_one_rebuild_are_refused()
+    {
+        var (harness, source, executor, agent, _) = aConjoinedShard();
+        await using var __ = harness;
+        source.Add("red", 1);
+        source.Add("blue", 1);
+        source.CeilingOf["red"] = 12;
+
+        await executor.StartAsync(aRebuildUpTo(9), agent, Cancellation);
+
+        await agent.Received(1).ReportCriticalFailureAsync(Arg.Is<Exception>(e =>
+            e is InvalidOperationException && e.Message.Contains("not one rebuild")));
+        source.Documents.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task a_shard_with_nothing_to_rebuild_has_one_empty_plan_and_goes_straight_to_the_ceiling()
+    {
+        var (harness, source, executor, agent, published) = aConjoinedShard();
+        await using var _ = harness;
+
+        await executor.StartAsync(aRebuildUpTo(9), agent, Cancellation);
+
+        await agent.Received(1).MarkSuccessAsync(9);
+        source.Pages.ShouldBeEmpty();
+        source.Completions.ShouldHaveSingleItem().ShouldBe(["*DEFAULT*"]);
+        published[^1].ShouldSatisfyAllConditions(x => x.State.ShouldBe(RebuildByIdentityState.Completed),
+            x => x.Total.ShouldBe(0), x => x.Plans.ShouldBe(1));
+    }
+
+    private static RebuildByIdentityStatus aPlan(string tenant, RebuildByIdentityState state, long total,
+        long completed, long failed = 0, long? applied = null, DateTimeOffset? lastPageAt = null)
+        => new(new ShardName(Projection), state, 9, total, completed, failed, new DateTimeOffset(2026, 1, 2, 3, 4, 5,
+            TimeSpan.Zero), lastPageAt, applied) { TenantId = tenant };
+
+    [Fact]
+    public void the_plans_of_a_shard_are_reported_as_one_status()
+    {
+        var shard = new ShardName(Projection);
+        var early = new DateTimeOffset(2026, 1, 2, 4, 0, 0, TimeSpan.Zero);
+
+        RebuildByIdentityStatus.RollUp(shard, []).ShouldBeNull();
+
+        // A single plan is the rebuild
+        var only = aPlan("red", RebuildByIdentityState.Rebuilding, 4, 1);
+        RebuildByIdentityStatus.RollUp(shard, [only]).ShouldBeSameAs(only);
+
+        var status = RebuildByIdentityStatus.RollUp(shard,
+        [
+            aPlan("red", RebuildByIdentityState.Rebuilding, 4, 1, 1, 7, early),
+            aPlan("blue", RebuildByIdentityState.Rebuilding, 2, 2, 0, 3, early.AddMinutes(5)),
+            aPlan("green", RebuildByIdentityState.Rebuilding, 3, 0, 0, 0)
+        ]).ShouldNotBeNull();
+
+        status.ShouldSatisfyAllConditions(
+            x => x.Shard.ShouldBe(shard), x => x.TenantId.ShouldBeNull(), x => x.Plans.ShouldBe(3),
+            x => x.State.ShouldBe(RebuildByIdentityState.Rebuilding), x => x.Ceiling.ShouldBe(9),
+            x => x.Total.ShouldBe(9), x => x.Completed.ShouldBe(3), x => x.Failed.ShouldBe(1),
+            x => x.Remaining.ShouldBe(5), x => x.EventsApplied.ShouldBe(10),
+            x => x.LastPageAt.ShouldBe(early.AddMinutes(5)), x => x.IsUnfinished.ShouldBeTrue());
+
+        // One plan without a count, and the sum isn't known
+        RebuildByIdentityStatus.RollUp(shard,
+        [
+            aPlan("red", RebuildByIdentityState.Rebuilding, 4, 1, applied: 7),
+            aPlan("blue", RebuildByIdentityState.Rebuilding, 2, 2)
+        ])!.EventsApplied.ShouldBeNull();
+    }
+
+    // The shard runs only when every tenant's plan is completed
+    [Theory]
+    [InlineData(RebuildByIdentityState.Completed, RebuildByIdentityState.Completed, RebuildByIdentityState.Completed)]
+    [InlineData(RebuildByIdentityState.Completed, RebuildByIdentityState.Rebuilding, RebuildByIdentityState.Rebuilding)]
+    [InlineData(RebuildByIdentityState.Rebuilding, RebuildByIdentityState.Abandoned, RebuildByIdentityState.Abandoned)]
+    [InlineData(RebuildByIdentityState.Abandoned, RebuildByIdentityState.Seeding, RebuildByIdentityState.Seeding)]
+    [InlineData(RebuildByIdentityState.Completed, RebuildByIdentityState.Seeding, RebuildByIdentityState.Seeding)]
+    public void a_shards_rebuild_is_as_far_as_its_plan_that_is_least_far(RebuildByIdentityState one,
+        RebuildByIdentityState other, RebuildByIdentityState expected)
+    {
+        var status = RebuildByIdentityStatus.RollUp(new ShardName(Projection),
+            [aPlan("red", one, 1, 1), aPlan("blue", other, 1, 1)]).ShouldNotBeNull();
+
+        status.State.ShouldBe(expected);
+        status.IsUnfinished.ShouldBe(expected != RebuildByIdentityState.Completed);
+    }
+
+    #endregion
+
     #region the timeout
 
     // A rebuild by identity is as long as the store is large. What can be bounded is how long it may make no progress.
@@ -654,12 +878,17 @@ public class RebuildByIdentityTests
     private static Event<Counted> counted(Guid stream, string counter, long sequence)
         => new(new Counted(counter)) { StreamId = stream, Sequence = sequence, TenantId = "*DEFAULT*" };
 
-    /// <summary>A plan and a queue per shard, and documents that are written when their batch commits.</summary>
+    /// <summary>
+    /// The plans of each shard, one for every tenant among its identities, a queue per plan, and documents that are
+    /// written when their batch commits. A shard with a tenant has that tenant's identities only, as under
+    /// tenant-partitioned events. A shard without one has everybody's, as under conjoined tenancy.
+    /// </summary>
     private sealed class FakeRebuildSource : IRebuildByIdentitySource
     {
         private readonly object _lock = new();
         private readonly List<(string TenantId, string Identity, IReadOnlyList<IEvent> Events)> _identities = [];
-        private readonly Dictionary<string, List<RebuildIdentityTicket>> _pending = new();
+        private readonly Dictionary<(string Shard, string Tenant), RebuildByIdentityStatus> _plans = new();
+        private readonly Dictionary<(string Shard, string Tenant), List<RebuildIdentityTicket>> _pending = new();
         private readonly Dictionary<IProjectionBatch, List<Action>> _staged = new();
         private readonly TaskCompletionSource _enoughLoads = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _loads;
@@ -684,7 +913,25 @@ public class RebuildByIdentityTests
                 });
         }
 
-        public Dictionary<string, RebuildByIdentityStatus> Plans { get; } = new();
+        /// <summary>Each shard's rebuild as the store reports it: its plans taken together.</summary>
+        public IReadOnlyDictionary<string, RebuildByIdentityStatus> Plans
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _plans.GroupBy(x => x.Key.Shard).ToDictionary(x => x.Key,
+                        x => RebuildByIdentityStatus.RollUp(x.First().Value.Shard, x.Select(p => p.Value).ToArray())!);
+                }
+            }
+        }
+
+        /// <summary>One tenant's plan of a shard.</summary>
+        public RebuildByIdentityStatus PlanOf(ShardName shard, string tenantId)
+        {
+            lock (_lock) return _plans[(shard.Identity, tenantId)];
+        }
+
         public Dictionary<(string TenantId, object Id), object> Documents { get; } = new();
         public List<EventRange> Ranges { get; } = [];
         public List<string> Calls { get; } = [];
@@ -693,8 +940,20 @@ public class RebuildByIdentityTests
         public int PeakLoads { get; private set; }
         public Action? AfterCommit { get; set; }
 
-        /// <summary>The ordinal each page was asked for after, null for the start of the queue.</summary>
-        public List<long?> Afters { get; } = [];
+        /// <summary>The ordinal each page was asked for after, null for the start of a queue.</summary>
+        public List<long?> Afters => Pages.Select(x => x.After).ToList();
+
+        /// <summary>The same, with the tenant whose plan was asked.</summary>
+        public List<(string Tenant, long? After)> Pages { get; } = [];
+
+        /// <summary>The tenants of the tickets of every page that was loaded.</summary>
+        public List<string[]> Loads { get; } = [];
+
+        /// <summary>A fault: every plan hands out this tenant's identities.</summary>
+        public string? HandsOutTheIdentitiesOf { get; set; }
+
+        /// <summary>Another fault: a tenant's plan with a ceiling of its own.</summary>
+        public Dictionary<string, long> CeilingOf { get; } = new();
 
         /// <summary>A source may load only the first tickets of the page it was given.</summary>
         public int LoadsAtMost { get; set; } = int.MaxValue;
@@ -729,17 +988,42 @@ public class RebuildByIdentityTests
         public void AddIdentity(string tenantId, string identity, IReadOnlyList<IEvent> events)
             => _identities.Add((tenantId, identity, events));
 
-        public void Seed(ShardName shard, long ceiling, RebuildByIdentityState state, int done)
+        /// <summary>
+        /// Store the plans of a shard as a rebuild left them: <paramref name="done" /> identities of every tenant's
+        /// plan finished, or what <paramref name="doneOf" /> says for a tenant.
+        /// </summary>
+        public void Seed(ShardName shard, long ceiling, RebuildByIdentityState state, int done,
+            Dictionary<string, int>? doneOf = null)
         {
-            var all = ticketsFor(shard);
-            _pending[shard.Identity] = all.Skip(done).ToList();
-            Plans[shard.Identity] = new RebuildByIdentityStatus(shard, state, ceiling, all.Count, done, 0,
-                DateTimeOffset.UtcNow);
-        }
+            lock (_lock)
+            {
+                foreach (var key in _plans.Keys.Where(x => x.Shard == shard.Identity).ToArray())
+                {
+                    _plans.Remove(key);
+                    _pending.Remove(key);
+                }
 
-        private List<RebuildIdentityTicket> ticketsFor(ShardName shard)
-            => _identities.Where(x => shard.TenantId == null || x.TenantId == shard.TenantId)
-                .Select((x, i) => new RebuildIdentityTicket(x.TenantId, x.Identity, i + 1)).ToList();
+                var queues = _identities.Where(x => shard.TenantId == null || x.TenantId == shard.TenantId)
+                    .GroupBy(x => x.TenantId)
+                    .ToDictionary(x => x.Key,
+                        x => x.Select((y, i) => new RebuildIdentityTicket(y.TenantId, y.Identity, i + 1)).ToList());
+
+                // Nothing to rebuild is one empty plan
+                if (queues.Count == 0) queues[shard.TenantId ?? "*DEFAULT*"] = [];
+
+                var startedAt = DateTimeOffset.UtcNow;
+                foreach (var (tenant, all) in queues)
+                {
+                    var finished = Math.Min(doneOf?.GetValueOrDefault(tenant, done) ?? done, all.Count);
+                    _pending[(shard.Identity, tenant)] = all.Skip(finished).ToList();
+                    _plans[(shard.Identity, tenant)] = new RebuildByIdentityStatus(shard, state,
+                        CeilingOf.GetValueOrDefault(tenant, ceiling), all.Count, finished, 0, startedAt)
+                    {
+                        TenantId = tenant
+                    };
+                }
+            }
+        }
 
         private void call(string name)
         {
@@ -785,33 +1069,40 @@ public class RebuildByIdentityTests
             return storage;
         }
 
-        public async Task<RebuildByIdentityPlan> PrepareAsync(RebuildByIdentityRequest request,
+        public async Task<IReadOnlyList<RebuildByIdentityPlan>> PrepareAsync(RebuildByIdentityRequest request,
             CancellationToken token)
         {
             if (PrepareDelay > TimeSpan.Zero) await Task.Delay(PrepareDelay, token);
             return prepare(request);
         }
 
-        private RebuildByIdentityPlan prepare(RebuildByIdentityRequest request)
+        private IReadOnlyList<RebuildByIdentityPlan> prepare(RebuildByIdentityRequest request)
         {
             lock (_lock)
             {
                 Calls.Add("prepare");
-                var resumed = Plans.TryGetValue(request.Shard.Identity, out var plan) &&
-                              plan.State == RebuildByIdentityState.Rebuilding;
+                var resumed = plansOf(request.Shard).Count > 0 &&
+                              plansOf(request.Shard).All(x => x.State == RebuildByIdentityState.Rebuilding);
                 if (!resumed) Seed(request.Shard, request.Ceiling, RebuildByIdentityState.Rebuilding, 0);
-                return new RebuildByIdentityPlan(request, Plans[request.Shard.Identity], resumed);
+
+                return plansOf(request.Shard).Select(x => new RebuildByIdentityPlan(request, x, resumed)).ToList();
             }
         }
+
+        // In tenant order, which is the order they are run in
+        private List<RebuildByIdentityStatus> plansOf(ShardName shard)
+            => _plans.Where(x => x.Key.Shard == shard.Identity).OrderBy(x => x.Key.Tenant, StringComparer.Ordinal)
+                .Select(x => x.Value).ToList();
 
         public Task<IReadOnlyList<RebuildIdentityTicket>> NextIdentitiesAsync(RebuildByIdentityPlan plan,
             RebuildIdentityTicket? after, int count, CancellationToken token)
         {
             lock (_lock)
             {
-                Afters.Add(after?.Ordinal);
+                Pages.Add((plan.TenantId, after?.Ordinal));
 
-                var pending = _pending[plan.Shard.Identity].AsEnumerable();
+                var pending = _pending[(plan.Shard.Identity, HandsOutTheIdentitiesOf ?? plan.TenantId)]
+                    .AsEnumerable();
                 if (!IgnoresTheCursor) pending = pending.Where(x => after == null || x.Ordinal > after.Ordinal);
                 return Task.FromResult<IReadOnlyList<RebuildIdentityTicket>>(pending.Take(count).ToList());
             }
@@ -840,6 +1131,7 @@ public class RebuildByIdentityTests
             lock (_lock)
             {
                 _loads--;
+                Loads.Add(page.Select(x => x.TenantId).Distinct().ToArray());
                 return page.Take(LoadsAtMost).Select(t => new RebuildIdentityEvents(t,
                         _identities.Single(x => x.TenantId == t.TenantId && x.Identity == t.Identity).Events))
                     .ToList();
@@ -850,13 +1142,17 @@ public class RebuildByIdentityTests
             IReadOnlyList<RebuildIdentityOutcome> outcomes)
             => _staged[batch].Add(() =>
             {
-                var key = plan.Shard.Identity;
+                var key = (plan.Shard.Identity, plan.TenantId);
                 if (!LeavesThemQueued)
                 {
                     foreach (var outcome in outcomes) _pending[key].RemoveAll(x => x.Ordinal == outcome.Ticket.Ordinal);
                 }
 
-                Plans[key] = Plans[key] with { Completed = Plans[key].Completed + outcomes.Count };
+                _plans[key] = _plans[key] with
+                {
+                    Completed = _plans[key].Completed + outcomes.Count(x => !x.Parked),
+                    Failed = _plans[key].Failed + outcomes.Count(x => x.Parked)
+                };
             });
 
         public Task FailAsync(RebuildByIdentityPlan plan, RebuildIdentityTicket ticket, Exception exception,
@@ -866,8 +1162,25 @@ public class RebuildByIdentityTests
             return Task.CompletedTask;
         }
 
-        public Task CompleteAsync(RebuildByIdentityPlan plan, CancellationToken token)
-            => change(plan.Shard, "complete", RebuildByIdentityState.Completed);
+        public Task CompleteAsync(IReadOnlyList<RebuildByIdentityPlan> plans, CancellationToken token)
+        {
+            var shard = plans[0].Shard;
+            lock (_lock)
+            {
+                // As a store refuses it: the shard's progression moves for every tenant at once
+                if (_pending.Any(x => x.Key.Shard == shard.Identity && x.Value.Count > 0))
+                {
+                    throw new InvalidOperationException($"The rebuild of '{shard.Identity}' is not at its end.");
+                }
+
+                Completions.Add(plans.Select(x => x.TenantId).ToArray());
+            }
+
+            return change(shard, "complete", RebuildByIdentityState.Completed);
+        }
+
+        /// <summary>The tenants of the plans each completion was given.</summary>
+        public List<string[]> Completions { get; } = [];
 
         public Task BeginAbandonAsync(ShardName shard, CancellationToken token)
             => change(shard, "begin-abandon", RebuildByIdentityState.Abandoned);
@@ -877,7 +1190,7 @@ public class RebuildByIdentityTests
             lock (_lock)
             {
                 Calls.Add("abandon");
-                Plans.Remove(shard.Identity);
+                foreach (var key in _plans.Keys.Where(x => x.Shard == shard.Identity).ToArray()) _plans.Remove(key);
             }
 
             return Task.CompletedTask;
@@ -888,7 +1201,10 @@ public class RebuildByIdentityTests
             lock (_lock)
             {
                 Calls.Add(name);
-                if (Plans.TryGetValue(shard.Identity, out var plan)) Plans[shard.Identity] = plan with { State = state };
+                foreach (var key in _plans.Keys.Where(x => x.Shard == shard.Identity).ToArray())
+                {
+                    _plans[key] = _plans[key] with { State = state };
+                }
             }
 
             return Task.CompletedTask;

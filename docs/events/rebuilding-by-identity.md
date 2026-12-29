@@ -40,7 +40,7 @@ Any other projection is rebuilt by sequence. The daemon logs the reason, and pub
 You start it like any other rebuild, for example with `RebuildProjectionAsync()`:
 
 1. The shard stops, and the projection's documents and progress are removed.
-2. The current end of the event store becomes the rebuild's *ceiling*, which is stored with a queue of all identities.
+2. The current end of the event store becomes the rebuild's *ceiling*, which is stored with a queue of all identities. See [Tenants](#tenants) for a store with more than one.
 3. Each page of identities is committed together with its place in the queue. Side effects don't run.
 4. After the last page, the projection's progress is set to the ceiling. When the shard starts again it continues from there.
 
@@ -97,7 +97,15 @@ The shard still doesn't start afterwards. The projection is empty and at sequenc
 
 ## Tenants
 
-With conjoined tenancy, one queue holds the identities of all tenants. With tenant-partitioned events every tenant has its own queue and its own ceiling, and you can rebuild, resume or abandon one tenant by passing its id. With a database per tenant, every database has its own.
+A rebuild is stored as one *plan* per tenant. A plan has its own queue and its own counts.
+
+- **One tenant, or a database per tenant.** The rebuild is a single plan. With a database per tenant, every database has its own.
+- **Tenant-partitioned events.** Every tenant has a shard of its own, with its own progress, so every tenant has its own rebuild with its own ceiling. You can rebuild, resume or abandon one tenant by passing its id.
+- **Conjoined tenancy.** One shard reads the events of all tenants, so its rebuild has a plan for each tenant that has something to rebuild. A tenant without events of the projection's types gets no plan. The plans share one ceiling. The daemon works through them one after the other, newest identity first within each tenant.
+
+Under conjoined tenancy the shard has one progress for all tenants. It moves to the ceiling once, when the last tenant's plan is done, and all plans are completed together then. Until that moment a tenant whose queue is already empty is still `Rebuilding` with nothing remaining, and the shard doesn't start. `ResumeRebuildAsync()` and `AbandonRebuildAsync()` act on all of a shard's plans: they can't take one conjoined tenant by itself, because that tenant has no shard of its own to stop and start.
+
+`IEventDatabase.ReadRebuildByIdentityStatusAsync()` answers for the shard: its plans taken together, with `Plans` saying how many there are. `ReadRebuildByIdentityPlansAsync()` returns each tenant's. `ShardState.RebuildProgress` is the shard's.
 
 Each running rebuild counts against `MaxConcurrentRebuildsPerDatabase`, by identity or not.
 
@@ -105,8 +113,11 @@ Each running rebuild counts against `MaxConcurrentRebuildsPerDatabase`, by ident
 
 A store implements `IRebuildByIdentitySource`, which owns the stored plan and the queue and knows how to find identities and their events. It returns it from `IEventStore.RebuildByIdentitySourceFor()`. Its projection batch must not write progress for a range whose `WritesProgression` is false. `RebuildByIdentityCompliance` in JasperFx.Events.ComplianceTests checks the result.
 
-Three rules of the contract are easy to get wrong:
+`PrepareAsync()` returns the plans of a rebuild, one for each tenant with identities, which is a single plan everywhere but under conjoined tenancy. Seed all of them together, without a round trip per tenant, and let none become `Rebuilding` before every queue is complete. `CompleteAsync()` gets all of them and finishes the shard in one transaction. `ReadRebuildByIdentityStatusAsync()` is read before every shard start, so make it one aggregate over the shard's plan rows.
 
-- **A page belongs to a plan, not only to its tickets.** A rebuild that starts over replaces the plan and numbers its queue from the first ordinal again, so the tickets of the old plan are pending in the new one too, up to another ceiling. `EnlistCompletion()` must fail the batch when the stored plan is no longer the plan it was given, when that plan isn't `Rebuilding`, or when one of the identities is no longer pending. `CompleteAsync()` refuses for a replaced plan, and `FailAsync()` does nothing for one. A plan is identified by `StartedAt` together with `Ceiling`, which is what `RebuildByIdentityPlan.IsSamePlanAs()` compares. So a new plan needs a `StartedAt` later than the one it replaces, and `PrepareAsync()` returns it exactly as it is stored.
-- **`NextIdentitiesAsync()` is given where to begin.** Its `after` argument is the last ticket of the page the daemon finished before, and null at the start of a run. Return the pending identities that come after it in queue order. That lets the store seek by the key of its queue. Without it, each page would pass over every finished identity from the start. The source keeps no cursor of its own: the same `after` gets the same answer until one of those identities is completed.
+Four rules of the contract are easy to get wrong:
+
+- **A page belongs to a plan, not only to its tickets.** A rebuild that starts over replaces the plan and numbers its queue from the first ordinal again, so the tickets of the old plan are pending in the new one too, up to another ceiling. `EnlistCompletion()` must fail the batch when the stored plan of that tenant is no longer the plan it was given, when that plan isn't `Rebuilding`, or when one of the identities is no longer pending. `CompleteAsync()` refuses for replaced plans, and `FailAsync()` does nothing for one. A plan is identified by `StartedAt` together with `Ceiling`, which is what `RebuildByIdentityPlan.IsSamePlanAs()` compares. The plans of one rebuild share both. So new plans need a `StartedAt` later than the ones they replace, and `PrepareAsync()` returns it exactly as it is stored.
+- **A queue belongs to one tenant.** Every plan numbers its queue from 1, so a ticket's ordinal exists in every other tenant's plan too. `NextIdentitiesAsync()` returns only the plan's own identities, and `EnlistCompletion()` fails for a ticket of another tenant.
+- **`NextIdentitiesAsync()` is given where to begin.** Its `after` argument is the last ticket of the page of that plan the daemon finished before, and null at the start of a plan's queue. Return the pending identities that come after it in queue order. That lets the store seek by the key of its queue. Without it, each page would pass over every finished identity from the start. The source keeps no cursor of its own: the same `after` gets the same answer until one of those identities is completed.
 - **The source doesn't write dead letters.** An event that can't be read and is skipped goes on `RebuildIdentityEvents.Unreadable`. The daemon records its dead letter after the page is committed, so a page that is loaded twice records it once.
