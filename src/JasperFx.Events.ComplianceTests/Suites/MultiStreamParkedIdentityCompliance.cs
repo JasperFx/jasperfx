@@ -806,7 +806,12 @@ public abstract class MultiStreamParkedIdentityCompliance<TFixture, TOperations,
         // goes without waiting for a heartbeat
         await eventuallyAsync(async () => (await parkedRowsAsync()).Count == 0 ? "gone" : null,
             TimeSpan.FromSeconds(45));
-        daemon.IsIdentityParked(projectionName, null, parked).ShouldBeFalse();
+
+        // jasperfx#1499: the rows go with the commit, and the daemon's own parked set only after it. The replay's batch
+        // need not move the shard's progression, so waiting for a position would not show that it is done.
+        await eventuallyAsync(
+            () => Task.FromResult(daemon.IsIdentityParked(projectionName, null, parked) ? null : "unparked"),
+            TimeSpan.FromSeconds(45));
 
         await theTallyHasEverythingAsync(parked);
     }
