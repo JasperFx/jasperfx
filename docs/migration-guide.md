@@ -1,5 +1,15 @@
 # Migration Guide
 
+## Key Changes in 3.43.2
+
+Two changes in `JasperFx.Events.ComplianceTests`. The runtime packages are unchanged apart from the version.
+
+* **An Inline commit the projection ignores keeps the cached aggregate** ([marten#6515](https://github.com/JasperFx/marten/issues/6515)). `AggregateWriteCacheCompliance` gains two ungated facts over `CachedLedger`:
+  * `an_append_the_inline_projection_ignores_keeps_the_cached_aggregate`: after a commit whose events the inline projection stores nothing for, the write cache entry is still there, and the next `FetchForWriting` is a hit with the same state.
+  * `an_inline_projection_that_deletes_the_aggregate_is_not_served_from_the_cache`: after a commit whose projection deletes the aggregate, the next fetch returns a null aggregate.
+  * Polecat and Fisher already pass both. Marten passes from the release that fixes marten#6515, so a Marten build pinned to 3.43.2 needs that fix.
+* **The parking fact no longer races its daemon** ([jasperfx#1567](https://github.com/JasperFx/jasperfx/pull/1567), thanks to @lahma). `ParkedIdentityCompliance.an_unreadable_event_parks_its_stream_and_a_discard_dead_letters_it` stops the daemon before it appends and makes the event unreadable, then starts it again, so the daemon can no longer apply the event before it becomes unreadable.
+
 ## Key Changes in 3.43.1
 
 Two fixes in `JasperFx.Events.ComplianceTests`, and one change to the in-memory store. The other runtime packages are unchanged apart from the version.

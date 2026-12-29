@@ -18,6 +18,17 @@ public record AmountPosted(decimal Amount);
 public record AmountReversed(decimal Amount);
 
 /// <summary>
+/// marten#6515: no aggregate here has an <c>Apply</c> for it, so an inline projection given only this event stores
+/// nothing.
+/// </summary>
+public record CachedLedgerAudited(string Note);
+
+/// <summary>
+/// marten#6515: <see cref="CachedLedger" /> deletes itself on this one.
+/// </summary>
+public record CachedLedgerClosed;
+
+/// <summary>
 /// Inline-snapshotted and enrolled in the cache. The aggregate is deliberately mutable, which is the
 /// shape the take-on-read requirement exists for.
 /// </summary>
@@ -32,6 +43,8 @@ public partial class CachedLedger
     public void Apply(AmountPosted e) => Balance += e.Amount;
 
     public void Apply(AmountReversed e) => Balance -= e.Amount;
+
+    public bool ShouldDelete(CachedLedgerClosed e) => true;
 }
 
 /// <summary>
@@ -148,6 +161,9 @@ public abstract partial class AggregateWriteCacheCompliance<TFixture, TOperation
         // the store's opt-in check rather than about which cache it happened to be handed.
         config.CacheAggregatesForWriting<CachedLedger>(_cache);
         config.CacheAggregatesForWriting<CachedJournal>(_cache);
+
+        // marten#6515: handled by no projection, so registered for the stores that only know the events they are told of
+        config.AddEventType<CachedLedgerAudited>();
 
         // jasperfx#1530: the tallies the fetch-path facts use, one per lifecycle
         configureTallies(config, registerLiveAggregations);
@@ -365,6 +381,95 @@ public abstract partial class AggregateWriteCacheCompliance<TFixture, TOperation
 
         stream.Aggregate.ShouldNotBeNull();
         stream.Aggregate.Balance.ShouldBe(8);
+    }
+
+    #endregion
+
+    #region What the commit leaves behind under Inline (marten#6515)
+
+    /// <remarks>
+    /// <para>
+    /// An append whose events the inline projection has no <c>Apply</c> for changes nothing the aggregate keeps, and
+    /// the projection stores nothing. The aggregate the caller fetched is still the stream's aggregate, so the store
+    /// keeps its entry and the next fetch is served from it. Marten dropped the entry here because its write-back
+    /// followed only what the projection stored (marten#6515), which cost an event-sourced Wolverine actor its place
+    /// in memory (wolverine#7072). Polecat and Fisher kept it.
+    /// </para>
+    /// <para>
+    /// The version the entry is labelled with is left out, as everywhere in this suite: Marten labels it with the
+    /// committed version, Polecat and Fisher with the version fetched, and the next fetch folds the event, which
+    /// changes nothing.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public async Task an_append_the_inline_projection_ignores_keeps_the_cached_aggregate()
+    {
+        var streamId = await anOpenVaultAsync<CachedLedger>(new AmountPosted(100));
+        await warmAsync<CachedLedger>(streamId, 10);
+
+        await using (var session = OpenSession())
+        {
+            var stream = await EventsFor(session).FetchForWriting<CachedLedger>(streamId, Cancellation);
+            stream.Aggregate.ShouldNotBeNull().Balance.ShouldBe(110);
+            stream.AppendOne(new CachedLedgerAudited("checked"));
+            await SaveChangesAsync(session);
+        }
+
+        var key = TheCache.LastKeyFor(typeof(CachedLedger));
+        key.ShouldNotBeNull();
+        TheCache.TryPeek(key.Value, out _, out _)
+            .ShouldBeTrue("the commit dropped the entry although the projection changed nothing");
+
+        var hitsBefore = TheCache.Hits;
+
+        await using var next = OpenSession();
+        var again = await EventsFor(next).FetchForWriting<CachedLedger>(streamId, Cancellation);
+
+        TheCache.Hits.ShouldBeGreaterThan(hitsBefore);
+        again.CurrentVersion.ShouldBe(4);
+        again.Aggregate.ShouldNotBeNull().Balance.ShouldBe(110);
+        again.Aggregate.Owner.ShouldBe("Hilda");
+
+        // ...and a round the projection does apply still lands on top of it
+        again.AppendOne(new AmountPosted(1));
+        await SaveChangesAsync(next);
+
+        await using var reader = OpenSession();
+        (await LoadDocumentAsync<CachedLedger>(reader, streamId)).ShouldNotBeNull().Balance.ShouldBe(111);
+
+        var last = await EventsFor(reader).FetchForWriting<CachedLedger>(streamId, Cancellation);
+        last.CurrentVersion.ShouldBe(5);
+        last.Aggregate.ShouldNotBeNull().Balance.ShouldBe(111);
+    }
+
+    /// <remarks>
+    /// The other half of <see cref="an_append_the_inline_projection_ignores_keeps_the_cached_aggregate" />: a
+    /// projection that deleted the aggregate leaves nothing to serve. A store that kept the fetched instance whenever
+    /// the projection stored nothing, deletes included, hands back an aggregate the database no longer has.
+    /// </remarks>
+    [Fact]
+    public async Task an_inline_projection_that_deletes_the_aggregate_is_not_served_from_the_cache()
+    {
+        var streamId = await anOpenVaultAsync<CachedLedger>(new AmountPosted(100));
+        await warmAsync<CachedLedger>(streamId, 10);
+
+        await using (var session = OpenSession())
+        {
+            var stream = await EventsFor(session).FetchForWriting<CachedLedger>(streamId, Cancellation);
+            stream.Aggregate.ShouldNotBeNull().Balance.ShouldBe(110);
+            stream.AppendOne(new CachedLedgerClosed());
+            await SaveChangesAsync(session);
+        }
+
+        await using (var next = OpenSession())
+        {
+            var again = await EventsFor(next).FetchForWriting<CachedLedger>(streamId, Cancellation);
+            again.CurrentVersion.ShouldBe(4);
+            again.Aggregate.ShouldBeNull();
+        }
+
+        await using var reader = OpenSession();
+        (await LoadDocumentAsync<CachedLedger>(reader, streamId)).ShouldBeNull();
     }
 
     #endregion
