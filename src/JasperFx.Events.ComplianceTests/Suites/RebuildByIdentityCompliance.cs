@@ -690,6 +690,64 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         await theDocumentsMatchTheirStreamsAsync(rebuild.All);
     }
 
+    // Every row of every queue of the shard's rebuild, read behind the store's back
+    private Task<long> queueRowsAsync(string projectionName)
+        => theFixture.CountRebuildQueueRowsAsync(shardFor(projectionName), Cancellation);
+
+    // Nothing reads the queue of an abandoned rebuild again, and the abandoned plan stays until the projection is
+    // rebuilt, which may be never. Left behind, the queue of a large store would stay that long too.
+    [Fact]
+    public async Task an_abandoned_rebuild_leaves_no_queue_rows()
+    {
+        SkipUnlessSupported();
+        var rebuild = await anInterruptedRebuildAsync();
+
+        // The identities still to do, at least: a store may keep the rows of the finished ones
+        (await queueRowsAsync(Counter)).ShouldBeGreaterThanOrEqualTo((long)rebuild.Pending.Length);
+
+        await rebuild.Daemon.AbandonRebuildAsync(Counter, null, Cancellation);
+
+        (await queueRowsAsync(Counter)).ShouldBe(0);
+
+        // The plan is what is kept, and what keeps the shard stopped
+        (await statusAsync(Counter)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Abandoned);
+    }
+
+    // What the daemon calls before it removes a projection's documents, to abandon a rebuild and to start one over
+    [Fact]
+    public async Task beginning_to_abandon_empties_the_queue_of_that_shard_and_of_no_other()
+    {
+        SkipUnlessSupported();
+
+        await streamsAsync(3);
+        var (source, request) = await aSourceAsync();
+        var balances = request with
+        {
+            Shard = shardFor(Balance),
+            IdentityAccess = new IdentityAccess(IdentityAccessClass.Stream, "Every identity is a stream"),
+            EventTypes = [typeof(CounterTicked)]
+        };
+
+        (await source.PrepareAsync(request, Cancellation)).ShouldHaveSingleItem().Status.Total.ShouldBe(3);
+        (await source.PrepareAsync(balances, Cancellation)).ShouldHaveSingleItem().Status.Total.ShouldBe(3);
+        (await queueRowsAsync(Counter)).ShouldBe(3);
+        (await queueRowsAsync(Balance)).ShouldBe(3);
+
+        await source.BeginAbandonAsync(request.Shard, Cancellation);
+
+        (await queueRowsAsync(Counter)).ShouldBe(0);
+        (await statusAsync(Counter)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Abandoned);
+
+        // Another projection's rebuild is not this one's to drop
+        (await queueRowsAsync(Balance)).ShouldBe(3);
+        (await statusAsync(Balance)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Rebuilding);
+
+        // Again, with nothing left to drop
+        await source.BeginAbandonAsync(request.Shard, Cancellation);
+        (await queueRowsAsync(Counter)).ShouldBe(0);
+        (await queueRowsAsync(Balance)).ShouldBe(3);
+    }
+
     [Fact]
     public async Task nothing_to_resume_is_an_error_and_nothing_to_abandon_is_not()
     {
@@ -1218,6 +1276,36 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         (await progressAsync(Counter)).ShouldBe(ceiling);
         (await ticksForAsync("blue", blue)).ShouldBe(2);
         (await ticksForAsync("red", failing)).ShouldBe(2);
+    }
+
+    // One shard, a queue for each tenant, and all of them go
+    [Fact]
+    public async Task abandoning_empties_the_queue_of_every_tenants_plan()
+    {
+        await skipUnlessConjoinedAsync();
+
+        await aStreamForAsync("red", Guid.NewGuid(), 1);
+        await aStreamForAsync("red", Guid.NewGuid(), 1);
+        await aStreamForAsync("blue", Guid.NewGuid(), 1);
+        var (source, request) = await aSourceAsync();
+
+        var plans = await source.PrepareAsync(request, Cancellation);
+        plans.Count.ShouldBe(2);
+        (await queueRowsAsync(Counter)).ShouldBe(3);
+
+        await source.BeginAbandonAsync(request.Shard, Cancellation);
+
+        (await queueRowsAsync(Counter)).ShouldBe(0);
+        foreach (var plan in plans)
+        {
+            (await source.NextIdentitiesAsync(plan, null, 10, Cancellation)).ShouldBeEmpty();
+        }
+
+        // Every tenant's plan stays, abandoned
+        var abandoned = await plansAsync(Counter);
+        abandoned.Select(x => x.TenantId).ShouldBe(["blue", "red"], ignoreOrder: true);
+        abandoned.ShouldAllBe(x => x.State == RebuildByIdentityState.Abandoned);
+        (await statusAsync(Counter)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Abandoned);
     }
 
     [Fact]
