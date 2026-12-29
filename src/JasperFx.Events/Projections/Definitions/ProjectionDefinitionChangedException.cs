@@ -21,6 +21,18 @@ public class ProjectionDefinitionChangedException : Exception
         Comparison = comparison;
     }
 
+    /// <summary>For a store that writes its own description and still passes on the comparison behind it.</summary>
+    /// <param name="shard">The shard that is refused.</param>
+    /// <param name="comparison">The stored definition compared with the running one.</param>
+    /// <param name="description">What changed and what to do about it, in the store's words. It is used as it is:
+    /// <see cref="ProjectionDefinitionComparison.Describe" /> isn't added to it.</param>
+    public ProjectionDefinitionChangedException(ShardName shard, ProjectionDefinitionComparison comparison,
+        string description) : this(shard, description)
+    {
+        ArgumentNullException.ThrowIfNull(comparison);
+        Comparison = comparison;
+    }
+
     /// <param name="shard">The shard that is refused.</param>
     /// <param name="description">What changed and what to do about it, normally
     /// <see cref="ProjectionDefinitionComparison.Describe" /> with what the store adds to it.</param>
