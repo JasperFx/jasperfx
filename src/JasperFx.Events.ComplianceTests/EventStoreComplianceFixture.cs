@@ -1301,6 +1301,21 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsRebuildByIdentity => false;
 
     /// <summary>
+    /// jasperfx#1321: how many rows the queues of a shard's rebuild by identity hold, over the plan of every tenant
+    /// and whatever state a row is in, finished ones included if the store keeps them. Only called when
+    /// <see cref="SupportsRebuildByIdentity" /> is true.
+    /// </summary>
+    /// <remarks>
+    /// A data seam like <see cref="MakeEventUnreadableAsync" />: the contract has no read for it, because nothing
+    /// but a test asks. <see cref="RebuildByIdentityCompliance{TFixture,TOperations,TQuerySession}" /> uses it to
+    /// check that abandoning a rebuild leaves no queue behind. Count by the shard's name alone, not by tenant: under
+    /// conjoined tenancy one shard has a queue for each tenant.
+    /// </remarks>
+    public virtual Task<long> CountRebuildQueueRowsAsync(ShardName shard, CancellationToken token)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement CountRebuildQueueRowsAsync, so the rebuild by identity compliance facts cannot check that an abandoned rebuild leaves no queue rows.");
+
+    /// <summary>
     /// False in a store whose <c>ArchiveStream()</c> throws. Every product store archives; the in-memory prototyping
     /// store doesn't.
     /// </summary>

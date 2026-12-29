@@ -109,15 +109,25 @@ Under conjoined tenancy the shard has one progress for all tenants. It moves to 
 
 Each running rebuild counts against `MaxConcurrentRebuildsPerDatabase`, by identity or not.
 
+## Limits in this version
+
+- **Which projections.** Identities that are streams, `Async` lifecycle, no composite, from the first event. See [Which projections](#which-projections). Everything else is rebuilt by sequence.
+- **Resume and abandon are per shard.** Under conjoined tenancy they act on the plans of all tenants at once. One tenant of such a shard can't be resumed or abandoned by itself. With tenant-partitioned events a tenant has its own shard, and you pass its id.
+- **Conjoined tenants finish together.** A tenant whose queue is empty stays `Rebuilding` until the last tenant is done, because the shard has one progress for all of them. Read `Remaining == 0` on a tenant's plan as "finished, waiting for the others".
+- **Seeding has no timeout.** The idle timeout starts when the queue is ready. Filling the queue is one large read of the events, and one that is cut short starts again from the beginning. Pass a cancellation token to `RebuildProjectionAsync()` if you need a way to stop it.
+- **A refused shard costs a read per start attempt.** While a rebuild is unfinished or abandoned, every attempt to start its shard reads the stored plan, because another node or a command line may have resumed or restarted it. A host with a coordinator tries every few seconds. The warning is logged once per state, the read is not saved.
+- **Abandoning doesn't let the shard start.** Only a rebuild does. See [Giving it up](#giving-it-up).
+
 ## Supporting it in an event store
 
 A store implements `IRebuildByIdentitySource`, which owns the stored plan and the queue and knows how to find identities and their events. It returns it from `IEventStore.RebuildByIdentitySourceFor()`. Its projection batch must not write progress for a range whose `WritesProgression` is false. `RebuildByIdentityCompliance` in JasperFx.Events.ComplianceTests checks the result.
 
 `PrepareAsync()` returns the plans of a rebuild, one for each tenant with identities, which is a single plan everywhere but under conjoined tenancy. Seed all of them together, without a round trip per tenant, and let none become `Rebuilding` before every queue is complete. `CompleteAsync()` gets all of them and finishes the shard in one transaction. `ReadRebuildByIdentityStatusAsync()` is read before every shard start, so make it one aggregate over the shard's plan rows.
 
-Four rules of the contract are easy to get wrong:
+Five rules of the contract are easy to get wrong:
 
 - **A page belongs to a plan, not only to its tickets.** A rebuild that starts over replaces the plan and numbers its queue from the first ordinal again, so the tickets of the old plan are pending in the new one too, up to another ceiling. `EnlistCompletion()` must fail the batch when the stored plan of that tenant is no longer the plan it was given, when that plan isn't `Rebuilding`, or when one of the identities is no longer pending. `CompleteAsync()` refuses for replaced plans, and `FailAsync()` does nothing for one. A plan is identified by `StartedAt` together with `Ceiling`, which is what `RebuildByIdentityPlan.IsSamePlanAs()` compares. The plans of one rebuild share both. So new plans need a `StartedAt` later than the ones they replace, and `PrepareAsync()` returns it exactly as it is stored.
 - **A queue belongs to one tenant.** Every plan numbers its queue from 1, so a ticket's ordinal exists in every other tenant's plan too. `NextIdentitiesAsync()` returns only the plan's own identities, and `EnlistCompletion()` fails for a ticket of another tenant.
 - **`NextIdentitiesAsync()` is given where to begin.** Its `after` argument is the last ticket of the page of that plan the daemon finished before, and null at the start of a plan's queue. Return the pending identities that come after it in queue order. That lets the store seek by the key of its queue. Without it, each page would pass over every finished identity from the start. The source keeps no cursor of its own: the same `after` gets the same answer until one of those identities is completed.
+- **Abandoning empties the queues.** `BeginAbandonAsync()` marks every plan of the shard `Abandoned` and deletes their queue rows in the same transaction. The plans stay until the projection is rebuilt, and nothing else would remove the rows before that. The compliance suite counts them through the fixture's `CountRebuildQueueRowsAsync()`.
 - **The source doesn't write dead letters.** An event that can't be read and is skipped goes on `RebuildIdentityEvents.Unreadable`. The daemon records its dead letter after the page is committed, so a page that is loaded twice records it once.
