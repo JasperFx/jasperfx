@@ -508,6 +508,7 @@ public static class EnrollStudentHandler
 
         var generated = driver.GetRunResult().GeneratedTrees
             .Where(t => !t.FilePath.EndsWith(GeneratorHarness.MarkerFileName, StringComparison.Ordinal))
+            .Where(t => !t.FilePath.EndsWith(GeneratorHarness.CodeHashesFileName, StringComparison.Ordinal))
             .Select(t => t.GetText().ToString())
             .ToArray();
 

@@ -83,6 +83,28 @@ public interface IEventStore
             $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(RegisteredAggregateTypes)} (jasperfx#1282).");
 
     /// <summary>
+    ///     jasperfx#1575 / marten#6006: the definition of every projection registered with this store, as this
+    ///     build of the application has it: structure read from types and signatures, code from the hashes the
+    ///     source generator emitted. By name and version. Subscriptions and live aggregations have none.
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///     It touches no database, and nothing is computed until it is called, so a store that does not track
+    ///     definitions pays nothing. The check that runs in CI (<c>projections fingerprint</c>) is built on it.
+    ///     </para>
+    ///     <para>
+    ///     A store built on <see cref="IEventStore{TOperations,TQuerySession}" /> answers from its async shards
+    ///     without changing anything. A store that also has inline projections overrides this with
+    ///     <see cref="ProjectionGraph{TProjection,TOperations,TQuerySession}.ProjectionDefinitions" />, which
+    ///     lists every registered projection.
+    ///     </para>
+    /// </remarks>
+    /// <exception cref="NotSupportedException">From the default implementation, on a store that implements only this interface.</exception>
+    IReadOnlyList<Projections.Definitions.ProjectionDefinition> ProjectionDefinitions()
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(ProjectionDefinitions)} (jasperfx#1575).");
+
+    /// <summary>
     ///     jasperfx#420 — the configured default cap on how many projection rebuild cells may run
     ///     concurrently within a single database during a rebuild operation. <c>null</c> means
     ///     "unbounded" to JasperFx.Events, which is store-agnostic and has no notion of a connection
@@ -1398,6 +1420,18 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     /// </summary>
     IReadOnlyList<ShardName> IEventStore.RegisteredShardNames(bool includeCompositeMembers)
         => registeredShardNames(includeCompositeMembers);
+
+    /// <summary>
+    ///     jasperfx#1575: satisfies the non-generic <see cref="IEventStore.ProjectionDefinitions" /> from
+    ///     <see cref="AllShards" />, which holds every async projection. Inline projections are not in it: a
+    ///     store that has them overrides the member from its projection graph.
+    /// </summary>
+    IReadOnlyList<Projections.Definitions.ProjectionDefinition> IEventStore.ProjectionDefinitions()
+    {
+        return Projections.Definitions.ProjectionDefinition.ForAll(AllShards()
+            .Select(shard => shard.Factory)
+            .OfType<Subscriptions.ISubscriptionSource>());
+    }
 
     /// <summary>
     ///     marten#6004: satisfies the non-generic <see cref="IEventStore.AsyncShardNamesFor" /> from

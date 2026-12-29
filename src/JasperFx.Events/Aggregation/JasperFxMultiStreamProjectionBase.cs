@@ -55,6 +55,42 @@ public abstract class JasperFxMultiStreamProjectionBase<TDoc, TId, TOperations, 
         return this;
     }
 
+    /// <summary>
+    /// jasperfx#1575: the kinds of identity rule, by the event type (or tag type, or grouper) each is declared
+    /// for. The delegates themselves are code, and are part of the projection class's hash.
+    /// </summary>
+    internal override void describeIdentityRules(Projections.Definitions.ProjectionDefinitionBuilder builder)
+    {
+        if (TenancyGrouping != TenancyGrouping.RespectTenant)
+        {
+            builder.IdentityRule("tenancy", TenancyGrouping.ToString());
+        }
+
+        if (_customSlicer != null)
+        {
+            builder.IdentityRule("slicer", Projections.Definitions.DefinitionTypeNames.For(_customSlicer.GetType()));
+            return;
+        }
+
+        foreach (var (kind, subject) in _defaultSlicer.Rules.Declared)
+        {
+            var name = subject == null ? null : Projections.Definitions.DefinitionTypeNames.For(subject);
+            var key = kind switch
+            {
+                "IdentityFromTag" => "tag:" + name,
+                "CustomGrouping" => name == null ? "custom" : "custom:" + name,
+                _ => name!
+            };
+
+            builder.IdentityRule(key, kind);
+        }
+
+        foreach (var fannedOut in _defaultSlicer.DetermineEventTypes())
+        {
+            builder.IdentityRule(Projections.Definitions.DefinitionTypeNames.For(fannedOut), "FanOut");
+        }
+    }
+
     public override IEventSlicer BuildSlicer(TQuerySession session)
     {
         switch (TenancyGrouping)

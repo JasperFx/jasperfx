@@ -86,6 +86,27 @@ public sealed class AggregateEvolverGenerator : IIncrementalGenerator
             spc.AddSource(EmittedEventsFileName, EmittedEventsAnalyzer.EmitManifest(pair.Left));
         });
 
+        // Pipeline 7: the code half of a projection's definition (jasperfx#1575, marten#6006). One hash per
+        // conventional handler and one for the rest of the class, as [assembly: ProjectionCodeHash(...)]. Each
+        // type reduces to strings that compare by value, so an edit elsewhere leaves the output cached. Gated on
+        // the attribute existing, like the marker, and skipped for a framework assembly. It reports no
+        // diagnostics, and nothing reads the attributes unless a projection's definition is asked for.
+        var codeHashes = context.SyntaxProvider.CreateSyntaxProvider(
+                predicate: static (node, _) => ProjectionCodeHashAnalyzer.IsPossibleCandidate(node),
+                transform: static (ctx, ct) => ProjectionCodeHashAnalyzer.Analyze(ctx, ct))
+            .Where(static info => info != null)
+            .WithTrackingName(ProjectionCodeHashAnalyzer.TrackingName)
+            .Collect();
+
+        var codeHashesEnabled = context.CompilationProvider.Select(static (compilation, _) =>
+            ProjectionCodeHashAnalyzer.IsEnabledFor(compilation));
+
+        context.RegisterSourceOutput(codeHashes.Combine(codeHashesEnabled), static (spc, pair) =>
+        {
+            if (!pair.Right || pair.Left.IsDefaultOrEmpty) return;
+            spc.AddSource(ProjectionCodeHashAnalyzer.FileName, ProjectionCodeHashAnalyzer.Emit(pair.Left));
+        });
+
         // Pipeline 5: natural key validation (JFXEVT010-015). Diagnostics only. Collected so that a type
         // split across partial declarations is reported once, not once per declaration.
         var naturalKeyDiagnostics = context.SyntaxProvider.CreateSyntaxProvider(

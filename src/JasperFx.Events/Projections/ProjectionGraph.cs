@@ -606,6 +606,16 @@ public abstract partial class ProjectionGraph<TProjection, TOperations, TQuerySe
                 $"Projection '{projectionName}' is not an aggregation (single- or multi-stream) projection, so it has no aggregate state to step through.");
     }
 
+    /// <summary>
+    /// jasperfx#1575 / marten#6006: the definition of every registered projection, inline and async, as this
+    /// build has it. A store answers <see cref="IEventStore.ProjectionDefinitions" /> with this. It touches no
+    /// database. Call it once the graph is validated, which building the store does.
+    /// </summary>
+    public IReadOnlyList<Definitions.ProjectionDefinition> ProjectionDefinitions()
+    {
+        return Definitions.ProjectionDefinition.ForAll(All);
+    }
+
     public void Describe(EventStoreUsage usage, IEventStore store)
     {
         var subscriptions = Volatile.Read(ref _subscriptions);

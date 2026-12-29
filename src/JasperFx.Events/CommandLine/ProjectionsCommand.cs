@@ -35,6 +35,14 @@ public class ProjectionsCommand: JasperFxAsyncCommand<ProjectionInput>
         
         using var host = input.BuildHost();
 
+        // jasperfx#1575: print, write or check the projection definitions. The host is built and never started,
+        // and nothing is asked of a store but its registered projections, so no database is opened.
+        if (input.Action == ProjectionAction.fingerprint)
+        {
+            var stores = host.Services.GetServices<IEventStore>().ToArray();
+            return new ProjectionFingerprintController(stores, new ProjectionFingerprintView()).Execute(input);
+        }
+
         // jasperfx#1205: see and manage a projection's persisted start floor. No daemon involved.
         if (input.Action == ProjectionAction.floor)
         {

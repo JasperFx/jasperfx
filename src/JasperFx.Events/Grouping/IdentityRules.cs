@@ -100,24 +100,41 @@ internal sealed class IdentityRuleLog
     /// <summary>The tag types of the <c>IdentityFromTag</c> rules.</summary>
     public IReadOnlyList<Type> TagTypes => _tagTypes;
 
-    public void Stream(Type eventType) => _rules.Add((IdentityAccessClass.Stream,
-        $"IdentityFromStream<{eventType.ShortNameInCode()}>()"));
+    // jasperfx#1575: the same rules by kind and subject, for a projection's definition. The subject is the event
+    // type of an Identity, Identities or IdentityFromStream rule, the tag type of IdentityFromTag, and the grouper
+    // type of a custom grouping (null for a lambda).
+    private readonly List<(string Kind, Type? Subject)> _declared = new();
+
+    /// <summary>Every rule by kind (<c>Identity</c>, <c>IdentityFromStream</c>, ...) and subject type.</summary>
+    public IReadOnlyList<(string Kind, Type? Subject)> Declared => _declared;
+
+    public void Stream(Type eventType)
+    {
+        _rules.Add((IdentityAccessClass.Stream, $"IdentityFromStream<{eventType.ShortNameInCode()}>()"));
+        _declared.Add(("IdentityFromStream", eventType));
+    }
 
     public void Tag(Type tagType)
     {
         _rules.Add((IdentityAccessClass.Tag, $"IdentityFromTag<{tagType.ShortNameInCode()}>()"));
         if (!_tagTypes.Contains(tagType)) _tagTypes.Add(tagType);
+        _declared.Add(("IdentityFromTag", tagType));
     }
 
-    /// <summary>An <c>Identity</c> or <c>Identities</c> delegate, named like <c>Identity&lt;TEvent&gt;(...)</c>.</summary>
-    public void Delegate(string rule)
+    /// <summary>An <c>Identity</c> or <c>Identities</c> delegate over <paramref name="eventType" />.</summary>
+    public void Delegate(string kind, Type eventType)
     {
-        _rules.Add((IdentityAccessClass.ScanOnly, rule));
+        _rules.Add((IdentityAccessClass.ScanOnly, $"{kind}<{eventType.ShortNameInCode()}>(...)"));
         _delegates++;
+        _declared.Add((kind, eventType));
     }
 
     /// <summary>A custom grouping, named like <c>custom grouping (TGrouper)</c>.</summary>
-    public void CustomGrouping(string rule) => _rules.Add((IdentityAccessClass.ScanOnly, rule));
+    public void CustomGrouping(string rule, Type? grouperType = null)
+    {
+        _rules.Add((IdentityAccessClass.ScanOnly, rule));
+        _declared.Add(("CustomGrouping", grouperType));
+    }
 
     public IdentityAccess Classify()
     {

@@ -128,6 +128,34 @@ public class RegisteredShardNamesTests
             => throw new NotImplementedException();
     }
 
+    // jasperfx#1575: the same shape for ProjectionDefinitions(). A store built on the generic interface answers
+    // from its async shards with no change of its own, and one that implements only the non-generic interface
+    // says so instead of answering an empty list.
+    [Fact]
+    public void the_generic_interface_answers_projection_definitions_from_its_async_shards()
+    {
+        var projection = Projections.Definitions.DefinitionFixtures.Validated(
+            new Projections.Definitions.DefOrderSummaryProjection());
+
+        IEventStore store = new ShardRegistryEventStore(
+            ((JasperFx.Events.Subscriptions.ISubscriptionSource<FakeOperations, FakeSession>)projection).Shards().ToArray());
+
+        var definition = store.ProjectionDefinitions().Single();
+
+        definition.Name.ShouldBe("order-summary");
+        definition.Version.ShouldBe(3u);
+        definition.ShouldBe(JasperFx.Events.Projections.Definitions.ProjectionDefinition.For(projection));
+    }
+
+    [Fact]
+    public void a_store_on_the_non_generic_interface_alone_refuses_projection_definitions()
+    {
+        IEventStore store = new BareEventStore();
+
+        Should.Throw<NotSupportedException>(() => store.ProjectionDefinitions())
+            .Message.ShouldContain(nameof(BareEventStore));
+    }
+
     [Fact]
     public void the_generic_interface_answers_from_its_own_registry()
     {

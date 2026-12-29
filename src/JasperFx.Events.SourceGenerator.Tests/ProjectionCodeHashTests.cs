@@ -1,0 +1,435 @@
+using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Shouldly;
+
+namespace JasperFx.Events.SourceGenerator.Tests;
+
+/// <summary>
+/// jasperfx#1575 / marten#6006: the generator emits one hash per conventional handler and one for the rest of
+/// the class, as <c>[assembly: ProjectionCodeHash(type, component, hash)]</c>, for projection classes and
+/// self-aggregating types. JasperFx.Events reads them into a projection's definition.
+/// </summary>
+public class ProjectionCodeHashTests
+{
+    private const string FileName = GeneratorHarness.CodeHashesFileName;
+
+    private const string Events = @"
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using JasperFx.Events;
+using JasperFx.Events.Aggregation;
+using JasperFx.Events.Projections;
+
+namespace App;
+
+public record OrderPlaced(Guid OrderId, decimal Amount);
+public record OrderShipped(Guid OrderId);
+public record OrderCancelled(Guid OrderId);
+
+public interface IOps : IQuery, IStorageOperations;
+public interface IQuery;
+";
+
+    private const string SelfAggregating = Events + @"
+public class Order
+{
+    public Guid Id { get; set; }
+    public decimal Total { get; set; }
+    public bool Shipped { get; set; }
+
+    public static Order Create(OrderPlaced e) => new Order { Id = e.OrderId, Total = e.Amount };
+
+    public void Apply(OrderShipped e)
+    {
+        Shipped = true;
+    }
+
+    public bool ShouldDelete(OrderCancelled e) => true;
+}
+";
+
+    private const string ProjectionClass = Events + @"
+public class OrderSummary
+{
+    public Guid Id { get; set; }
+    public decimal Total { get; set; }
+}
+
+public class OrderSummaryProjection : JasperFxSingleStreamProjectionBase<OrderSummary, Guid, IOps, IQuery>
+{
+    public OrderSummaryProjection()
+    {
+        Name = ""orders"";
+    }
+
+    public OrderSummary Create(OrderPlaced e) => new OrderSummary { Id = e.OrderId, Total = e.Amount };
+
+    public void Apply(OrderShipped e, OrderSummary summary)
+    {
+        summary.Total += 0;
+    }
+}
+";
+
+    private static CSharpCompilation compile(string assemblyName, params (string Path, string Source)[] files)
+    {
+        var references = new List<MetadataReference>
+        {
+            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(IEvent).Assembly.Location),
+        };
+
+        var runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        references.Add(MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Runtime.dll")));
+        references.Add(MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Collections.dll")));
+
+        return CSharpCompilation.Create(assemblyName,
+            files.Select(x => CSharpSyntaxTree.ParseText(x.Source, path: x.Path)),
+            references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+    }
+
+    private static string? hashesFor(CSharpCompilation compilation)
+    {
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new AggregateEvolverGenerator());
+        driver = driver.RunGenerators(compilation);
+
+        return driver.GetRunResult().GeneratedTrees
+            .SingleOrDefault(t => Path.GetFileName(t.FilePath) == FileName)?.GetText().ToString();
+    }
+
+    private static string? hashesFor(string source) => hashesFor(compile("TestAssembly", ("/src/App.cs", source)));
+
+    /// <summary>The emitted attributes as "Type|component" to hash.</summary>
+    private static Dictionary<string, string> parse(string? generated)
+    {
+        generated.ShouldNotBeNull();
+
+        return Regex.Matches(generated, "ProjectionCodeHash\\(\"([^\"]+)\", \"([^\"]+)\", \"([0-9a-f]{16})\"\\)")
+            .ToDictionary(m => m.Groups[1].Value + "|" + m.Groups[2].Value, m => m.Groups[3].Value);
+    }
+
+    [Fact]
+    public void a_self_aggregating_type_gets_one_hash_per_handler_and_one_for_the_class()
+    {
+        parse(hashesFor(SelfAggregating)).Keys.OrderBy(x => x, StringComparer.Ordinal).ShouldBe([
+            "App.Order|Apply(OrderShipped)",
+            "App.Order|Create(OrderPlaced)",
+            "App.Order|ShouldDelete(OrderCancelled)",
+            "App.Order|class"
+        ]);
+    }
+
+    [Fact]
+    public void the_generated_file_is_the_attributes_in_ordinal_order()
+    {
+        var generated = hashesFor(SelfAggregating)!;
+
+        var lines = generated.Split('\n').Where(x => x.StartsWith("[assembly:", StringComparison.Ordinal)).ToArray();
+        lines.Length.ShouldBe(4);
+        lines[0].ShouldStartWith(
+            "[assembly: global::JasperFx.Events.Projections.Definitions.ProjectionCodeHash(\"App.Order\", \"Apply(OrderShipped)\", \"");
+        lines[3].ShouldStartWith(
+            "[assembly: global::JasperFx.Events.Projections.Definitions.ProjectionCodeHash(\"App.Order\", \"class\", \"");
+
+        generated.ShouldStartWith("// <auto-generated/>");
+        generated.ShouldNotContain("\r");
+    }
+
+    // Scheme 1, pinned: SHA-256 over the UTF-8 of the declaration's tokens joined by one space, cut to 64 bits.
+    // A change to this value is a change of scheme, and ProjectionCodeHashAttribute.CurrentScheme has to move
+    // with it, or every lock file and stored definition reads as changed.
+    [Fact]
+    public void scheme_one_is_pinned()
+    {
+        var hashes = parse(hashesFor(SelfAggregating));
+
+        hashes["App.Order|Apply(OrderShipped)"].ShouldBe(sha256Prefix("public void Apply ( OrderShipped e ) { Shipped = true ; }"));
+        hashes["App.Order|ShouldDelete(OrderCancelled)"].ShouldBe(
+            sha256Prefix("public bool ShouldDelete ( OrderCancelled e ) => true ;"));
+    }
+
+    private static string sha256Prefix(string text)
+    {
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text));
+        return Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
+    }
+
+    [Fact]
+    public void a_projection_class_and_its_handlers()
+    {
+        // The document declares no handler, so it has no code to hash
+        parse(hashesFor(ProjectionClass)).Keys.OrderBy(x => x, StringComparer.Ordinal).ShouldBe([
+            "App.OrderSummaryProjection|Apply(OrderShipped, OrderSummary)",
+            "App.OrderSummaryProjection|Create(OrderPlaced)",
+            "App.OrderSummaryProjection|class"
+        ]);
+    }
+
+    [Fact]
+    public void a_projection_class_with_only_a_constructor_is_hashed_as_a_class()
+    {
+        const string source = Events + @"
+public class Totals { public Guid Id { get; set; } }
+
+public class TotalsProjection : JasperFxMultiStreamProjectionBase<Totals, Guid, IOps, IQuery>
+{
+    public TotalsProjection()
+    {
+        Identity<OrderPlaced>(e => e.OrderId);
+    }
+}
+";
+        parse(hashesFor(source)).Keys.ShouldBe(["App.TotalsProjection|class"]);
+    }
+
+    [Fact]
+    public void an_event_projection()
+    {
+        const string source = Events + @"
+public partial class AuditProjection : JasperFxEventProjectionBase<IOps, IQuery>
+{
+    public void Project(OrderPlaced e, IOps ops) { }
+    public void Project(IEvent<OrderShipped> e, IOps ops) { }
+}
+";
+        parse(hashesFor(source)).Keys.OrderBy(x => x, StringComparer.Ordinal).ShouldBe([
+            "App.AuditProjection|Project(IEvent<OrderShipped>, IOps)",
+            "App.AuditProjection|Project(OrderPlaced, IOps)",
+            "App.AuditProjection|class"
+        ]);
+    }
+
+    [Fact]
+    public void whitespace_comments_line_endings_and_the_file_path_do_not_change_a_hash()
+    {
+        var reformatted = SelfAggregating
+            .Replace("        Shipped = true;", "        // set the flag\n\n        Shipped   =   true;   /* done */")
+            .Replace("public bool ShouldDelete(OrderCancelled e) => true;",
+                "/// <summary>Deletes.</summary>\n    public bool ShouldDelete( OrderCancelled e )\n        => true;")
+            .Replace("\r\n", "\n").Replace("\n", "\r\n");
+
+        var original = hashesFor(compile("TestAssembly", ("/home/one/src/Order.cs", SelfAggregating)));
+        var other = hashesFor(compile("TestAssembly", ("C:\\build\\agent 7\\Order.cs", reformatted)));
+
+        other.ShouldBe(original);
+    }
+
+    [Fact]
+    public void a_line_ending_inside_a_verbatim_string_does_not_change_a_hash()
+    {
+        const string source = Events + @"
+public class Note
+{
+    public Guid Id { get; set; }
+    public string Text { get; set; } = """";
+
+    public void Apply(OrderShipped e)
+    {
+        Text = @""line one
+line two"";
+    }
+}
+";
+        var lf = source.Replace("\r\n", "\n");
+        var crlf = lf.Replace("\n", "\r\n");
+
+        hashesFor(crlf).ShouldBe(hashesFor(lf));
+    }
+
+    [Fact]
+    public void a_changed_handler_body_changes_only_that_handler()
+    {
+        var before = parse(hashesFor(SelfAggregating));
+        var after = parse(hashesFor(SelfAggregating.Replace("Shipped = true;", "Shipped = !Shipped;")));
+
+        after["App.Order|Apply(OrderShipped)"].ShouldNotBe(before["App.Order|Apply(OrderShipped)"]);
+        after["App.Order|Create(OrderPlaced)"].ShouldBe(before["App.Order|Create(OrderPlaced)"]);
+        after["App.Order|ShouldDelete(OrderCancelled)"].ShouldBe(before["App.Order|ShouldDelete(OrderCancelled)"]);
+        after["App.Order|class"].ShouldBe(before["App.Order|class"]);
+    }
+
+    [Fact]
+    public void a_renamed_local_changes_the_hash()
+    {
+        var before = parse(hashesFor(SelfAggregating));
+        var after = parse(hashesFor(SelfAggregating.Replace("Apply(OrderShipped e)", "Apply(OrderShipped shipped)")));
+
+        after["App.Order|Apply(OrderShipped)"].ShouldNotBe(before["App.Order|Apply(OrderShipped)"]);
+    }
+
+    [Fact]
+    public void a_changed_constructor_lambda_changes_only_the_class()
+    {
+        var before = parse(hashesFor(ProjectionClass));
+        var after = parse(hashesFor(ProjectionClass.Replace("Name = \"orders\";", "Name = \"orders\"; IncludeArchivedEvents = true;")));
+
+        after["App.OrderSummaryProjection|class"].ShouldNotBe(before["App.OrderSummaryProjection|class"]);
+        after["App.OrderSummaryProjection|Create(OrderPlaced)"].ShouldBe(before["App.OrderSummaryProjection|Create(OrderPlaced)"]);
+        after["App.OrderSummaryProjection|Apply(OrderShipped, OrderSummary)"]
+            .ShouldBe(before["App.OrderSummaryProjection|Apply(OrderShipped, OrderSummary)"]);
+    }
+
+    [Fact]
+    public void a_new_member_of_a_self_aggregating_type_changes_the_class()
+    {
+        var before = parse(hashesFor(SelfAggregating));
+        var after = parse(hashesFor(SelfAggregating.Replace("public bool Shipped { get; set; }",
+            "public bool Shipped { get; set; }\n    public string? Carrier { get; set; }")));
+
+        after["App.Order|class"].ShouldNotBe(before["App.Order|class"]);
+        after["App.Order|Apply(OrderShipped)"].ShouldBe(before["App.Order|Apply(OrderShipped)"]);
+    }
+
+    [Fact]
+    public void partial_declarations_hash_the_same_in_either_file_order()
+    {
+        const string first = Events + @"
+public partial class Order
+{
+    public Guid Id { get; set; }
+    public void Apply(OrderShipped e) { }
+}
+";
+        const string second = @"
+using System;
+namespace App;
+
+public partial class Order
+{
+    public decimal Total { get; set; }
+    public static Order Create(OrderPlaced e) => new Order();
+}
+";
+        var one = hashesFor(compile("TestAssembly", ("/a/Order.cs", first), ("/b/Order.Create.cs", second)));
+        var two = hashesFor(compile("TestAssembly", ("/z/Order.Create.cs", second), ("/y/Order.cs", first)));
+
+        two.ShouldBe(one);
+        parse(one).Keys.OrderBy(x => x, StringComparer.Ordinal).ShouldBe([
+            "App.Order|Apply(OrderShipped)", "App.Order|Create(OrderPlaced)", "App.Order|class"
+        ]);
+    }
+
+    [Fact]
+    public void overloads_whose_parameter_types_share_a_short_name_are_told_apart()
+    {
+        const string source = Events + @"
+public class Tally
+{
+    public Guid Id { get; set; }
+    public void Apply(One.Counted e) { }
+    public void Apply(Two.Counted e) { }
+}
+" + "namespace One { public record Counted; }\nnamespace Two { public record Counted; }\n";
+
+        // The fixture's file-scoped namespace becomes a block, so the two namespaces can follow it
+        var keys = parse(hashesFor(source.Replace("namespace App;", "namespace App {") + "}")).Keys;
+
+        keys.ShouldContain(x => x.Contains("Apply(") && x.Contains("One.Counted"));
+        keys.ShouldContain(x => x.Contains("Apply(") && x.Contains("Two.Counted"));
+    }
+
+    [Fact]
+    public void a_generic_and_a_nested_type_are_named_as_the_runtime_names_them()
+    {
+        const string source = Events + @"
+public class Outer
+{
+    public class Inner<T>
+    {
+        public Guid Id { get; set; }
+        public void Apply(OrderShipped e) { }
+    }
+}
+";
+        parse(hashesFor(source)).Keys.ShouldContain("App.Outer+Inner`1|Apply(OrderShipped)");
+    }
+
+    [Fact]
+    public void a_factory_is_not_a_self_aggregating_type()
+    {
+        const string source = Events + @"
+public class Order { public Guid Id { get; set; } }
+
+public class OrderFactory
+{
+    public Order Create(OrderPlaced e) => new Order();
+}
+
+public class Unrelated : IDisposable
+{
+    public void Dispose() { }
+}
+";
+        hashesFor(source).ShouldBeNull();
+    }
+
+    [Fact]
+    public void nothing_is_emitted_when_jasperfx_events_has_no_attribute_for_it()
+    {
+        GeneratorHarness.GeneratedFileNamesWithoutJasperFxReference(@"
+namespace App;
+public record Started;
+public class Thing
+{
+    public System.Guid Id { get; set; }
+    public void Apply(Started e) { }
+}
+").ShouldNotContain(FileName);
+    }
+
+    [Theory]
+    [InlineData("Marten")]
+    [InlineData("Polecat")]
+    [InlineData("Fisher")]
+    [InlineData("Marten.EntityFrameworkCore")]
+    public void nothing_is_emitted_for_a_framework_assembly(string assemblyName)
+    {
+        hashesFor(compile(assemblyName, ("/src/App.cs", SelfAggregating))).ShouldBeNull();
+        hashesFor(compile(assemblyName + ".Tests", ("/src/App.cs", SelfAggregating))).ShouldNotBeNull();
+    }
+
+    [Fact]
+    public void nothing_is_emitted_for_an_assembly_marked_as_a_projection_framework()
+    {
+        const string marked = "[assembly: JasperFx.Events.Projections.Definitions.ProjectionFrameworkAssembly]\n";
+
+        hashesFor(compile("SharedProjections", ("/src/App.cs", marked + SelfAggregating))).ShouldBeNull();
+    }
+
+    [Fact]
+    public void the_generated_file_compiles_and_reports_nothing()
+    {
+        GeneratorHarness.GeneratedCodeErrors(SelfAggregating).ShouldBeEmpty();
+
+        var (diagnostics, _) = GeneratorHarness.Run(SelfAggregating);
+        diagnostics.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void an_edit_to_another_file_leaves_the_hashes_cached()
+    {
+        const string other = "namespace App; public static class Maths { public static int Next(int x) => x + 1; }";
+
+        var compilation = compile("TestAssembly", ("/src/Order.cs", SelfAggregating), ("/src/Maths.cs", other));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new AggregateEvolverGenerator().AsSourceGenerator()],
+            driverOptions: new GeneratorDriverOptions(IncrementalGeneratorOutputKind.None, trackIncrementalGeneratorSteps: true));
+
+        driver = driver.RunGenerators(compilation);
+
+        var otherTree = compilation.SyntaxTrees.Last();
+        var edited = otherTree.WithChangedText(Microsoft.CodeAnalysis.Text.SourceText.From(other.Replace("x + 1", "x + 2")));
+
+        driver = driver.RunGenerators(compilation.ReplaceSyntaxTree(otherTree, edited));
+
+        var outputs = driver.GetRunResult().Results.Single().TrackedSteps["JasperFxProjectionCodeHashes"]
+            .SelectMany(s => s.Outputs).ToArray();
+
+        outputs.ShouldNotBeEmpty();
+        outputs.ShouldAllBe(o => o.Reason == IncrementalStepRunReason.Cached || o.Reason == IncrementalStepRunReason.Unchanged);
+    }
+}

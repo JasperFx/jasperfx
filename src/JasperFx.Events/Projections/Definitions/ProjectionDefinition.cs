@@ -1,0 +1,356 @@
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+
+namespace JasperFx.Events.Projections.Definitions;
+
+/// <summary>
+/// How much of a projection's code the source generator saw (jasperfx#1575).
+/// </summary>
+public enum ProjectionCodeVisibility
+{
+    /// <summary>
+    /// Every class of the projection that an application can change was hashed at compile time.
+    /// </summary>
+    Visible,
+
+    /// <summary>
+    /// Some classes were hashed and some were not. <see cref="ProjectionDefinition.CodeNotes" /> names the ones
+    /// that were not.
+    /// </summary>
+    Partial,
+
+    /// <summary>
+    /// The source generator saw none of it: F#, an explicit <c>IProjection</c>, a class in an assembly built
+    /// without the generator. The definition holds structure only, and a comparison says so.
+    /// </summary>
+    NotVisible
+}
+
+/// <summary>
+/// The definition of one projection at one version, as readable components and not as one hash (jasperfx#1575,
+/// marten#6006). Two definitions are compared with <see cref="ProjectionDefinitionComparison.Compare" />, which
+/// lists the components that differ and says what kind of rebuild the change needs.
+/// </summary>
+/// <remarks>
+/// <para>
+/// <b>Structure</b> is read at runtime from types and member signatures: the document's members, the identity,
+/// the handled event types with their kinds of handler, the kinds of identity rule. <b>Code</b> is what
+/// JasperFx.Events.SourceGenerator hashed at compile time and wrote into the assembly as
+/// <see cref="ProjectionCodeHashAttribute" />. Nothing reads a method body at runtime.
+/// </para>
+/// <para>
+/// The name and the version are the key. A version bump is a new definition, not a changed one.
+/// </para>
+/// <para>
+/// A definition is immutable and compares by value. <see cref="ToJson" /> is the form to store or to check in:
+/// keys in ordinal order, one component per line, <c>\n</c> line endings on every platform.
+/// </para>
+/// </remarks>
+public sealed partial class ProjectionDefinition : IEquatable<ProjectionDefinition>
+{
+    private readonly SortedDictionary<string, string> _components;
+
+    public ProjectionDefinition(string name, uint version, int scheme, ProjectionCodeVisibility code,
+        IEnumerable<string> codeNotes, IEnumerable<KeyValuePair<string, string>> components,
+        IEnumerable<ProjectionDefinition>? members = null)
+    {
+        Name = name ?? throw new ArgumentNullException(nameof(name));
+        Version = version;
+        Scheme = scheme;
+        Code = code;
+        CodeNotes = codeNotes.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+        _components = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in components) _components[pair.Key] = pair.Value;
+
+        Members = (members ?? []).OrderBy(x => x.Name, StringComparer.Ordinal).ThenBy(x => x.Version).ToArray();
+    }
+
+    /// <summary>The projection's name. With <see cref="Version" />, the key of a definition.</summary>
+    public string Name { get; }
+
+    /// <summary>The projection's declared version.</summary>
+    public uint Version { get; }
+
+    /// <summary>
+    /// The hashing scheme of the code components, or 0 when there are none. Two definitions with different
+    /// schemes have code that cannot be compared.
+    /// </summary>
+    public int Scheme { get; }
+
+    /// <summary>How much of the projection's code the source generator saw.</summary>
+    public ProjectionCodeVisibility Code { get; }
+
+    /// <summary>
+    /// What the source generator did not see, and why. Empty when <see cref="Code" /> is
+    /// <see cref="ProjectionCodeVisibility.Visible" />.
+    /// </summary>
+    public IReadOnlyList<string> CodeNotes { get; }
+
+    /// <summary>
+    /// Every component by key, in ordinal order of the key. See <see cref="DefinitionKeys" /> for the keys.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Components => _components;
+
+    /// <summary>
+    /// For a composite projection, the definition of each member. A composite has one version for all of them.
+    /// </summary>
+    public IReadOnlyList<ProjectionDefinition> Members { get; }
+
+    /// <summary>Does the definition hold any code component?</summary>
+    public bool HasCode => _components.Keys.Any(DefinitionKeys.IsCode);
+
+    public bool Equals(ProjectionDefinition? other)
+    {
+        if (other is null) return false;
+        if (ReferenceEquals(this, other)) return true;
+
+        return Name == other.Name
+               && Version == other.Version
+               && Scheme == other.Scheme
+               && Code == other.Code
+               && CodeNotes.SequenceEqual(other.CodeNotes, StringComparer.Ordinal)
+               && _components.Count == other._components.Count
+               && _components.SequenceEqual(other._components)
+               && Members.SequenceEqual(other.Members);
+    }
+
+    public override bool Equals(object? obj) => Equals(obj as ProjectionDefinition);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Name, StringComparer.Ordinal);
+        hash.Add(Version);
+        foreach (var pair in _components)
+        {
+            hash.Add(pair.Key, StringComparer.Ordinal);
+            hash.Add(pair.Value, StringComparer.Ordinal);
+        }
+
+        return hash.ToHashCode();
+    }
+
+    public override string ToString() => $"{Name} (version {Version}, {_components.Count} components)";
+
+    /// <summary>
+    /// The definition as JSON, the same text for the same definition on every machine: keys in ordinal order,
+    /// one component per line, <c>\n</c> line endings, no trailing line feed.
+    /// </summary>
+    public string ToJson()
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, WriterOptions))
+        {
+            WriteTo(writer);
+        }
+
+        return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+    }
+
+    /// <summary>Read a definition written by <see cref="ToJson" />.</summary>
+    /// <exception cref="FormatException">The text is not a definition.</exception>
+    public static ProjectionDefinition FromJson(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return ReadFrom(document.RootElement);
+        }
+        catch (JsonException e)
+        {
+            throw new FormatException("This is not a projection definition: " + e.Message, e);
+        }
+    }
+
+    // '<', '>', '+' and '`' appear in type names and are left as they are, so the file reads. Nothing here is
+    // written into HTML.
+    internal static readonly JsonWriterOptions WriterOptions = new()
+    {
+        Indented = true,
+        IndentSize = 2,
+        NewLine = "\n",
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    internal void WriteTo(Utf8JsonWriter writer, string? store = null)
+    {
+        writer.WriteStartObject();
+
+        if (store != null) writer.WriteString("store", store);
+        writer.WriteString("name", Name);
+        writer.WriteNumber("version", Version);
+        writer.WriteNumber("scheme", Scheme);
+        writer.WriteString("code", codeText(Code));
+
+        if (CodeNotes.Count > 0)
+        {
+            writer.WriteStartArray("codeNotes");
+            foreach (var note in CodeNotes) writer.WriteStringValue(note);
+            writer.WriteEndArray();
+        }
+
+        writer.WriteStartObject("components");
+        foreach (var pair in _components) writer.WriteString(pair.Key, pair.Value);
+        writer.WriteEndObject();
+
+        if (Members.Count > 0)
+        {
+            writer.WriteStartArray("members");
+            foreach (var member in Members) member.WriteTo(writer);
+            writer.WriteEndArray();
+        }
+
+        writer.WriteEndObject();
+    }
+
+    internal static ProjectionDefinition ReadFrom(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            throw new FormatException("A projection definition is a JSON object.");
+        }
+
+        var name = element.TryGetProperty("name", out var nameElement) && nameElement.ValueKind == JsonValueKind.String
+            ? nameElement.GetString()!
+            : throw new FormatException("A projection definition needs a \"name\".");
+
+        var version = element.TryGetProperty("version", out var versionElement) && versionElement.TryGetUInt32(out var v)
+            ? v
+            : throw new FormatException($"The definition of projection '{name}' needs a \"version\".");
+
+        var scheme = element.TryGetProperty("scheme", out var schemeElement) && schemeElement.TryGetInt32(out var s) ? s : 0;
+
+        var code = element.TryGetProperty("code", out var codeElement)
+            ? parseCode(codeElement.GetString(), name)
+            : ProjectionCodeVisibility.NotVisible;
+
+        var notes = new List<string>();
+        if (element.TryGetProperty("codeNotes", out var notesElement) && notesElement.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var note in notesElement.EnumerateArray()) notes.Add(note.GetString() ?? string.Empty);
+        }
+
+        var components = new List<KeyValuePair<string, string>>();
+        if (element.TryGetProperty("components", out var componentsElement) &&
+            componentsElement.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in componentsElement.EnumerateObject())
+            {
+                components.Add(new KeyValuePair<string, string>(property.Name, property.Value.GetString() ?? string.Empty));
+            }
+        }
+
+        var members = new List<ProjectionDefinition>();
+        if (element.TryGetProperty("members", out var membersElement) && membersElement.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var member in membersElement.EnumerateArray()) members.Add(ReadFrom(member));
+        }
+
+        return new ProjectionDefinition(name, version, scheme, code, notes, components, members);
+    }
+
+    private static string codeText(ProjectionCodeVisibility code) => code switch
+    {
+        ProjectionCodeVisibility.Visible => "visible",
+        ProjectionCodeVisibility.Partial => "partial",
+        _ => "not visible"
+    };
+
+    private static ProjectionCodeVisibility parseCode(string? text, string name) => text switch
+    {
+        "visible" => ProjectionCodeVisibility.Visible,
+        "partial" => ProjectionCodeVisibility.Partial,
+        "not visible" => ProjectionCodeVisibility.NotVisible,
+        _ => throw new FormatException(
+            $"The definition of projection '{name}' has \"code\": \"{text}\". It is one of \"visible\", \"partial\" and \"not visible\".")
+    };
+}
+
+/// <summary>
+/// The keys of a <see cref="ProjectionDefinition" />'s components. A key is a kind, and for most kinds a subject
+/// after a colon: <c>document.member:Total</c>, <c>event:Orders.OrderPlaced</c>,
+/// <c>code:Orders.Order:Apply(OrderPlaced)</c>.
+/// </summary>
+public static class DefinitionKeys
+{
+    /// <summary>The kind of projection: <c>SingleStreamProjection</c>, <c>MultiStreamProjection</c>, ...</summary>
+    public const string Kind = "kind";
+
+    /// <summary><c>Inline</c> or <c>Async</c>.</summary>
+    public const string Lifecycle = "lifecycle";
+
+    /// <summary>The document type.</summary>
+    public const string Document = "document";
+
+    /// <summary>
+    /// <c>document.member:{path}</c> to the member's type. A member of a nested type is <c>Address.City</c>, and
+    /// one of a collection's element type is <c>Lines[].Sku</c>.
+    /// </summary>
+    public const string DocumentMember = "document.member:";
+
+    /// <summary>The identity type of the document.</summary>
+    public const string Identity = "identity";
+
+    /// <summary>How one identity's events are found. See <see cref="IdentityAccessClass" />.</summary>
+    public const string IdentityAccess = "identity.access";
+
+    /// <summary>
+    /// <c>identity.rule:{subject}</c> to the kinds of rule declared for it: <c>Identity</c>, <c>Identities</c>,
+    /// <c>IdentityFromStream</c>, <c>FanOut</c> for an event type; <c>IdentityFromTag</c> for
+    /// <c>tag:{tag type}</c>; <c>CustomGrouping</c>, a custom slicer and the tenancy grouping under their own
+    /// subjects.
+    /// </summary>
+    public const string IdentityRule = "identity.rule:";
+
+    /// <summary>
+    /// <c>event:{event type}</c> to its kinds of handler: <c>Apply</c>, <c>Create</c>, <c>ShouldDelete</c>,
+    /// <c>DeleteEvent</c>, <c>Project</c>, or <c>handled</c> when the type is handled in a way signatures do not
+    /// show (an <c>Evolve</c> method, <c>IncludeType</c>).
+    /// </summary>
+    public const string Event = "event:";
+
+    /// <summary><c>all</c> when the projection takes every event type.</summary>
+    public const string Events = "events";
+
+    /// <summary>The stream type the projection is filtered to, when it is.</summary>
+    public const string StreamTypeFilter = "filter.streamType";
+
+    /// <summary><c>true</c> when the projection reads archived events.</summary>
+    public const string IncludeArchived = "filter.includeArchived";
+
+    /// <summary><c>composite.stage:{n}</c> to the names of the stage's members.</summary>
+    public const string CompositeStage = "composite.stage:";
+
+    /// <summary>
+    /// <c>code:{type}:{component}</c> to a hash from the source generator. The component is a handler, such as
+    /// <c>Apply(OrderPlaced)</c>, or <c>class</c> for the rest of the class.
+    /// </summary>
+    public const string Code = "code:";
+
+    /// <summary>Is this the key of a code component?</summary>
+    public static bool IsCode(string key) => key.StartsWith(Code, StringComparison.Ordinal);
+
+    /// <summary>The type a code component belongs to: <c>Orders.Order</c> of <c>code:Orders.Order:Apply(OrderPlaced)</c>.</summary>
+    public static string CodeOwner(string key)
+    {
+        if (!IsCode(key)) return string.Empty;
+
+        // The component never holds a colon outside its parameter list, and a type name can ("global::" is not
+        // written), so the owner ends at the last colon before the first parenthesis.
+        var parenthesis = key.IndexOf('(', Code.Length);
+        var end = parenthesis < 0 ? key.Length - 1 : parenthesis;
+        var colon = key.LastIndexOf(':', end);
+
+        return colon <= Code.Length ? key[Code.Length..] : key[Code.Length..colon];
+    }
+
+    /// <summary>The handler or <c>class</c> of a code component.</summary>
+    public static string CodeComponent(string key)
+    {
+        var owner = CodeOwner(key);
+        var start = Code.Length + owner.Length + 1;
+        return start <= key.Length ? key[start..] : string.Empty;
+    }
+}

@@ -160,14 +160,14 @@ public class EventSlicer<TDoc, TId, TQuerySession>: IEventSlicer<TDoc, TId, TQue
     public EventSlicer<TDoc, TId, TQuerySession> Identity<TEvent>(Func<TEvent, TId> identityFunc) where TEvent : notnull
     {
         _groupers.Add((events, grouping) => grouping.AddEvents(identityFunc, events));
-        _rules.Delegate($"Identity<{typeof(TEvent).ShortNameInCode()}>(...)");
+        _rules.Delegate("Identity", typeof(TEvent));
         return this;
     }
 
     public EventSlicer<TDoc, TId, TQuerySession> Identities<TEvent>(Func<TEvent, IReadOnlyList<TId>> identitiesFunc) where TEvent : notnull
     {
         _groupers.Add((events, grouping) => grouping.AddEvents(identitiesFunc, events));
-        _rules.Delegate($"Identities<{typeof(TEvent).ShortNameInCode()}>(...)");
+        _rules.Delegate("Identities", typeof(TEvent));
         return this;
     }
 
@@ -204,7 +204,7 @@ public class EventSlicer<TDoc, TId, TQuerySession>: IEventSlicer<TDoc, TId, TQue
     public EventSlicer<TDoc, TId, TQuerySession> CustomGrouping(IJasperFxAggregateGrouper<TId, TQuerySession> grouper)
     {
         _lookupGroupers.Add(grouper);
-        _rules.CustomGrouping($"custom grouping ({grouper.GetType().ShortNameInCode()})");
+        _rules.CustomGrouping($"custom grouping ({grouper.GetType().ShortNameInCode()})", grouper.GetType());
 
         return this;
     }

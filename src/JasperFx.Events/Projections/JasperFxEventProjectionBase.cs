@@ -31,10 +31,30 @@ public abstract class JasperFxEventProjectionBase<TOperations, TQuerySession> :
     IInlineProjection<TOperations>,
     IEntityStorage<TOperations>,
     IJasperFxProjection<TOperations>,
-    IEventEnrichment<TQuerySession> where TOperations : TQuerySession, IStorageOperations
+    IEventEnrichment<TQuerySession>,
+    Definitions.IProjectionDefinitionSource where TOperations : TQuerySession, IStorageOperations
 {
     private readonly EventProjectionApplication<TOperations> _application;
     public Type ProjectionType => GetType();
+
+    /// <summary>
+    /// jasperfx#1575: the handled event types with their kinds of handler, and the code hashes of the projection
+    /// class. The documents an event projection writes are not part of its definition yet.
+    /// </summary>
+    void Definitions.IProjectionDefinitionSource.DescribeDefinition(Definitions.ProjectionDefinitionBuilder builder)
+    {
+        var eventTypes = IncludedEventTypes.Distinct().ToArray();
+        if (eventTypes.Length == 0)
+        {
+            builder.HandlesEveryEvent();
+        }
+        else
+        {
+            builder.HandlersFromSignatures(eventTypes, null, [GetType()], "Project", "Transform");
+        }
+
+        builder.CodeOfProjection(GetType());
+    }
 
     public JasperFxEventProjectionBase()
     {

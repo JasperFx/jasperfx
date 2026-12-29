@@ -1,0 +1,61 @@
+namespace JasperFx.Events.Projections.Definitions;
+
+/// <summary>
+/// One part of a projection's code, hashed by JasperFx.Events.SourceGenerator at compile time (jasperfx#1575,
+/// marten#6006). A projection's definition reads these back, so that a change to a handler body shows up as a
+/// changed component without anything reading a method body at runtime.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The generator emits one attribute per conventional handler of a projection class or of a self-aggregating
+/// type (<c>Apply(OrderPlaced)</c>, <c>Create(OrderPlaced)</c>, <c>ShouldDelete(OrderCancelled)</c>,
+/// <c>Evolve(...)</c>, <c>Project(...)</c>), and one named <see cref="ClassComponent" /> for everything else in
+/// the class: constructors, <c>Identity&lt;T&gt;(...)</c> lambdas, fields, helper methods.
+/// </para>
+/// <para>
+/// The hash is over the tokens of the declaration without whitespace and comments, so reformatting does not
+/// change it. Renaming a local does. It does not follow calls: a helper method in another class can change
+/// without changing any hash.
+/// </para>
+/// <para>
+/// The type is named by string because an attribute at assembly scope cannot name a private nested or
+/// <c>file</c> type with <c>typeof</c>.
+/// </para>
+/// </remarks>
+[AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
+public sealed class ProjectionCodeHashAttribute : Attribute
+{
+    /// <summary>The component that covers everything in a class but its conventional handlers.</summary>
+    public const string ClassComponent = "class";
+
+    /// <summary>The hashing scheme this version of JasperFx.Events understands.</summary>
+    public const int CurrentScheme = 1;
+
+    public ProjectionCodeHashAttribute(string typeName, string component, string hash)
+    {
+        TypeName = typeName;
+        Component = component;
+        Hash = hash;
+    }
+
+    /// <summary>
+    /// The <see cref="Type.FullName" /> of the projection class or aggregate the code belongs to. For a generic
+    /// type, the name of its generic type definition.
+    /// </summary>
+    public string TypeName { get; }
+
+    /// <summary>
+    /// <c>Apply(OrderPlaced)</c> and the like for a handler, named by the method and its parameter types, or
+    /// <see cref="ClassComponent" />.
+    /// </summary>
+    public string Component { get; }
+
+    /// <summary>The hash, as lower-case hexadecimal.</summary>
+    public string Hash { get; }
+
+    /// <summary>
+    /// How the hash was computed. Two hashes made under different schemes cannot be compared, and a comparison
+    /// says so instead of reporting a change.
+    /// </summary>
+    public int Scheme { get; set; } = CurrentScheme;
+}
