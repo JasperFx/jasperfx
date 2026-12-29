@@ -1311,6 +1311,15 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsRebuildByIdentityFromTags => false;
 
     /// <summary>
+    /// True in a store that can run one projection as several shards, each with a range of the streams
+    /// (<see cref="AsyncOptions.ShardCount" />, marten#6005): its loader reads only the streams of a shard whose key is
+    /// a <see cref="SliceRange" />, its projection registry has no <c>ShardCountRefusal</c>, and the teardown of a
+    /// rebuild removes the progress of every number of shards the projection version had. Gates
+    /// <see cref="ShardCountCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsShardCount => false;
+
+    /// <summary>
     /// jasperfx#1321: how many rows the queues of a shard's rebuild by identity hold, over the plan of every tenant
     /// and whatever state a row is in, finished ones included if the store keeps them. Only called when
     /// <see cref="SupportsRebuildByIdentity" /> is true.

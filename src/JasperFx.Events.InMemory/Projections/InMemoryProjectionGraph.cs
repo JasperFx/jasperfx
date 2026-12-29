@@ -52,6 +52,9 @@ public class InMemoryProjectionGraph
     protected override bool CanStoreRollouts => true;
 
     /// <inheritdoc />
+    protected override string? ShardCountRefusal => null;
+
+    /// <inheritdoc />
     protected override void onAddProjection(object projection)
     {
         if (projection is ProjectionBase projectionBase)
