@@ -1193,14 +1193,17 @@ public abstract class ParkedIdentityCompliance<TFixture, TOperations, TQuerySess
 
         var parked = await aTowerAsync(ticks(2));
         var bystander = await aTowerAsync(ticks(1));
-        var daemon = await StartDaemonAsync();
+        await StartDaemonAsync();
         await WaitForNonStaleProjectionDataAsync(_timeout);
 
+        // A running daemon could read the event before it is unreadable, and then nothing parks
+        await StopDaemonAsync();
         await appendAsync(parked, new ParkTicked(), new ParkTicked());
         var unreadable = (await streamAsync(parked)).Last().Sequence - 1;
         await theFixture.MakeEventUnreadableAsync(unreadable);
         await appendAsync(bystander, new ParkTicked());
 
+        var daemon = await StartDaemonAsync();
         await WaitForNonStaleProjectionDataAsync(_timeout);
 
         var row = (await parkedRowsAsync(ParkingWatchtowerProjection.ProjectionName)).ShouldHaveSingleItem();
