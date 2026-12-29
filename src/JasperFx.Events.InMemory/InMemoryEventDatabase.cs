@@ -191,7 +191,14 @@ public sealed class InMemoryEventDatabase : IEventDatabase
     /// <inheritdoc />
     public Task<RebuildByIdentityStatus?> ReadRebuildByIdentityStatusAsync(ShardName shard,
         CancellationToken token = default)
-        => Task.FromResult(_store.RebuildPlanFor(shard)?.Status);
+        => Task.FromResult(RebuildByIdentityStatus.RollUp(shard,
+            _store.RebuildPlansFor(shard).Select(x => x.Status).ToArray()));
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<RebuildByIdentityStatus>> ReadRebuildByIdentityPlansAsync(ShardName shard,
+        CancellationToken token = default)
+        => Task.FromResult<IReadOnlyList<RebuildByIdentityStatus>>(
+            _store.RebuildPlansFor(shard).Select(x => x.Status).ToArray());
 
     // ---- marten#6003: parked identities ----
 

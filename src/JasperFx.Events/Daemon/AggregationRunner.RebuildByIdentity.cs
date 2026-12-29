@@ -76,7 +76,26 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 .ConfigureAwait(false);
         }
 
+        // The same for the events the source could not read and left out. One event may be reported for several
+        // identities of the page.
+        foreach (var unreadable in page.SelectMany(x => x.Unreadable).DistinctBy(x => (x.TenantId, x.Sequence)))
+        {
+            agent.MarkSkipped(unreadable.Sequence);
+            await agent.RecordDeadLetterEventAsync(deadLetterFor(unreadable, plan.Shard)).ConfigureAwait(false);
+        }
+
         return outcomesOf(identities);
+    }
+
+    private static DeadLetterEvent deadLetterFor(UnreadableEvent unreadable, ShardName shard)
+    {
+        var failure = unreadable.Exception as EventDeserializationFailureException ??
+                      new EventDeserializationFailureException(unreadable.Sequence, unreadable.EventTypeName,
+                          unreadable.Exception);
+
+        var letter = failure.ToDeadLetterEvent(shard);
+        letter.TenantId ??= unreadable.TenantId;
+        return letter;
     }
 
     private static RebuildIdentityOutcome[] outcomesOf(IEnumerable<PageIdentity> identities)

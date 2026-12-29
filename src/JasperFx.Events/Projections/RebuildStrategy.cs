@@ -1,7 +1,14 @@
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Aggregation;
+using JasperFx.Events.Subscriptions;
 
 namespace JasperFx.Events.Projections;
+
+// A composite, for code that holds one without its session pair
+internal interface IHasProjectionMembers
+{
+    IEnumerable<(string Name, AsyncOptions Options)> MemberOptions();
+}
 
 /// <summary>
 /// jasperfx#1321: the order a projection rebuild applies events in.
@@ -51,6 +58,15 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
         ArgumentNullException.ThrowIfNull(store);
 
         var requested = options.RebuildStrategy ?? store.DefaultRebuildStrategy;
+
+        // A composite runs its members in its own shard, so what a member's own options ask for is never read. It is
+        // still somebody asking, and is told why not.
+        var askingMembers = projection is IHasProjectionMembers composite
+            ? composite.MemberOptions().Where(x => x.Options.RebuildStrategy == RebuildStrategy.ByIdentity)
+                .Select(x => x.Name).ToArray()
+            : [];
+        if (askingMembers.Length > 0) requested = RebuildStrategy.ByIdentity;
+
         if (requested == RebuildStrategy.BySequence)
         {
             return new RebuildStrategyDecision(requested, RebuildStrategy.BySequence,
@@ -60,6 +76,24 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
         if (!store.SupportsRebuildByIdentity)
         {
             return fallBack($"The event store {store.GetType().FullNameInCode()} does not support rebuilding by identity.");
+        }
+
+        if (projection is IHasProjectionMembers)
+        {
+            var reason =
+                "A composite projection is rebuilt as a whole and by sequence: its members run in stages over one pass of the events, and a later stage reads what the stages before it wrote for the same events.";
+            return fallBack(askingMembers.Length == 0
+                ? reason
+                : $"{reason} {nameof(AsyncOptions.RebuildStrategy)} on the options of its member{(askingMembers.Length == 1 ? "" : "s")} {string.Join(", ", askingMembers.Select(x => $"'{x}'"))} has no effect.");
+        }
+
+        // An Inline projection is written with the events. Nothing stops it while the rebuild runs, or while an
+        // unfinished one waits to be resumed, and nothing applies what came after the ceiling when the rebuild is
+        // done. A resumed rebuild would write documents that end at the ceiling over ones that are newer.
+        if (projection is ISubscriptionSource { Lifecycle: ProjectionLifecycle.Inline })
+        {
+            return fallBack(
+                "An Inline projection is rebuilt by sequence in this version. It is written together with the events, so it has no shard to stop while a rebuild by identity is under way or waits to be resumed, and none to apply the events after the rebuild's ceiling.");
         }
 
         if (projection is not IHasIdentityAccess { IdentityAccess: { } access })

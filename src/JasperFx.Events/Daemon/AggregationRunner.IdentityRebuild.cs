@@ -79,7 +79,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         {
             entry.Multi = true;
             entry.Scan = ticket.Request.ByScan;
-            entry.Resume = parked != null && ticket.Request.ResumesParkedIdentity && !entry.Scan;
+            entry.Resume = parked != null && ticket.Request.ResumesParkedIdentity && !entry.Scan &&
+                           !parked.WasParkedByARebuild;
         }
 
         lock (_identityRebuildLock)

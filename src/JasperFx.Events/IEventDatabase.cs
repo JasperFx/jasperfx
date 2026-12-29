@@ -793,11 +793,27 @@ public interface IEventDatabase
         => Task.FromResult<long?>(null);
 
     /// <summary>
-    ///     jasperfx#1321: the stored plan of a shard's rebuild by identity, or null when it has none. Works from any
+    ///     jasperfx#1321: where a shard's rebuild by identity stands, or null when it has none. Works from any
     ///     process, also while no node runs the rebuild. The daemon reads it before it starts a shard, so it should
     ///     cost one indexed read.
     /// </summary>
+    /// <remarks>
+    ///     A rebuild is one plan per tenant, which is one plan everywhere but under conjoined tenancy. This is the
+    ///     shard's plans as one status, by the rules of <see cref="RebuildByIdentityStatus.RollUp" />: with a single
+    ///     plan that plan's, with several their sum, which a store can read with one aggregate over the shard's plan
+    ///     rows. The shard doesn't start while it is unfinished. See <see cref="ReadRebuildByIdentityPlansAsync" /> for
+    ///     each tenant's.
+    /// </remarks>
     Task<RebuildByIdentityStatus?> ReadRebuildByIdentityStatusAsync(ShardName shard, CancellationToken token = default)
         => throw new NotSupportedException(
             $"{GetType().FullName} does not rebuild projections by identity (jasperfx#1321).");
+
+    /// <summary>
+    ///     jasperfx#1321: every plan of a shard's rebuild by identity, one for each tenant, or none. For a monitoring
+    ///     tool that shows a conjoined rebuild tenant by tenant. By default the one status
+    ///     <see cref="ReadRebuildByIdentityStatusAsync" /> answers, which is right wherever a rebuild is a single plan.
+    /// </summary>
+    async Task<IReadOnlyList<RebuildByIdentityStatus>> ReadRebuildByIdentityPlansAsync(ShardName shard,
+        CancellationToken token = default)
+        => await ReadRebuildByIdentityStatusAsync(shard, token).ConfigureAwait(false) is { } status ? [status] : [];
 }

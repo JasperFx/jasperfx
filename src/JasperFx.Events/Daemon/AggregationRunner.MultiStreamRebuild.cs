@@ -129,16 +129,12 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         long after;
         long? silentThrough;
 
-        // jasperfx#1321: an identity that a rebuild by identity parked has no document at all, and its resume point is
-        // the rebuild's ceiling. Resuming from "no document" would lose everything below it, so fold from nothing,
-        // silently up to the resume point. A slice index may no longer hold those events, but such a projection
-        // doesn't rebuild by identity.
-        var resume = entry.Resume && parked != null;
-        if (resume && parked!.ResumeAfter > 0 && identitySources is { SliceIndex: false })
-        {
-            var stored = await storage.LoadManyAsync([entry.Id], cancellation).ConfigureAwait(false);
-            resume = stored.ContainsKey(entry.Id);
-        }
+        // jasperfx#1321: an identity that a rebuild by identity parked was never folded by it. Whatever document it has
+        // is the one from before the rebuild, or none at all, and its resume point is the rebuild's ceiling. A resume
+        // fold would start from that document, or from nothing, and lose every event below the ceiling. So it folds
+        // from nothing, silently up to the resume point, like a rebuild of the identity. The parked row itself says
+        // which kind it is, see ParkedIdentity.WasParkedByARebuild.
+        var resume = entry.Resume && parked is { WasParkedByARebuild: false };
 
         Func<Task<(TDoc? Snapshot, IEvent? Last, bool FoldedAnything)>> start;
 
