@@ -222,6 +222,15 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                     .ConfigureAwait(false);
                 await drainRebuildAgentsAsync([agent], shardTimeout).ConfigureAwait(false);
             }).ConfigureAwait(false);
+
+        // marten#6006: every plan that was unfinished is done now, or the replay above threw. Reported for each
+        // tenant slot that was resumed, and with no tenant for the store-global shard. Under per-tenant partitioning
+        // a resume cannot say that the whole store was rebuilt: the rebuild that was interrupted may never have
+        // reached the tenants after the one it stopped at.
+        foreach (var tenant in unfinished.Select(x => x.Shard.Name.TenantId).Distinct().ToArray())
+        {
+            await reportRebuiltAsync(source.Name, tenant, token).ConfigureAwait(false);
+        }
     }
 
     public async Task AbandonRebuildAsync(string projectionName, string? tenantId, CancellationToken token)

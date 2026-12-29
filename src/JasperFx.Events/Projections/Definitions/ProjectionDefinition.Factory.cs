@@ -72,7 +72,13 @@ public sealed partial class ProjectionDefinition
             builder.Set(DefinitionKeys.IdentityAccess, identified.IdentityAccess.Class.ToString());
         }
 
-        if (source is IProjectionDefinitionSource described)
+        // A projection registered through a wrapper (an explicit IProjection in ProjectionWrapper) describes
+        // itself when it can. The name, version, lifecycle and filters above stay the wrapper's, which is what
+        // was registered.
+        var described = source as IProjectionDefinitionSource
+                        ?? (source as IProjectionWrapper)?.InnerProjection as IProjectionDefinitionSource;
+
+        if (described != null)
         {
             described.DescribeDefinition(builder);
         }

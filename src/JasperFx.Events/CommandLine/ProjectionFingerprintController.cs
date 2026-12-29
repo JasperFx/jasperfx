@@ -13,18 +13,28 @@ public interface IProjectionFingerprintView
     void WriteCheck(ProjectionDefinitionCheck check, bool failed);
     void WriteMessage(string message);
     void WriteError(string message);
+
+    /// <summary>Ask before <c>--accept</c> changes what a store has recorded. False when nobody can answer.</summary>
+    bool Confirm(string question);
 }
 
 /// <summary>
 /// <c>projections fingerprint</c> (jasperfx#1575): print the definition of every projection in the application,
 /// write them to a lock file with <c>--write</c>, or compare the build with a lock file with <c>--check</c> and
-/// fail when they differ. It asks each event store for <see cref="IEventStore.ProjectionDefinitions" /> and
-/// nothing else: no database is opened, no daemon is started and the host is never started.
+/// fail when they differ. For these it asks each event store for <see cref="IEventStore.ProjectionDefinitions" />
+/// and nothing else: no database is opened, no daemon is started and the host is never started.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The check is for a pull request. A change to a projection that leaves the lock file as it was fails the
 /// build, and the output says, per projection, which components changed and what the change needs: nothing, a
 /// backfill of a member, a re-fold, or a new version.
+/// </para>
+/// <para>
+/// <c>--accept &lt;projection&gt;</c> is the one mode that needs a database (marten#6006). On a store that tracks
+/// projection definitions it records the definition the projection runs under now as the one its documents were
+/// built under, through <see cref="IEventStore.AcceptProjectionDefinitionAsync" />.
+/// </para>
 /// </remarks>
 public class ProjectionFingerprintController
 {
@@ -37,8 +47,106 @@ public class ProjectionFingerprintController
         _view = view;
     }
 
+    /// <summary>
+    /// Run the action. Only <c>--accept</c> waits on anything: printing, writing and checking need no database
+    /// and are done by <see cref="Execute" />.
+    /// </summary>
+    public Task<bool> ExecuteAsync(ProjectionInput input, CancellationToken token = default)
+    {
+        return input.AcceptFlag.IsNotEmpty() ? acceptAsync(input, token) : Task.FromResult(Execute(input));
+    }
+
+    private async Task<bool> acceptAsync(ProjectionInput input, CancellationToken token)
+    {
+        if (input.WriteFlag.IsNotEmpty() || input.CheckFlag.IsNotEmpty())
+        {
+            _view.WriteError("Use --accept by itself, without --write or --check.");
+            return false;
+        }
+
+        if (input.TenantFlag.IsNotEmpty())
+        {
+            _view.WriteError("A definition is accepted for a database, not for one tenant, so --tenant doesn't apply. Use --database to name one database.");
+            return false;
+        }
+
+        if (input.ProjectionFlag.IsNotEmpty() && !input.ProjectionFlag.EqualsIgnoreCase(input.AcceptFlag))
+        {
+            _view.WriteError("The projection is named twice, with different names. Name it once, after --accept.");
+            return false;
+        }
+
+        IEnumerable<IEventStore> stores = _stores;
+        if (_stores.Count > 1 && input.StoreFlag.IsNotEmpty())
+        {
+            stores = stores.Where(x => ProjectionSelection.MatchesStore(x.Subject, input.StoreFlag));
+        }
+
+        // The stores that register the projection, with its name as it is registered
+        var targets = new List<(IEventStore Store, string Name)>();
+        foreach (var store in stores)
+        {
+            IReadOnlyList<ProjectionDefinition> definitions;
+            try
+            {
+                definitions = store.ProjectionDefinitions();
+            }
+            catch (NotSupportedException)
+            {
+                continue;
+            }
+
+            if (definitions.FirstOrDefault(x => x.Name.EqualsIgnoreCase(input.AcceptFlag)) is { } definition)
+            {
+                targets.Add((store, definition.Name));
+            }
+        }
+
+        if (targets.Count == 0)
+        {
+            _view.WriteError($"No projection named '{input.AcceptFlag}' is registered.");
+            return false;
+        }
+
+        var database = input.DatabaseFlag.IsNotEmpty() ? input.DatabaseFlag : null;
+        var where = database == null ? "every database" : $"database '{database}'";
+        var name = targets[0].Name;
+
+        if (!input.YesFlag && !_view.Confirm(
+                $"Accept the definition that projection '{name}' runs under now, in {where} of {string.Join(", ", targets.Select(x => x.Store.Subject))}? Its documents are then taken as built under that definition, without a rebuild."))
+        {
+            return false;
+        }
+
+        foreach (var (store, registered) in targets)
+        {
+            try
+            {
+                await store.AcceptProjectionDefinitionAsync(registered, database, token).ConfigureAwait(false);
+            }
+            catch (NotSupportedException e)
+            {
+                _view.WriteError(e.Message);
+                return false;
+            }
+
+            _view.WriteMessage($"Accepted the current definition of projection '{registered}' in {where} of {store.Subject}");
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Print, write or check the definitions. No database is opened.
+    /// </summary>
     public bool Execute(ProjectionInput input)
     {
+        if (input.AcceptFlag.IsNotEmpty())
+        {
+            _view.WriteError("--accept writes to a database. Run it through ExecuteAsync.");
+            return false;
+        }
+
         if (input.WriteFlag.IsNotEmpty() && input.CheckFlag.IsNotEmpty())
         {
             _view.WriteError("Use either --write or --check, not both.");
@@ -195,4 +303,15 @@ internal class ProjectionFingerprintView : IProjectionFingerprintView
     public void WriteMessage(string message) => AnsiConsole.MarkupLine($"[gray]{Markup.Escape(message)}[/]");
 
     public void WriteError(string message) => AnsiConsole.MarkupLine($"[red]{Markup.Escape(message)}[/]");
+
+    public bool Confirm(string question)
+    {
+        if (Console.IsInputRedirected)
+        {
+            WriteError("There's nobody to confirm this change. Run it again with --yes.");
+            return false;
+        }
+
+        return AnsiConsole.Confirm(Markup.Escape(question), defaultValue: false);
+    }
 }

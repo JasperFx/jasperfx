@@ -55,8 +55,10 @@ public class ProjectionFingerprintControllerTests : IDisposable
 
     private bool execute(params string[] args) => executeAgainst([theStore()], args);
 
+    // Through ExecuteAsync, as the command runs it. Only --accept waits on anything.
     private bool executeAgainst(IEventStore[] stores, params string[] args)
-        => new ProjectionFingerprintController(stores, theView).Execute(parse(args));
+        => new ProjectionFingerprintController(stores, theView)
+            .ExecuteAsync(parse(args), TestContext.Current.CancellationToken).GetAwaiter().GetResult();
 
     [Fact]
     public void the_command_line_of_the_issue()
@@ -235,8 +237,139 @@ public class ProjectionFingerprintControllerTests : IDisposable
             .ShouldBe(["ProjectionDefinitions", "get_Subject"]);
     }
 
+    // ---- --accept (marten#6006): the one mode that writes to a database ----
+
+    [Fact]
+    public void the_command_line_of_accept()
+    {
+        var input = parse("fingerprint", "--accept", "orders", "--database", "db1", "--yes");
+
+        input.Action.ShouldBe(ProjectionAction.fingerprint);
+        input.AcceptFlag.ShouldBe("orders");
+        input.DatabaseFlag.ShouldBe("db1");
+        input.YesFlag.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task accept_asks_first_and_then_tells_the_store()
+    {
+        var store = theStore();
+        theView.Answer = true;
+
+        executeAgainst([store], "fingerprint", "--accept", "ORDERS").ShouldBeTrue();
+
+        theView.Questions.Single().ShouldContain("Accept the definition that projection 'orders' runs under now, in every database of marten://main");
+
+        // By the name as it is registered, and for every database
+        await store.Received(1).AcceptProjectionDefinitionAsync("orders", null, Arg.Any<CancellationToken>());
+        theView.Messages.Single().ShouldStartWith("Accepted the current definition of projection 'orders' in every database of");
+    }
+
+    [Fact]
+    public async Task accept_for_one_database_without_a_question()
+    {
+        var store = theStore();
+
+        executeAgainst([store], "fingerprint", "--accept", "orders", "--database", "db1", "--yes").ShouldBeTrue();
+
+        theView.Questions.ShouldBeEmpty();
+        await store.Received(1).AcceptProjectionDefinitionAsync("orders", "db1", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task an_accept_that_is_not_confirmed_changes_nothing()
+    {
+        var store = theStore();
+        theView.Answer = false;
+
+        executeAgainst([store], "fingerprint", "--accept", "orders").ShouldBeFalse();
+
+        await store.DidNotReceiveWithAnyArgs().AcceptProjectionDefinitionAsync(default!, default, default);
+    }
+
+    [Fact]
+    public async Task accept_of_a_projection_that_is_not_registered_is_refused()
+    {
+        var store = theStore();
+
+        executeAgainst([store], "fingerprint", "--accept", "nothing", "--yes").ShouldBeFalse();
+
+        theView.Errors.Single().ShouldBe("No projection named 'nothing' is registered.");
+        await store.DidNotReceiveWithAnyArgs().AcceptProjectionDefinitionAsync(default!, default, default);
+    }
+
+    [Fact]
+    public void accept_on_a_store_that_does_not_track_definitions_says_so()
+    {
+        var store = theStore();
+        store.AcceptProjectionDefinitionAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns<Task>(_ => throw new NotSupportedException("This store does not track projection definitions"));
+
+        executeAgainst([store], "fingerprint", "--accept", "orders", "--yes").ShouldBeFalse();
+
+        theView.Errors.Single().ShouldBe("This store does not track projection definitions");
+        theView.Messages.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task accept_goes_to_every_store_that_registers_the_projection_unless_one_is_named()
+    {
+        var main = theStore();
+        var other = theStore("marten://other");
+
+        executeAgainst([main, other], "fingerprint", "--accept", "orders", "--yes").ShouldBeTrue();
+        await main.Received(1).AcceptProjectionDefinitionAsync("orders", null, Arg.Any<CancellationToken>());
+        await other.Received(1).AcceptProjectionDefinitionAsync("orders", null, Arg.Any<CancellationToken>());
+
+        executeAgainst([main, other], "fingerprint", "--accept", "orders", "--store", "marten://other", "--yes").ShouldBeTrue();
+        await main.Received(1).AcceptProjectionDefinitionAsync("orders", null, Arg.Any<CancellationToken>());
+        await other.Received(2).AcceptProjectionDefinitionAsync("orders", null, Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("--write")]
+    [InlineData("--check")]
+    public async Task accept_stands_alone(string flag)
+    {
+        var store = theStore();
+
+        executeAgainst([store], "fingerprint", "--accept", "orders", flag, theLockFile, "--yes").ShouldBeFalse();
+
+        theView.Errors.Single().ShouldBe("Use --accept by itself, without --write or --check.");
+        File.Exists(theLockFile).ShouldBeFalse();
+        await store.DidNotReceiveWithAnyArgs().AcceptProjectionDefinitionAsync(default!, default, default);
+    }
+
+    [Fact]
+    public void accept_is_for_a_database_and_not_for_a_tenant()
+    {
+        executeAgainst([theStore()], "fingerprint", "--accept", "orders", "--tenant", "t1", "--yes").ShouldBeFalse();
+
+        theView.Errors.Single().ShouldContain("--tenant doesn't apply");
+    }
+
+    [Fact]
+    public void the_synchronous_entry_point_never_accepts()
+    {
+        var store = theStore();
+
+        new ProjectionFingerprintController([store], theView).Execute(parse("fingerprint", "--accept", "orders", "--yes"))
+            .ShouldBeFalse();
+
+        store.ReceivedCalls().Select(x => x.GetMethodInfo().Name).ShouldNotContain("AcceptProjectionDefinitionAsync");
+    }
+
     private sealed class RecordingView : IProjectionFingerprintView
     {
+        public bool Answer { get; set; }
+        public List<string> Questions { get; } = new();
+
+        public bool Confirm(string question)
+        {
+            Questions.Add(question);
+            return Answer;
+        }
+
         public ProjectionDefinitionLock? Definitions { get; private set; }
         public ProjectionDefinitionCheck? Check { get; private set; }
         public bool? Failed { get; private set; }

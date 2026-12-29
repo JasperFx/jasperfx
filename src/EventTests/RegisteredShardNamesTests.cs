@@ -156,6 +156,33 @@ public class RegisteredShardNamesTests
             .Message.ShouldContain(nameof(BareEventStore));
     }
 
+    // marten#6006: accepting a definition needs a store that tracks them
+    [Fact]
+    public void a_store_that_does_not_track_definitions_refuses_to_accept_one()
+    {
+        IEventStore bare = new BareEventStore();
+        IEventStore generic = new ShardRegistryEventStore();
+
+        Should.Throw<NotSupportedException>(() => bare.AcceptProjectionDefinitionAsync("orders", null, CancellationToken.None))
+            .Message.ShouldContain("does not track projection definitions");
+        Should.Throw<NotSupportedException>(() => generic.AcceptProjectionDefinitionAsync("orders", null, CancellationToken.None))
+            .Message.ShouldContain(nameof(ShardRegistryEventStore));
+    }
+
+    // marten#6006: the two steps the daemon gives a store do nothing until a store implements them
+    [Fact]
+    public async Task the_steps_around_a_shard_start_and_a_rebuild_default_to_nothing()
+    {
+        IEventStore<FakeOperations, FakeSession> store = new ShardRegistryEventStore();
+        var database = NSubstitute.Substitute.For<IEventDatabase>();
+
+        await store.BeforeShardStartAsync(database, new ShardName("orders"), ShardExecutionMode.Continuous,
+            CancellationToken.None);
+        await store.AfterProjectionRebuiltAsync(database, "orders", null, CancellationToken.None);
+
+        NSubstitute.SubstituteExtensions.ReceivedCalls(database).ShouldBeEmpty();
+    }
+
     [Fact]
     public void the_generic_interface_answers_from_its_own_registry()
     {

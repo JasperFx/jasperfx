@@ -86,6 +86,16 @@ By default any difference fails the check, also one that needs nothing, because 
 
 The command builds your application's host and never starts it. It asks each event store for its registered projections and for nothing else. No connection is opened, no schema is checked and no daemon runs, so a CI job without a database can run it.
 
+### Accepting a change
+
+An event store can also record definitions in its database, and report at startup when a projection changed without a version bump. Its documents are then a mix of two definitions, until the projection is rebuilt. When you know the documents are right as they are, for example after a refactor, accept the definition instead:
+
+```bash
+dotnet run -- projections fingerprint --accept CustomerTotals
+```
+
+This is the one mode that writes to a database. It asks before it changes anything, unless you pass `--yes`. `--database` names one database, and without it every database of the store is meant. A store that doesn't track definitions answers that it doesn't.
+
 ## The lock file
 
 The file is JSON, written the same way on every machine: keys in order, one component per line, line feeds.
@@ -224,5 +234,27 @@ var toStore = evaluation.ToStore;
 
 - After a change without a version bump the documents are a mix of two definitions (`IsMixed`). That stays so until a rebuild of the projection finishes or somebody accepts it, and the store then calls `Accept()`.
 - `Superseded` means this node runs a definition that another node has already replaced. It is reported and nothing is refused.
+
+**The daemon's steps.** Three members let a store act at the right moments. All have a default, so a store that doesn't track definitions implements none of them.
+
+```cs
+// On IEventStore<TOperations, TQuerySession>. Awaited when the daemon is about to start a shard,
+// before it reads where the shard starts. Does nothing by default.
+Task BeforeShardStartAsync(IEventDatabase database, ShardName name, ShardExecutionMode mode,
+    CancellationToken token);
+
+// On IEventStore<TOperations, TQuerySession>. Awaited once when a rebuild of a projection has
+// finished on a database. Does nothing by default.
+Task AfterProjectionRebuiltAsync(IEventDatabase database, string projectionName, string? tenantId,
+    CancellationToken token);
+
+// On IEventStore. What `projections fingerprint --accept` calls. Throws NotSupportedException by default.
+Task AcceptProjectionDefinitionAsync(string projectionName, string? databaseIdentifier,
+    CancellationToken token);
+```
+
+- `BeforeShardStartAsync` is where a store calls `StoredProjectionDefinition.Evaluate()`. An exception it throws fails the start of that one shard: the other shards start, and a start of the shard by name throws a `ShardStartException` with the store's exception inside. It runs after the checks that refuse a start outright, so a shard with an unfinished rebuild by identity never reaches it.
+- `AfterProjectionRebuiltAsync` is where a store calls `Accept()`. It is called for a rebuild by sequence, a rebuild by identity and a resumed one. It isn't called for a rebuild that failed, timed out, was cancelled or abandoned, or that found no events. `tenantId` is set when only one tenant was rebuilt. An exception it throws is logged and doesn't fail the rebuild, which is done by then.
+- `AcceptProjectionDefinitionAsync` does by hand what a finished rebuild does. `databaseIdentifier` is null for every database of the store.
 
 An assembly that ships projection base classes for others marks itself with `[assembly: ProjectionFrameworkAssembly]`, so that its own code is left out of every definition. JasperFx.Events, Marten, Polecat and Fisher are known by name.

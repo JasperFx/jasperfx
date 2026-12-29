@@ -178,6 +178,25 @@ public class ProjectionDefinitionBuildingTests
         definition.Components[DefinitionKeys.Lifecycle].ShouldBe("Async");
     }
 
+    // An explicit projection registered through ProjectionWrapper, such as a store's EF Core projection, can
+    // describe itself. The wrapper is what was registered, so the name, version and lifecycle stay its own.
+    [Fact]
+    public void an_explicit_projection_that_describes_itself_is_asked_through_its_wrapper()
+    {
+        var wrapper = new ProjectionWrapper<FakeOperations, FakeSession>(new DefDescribedProjection(), ProjectionLifecycle.Inline);
+
+        var definition = ProjectionDefinition.For(wrapper);
+
+        definition.Name.ShouldBe(wrapper.Name);
+        definition.Components[DefinitionKeys.Lifecycle].ShouldBe("Inline");
+        definition.Components["table"].ShouldBe("order_rows");
+        definition.Components[DefinitionKeys.Event + Ns + "DefOrderPlaced"].ShouldBe("handled");
+
+        // It is a class, written in C#, with nothing the generator hashes, and it says so itself
+        definition.Code.ShouldBe(ProjectionCodeVisibility.NotVisible);
+        definition.CodeNotes.Single().ShouldBe("DefDescribedProjection maps events to rows in code the generator does not hash");
+    }
+
     [Fact]
     public void handlers_the_source_generator_did_not_see_are_stated()
     {

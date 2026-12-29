@@ -2,6 +2,7 @@ using JasperFx.Events;
 using JasperFx.Events.Aggregation;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Projections.Composite;
+using JasperFx.Events.Projections.Definitions;
 
 namespace EventTests.Projections.Definitions;
 
@@ -109,6 +110,22 @@ public class DefExplicitProjection : IJasperFxProjection<FakeOperations>
     public Task ApplyAsync(FakeOperations operations, IReadOnlyList<IEvent> events, CancellationToken cancellation)
     {
         return Task.CompletedTask;
+    }
+}
+
+// An explicit projection that describes itself, as a store's own projection type would
+public class DefDescribedProjection : IJasperFxProjection<FakeOperations>, IProjectionDefinitionSource
+{
+    public Task ApplyAsync(FakeOperations operations, IReadOnlyList<IEvent> events, CancellationToken cancellation)
+    {
+        return Task.CompletedTask;
+    }
+
+    public void DescribeDefinition(ProjectionDefinitionBuilder builder)
+    {
+        builder.Set("table", "order_rows");
+        builder.Handler(typeof(DefOrderPlaced), "handled");
+        builder.CodeNotVisible("DefDescribedProjection maps events to rows in code the generator does not hash");
     }
 }
 

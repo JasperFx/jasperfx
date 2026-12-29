@@ -110,7 +110,7 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("wait", longAliasOnly: true)]
     public int? WaitFlag { get; set; }
 
-    [Description("With the floor or parked action: don't ask for confirmation before changing anything")]
+    [Description("With the floor or parked action, or fingerprint --accept: don't ask for confirmation before changing anything")]
     [FlagAlias("yes", longAliasOnly: true)]
     public bool YesFlag { get; set; }
 
@@ -131,6 +131,10 @@ public class ProjectionInput: NetCoreInput
     [Description("With the fingerprint action and --check: what fails the check. Any (the default) is any difference, Refold only a change that needs a re-fold or a new version, NewVersion only one that needs a new version")]
     [FlagAlias("fail-on", longAliasOnly: true)]
     public JasperFx.Events.Projections.Definitions.ProjectionCheckFailOn FailOnFlag { get; set; }
+
+    [Description("With the fingerprint action: on an event store that tracks projection definitions, take the definition this projection runs under now as the one its documents were built under. The one fingerprint mode that needs a database. Use --database for one database, and --yes to skip the confirmation")]
+    [FlagAlias("accept", longAliasOnly: true)]
+    public string? AcceptFlag { get; set; }
 
     [Description("Maximum number of projections to rebuild concurrently within a single database. Caps the per-database rebuild fan-out for one-off operational rebuilds. Default is unbounded.")]
     [FlagAlias("max-concurrent", longAliasOnly: true)]
