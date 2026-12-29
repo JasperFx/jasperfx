@@ -1301,6 +1301,16 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsRebuildByIdentity => false;
 
     /// <summary>
+    /// True in a store that also rebuilds an <c>IdentityFromTag&lt;TTag&gt;()</c> projection one tag value at a time
+    /// (jasperfx#1570): it answers true for <see cref="IdentityAccessClass.Tag" /> in
+    /// <see cref="IEventStore.SupportsRebuildByIdentityFor" />, and its source queues the values of
+    /// <see cref="RebuildByIdentityRequest.TagTypes" /> and loads the events that carry them, with their tags. Needs
+    /// <see cref="SupportsRebuildByIdentity" />. Gates
+    /// <see cref="RebuildByIdentityFromTagCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsRebuildByIdentityFromTags => false;
+
+    /// <summary>
     /// jasperfx#1321: how many rows the queues of a shard's rebuild by identity hold, over the plan of every tenant
     /// and whatever state a row is in, finished ones included if the store keeps them. Only called when
     /// <see cref="SupportsRebuildByIdentity" /> is true.

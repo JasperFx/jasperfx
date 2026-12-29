@@ -6,6 +6,7 @@ using JasperFx.Events.Daemon;
 using JasperFx.Events.Descriptors;
 using JasperFx.Events.Grouping;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Tags;
 using Shouldly;
 
 namespace EventTests.Daemon.Parking;
@@ -15,6 +16,8 @@ public readonly record struct OrderNumber(Guid Value);
 public readonly record struct OrderCode(string Value);
 
 public readonly record struct SeatNumber(int Value);
+
+public readonly record struct ServiceDay(DateOnly Value);
 
 public record OrderPlaced(Guid OrderId);
 
@@ -172,8 +175,16 @@ public class parked_identity_contracts
         { 9876543210L, "9876543210", "long" },
         { new OrderNumber(Guid.Parse("8b1d3e0c-5a5b-4c1e-9a0e-2a3b4c5d6e7f")), "8b1d3e0c-5a5b-4c1e-9a0e-2a3b4c5d6e7f", "guid" },
         { new OrderCode("ABC"), "ABC", "string" },
-        { new SeatNumber(-42), "-42", "int" }
+        { new SeatNumber(-42), "-42", "int" },
+        { new DateOnly(2026, 2, 3), "2026-02-03", "date" },
+        { new ServiceDay(new DateOnly(2026, 2, 3)), "2026-02-03", "date" }
     };
+
+    // jasperfx#1570: a store lists tag values by their stored text, and the ticket has to be the same text
+    [Theory]
+    [MemberData(nameof(Identities))]
+    public void identity_text_is_the_text_of_a_tag_value(object identity, string text, string _)
+        => TagValueCodec.Format(ParkedIdentityText.Unwrap(identity)).ShouldBe(text);
 
     [Theory]
     [MemberData(nameof(Identities))]

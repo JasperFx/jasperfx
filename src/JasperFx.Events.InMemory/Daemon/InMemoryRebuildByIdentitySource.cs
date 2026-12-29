@@ -4,9 +4,11 @@ using JasperFx.Events.Projections;
 namespace JasperFx.Events.InMemory.Daemon;
 
 /// <summary>
-/// jasperfx#1321: rebuilds by identity over the in-memory store's streams, one plan for each tenant that has any.
+/// jasperfx#1321: rebuilds by identity over the in-memory store's streams, or its events' tag values (jasperfx#1570),
+/// one plan for each tenant that has any. What an identity is, only the store's two reads know:
+/// <see cref="InMemoryDocumentStore.QueueIdentities" /> and <see cref="InMemoryDocumentStore.EventsForRebuildPage" />.
 /// </summary>
-internal sealed class InMemoryStreamRebuildSource(InMemoryDocumentStore store) : IRebuildByIdentitySource
+internal sealed class InMemoryRebuildByIdentitySource(InMemoryDocumentStore store) : IRebuildByIdentitySource
 {
     public async Task<IReadOnlyList<RebuildByIdentityPlan>> PrepareAsync(RebuildByIdentityRequest request,
         CancellationToken token)
@@ -28,7 +30,7 @@ internal sealed class InMemoryStreamRebuildSource(InMemoryDocumentStore store) :
                 => new(new RebuildByIdentityStatus(request.Shard, RebuildByIdentityState.Rebuilding, request.Ceiling,
                     queue.Count, 0, 0, startedAt, EventsApplied: 0) { TenantId = tenantId }, queue);
 
-            var seeded = store.QueueStreams(request).ToDictionary(x => x.Key, x => planOf(x.Key, x.Value));
+            var seeded = store.QueueIdentities(request).ToDictionary(x => x.Key, x => planOf(x.Key, x.Value));
 
             // Nothing to rebuild is still a rebuild, with one empty plan
             if (seeded.Count == 0)

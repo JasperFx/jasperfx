@@ -152,6 +152,19 @@ public interface IEventStore
     bool SupportsRebuildByIdentity => false;
 
     /// <summary>
+    ///     jasperfx#1570: can this store rebuild by identity a projection that finds one identity's events this way?
+    ///     The default is <see cref="SupportsRebuildByIdentity" /> for identities that are streams
+    ///     (<see cref="Projections.IdentityAccessClass.SingleStream" /> and
+    ///     <see cref="Projections.IdentityAccessClass.Stream" />), and false for everything else. A store whose
+    ///     <see cref="RebuildByIdentitySourceFor" /> also queues tag values answers true for
+    ///     <see cref="Projections.IdentityAccessClass.Tag" />. A projection whose class the store doesn't support is
+    ///     rebuilt by sequence, with the reason on <see cref="Projections.RebuildStrategyDecision.Reason" />. The
+    ///     other classes are rebuilt by sequence in this version, whatever a store answers for them.
+    /// </summary>
+    bool SupportsRebuildByIdentityFor(IdentityAccessClass access)
+        => SupportsRebuildByIdentity && access is IdentityAccessClass.SingleStream or IdentityAccessClass.Stream;
+
+    /// <summary>
     ///     jasperfx#1321: the strategy of a projection that sets none. A store that supports rebuilding by identity
     ///     returns its <see cref="Daemon.DaemonSettings.DefaultRebuildStrategy" />.
     /// </summary>
@@ -159,7 +172,10 @@ public interface IEventStore
 
     /// <summary>
     ///     jasperfx#1321: the plan and queue storage of rebuilds by identity in <paramref name="database" />, and the
-    ///     reads behind it.
+    ///     reads behind it. One source for every class of <see cref="SupportsRebuildByIdentityFor" />: the plans and
+    ///     queues are the same for all, and <see cref="IRebuildByIdentitySource.PrepareAsync" /> and
+    ///     <see cref="IRebuildByIdentitySource.LoadEventsAsync" /> are told the class by
+    ///     <see cref="RebuildByIdentityRequest.IdentityAccess" />.
     /// </summary>
     IRebuildByIdentitySource RebuildByIdentitySourceFor(IEventDatabase database)
         => throw new NotSupportedException(

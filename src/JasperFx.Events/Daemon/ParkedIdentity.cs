@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Tags;
 
 namespace JasperFx.Events.Daemon;
 
@@ -32,14 +33,16 @@ public sealed record ParkedIdentity
 
     /// <summary>
     /// The identity in its native type: a <see cref="Guid" />, <see cref="string" />, <see cref="int" />,
-    /// <see cref="long" />, or the projection's strong-typed identifier.
+    /// <see cref="long" />, <see cref="DateOnly" />, or the projection's strong-typed identifier.
     /// </summary>
     public required object Identity { get; init; }
 
     /// <summary>The canonical text of the unwrapped identity. See <see cref="ParkedIdentityText" />.</summary>
     public required string IdentityText { get; init; }
 
-    /// <summary><c>guid</c>, <c>string</c>, <c>int</c> or <c>long</c>: the type of the unwrapped identity.</summary>
+    /// <summary>
+    /// <c>guid</c>, <c>string</c>, <c>int</c>, <c>long</c> or <c>date</c>: the type of the unwrapped identity.
+    /// </summary>
     public required string IdentityType { get; init; }
 
     /// <summary>
@@ -256,7 +259,9 @@ public sealed record UnreadableEvent(
 /// <summary>
 /// The canonical text form of a parked identity (marten#6003), shared by every store so a row written by one
 /// process reads the same in another: a <see cref="Guid" /> as <c>"D"</c>, numbers in the invariant culture, a
-/// strong-typed identifier unwrapped to its simple value first.
+/// <see cref="DateOnly" /> as <c>yyyy-MM-dd</c>, a strong-typed identifier unwrapped to its simple value first. It is
+/// also the text of a <see cref="RebuildIdentityTicket" />, and for a tag value the same as
+/// <see cref="Tags.TagValueCodec.Format" />.
 /// </summary>
 [UnconditionalSuppressMessage("Trimming", "IL2072:DynamicallyAccessedMembers",
     Justification = "The identity is a projection's own identity type, preserved where the projection is registered.")]
@@ -267,7 +272,7 @@ public static class ParkedIdentityText
     {
         ArgumentNullException.ThrowIfNull(identity);
 
-        if (identity is Guid or string or int or long) return identity;
+        if (identity is Guid or string or int or long or DateOnly) return identity;
 
         if (StrongTypedIdResolver.TryResolve(identity.GetType(), out var info, StrongTypedIdStyle.AnyType))
         {
@@ -287,12 +292,13 @@ public static class ParkedIdentityText
             string text => text,
             int number => number.ToString(CultureInfo.InvariantCulture),
             long number => number.ToString(CultureInfo.InvariantCulture),
+            DateOnly date => TagValueCodec.Format(date),
             var other => throw new ArgumentOutOfRangeException(nameof(identity),
                 $"{other.GetType().FullNameInCode()} is not an identity a parked row can hold.")
         };
     }
 
-    /// <summary><c>guid</c>, <c>string</c>, <c>int</c> or <c>long</c>.</summary>
+    /// <summary><c>guid</c>, <c>string</c>, <c>int</c>, <c>long</c> or <c>date</c>.</summary>
     public static string TypeNameOf(object identity)
     {
         return Unwrap(identity) switch
@@ -301,6 +307,7 @@ public static class ParkedIdentityText
             string => "string",
             int => "int",
             long => "long",
+            DateOnly => "date",
             var other => throw new ArgumentOutOfRangeException(nameof(identity),
                 $"{other.GetType().FullNameInCode()} is not an identity a parked row can hold.")
         };
@@ -319,6 +326,7 @@ public static class ParkedIdentityText
         if (identityType == typeof(string)) return text;
         if (identityType == typeof(int)) return int.Parse(text, CultureInfo.InvariantCulture);
         if (identityType == typeof(long)) return long.Parse(text, CultureInfo.InvariantCulture);
+        if (identityType == typeof(DateOnly)) return TagValueCodec.Parse(text, typeof(DateOnly));
 
         if (StrongTypedIdResolver.TryResolve(identityType, out var info, StrongTypedIdStyle.AnyType))
         {

@@ -119,6 +119,10 @@ public class identity_rebuild_compliance
 public class rebuild_by_identity_compliance
     : RebuildByIdentityCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// jasperfx#1570: the same with DCB tag values for identities
+public class rebuild_by_identity_from_tag_compliance
+    : RebuildByIdentityFromTagCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 // jasperfx#1215 / #1222: the reference store for the event-range marks, the stored-event rewrite and the backfill
 public class event_range_mark_compliance
     : EventRangeMarkCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;

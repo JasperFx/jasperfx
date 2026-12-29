@@ -10,8 +10,10 @@ namespace JasperFx.Events.Aggregation;
 // slicer over them to keep the identity's, unless a slice index is replayed "as recorded", in which case the indexed
 // events are the identity's.
 public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOperations, TQuerySession>
-    : IIdentityEventReader<TOperations, TQuerySession>
+    : IIdentityEventReader<TOperations, TQuerySession>, IHasIdentitySources
 {
+    IdentitySourcePlan IHasIdentitySources.IdentitySources => IdentitySources;
+
     /// <summary>How this projection finds one identity's events.</summary>
     internal virtual IdentitySourcePlan IdentitySources => Scope == AggregationScope.SingleStream
         ? IdentitySourcePlan.ForStream(IdentityAccess)
