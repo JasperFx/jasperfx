@@ -590,10 +590,20 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             {
                 _logger.LogInformation("Starting optimized rebuild for projection/subscription {ShardName}",
                     Name.Identity);
-                using var cancellationSource =
-                    CancellationTokenSource.CreateLinkedTokenSource(request.Cancellation);
-                cancellationSource.CancelAfter(timeout);
-                await executor.StartAsync(request, this, cancellationSource.Token).ConfigureAwait(false);
+                if (executor is IHasIdleTimeout idle)
+                {
+                    // jasperfx#1321: a rebuild by identity is under the timeout page by page, not as a whole. It can
+                    // be far larger than anything a fixed time fits, and what it has done is kept either way.
+                    idle.IdleTimeout = timeout;
+                    await executor.StartAsync(request, this, request.Cancellation).ConfigureAwait(false);
+                }
+                else
+                {
+                    using var cancellationSource =
+                        CancellationTokenSource.CreateLinkedTokenSource(request.Cancellation);
+                    cancellationSource.CancelAfter(timeout);
+                    await executor.StartAsync(request, this, cancellationSource.Token).ConfigureAwait(false);
+                }
 
                 // jasperfx#1277: a replay executor reports a failed page by pausing or stopping this agent, not by
                 // throwing, and nothing on this branch waits on _rebuild. Throw the shard's failure here, as the

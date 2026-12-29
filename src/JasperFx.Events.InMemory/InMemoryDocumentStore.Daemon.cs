@@ -102,7 +102,9 @@ public partial class InMemoryDocumentStore
     internal Task TeardownProjectionAsync(string projectionName, CancellationToken token)
     {
         var found = Projections.TryFindProjection(projectionName, out var source);
-        var published = found ? source!.PublishedTypes().ToArray() : [];
+
+        // TeardownDataOnRebuild off: the rebuild writes over the documents that are there
+        var published = found && source!.Options.TeardownDataOnRebuild ? source.PublishedTypes().ToArray() : [];
         uint? version = found ? source!.Version : null;
 
         return CommitAtomicallyAsync(_ =>

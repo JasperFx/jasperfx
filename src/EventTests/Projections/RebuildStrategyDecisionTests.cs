@@ -2,6 +2,7 @@ using EventTests.Daemon;
 using JasperFx.Events;
 using JasperFx.Events.Aggregation;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 using NSubstitute;
 using Shouldly;
 
@@ -72,6 +73,65 @@ public class RebuildStrategyDecisionTests
         var decision = decide(new RebuiltCountProjection(), 12);
         decision.FellBack.ShouldBeTrue();
         decision.Reason.ShouldContain("starts at sequence 12");
+    }
+
+    // Written with the events, it has no shard to stop for the rebuild and none to carry on after the ceiling
+    [Fact]
+    public void not_an_inline_projection()
+    {
+        var decision = decide(new RebuiltCountProjection { Lifecycle = ProjectionLifecycle.Inline });
+
+        decision.Requested.ShouldBe(RebuildStrategy.ByIdentity);
+        decision.Effective.ShouldBe(RebuildStrategy.BySequence);
+        decision.FellBack.ShouldBeTrue();
+        decision.Reason.ShouldContain("Inline");
+
+        decide(new RebuiltCountProjection { Lifecycle = ProjectionLifecycle.Async }).Effective
+            .ShouldBe(RebuildStrategy.ByIdentity);
+    }
+
+    [Fact]
+    public void not_a_composite_and_the_reason_is_about_rebuilding()
+    {
+        var composite = new CompositeProjection<FakeOperations, FakeSession>("Composite");
+        composite.StageFor(1).Add(new RebuiltCountProjection());
+
+        var decision = decide(composite);
+
+        decision.FellBack.ShouldBeTrue();
+        decision.Reason.ShouldContain("rebuilt as a whole and by sequence");
+        decision.Reason.ShouldNotContain("park");
+    }
+
+    // The composite's shard is built from the composite's own options, so nothing else reads the member's
+    [Fact]
+    public void a_member_of_a_composite_that_asks_is_told_why_not()
+    {
+        theOptions.RebuildStrategy = null;
+        var composite = new CompositeProjection<FakeOperations, FakeSession>("Composite");
+        composite.StageFor(1).Add(new RebuiltCountProjection());
+        composite.StageFor(1).Add(new NamedCountProjection());
+
+        var decision = decide(composite);
+
+        decision.Requested.ShouldBe(RebuildStrategy.ByIdentity);
+        decision.Effective.ShouldBe(RebuildStrategy.BySequence);
+        decision.FellBack.ShouldBeTrue();
+        decision.Reason.ShouldContain($"'{RebuiltCountProjection.ProjectionName}'");
+        decision.Reason.ShouldNotContain("NamedCount");
+    }
+
+    [Fact]
+    public void a_composite_nobody_asked_about_is_no_fallback()
+    {
+        theOptions.RebuildStrategy = null;
+        var composite = new CompositeProjection<FakeOperations, FakeSession>("Composite");
+        composite.StageFor(1).Add(new NamedCountProjection());
+
+        var decision = decide(composite);
+
+        decision.Requested.ShouldBe(RebuildStrategy.BySequence);
+        decision.FellBack.ShouldBeFalse();
     }
 
     [Fact]

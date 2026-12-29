@@ -84,6 +84,9 @@ public partial class RebuildByIdentityBalanceProjection : ComplianceBalanceProje
 {
     public const string ProjectionName = "RebuildByIdentityBalance";
 
+    /// <summary>Streams whose events throw when applied.</summary>
+    public static readonly ConcurrentDictionary<Guid, bool> Poisoned = new();
+
     public RebuildByIdentityBalanceProjection()
     {
         Name = ProjectionName;
@@ -92,7 +95,15 @@ public partial class RebuildByIdentityBalanceProjection : ComplianceBalanceProje
         IdentityFromStream<CounterTicked>();
     }
 
-    public void Apply(CounterTicked e, ComplianceBalance balance) => balance.Amount++;
+    public void Apply(IEvent<CounterTicked> e, ComplianceBalance balance)
+    {
+        if (Poisoned.ContainsKey(e.StreamId))
+        {
+            throw new InvalidOperationException($"Stream {e.StreamId} is poisoned");
+        }
+
+        balance.Amount++;
+    }
 }
 
 #endregion
@@ -108,8 +119,7 @@ public partial class RebuildByIdentityBalanceProjection : ComplianceBalanceProje
 /// after a crash, because everything the next run reads was committed.
 /// </para>
 /// <para>
-/// Not covered: a database per tenant, where every database has its own plan and queue as it has its own events, and
-/// two runners racing over one queue, which needs a batch the suite can't build.
+/// Not covered: a database per tenant, where every database has its own plan and queue as it has its own events.
 /// </para>
 /// </remarks>
 [RequiresCapability("SupportsRebuildByIdentity")]
@@ -151,6 +161,21 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         config.SchemaName = "compliance_rebuild_by_identity_partitioned";
         config.ConjoinedEventTenancy = true;
         config.TenantPartitionedEvents = true;
+    };
+
+    // The balances keep their documents over a rebuild, which then writes over what is there
+    private static readonly Action<ComplianceStoreConfig> _keptDocumentsConfiguration = config =>
+    {
+        config.SchemaName = "compliance_rebuild_by_identity_kept";
+
+        config.AddEventType<CounterTicked>();
+        config.AddEventType<CounterPoisoned>();
+        config.AddEventType<CounterClosed>();
+        config.AddEventType<CounterNoted>();
+
+        var balances = new RebuildByIdentityBalanceProjection();
+        balances.Options.TeardownDataOnRebuild = false;
+        config.AddProjection(balances, ProjectionLifecycle.Async);
     };
 
     // A grouping that can't be turned around, so there is no way to list its identities
@@ -623,21 +648,44 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         status.Completed.ShouldBe(6);
     }
 
+    // Abandoning leaves the projection empty at sequence 0. Started there, its shard would read every event as if it
+    // were new and run every side effect again, and a host with a coordinator starts it within seconds.
     [Fact]
-    public async Task abandoning_drops_the_queue_and_lets_the_shard_start_from_nothing()
+    public async Task abandoning_removes_what_was_rebuilt_and_the_shard_stays_stopped_until_a_rebuild()
     {
         SkipUnlessSupported();
         var rebuild = await anInterruptedRebuildAsync();
+        RebuildByIdentityCounterProjection.SideEffects.Clear();
 
         await rebuild.Daemon.AbandonRebuildAsync(Counter, null, Cancellation);
 
-        (await statusAsync(Counter)).ShouldBeNull();
+        var abandoned = (await statusAsync(Counter)).ShouldNotBeNull();
+        abandoned.State.ShouldBe(RebuildByIdentityState.Abandoned);
+        abandoned.IsUnfinished.ShouldBeTrue();
         (await progressAsync(Counter)).ShouldBe(0);
         foreach (var id in rebuild.All) (await loadAsync<ComplianceWatchtower>(id)).ShouldBeNull();
+
+        // Nothing is left to resume, and the shard is told what to do instead
         await Should.ThrowAsync<InvalidOperationException>(() =>
             rebuild.Daemon.ResumeRebuildAsync(Counter, null, _timeout, Cancellation));
+        var refused = await Should.ThrowAsync<ShardStartException>(() =>
+            rebuild.Daemon.StartAgentAsync(shardFor(Counter), Cancellation));
+        refused.Reason.ShouldBe(ShardStartFailureReason.RebuildIncomplete);
+        refused.IsTransient.ShouldBeFalse();
+        refused.Message.ShouldContain("RebuildProjectionAsync()");
+
+        // Abandoning again is harmless
+        await rebuild.Daemon.AbandonRebuildAsync(Counter, null, Cancellation);
+        (await statusAsync(Counter)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Abandoned);
+
+        // A rebuild is the way on, and it runs no side effects
+        await rebuild.Daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+        (await statusAsync(Counter)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Completed);
+        await theDocumentsMatchTheirStreamsAsync(rebuild.All);
+        foreach (var id in rebuild.All) RebuildByIdentityCounterProjection.SideEffects.ContainsKey(id).ShouldBeFalse();
 
         await rebuild.Daemon.StartAgentAsync(shardFor(Counter), Cancellation);
+        await appendAsync(rebuild.Done[0], ticks(1));
         await WaitForNonStaleProjectionDataAsync(_timeout);
         await theDocumentsMatchTheirStreamsAsync(rebuild.All);
     }
@@ -681,28 +729,29 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
             EventTypes = [typeof(CounterTicked), typeof(CounterPoisoned), typeof(CounterClosed)]
         };
 
-        var plan = await source.PrepareAsync(request, Cancellation);
+        var plan = (await source.PrepareAsync(request, Cancellation)).ShouldHaveSingleItem();
         plan.Resumed.ShouldBeFalse();
         plan.Ceiling.ShouldBe(ceiling);
         plan.Status.Total.ShouldBe(3);
 
-        var tickets = await source.NextIdentitiesAsync(plan, 2, Cancellation);
+        var tickets = await source.NextIdentitiesAsync(plan, null, 2, Cancellation);
         tickets.Select(x => x.Identity).ShouldBe([ids[2].ToString("D"), ids[1].ToString("D")]);
         tickets.ShouldAllBe(x => x.Attempts == 0);
 
         // Asking doesn't take them off the queue
-        (await source.NextIdentitiesAsync(plan, 2, Cancellation)).ShouldBe(tickets);
+        (await source.NextIdentitiesAsync(plan, null, 2, Cancellation)).ShouldBe(tickets);
 
         await source.FailAsync(plan, tickets[0], new DivideByZeroException("boom"), Cancellation);
         await aStreamAsync(ticks(1));
         await appendAsync(ids[2], ticks(1));
 
-        var again = await source.PrepareAsync(request with { Ceiling = ceiling + 100 }, Cancellation);
+        var again = (await source.PrepareAsync(request with { Ceiling = ceiling + 100 }, Cancellation))
+            .ShouldHaveSingleItem();
         again.Resumed.ShouldBeTrue();
         again.Ceiling.ShouldBe(ceiling);
         again.Status.Total.ShouldBe(3);
 
-        var first = (await source.NextIdentitiesAsync(again, 1, Cancellation)).Single();
+        var first = (await source.NextIdentitiesAsync(again, null, 1, Cancellation)).Single();
         first.ShouldBe(tickets[0] with { Attempts = 1 });
 
         // Nor does it load what came after the ceiling
@@ -713,17 +762,148 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         loaded.Events.ShouldAllBe(x => x.Sequence <= ceiling);
 
         // Not while identities are pending
-        await Should.ThrowAsync<Exception>(() => source.CompleteAsync(again, Cancellation));
+        await Should.ThrowAsync<Exception>(() => source.CompleteAsync([again], Cancellation));
 
         await source.BeginAbandonAsync(request.Shard, Cancellation);
         (await statusAsync(Counter)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Abandoned);
 
-        var fresh = await source.PrepareAsync(request, Cancellation);
+        var fresh = (await source.PrepareAsync(request, Cancellation)).ShouldHaveSingleItem();
         fresh.Resumed.ShouldBeFalse();
-        (await source.NextIdentitiesAsync(fresh, 1, Cancellation)).Single().Attempts.ShouldBe(0);
+        (await source.NextIdentitiesAsync(fresh, null, 1, Cancellation)).Single().Attempts.ShouldBe(0);
 
         await source.AbandonAsync(request.Shard, Cancellation);
         (await statusAsync(Counter)).ShouldBeNull();
+    }
+
+    // The source of a stopped store, a request for the counters up to where their shard got, and the shard's name
+    private async Task<(IRebuildByIdentitySource Source, RebuildByIdentityRequest Request)> aSourceAsync()
+    {
+        await aCaughtUpDaemonAsync();
+        await StopDaemonAsync();
+
+        var source = EventStore.RebuildByIdentitySourceFor(await theDatabaseAsync());
+        var request = new RebuildByIdentityRequest(shardFor(Counter), await progressAsync(Counter),
+            IdentityAccess.SingleStream)
+        {
+            IdentityType = typeof(Guid),
+            EventTypes = [typeof(CounterTicked), typeof(CounterPoisoned), typeof(CounterClosed)]
+        };
+
+        return (source, request);
+    }
+
+    // What a page of the daemon does to the queue, without its documents: one batch that holds only the completion
+    private async Task commitPageAsync(IRebuildByIdentitySource source, RebuildByIdentityPlan plan,
+        params RebuildIdentityTicket[] tickets)
+    {
+        var range = new EventRange(plan.Shard, plan.Ceiling) { WritesProgression = false };
+        await using var batch = await Store.StartProjectionBatchAsync(range, await theDatabaseAsync(),
+            ShardExecutionMode.Rebuild, new AsyncOptions(), Cancellation);
+        source.EnlistCompletion(batch, plan, tickets.Select(x => new RebuildIdentityOutcome(x, 1)).ToArray());
+        await batch.ExecuteAsync(Cancellation);
+    }
+
+    [Fact]
+    public async Task a_page_begins_after_the_ticket_it_is_asked_for()
+    {
+        SkipUnlessSupported();
+
+        await streamsAsync(5);
+        var (source, request) = await aSourceAsync();
+        var plan = (await source.PrepareAsync(request, Cancellation)).ShouldHaveSingleItem();
+
+        var all = await source.NextIdentitiesAsync(plan, null, 10, Cancellation);
+        all.Count.ShouldBe(5);
+
+        // Page by page, as the daemon asks: the start of the queue, then after the last ticket it finished
+        var first = await source.NextIdentitiesAsync(plan, null, 2, Cancellation);
+        first.ShouldBe(all.Take(2).ToList());
+        var second = await source.NextIdentitiesAsync(plan, first[^1], 2, Cancellation);
+        second.ShouldBe(all.Skip(2).Take(2).ToList());
+        (await source.NextIdentitiesAsync(plan, second[^1], 2, Cancellation)).ShouldBe(all.Skip(4).ToList());
+        (await source.NextIdentitiesAsync(plan, all[^1], 2, Cancellation)).ShouldBeEmpty();
+
+        // The source keeps no place of its own: the same question has the same answer
+        (await source.NextIdentitiesAsync(plan, first[^1], 2, Cancellation)).ShouldBe(second);
+
+        // Nothing at or before the ticket comes back, pending or not
+        (await source.NextIdentitiesAsync(plan, all[0], 1, Cancellation)).ShouldBe([all[1]]);
+
+        // Once a page is committed, the start of the queue is the first identity still pending
+        await commitPageAsync(source, plan, first.ToArray());
+        (await source.NextIdentitiesAsync(plan, null, 2, Cancellation)).ShouldBe(second);
+        (await source.NextIdentitiesAsync(plan, first[^1], 2, Cancellation)).ShouldBe(second);
+        (await statusAsync(Counter)).ShouldNotBeNull().Completed.ShouldBe(2);
+    }
+
+    // Another node that still believes it is running the rebuild. Its page rolls back whole.
+    [Fact]
+    public async Task a_page_somebody_else_finished_does_not_commit()
+    {
+        SkipUnlessSupported();
+
+        await streamsAsync(2);
+        var (source, request) = await aSourceAsync();
+        var plan = (await source.PrepareAsync(request, Cancellation)).ShouldHaveSingleItem();
+        var ticket = (await source.NextIdentitiesAsync(plan, null, 1, Cancellation)).Single();
+
+        await commitPageAsync(source, plan, ticket);
+        await Should.ThrowAsync<Exception>(() => commitPageAsync(source, plan, ticket));
+
+        var status = (await statusAsync(Counter)).ShouldNotBeNull();
+        status.Completed.ShouldBe(1);
+        status.Remaining.ShouldBe(1);
+        (await progressAsync(Counter)).ShouldBe(request.Ceiling);
+    }
+
+    // A runner that hung, or lost its node, while somebody started the rebuild over. The new queue starts at the same
+    // ordinals with the same identities, so only the plan tells its page from one of the new rebuild. Committed there,
+    // the document would stop at the old ceiling with the identity off the queue, and the shard would carry on from
+    // the new ceiling: the events in between would be lost without a trace.
+    [Fact]
+    public async Task a_page_of_a_replaced_plan_does_not_commit()
+    {
+        SkipUnlessSupported();
+
+        var ids = await streamsAsync(2);
+        var (source, request) = await aSourceAsync();
+
+        // The old runner holds a loaded page: the newest stream with its events up to the old ceiling
+        var old = (await source.PrepareAsync(request, Cancellation)).ShouldHaveSingleItem();
+        var oldTicket = (await source.NextIdentitiesAsync(old, null, 1, Cancellation)).Single();
+        (await source.LoadEventsAsync(old, [oldTicket], Cancellation)).Single().Events.ShouldNotBeEmpty();
+
+        // That stream gets another event, and the rebuild is started over, as RebuildProjectionAsync() does it
+        await appendAsync(ids[1], ticks(1));
+        await source.BeginAbandonAsync(request.Shard, Cancellation);
+        var replacement = (await source.PrepareAsync(request with { Ceiling = request.Ceiling + 1 }, Cancellation))
+            .ShouldHaveSingleItem();
+        replacement.Resumed.ShouldBeFalse();
+        replacement.Status.StartedAt.ShouldBeGreaterThan(old.Status.StartedAt);
+        replacement.IsSamePlanAs(old.Status).ShouldBeFalse();
+
+        var ticket = (await source.NextIdentitiesAsync(replacement, null, 1, Cancellation)).Single();
+        (ticket.TenantId, ticket.Identity, ticket.Ordinal)
+            .ShouldBe((oldTicket.TenantId, oldTicket.Identity, oldTicket.Ordinal));
+
+        // The old runner can't write its page, record a failure or finish
+        await Should.ThrowAsync<Exception>(() => commitPageAsync(source, old, oldTicket));
+        await source.FailAsync(old, oldTicket, new DivideByZeroException("boom"), Cancellation);
+        await Should.ThrowAsync<Exception>(() => source.CompleteAsync([old], Cancellation));
+
+        var status = (await statusAsync(Counter)).ShouldNotBeNull();
+        replacement.IsSamePlanAs(status).ShouldBeTrue();
+        status.State.ShouldBe(RebuildByIdentityState.Rebuilding);
+        status.Ceiling.ShouldBe(request.Ceiling + 1);
+        status.Completed.ShouldBe(0);
+        status.Remaining.ShouldBe(2);
+        var pending = await source.NextIdentitiesAsync(replacement, null, 5, Cancellation);
+        pending.Count.ShouldBe(2);
+        pending[0].ShouldBe(ticket);
+
+        // And the new one goes on as if nothing had happened
+        await commitPageAsync(source, replacement, ticket);
+        (await statusAsync(Counter)).ShouldNotBeNull().Completed.ShouldBe(1);
     }
 
     #endregion
@@ -776,6 +956,57 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         RebuildByIdentityCounterProjection.SideEffects[failing].ShouldBe([(await sequencesAsync(failing))[^1]]);
     }
 
+    // A rebuild that parks an identity never folds it. With TeardownDataOnRebuild off its old document is still
+    // there, and a replay must not take that for the identity's events up to the rebuild's ceiling.
+    [Fact]
+    public async Task an_identity_parked_by_a_rebuild_that_keeps_its_documents_is_replayed_from_nothing()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsParkedIdentities,
+            "This event store does not implement the parked-identity seams (marten#6003)");
+        await reconfigureAsync(_keptDocumentsConfiguration);
+
+        var failing = await aStreamAsync(ticks(2));
+        var other = await aStreamAsync(ticks(1));
+        var daemon = await aCaughtUpDaemonAsync();
+
+        // What the rebuild is for: the stored documents are wrong
+        await using (var session = OpenSession())
+        {
+            StoreDocument(session, new ComplianceBalance { Id = failing, Amount = 100 });
+            StoreDocument(session, new ComplianceBalance { Id = other, Amount = 100 });
+            await SaveChangesAsync(session);
+        }
+
+        Store.ContinuousErrors.ApplyErrors = ProjectionErrorAction.Park;
+        RebuildByIdentityBalanceProjection.Poisoned[failing] = true;
+        try
+        {
+            await daemon.RebuildProjectionAsync(Balance, _timeout, Cancellation);
+        }
+        finally
+        {
+            RebuildByIdentityBalanceProjection.Poisoned.TryRemove(failing, out _);
+        }
+
+        var status = (await statusAsync(Balance)).ShouldNotBeNull();
+        (status.State, status.Completed, status.Failed).ShouldBe((RebuildByIdentityState.Completed, 1, 1));
+
+        // The rebuilt identity was written over. The parked one still has the document from before the rebuild.
+        (await loadAsync<ComplianceBalance>(other)).ShouldNotBeNull().Amount.ShouldBe(1);
+        (await loadAsync<ComplianceBalance>(failing))
+            .ShouldNotBeNull("With TeardownDataOnRebuild off a rebuild keeps the documents that are there")
+            .Amount.ShouldBe(100);
+
+        await daemon.StartAgentAsync(shardFor(Balance), Cancellation);
+        await appendAsync(failing, ticks(1));
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        await daemon.ReplayParkedIdentityAsync(Balance, null, failing, Cancellation);
+
+        // All three of its events, and not the old document with the last one on top
+        (await loadAsync<ComplianceBalance>(failing)).ShouldNotBeNull().Amount.ShouldBe(3);
+    }
+
     [Fact]
     public async Task a_failing_event_is_skipped_when_the_rebuild_skips()
     {
@@ -817,12 +1048,21 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         return (await LoadDocumentAsync<ComplianceWatchtower>(session, id))?.Ticks;
     }
 
-    [Fact]
-    public async Task one_queue_holds_every_tenants_identities_under_conjoined_tenancy()
+    private async Task<IReadOnlyList<RebuildByIdentityStatus>> plansAsync(string projectionName)
+        => await (await theDatabaseAsync()).ReadRebuildByIdentityPlansAsync(shardFor(projectionName), Cancellation);
+
+    private async Task skipUnlessConjoinedAsync()
     {
         SkipUnlessSupported();
         Assert.SkipUnless(theFixture.SupportsConjoinedEventTenancy, "This event store has no conjoined event tenancy");
         await reconfigureAsync(_conjoinedConfiguration);
+    }
+
+    // One shard reads every tenant's events, and its rebuild is a plan for each tenant that has identities
+    [Fact]
+    public async Task every_tenant_has_its_own_plan_under_conjoined_tenancy()
+    {
+        await skipUnlessConjoinedAsync();
 
         // The same stream id in two tenants is two identities
         var shared = Guid.NewGuid();
@@ -830,7 +1070,15 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         await aStreamForAsync("blue", shared, 2);
         var red = await aStreamForAsync("red", Guid.NewGuid(), 1);
 
+        // A tenant with nothing the projection reads has no plan
+        await using (var session = Store.OpenSession(await theDatabaseAsync(), "green"))
+        {
+            EventsFor(session).StartStream<ComplianceWatchtower>(Guid.NewGuid(), new CounterNoted("not read"));
+            await SaveChangesAsync(session);
+        }
+
         var daemon = await aCaughtUpDaemonAsync();
+        var ceiling = await progressAsync(Counter);
         await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
 
         (await ticksForAsync("red", shared)).ShouldBe(3);
@@ -838,9 +1086,138 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         (await ticksForAsync("red", red)).ShouldBe(1);
         (await ticksForAsync("blue", red)).ShouldBeNull();
 
+        var plans = await plansAsync(Counter);
+        plans.Select(x => x.TenantId).ShouldBe(["blue", "red"], ignoreOrder: true);
+        var redPlan = plans.Single(x => x.TenantId == "red");
+        var bluePlan = plans.Single(x => x.TenantId == "blue");
+        (redPlan.Total, redPlan.Completed).ShouldBe((2, 2));
+        (bluePlan.Total, bluePlan.Completed).ShouldBe((1, 1));
+
+        // They are one rebuild: one ceiling, one start, and done together
+        plans.ShouldAllBe(x => x.State == RebuildByIdentityState.Completed && x.Ceiling == ceiling);
+        redPlan.StartedAt.ShouldBe(bluePlan.StartedAt);
+        (await progressAsync(Counter)).ShouldBe(ceiling);
+
+        // Which is what the shard's status says
         var status = (await statusAsync(Counter)).ShouldNotBeNull();
-        status.State.ShouldBe(RebuildByIdentityState.Completed);
-        status.Total.ShouldBe(3);
+        status.ShouldBe(RebuildByIdentityStatus.RollUp(shardFor(Counter), plans.ToArray()));
+        (status.State, status.Total, status.Completed, status.Plans).ShouldBe((RebuildByIdentityState.Completed, 3, 3, 2));
+        status.TenantId.ShouldBeNull();
+
+        // And the shard carries on for every tenant
+        await daemon.StartAgentAsync(shardFor(Counter), Cancellation);
+        await using (var session = Store.OpenSession(await theDatabaseAsync(), "blue"))
+        {
+            EventsFor(session).Append(shared, ticks(1));
+            await SaveChangesAsync(session);
+        }
+
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        (await ticksForAsync("blue", shared)).ShouldBe(3);
+        (await ticksForAsync("red", shared)).ShouldBe(3);
+    }
+
+    // A queue for each tenant, numbered from 1, and nothing of one tenant in another's
+    [Fact]
+    public async Task a_tenants_plan_queues_and_finishes_only_its_own_identities()
+    {
+        await skipUnlessConjoinedAsync();
+
+        var shared = Guid.NewGuid();
+        await aStreamForAsync("red", shared, 1);
+        await aStreamForAsync("blue", shared, 2);
+        await aStreamForAsync("red", Guid.NewGuid(), 1);
+        var (source, request) = await aSourceAsync();
+
+        var plans = await source.PrepareAsync(request, Cancellation);
+        plans.Select(x => x.TenantId).ShouldBe(["blue", "red"], ignoreOrder: true);
+        plans.ShouldAllBe(x => !x.Resumed && x.Ceiling == request.Ceiling);
+        var redPlan = plans.Single(x => x.TenantId == "red");
+        var bluePlan = plans.Single(x => x.TenantId == "blue");
+        redPlan.Status.StartedAt.ShouldBe(bluePlan.Status.StartedAt);
+
+        var redTickets = await source.NextIdentitiesAsync(redPlan, null, 10, Cancellation);
+        var blueTickets = await source.NextIdentitiesAsync(bluePlan, null, 10, Cancellation);
+        redTickets.Select(x => (x.TenantId, x.Ordinal)).ShouldBe([("red", 1L), ("red", 2L)]);
+        blueTickets.Select(x => (x.TenantId, x.Identity, x.Ordinal)).ShouldBe([("blue", shared.ToString("D"), 1L)]);
+
+        // The shared stream id loads each tenant's own events
+        var blueEvents = (await source.LoadEventsAsync(bluePlan, blueTickets, Cancellation)).Single().Events;
+        blueEvents.Count.ShouldBe(2);
+        blueEvents.ShouldAllBe(x => x.TenantId == "blue");
+
+        // A ticket is finished in its own plan and in no other, though the ordinal is there too
+        await Should.ThrowAsync<Exception>(() => commitPageAsync(source, bluePlan, redTickets[0]));
+        await commitPageAsync(source, bluePlan, blueTickets[0]);
+
+        var stored = await plansAsync(Counter);
+        stored.Single(x => x.TenantId == "blue").ShouldSatisfyAllConditions(
+            x => x.Completed.ShouldBe(1), x => x.Remaining.ShouldBe(0),
+            x => x.State.ShouldBe(RebuildByIdentityState.Rebuilding));
+        stored.Single(x => x.TenantId == "red").Completed.ShouldBe(0);
+        (await source.NextIdentitiesAsync(bluePlan, null, 10, Cancellation)).ShouldBeEmpty();
+        (await source.NextIdentitiesAsync(redPlan, null, 10, Cancellation)).ShouldBe(redTickets);
+
+        // One tenant done doesn't complete the shard
+        await Should.ThrowAsync<Exception>(() => source.CompleteAsync(plans, Cancellation));
+        (await statusAsync(Counter)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Rebuilding);
+
+        // Preparing again returns every plan as it is stored, the finished one too
+        var again = await source.PrepareAsync(request with { Ceiling = request.Ceiling + 100 }, Cancellation);
+        again.Select(x => x.TenantId).ShouldBe(plans.Select(x => x.TenantId));
+        again.ShouldAllBe(x => x.Resumed && x.Ceiling == request.Ceiling);
+        again.Single(x => x.TenantId == "blue").Status.Remaining.ShouldBe(0);
+
+        await commitPageAsync(source, redPlan, redTickets.ToArray());
+        await source.CompleteAsync(again, Cancellation);
+
+        (await plansAsync(Counter)).ShouldAllBe(x => x.State == RebuildByIdentityState.Completed);
+        (await statusAsync(Counter)).ShouldNotBeNull().IsUnfinished.ShouldBeFalse();
+        (await progressAsync(Counter)).ShouldBe(request.Ceiling);
+    }
+
+    [Fact]
+    public async Task a_rebuild_interrupted_in_one_tenant_keeps_every_tenant_waiting_and_resumes()
+    {
+        await skipUnlessConjoinedAsync();
+
+        var blue = await aStreamForAsync("blue", Guid.NewGuid(), 2);
+        var failing = Guid.NewGuid();
+        await using (var session = Store.OpenSession(await theDatabaseAsync(), "red"))
+        {
+            EventsFor(session).StartStream<ComplianceWatchtower>(failing, new CounterTicked(), new CounterPoisoned());
+            await SaveChangesAsync(session);
+        }
+
+        var daemon = await aCaughtUpDaemonAsync();
+        var ceiling = await progressAsync(Counter);
+
+        RebuildByIdentityCounterProjection.Poisoned[failing] = true;
+        try
+        {
+            await Should.ThrowAsync<Exception>(() => daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation));
+        }
+        finally
+        {
+            RebuildByIdentityCounterProjection.Poisoned.TryRemove(failing, out _);
+        }
+
+        // Whichever tenant came first, nothing is completed and the progression hasn't moved
+        var plans = await plansAsync(Counter);
+        plans.Count.ShouldBe(2);
+        plans.ShouldAllBe(x => x.State == RebuildByIdentityState.Rebuilding);
+        plans.Single(x => x.TenantId == "red").Remaining.ShouldBe(1);
+        (await progressAsync(Counter)).ShouldBe(0);
+        (await statusAsync(Counter)).ShouldNotBeNull().IsUnfinished.ShouldBeTrue();
+        (await Should.ThrowAsync<ShardStartException>(() => daemon.StartAgentAsync(shardFor(Counter), Cancellation)))
+            .Reason.ShouldBe(ShardStartFailureReason.RebuildIncomplete);
+
+        await daemon.ResumeRebuildAsync(Counter, null, _timeout, Cancellation);
+
+        (await plansAsync(Counter)).ShouldAllBe(x => x.State == RebuildByIdentityState.Completed);
+        (await progressAsync(Counter)).ShouldBe(ceiling);
+        (await ticksForAsync("blue", blue)).ShouldBe(2);
+        (await ticksForAsync("red", failing)).ShouldBe(2);
     }
 
     [Fact]

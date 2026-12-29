@@ -11,6 +11,19 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     private const string describeUnfinishedRebuild =
         "A rebuild by identity of this shard was started and has not finished. Finish it with ResumeRebuildAsync(), start over with RebuildProjectionAsync(), or give it up with AbandonRebuildAsync().";
 
+    // An abandoned rebuild left the projection empty at sequence 0. Started there, the shard would read every event
+    // as if it were new, side effects included, so only a rebuild gets it going again.
+    private const string describeAbandonedRebuild =
+        "The rebuild by identity of this shard was abandoned, and what it had written was removed. Started now, the shard would apply every event again from the first one with side effects enabled. Rebuild the projection with RebuildProjectionAsync() instead, which runs no side effects.";
+
+    private static string describeRebuild(RebuildByIdentityStatus status)
+        => status.State == RebuildByIdentityState.Abandoned ? describeAbandonedRebuild : describeUnfinishedRebuild;
+
+    // The refusals already logged at Warning, by shard. A coordinator asks for every shard without an agent on every
+    // pass, and a rebuild can stay unfinished for a long time.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (RebuildByIdentityState State,
+        DateTimeOffset StartedAt, long Ceiling)> _reportedRebuildRefusals = new();
+
     // Remove a projection's state before it is rebuilt from nothing. An unfinished plan is closed first and dropped, or
     // replaced, only after the documents are gone. Whatever is interrupted in between, nobody can resume a queue whose
     // finished documents were removed, and nobody can start the shard over the documents of half a rebuild.
@@ -78,21 +91,21 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // Starting a shard over an unfinished rebuild would apply events a second time to every document that is done,
     // because the shard's progression is still at 0. The plan is stored, so this holds after a crash, and on another
     // node while this one rebuilds.
-    private async Task<bool> hasUnfinishedRebuildAsync(AsyncShard<TOperations, TQuerySession> shard,
-        CancellationToken token)
+    private async Task<RebuildByIdentityStatus?> findUnfinishedRebuildAsync(
+        AsyncShard<TOperations, TQuerySession> shard, CancellationToken token)
     {
-        if (shard.Role != ShardRole.Projection || !_store.SupportsRebuildByIdentity) return false;
+        if (shard.Role != ShardRole.Projection || !_store.SupportsRebuildByIdentity) return null;
 
         var status = await Database.ReadRebuildByIdentityStatusAsync(shard.Name, token).ConfigureAwait(false);
-        return status is { IsUnfinished: true };
+        return status is { IsUnfinished: true } ? status : null;
     }
 
     private async Task assertNoUnfinishedRebuildAsync(AsyncShard<TOperations, TQuerySession> shard,
         CancellationToken token)
     {
-        if (await hasUnfinishedRebuildAsync(shard, token).ConfigureAwait(false))
+        if (await findUnfinishedRebuildAsync(shard, token).ConfigureAwait(false) is { } status)
         {
-            throw new ShardStartException(shard.Name.Identity, describeUnfinishedRebuild,
+            throw new ShardStartException(shard.Name.Identity, describeRebuild(status),
                 ShardStartFailureReason.RebuildIncomplete);
         }
     }
@@ -105,14 +118,28 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         try
         {
-            await assertNoUnfinishedRebuildAsync(shard, _cancellation.Token).ConfigureAwait(false);
-            return false;
-        }
-        catch (ShardStartException e)
-        {
-            Logger.LogWarning("Projection shard {Name} is not started. {Reason}", shard.Name.Identity,
-                describeUnfinishedRebuild);
-            await recordStartFailureAsync(shard.Name.Identity, e).ConfigureAwait(false);
+            // Read on every start. Another node can finish, start over or abandon the rebuild, and this one only
+            // learns of it from the stored plan.
+            var status = await findUnfinishedRebuildAsync(shard, _cancellation.Token).ConfigureAwait(false);
+            if (status == null)
+            {
+                if (!_reportedRebuildRefusals.IsEmpty) _reportedRebuildRefusals.TryRemove(shard.Name.Identity, out _);
+                return false;
+            }
+
+            // A Warning once for each state the plan is found in, and Debug for every later pass over the same one
+            var reported = (status.State, status.StartedAt, status.Ceiling);
+            var again = _reportedRebuildRefusals.TryGetValue(shard.Name.Identity, out var before) &&
+                        before == reported;
+            _reportedRebuildRefusals[shard.Name.Identity] = reported;
+
+            Logger.Log(again ? LogLevel.Debug : LogLevel.Warning,
+                "Projection shard {Name} is not started: its rebuild by identity is {State} with {Completed} of {Total} identities done. {Reason}",
+                shard.Name.Identity, status.State, status.Completed + status.Failed, status.Total,
+                describeRebuild(status));
+
+            await recordStartFailureAsync(shard.Name.Identity, new ShardStartException(shard.Name.Identity,
+                describeRebuild(status), ShardStartFailureReason.RebuildIncomplete)).ConfigureAwait(false);
             return true;
         }
         catch (Exception e)
@@ -149,7 +176,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             if (status.State == RebuildByIdentityState.Abandoned)
             {
                 throw new InvalidOperationException(
-                    $"The rebuild by identity of '{shard.Name.Identity}' was abandoned and can't be resumed. Start over with {nameof(RebuildProjectionAsync)}(), or finish abandoning it with {nameof(AbandonRebuildAsync)}().");
+                    $"The rebuild by identity of '{shard.Name.Identity}' was abandoned and can't be resumed: what it had written was removed. Start over with {nameof(RebuildProjectionAsync)}().");
             }
 
             var strategy = await decideRebuildStrategyAsync(source, shard.Name, shard.Options, token)
@@ -195,12 +222,6 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                     .ConfigureAwait(false);
                 await drainRebuildAgentsAsync([agent], shardTimeout).ConfigureAwait(false);
             }).ConfigureAwait(false);
-
-        // As a store-wide rebuild of an inline projection does
-        if (source.Lifecycle == ProjectionLifecycle.Inline && tenantId == null)
-        {
-            await _store.DeleteProjectionProgressAsync(Database, source.Name, token).ConfigureAwait(false);
-        }
     }
 
     public async Task AbandonRebuildAsync(string projectionName, string? tenantId, CancellationToken token)
@@ -229,10 +250,11 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 await _store.TeardownExistingProjectionStateAsync(Database, source.Name, token).ConfigureAwait(false);
             }
 
-            await plans.AbandonAsync(shard.Name, token).ConfigureAwait(false);
-
+            // The plan stays, abandoned, and keeps the shard from starting until the projection is rebuilt. Without
+            // it the next start, which a coordinator makes within seconds, would read every event from the first
+            // one in continuous mode and run every side effect again.
             Logger.LogWarning(
-                "Abandoned the rebuild by identity of {Shard}. The projection is empty, and starts from the first event with side effects enabled if it is started now",
+                "Abandoned the rebuild by identity of {Shard}. The projection is empty, and its shard does not start until the projection is rebuilt with RebuildProjectionAsync()",
                 shard.Name.Identity);
         }
     }

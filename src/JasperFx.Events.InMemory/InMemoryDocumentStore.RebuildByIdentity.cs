@@ -11,8 +11,9 @@ namespace JasperFx.Events.InMemory;
 /// </summary>
 public partial class InMemoryDocumentStore
 {
-    // Guarded by the commit gate like the progression. Both are immutable values, so an undo puts the old one back.
-    private readonly Dictionary<string, RebuildPlanRow> _rebuildPlans = new();
+    // The plans of each shard's rebuild, by tenant. Guarded by the commit gate like the progression. A shard's plans
+    // are one immutable value, so an undo puts the old one back.
+    private readonly Dictionary<string, IReadOnlyDictionary<string, RebuildPlanRow>> _rebuildPlans = new();
 
     internal sealed record RebuildPlanRow(
         RebuildByIdentityStatus Status,
@@ -32,54 +33,116 @@ public partial class InMemoryDocumentStore
     public IRebuildByIdentitySource RebuildByIdentitySourceFor(IEventDatabase database)
         => new InMemoryStreamRebuildSource(this);
 
-    internal RebuildPlanRow? RebuildPlanFor(ShardName shard)
+    // The tenant of a shard's only plan when no tenant has identities, and of every plan of a tenant's own shard
+    internal static string RebuildTenantOf(ShardName shard) => shard.TenantId ?? StorageConstants.DefaultTenantId;
+
+    /// <summary>Every tenant's plan of the shard's rebuild, in tenant order.</summary>
+    internal IReadOnlyList<RebuildPlanRow> RebuildPlansFor(ShardName shard)
     {
         using (EnterReadGate())
         {
-            return _rebuildPlans.GetValueOrDefault(shard.Identity);
+            return _rebuildPlans.TryGetValue(shard.Identity, out var plans)
+                ? plans.OrderBy(x => x.Key, StringComparer.Ordinal).Select(x => x.Value).ToList()
+                : [];
         }
     }
 
-    internal Task WriteRebuildPlanAsync(ShardName shard, Func<RebuildPlanRow?, RebuildPlanRow?> change,
+    /// <summary>One tenant's plan, the shard's own tenant or the default tenant unless another is named.</summary>
+    internal RebuildPlanRow? RebuildPlanFor(ShardName shard, string? tenantId = null)
+    {
+        using (EnterReadGate())
+        {
+            return _rebuildPlans.TryGetValue(shard.Identity, out var plans)
+                ? plans.GetValueOrDefault(tenantId ?? RebuildTenantOf(shard))
+                : null;
+        }
+    }
+
+    internal Task WriteRebuildPlansAsync(ShardName shard,
+        Func<IReadOnlyDictionary<string, RebuildPlanRow>, IReadOnlyDictionary<string, RebuildPlanRow>> change,
         CancellationToken token)
         => CommitAtomicallyAsync(changes =>
         {
-            WriteRebuildPlan(shard, change, changes);
+            WriteRebuildPlans(shard, change, changes);
             return Task.CompletedTask;
         }, new InMemoryChangeSet(), token);
 
-    // Inside a commit. A null result removes the plan.
-    internal void WriteRebuildPlan(ShardName shard, Func<RebuildPlanRow?, RebuildPlanRow?> change,
+    private static readonly IReadOnlyDictionary<string, RebuildPlanRow> NoRebuildPlans =
+        new Dictionary<string, RebuildPlanRow>();
+
+    // Inside a commit. All plans of the shard at once: an empty result removes them.
+    internal void WriteRebuildPlans(ShardName shard,
+        Func<IReadOnlyDictionary<string, RebuildPlanRow>, IReadOnlyDictionary<string, RebuildPlanRow>> change,
         InMemoryChangeSet changes)
     {
         var previous = _rebuildPlans.GetValueOrDefault(shard.Identity);
-        set(change(previous));
+        set(change(previous ?? NoRebuildPlans));
         changes.OnUndo(() => set(previous));
 
-        void set(RebuildPlanRow? row)
+        void set(IReadOnlyDictionary<string, RebuildPlanRow>? plans)
         {
-            if (row == null) _rebuildPlans.Remove(shard.Identity);
-            else _rebuildPlans[shard.Identity] = row;
+            if (plans == null || plans.Count == 0) _rebuildPlans.Remove(shard.Identity);
+            else _rebuildPlans[shard.Identity] = plans;
         }
     }
 
-    // Inside a projection batch's commit
-    internal void CompleteRebuildIdentities(ShardName shard, IReadOnlyList<RebuildIdentityOutcome> outcomes,
+    // Inside a commit. One tenant's plan: a null result removes it.
+    internal void WriteRebuildPlan(ShardName shard, string tenantId, Func<RebuildPlanRow?, RebuildPlanRow?> change,
         InMemoryChangeSet changes)
-        => WriteRebuildPlan(shard, row =>
+        => WriteRebuildPlans(shard, plans =>
         {
+            var changed = new Dictionary<string, RebuildPlanRow>(plans);
+            if (change(plans.GetValueOrDefault(tenantId)) is { } row) changed[tenantId] = row;
+            else changed.Remove(tenantId);
+            return changed;
+        }, changes);
+
+    internal Task WriteRebuildPlanAsync(ShardName shard, string tenantId,
+        Func<RebuildPlanRow?, RebuildPlanRow?> change, CancellationToken token)
+        => CommitAtomicallyAsync(changes =>
+        {
+            WriteRebuildPlan(shard, tenantId, change, changes);
+            return Task.CompletedTask;
+        }, new InMemoryChangeSet(), token);
+
+    // New plans start later than any plan this store made before them, also under a clock that stands still, because
+    // that is what tells a plan from the one it replaces. Inside a commit.
+    private DateTimeOffset _lastRebuildPlanStart = DateTimeOffset.MinValue;
+
+    internal DateTimeOffset NextRebuildPlanStart()
+    {
+        var now = Events.TimeProvider.GetUtcNow();
+        if (now <= _lastRebuildPlanStart) now = _lastRebuildPlanStart.AddTicks(1);
+        return _lastRebuildPlanStart = now;
+    }
+
+    // Inside a projection batch's commit
+    internal void CompleteRebuildIdentities(RebuildByIdentityPlan plan, IReadOnlyList<RebuildIdentityOutcome> outcomes,
+        InMemoryChangeSet changes)
+        => WriteRebuildPlan(plan.Shard, plan.TenantId, row =>
+        {
+            var shard = plan.Shard;
             if (row is not { Status.State: RebuildByIdentityState.Rebuilding })
             {
-                throw new InvalidOperationException($"Shard '{shard.Identity}' has no rebuild by identity in progress.");
+                throw new InvalidOperationException(
+                    $"Shard '{shard.Identity}' has no rebuild by identity in progress for tenant '{plan.TenantId}'.");
+            }
+
+            // The tickets of a plan that was replaced are pending in the new one too, up to another ceiling
+            if (!plan.IsSamePlanAs(row.Status))
+            {
+                throw new InvalidOperationException(
+                    $"The rebuild by identity of '{shard.Identity}' that started at {plan.Status.StartedAt:O} up to sequence {plan.Ceiling} was replaced by one that started at {row.Status.StartedAt:O} up to sequence {row.Status.Ceiling}. This page belongs to the old one and is not written.");
             }
 
             var pending = new Dictionary<long, RebuildIdentityTicket>(row.Pending);
             foreach (var outcome in outcomes)
             {
-                if (!pending.Remove(outcome.Ticket.Ordinal))
+                // The ordinal alone would also take another tenant's identity for this one's
+                if (outcome.Ticket.TenantId != plan.TenantId || !pending.Remove(outcome.Ticket.Ordinal))
                 {
                     throw new InvalidOperationException(
-                        $"Identity '{outcome.Ticket.Identity}' is no longer pending in the rebuild of '{shard.Identity}'. Another runner finished it.");
+                        $"Identity '{outcome.Ticket.Identity}' of tenant '{outcome.Ticket.TenantId}' is not pending in the plan of tenant '{plan.TenantId}' in the rebuild of '{shard.Identity}'. Another runner finished it, or it is another plan's.");
                 }
             }
 
@@ -96,23 +159,34 @@ public partial class InMemoryDocumentStore
             };
         }, changes);
 
-    internal Task CompleteRebuildAsync(RebuildByIdentityPlan plan, CancellationToken token)
+    // The whole rebuild at once: the shard has one progression, and it moves when every tenant's plan is done
+    internal Task CompleteRebuildAsync(IReadOnlyList<RebuildByIdentityPlan> plans, CancellationToken token)
         => CommitAtomicallyAsync(changes =>
         {
-            WriteRebuildPlan(plan.Shard, row =>
+            var rebuild = plans[0];
+            WriteRebuildPlans(rebuild.Shard, stored =>
             {
-                if (row is not { Status.State: RebuildByIdentityState.Rebuilding, Pending.Count: 0 })
+                if (stored.Count == 0 || stored.Values.Any(x =>
+                        x is not { Status.State: RebuildByIdentityState.Rebuilding, Pending.Count: 0 }))
                 {
                     throw new InvalidOperationException(
-                        $"The rebuild by identity of '{plan.Shard.Identity}' is not at its end.");
+                        $"The rebuild by identity of '{rebuild.Shard.Identity}' is not at its end.");
                 }
 
-                return row with { Status = row.Status with { State = RebuildByIdentityState.Completed } };
+                // Every stored plan is one of this rebuild, which share their start and their ceiling
+                if (stored.Values.Any(x => !rebuild.IsSamePlanAs(x.Status)))
+                {
+                    throw new InvalidOperationException(
+                        $"The rebuild by identity of '{rebuild.Shard.Identity}' that started at {rebuild.Status.StartedAt:O} was replaced by another one, which this run can't complete.");
+                }
+
+                return stored.ToDictionary(x => x.Key,
+                    x => x.Value with { Status = x.Value.Status with { State = RebuildByIdentityState.Completed } });
             }, changes);
 
-            var key = plan.Shard.Identity;
+            var key = rebuild.Shard.Identity;
             var existed = _progression.TryGetValue(key, out var previous);
-            _progression[key] = (plan.Ceiling, Events.TimeProvider.GetUtcNow());
+            _progression[key] = (rebuild.Ceiling, Events.TimeProvider.GetUtcNow());
             changes.OnUndo(() =>
             {
                 if (existed) _progression[key] = previous;
@@ -122,15 +196,19 @@ public partial class InMemoryDocumentStore
             return Task.CompletedTask;
         }, new InMemoryChangeSet(), token);
 
-    // Every stream with an event the projection reads, by its latest such event, newest first. From the events and
-    // never from the streams' aggregate types, so every projection over a stream finds it.
-    internal IReadOnlyDictionary<long, RebuildIdentityTicket> QueueStreams(RebuildByIdentityRequest request)
+    // Every stream with an event the projection reads, each tenant's in a queue of its own, by its latest such event,
+    // newest first. From the events and never from the streams' aggregate types, so every projection over a stream
+    // finds it. A tenant without such a stream is not in the result.
+    internal IReadOnlyDictionary<string, IReadOnlyDictionary<long, RebuildIdentityTicket>> QueueStreams(
+        RebuildByIdentityRequest request)
         => _events
             .Where(x => isInRebuild(x, request, request.Ceiling))
-            .GroupBy(x => (x.TenantId, Identity: streamText(x)))
-            .OrderByDescending(x => x.Max(e => e.Sequence))
-            .Select((x, i) => new RebuildIdentityTicket(x.Key.TenantId, x.Key.Identity, i + 1))
-            .ToDictionary(x => x.Ordinal);
+            .GroupBy(x => x.TenantId)
+            .ToDictionary(tenant => tenant.Key, tenant => (IReadOnlyDictionary<long, RebuildIdentityTicket>)tenant
+                .GroupBy(streamText)
+                .OrderByDescending(x => x.Max(e => e.Sequence))
+                .Select((x, i) => new RebuildIdentityTicket(tenant.Key, x.Key, i + 1))
+                .ToDictionary(x => x.Ordinal));
 
     internal IReadOnlyList<RebuildIdentityEvents> EventsForRebuildPage(RebuildByIdentityPlan plan,
         IReadOnlyList<RebuildIdentityTicket> page)
@@ -149,6 +227,7 @@ public partial class InMemoryDocumentStore
         foreach (var ticket in page)
         {
             var own = new List<IEvent>();
+            var unreadable = new List<UnreadableEvent>();
             foreach (var @event in events[(ticket.TenantId, ticket.Identity)])
             {
                 if (!IsUnreadable(@event.Sequence))
@@ -157,13 +236,16 @@ public partial class InMemoryDocumentStore
                     continue;
                 }
 
-                // As the shard's loader treats it
+                // Thrown or skipped as the shard's loader does. A skipped one is only reported: the daemon records
+                // its dead letter when the page is committed.
                 var failure = UnreadableFailure(@event);
                 if (!plan.Request.ErrorHandling.SkipSerializationErrors) throw failure;
-                StoreDeadLetter(failure.ToDeadLetterEvent(plan.Shard));
+                unreadable.Add(new UnreadableEvent(@event.Sequence,
+                    @event.StreamId == Guid.Empty ? null : @event.StreamId, @event.StreamKey, @event.TenantId,
+                    @event.EventTypeName, failure));
             }
 
-            loaded.Add(new RebuildIdentityEvents(ticket, own));
+            loaded.Add(new RebuildIdentityEvents(ticket, own) { Unreadable = unreadable });
         }
 
         return loaded;
