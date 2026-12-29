@@ -34,6 +34,7 @@ This version rebuilds by identity when all of this is true:
 - Its lifecycle is `Async`. An `Inline` projection is written together with the events. It has no shard that could be stopped while the rebuild runs, and none that applies the events after the rebuild's ceiling.
 - It starts at the first event, without `SubscribeFromSequence()` or a similar setting.
 - It isn't resolved from the application's container for each batch.
+- It has one shard. A projection with a [`ShardCount`](/events/projection-shards) is rebuilt by sequence, all of its shards at the same time.
 
 A projection that groups by tag *and* by stream is rebuilt by sequence in this version. So is one with a slice index, a custom grouping, or plain `Identity<T>()` rules.
 
