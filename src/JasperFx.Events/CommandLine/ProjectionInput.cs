@@ -29,7 +29,13 @@ public enum ProjectionAction
     /// <summary>
     /// List the projection versions registered with StartWhenReleased() and whether they are held (marten#6420)
     /// </summary>
-    rollouts
+    rollouts,
+
+    /// <summary>
+    /// Print every projection's definition, write them to a lock file, or check the build against one
+    /// (jasperfx#1575). No database is opened
+    /// </summary>
+    fingerprint
 }
 
 public class ProjectionInput: NetCoreInput
@@ -104,13 +110,31 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("wait", longAliasOnly: true)]
     public int? WaitFlag { get; set; }
 
-    [Description("With the floor or parked action: don't ask for confirmation before changing anything")]
+    [Description("With the floor or parked action, or fingerprint --accept: don't ask for confirmation before changing anything")]
     [FlagAlias("yes", longAliasOnly: true)]
     public bool YesFlag { get; set; }
 
     [Description("With the release or rollouts action: only this version of the projection")]
     [FlagAlias("version", longAliasOnly: true)]
     public uint? VersionFlag { get; set; }
+
+    // jasperfx#1575: the fingerprint action's modes. Long-only, for the same reason as the floor action's.
+
+    [Description("With the fingerprint action: write the definition of every projection to this lock file")]
+    [FlagAlias("write", longAliasOnly: true)]
+    public string? WriteFlag { get; set; }
+
+    [Description("With the fingerprint action: compare the build with this lock file, and fail when they differ")]
+    [FlagAlias("check", longAliasOnly: true)]
+    public string? CheckFlag { get; set; }
+
+    [Description("With the fingerprint action and --check: what fails the check. Any (the default) is any difference, Refold only a change that needs a re-fold or a new version, NewVersion only one that needs a new version")]
+    [FlagAlias("fail-on", longAliasOnly: true)]
+    public JasperFx.Events.Projections.Definitions.ProjectionCheckFailOn FailOnFlag { get; set; }
+
+    [Description("With the fingerprint action: on an event store that tracks projection definitions, take the definition this projection runs under now as the one its documents were built under. The one fingerprint mode that needs a database. Use --database for one database, and --yes to skip the confirmation")]
+    [FlagAlias("accept", longAliasOnly: true)]
+    public string? AcceptFlag { get; set; }
 
     [Description("Maximum number of projections to rebuild concurrently within a single database. Caps the per-database rebuild fan-out for one-off operational rebuilds. Default is unbounded.")]
     [FlagAlias("max-concurrent", longAliasOnly: true)]

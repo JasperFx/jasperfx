@@ -47,6 +47,13 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
 
     ProjectionRollouts? IEventStore.ProjectionRollouts => ProjectionRollouts;
 
+    /// <summary>
+    /// jasperfx#1575: the definition of every registered projection, inline and async. The generic interface
+    /// answers from the async shards alone, so a store with inline projections answers from its graph.
+    /// </summary>
+    IReadOnlyList<JasperFx.Events.Projections.Definitions.ProjectionDefinition> IEventStore.ProjectionDefinitions()
+        => Projections.ProjectionDefinitions();
+
     // ---- IEventStore ----
 
     /// <inheritdoc />
@@ -225,6 +232,15 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
         EventRange range, IEventDatabase database, ShardExecutionMode mode, AsyncOptions projectionOptions,
         CancellationToken token)
     {
+        // jasperfx#1321: the reference store holds a rebuild page's range to the contract of WritesProgression, so
+        // that a store may read the events without looking
+        if (range is { WritesProgression: false, Events: null })
+        {
+            throw new ArgumentException(
+                $"The range of a page of a rebuild by identity has its events, or an empty list, and this one of '{range.ShardName.Identity}' has none.",
+                nameof(range));
+        }
+
         var batch = new Daemon.InMemoryProjectionBatch(this, mode);
         await batch.RecordProgress(range).ConfigureAwait(false);
         return batch;

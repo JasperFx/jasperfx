@@ -122,13 +122,15 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
 
         // One plan for each tenant with identities to rebuild. That is a single plan everywhere but under conjoined
         // tenancy, where this one shard reads every tenant's events.
-        var plans = await source.PrepareAsync(new RebuildByIdentityRequest(agent.Name, ceiling,
-            _projection.IdentityAccess)
+        var identities = _projection.IdentitySources;
+        var plans = await source.PrepareAsync(new RebuildByIdentityRequest(agent.Name, ceiling, identities.Access)
         {
             IdentityType = typeof(TId),
+            TagTypes = identities.TagTypes,
             EventTypes = _projection.IncludedEventTypes.ToArray(),
             StreamType = _projection.StreamType,
             IncludeArchivedEvents = _projection.IncludeArchivedEvents,
+            IncludeEventTags = _projection.IncludeEventTags || identities.TagTypes.Count > 0,
             ErrorHandling = request.ErrorHandling
         }, stopping).ConfigureAwait(false);
 

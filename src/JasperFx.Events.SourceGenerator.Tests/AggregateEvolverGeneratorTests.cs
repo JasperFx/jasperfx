@@ -43,6 +43,7 @@ public class AggregateEvolverGeneratorTests
         // shape under test — GeneratorHarness.GeneratedFileNames is where the marker itself is asserted.
         var generatedSources = runResult.GeneratedTrees
             .Where(t => !t.FilePath.EndsWith(GeneratorHarness.MarkerFileName, StringComparison.Ordinal))
+            .Where(t => !t.FilePath.EndsWith(GeneratorHarness.CodeHashesFileName, StringComparison.Ordinal))
             .Select(t => t.GetText().ToString()).ToArray();
 
         return (diagnostics, generatedSources);

@@ -16,7 +16,8 @@ namespace JasperFx.Events.Projections.ContainerScoped;
 public abstract class ProjectionSourceWrapperBase<TSource, TOperations, TQuerySession> : 
     ProjectionBase, 
     IProjectionSource<TOperations, TQuerySession>, ISubscriptionFactory<TOperations, TQuerySession>,
-    IInlineProjection<TOperations>
+    IInlineProjection<TOperations>,
+    Definitions.IProjectionDefinitionSource
     where TOperations : TQuerySession, IStorageOperations
     where TSource : IProjectionSource<TOperations, TQuerySession>
 {
@@ -117,6 +118,27 @@ public abstract class ProjectionSourceWrapperBase<TSource, TOperations, TQuerySe
         description.ReadRegistrationFrom(this, store);
 
         return description;
+    }
+
+    /// <summary>
+    /// jasperfx#1575: this wrapper is what was registered, but the projection it resolves from the container is
+    /// what knows the document, the handlers and the identity rules. The name, version and lifecycle of the
+    /// definition are the wrapper's.
+    /// </summary>
+    void Definitions.IProjectionDefinitionSource.DescribeDefinition(Definitions.ProjectionDefinitionBuilder builder)
+    {
+        using var scope = _serviceProvider.CreateScope();
+        var source = scope.ServiceProvider.GetRequiredService<TSource>();
+
+        if (source is Definitions.IProjectionDefinitionSource described)
+        {
+            described.DescribeDefinition(builder);
+        }
+        else
+        {
+            builder.CodeNotVisible(
+                $"{Definitions.DefinitionTypeNames.For(typeof(TSource))} is not an aggregation or event projection the source generator hashes");
+        }
     }
 
     IInlineProjection<TOperations> IProjectionSource<TOperations, TQuerySession>.BuildForInline()

@@ -1,12 +1,29 @@
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using EventTests.Daemon;
+using EventTests.Daemon.Parking;
+using JasperFx.Descriptors;
 using JasperFx.Events;
 using JasperFx.Events.Aggregation;
+using JasperFx.Events.Daemon;
+using JasperFx.Events.Descriptors;
+using Microsoft.Extensions.Logging;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Projections.Composite;
 using NSubstitute;
 using Shouldly;
 
 namespace EventTests.Projections;
+
+public partial class TaggedOrders : JasperFxMultiStreamProjectionBase<OrderSummary, Guid, FakeOperations, FakeSession>
+{
+    public TaggedOrders()
+    {
+        IdentityFromTag<OrderNumber>();
+    }
+
+    public void Apply(OrderSummary doc, OrderPlaced e) => doc.Events++;
+}
 
 // jasperfx#1321: which projections are rebuilt by identity, and what is said about the ones that asked and aren't
 public class RebuildStrategyDecisionTests
@@ -65,6 +82,78 @@ public class RebuildStrategyDecisionTests
         decision.Effective.ShouldBe(byIdentity ? RebuildStrategy.ByIdentity : RebuildStrategy.BySequence);
         decision.FellBack.ShouldBe(!byIdentity);
         decision.Reason.ShouldContain("because of the test");
+    }
+
+    // jasperfx#1570: whatever a store says, there is no way yet to go by identity for the last three
+    [Theory]
+    [InlineData(IdentityAccessClass.SingleStream, true)]
+    [InlineData(IdentityAccessClass.Stream, true)]
+    [InlineData(IdentityAccessClass.Tag, true)]
+    [InlineData(IdentityAccessClass.SliceIndex, false)]
+    [InlineData(IdentityAccessClass.ScanOnly, false)]
+    [InlineData(IdentityAccessClass.NotSupported, false)]
+    public void tag_values_too_where_the_store_can(IdentityAccessClass @class, bool byIdentity)
+    {
+        theStore.SupportsRebuildByIdentityFor(Arg.Any<IdentityAccessClass>()).Returns(true);
+
+        var decision = decide(projectionWith(@class));
+
+        decision.Effective.ShouldBe(byIdentity ? RebuildStrategy.ByIdentity : RebuildStrategy.BySequence);
+        decision.Reason.ShouldContain("because of the test");
+    }
+
+    [Fact]
+    public void grouped_by_tag_alone_and_not_by_stream_as_well()
+    {
+        theStore.SupportsRebuildByIdentityFor(IdentityAccessClass.Tag).Returns(true);
+
+        decide(new TaggedOrders()).Effective.ShouldBe(RebuildStrategy.ByIdentity);
+
+        var decision = decide(new OrderSummaryByTag());
+        decision.FellBack.ShouldBeTrue();
+        decision.Reason.ShouldContain("by stream as well as by tag");
+    }
+
+    // The interface's own answer, for a store that says nothing about it
+    [Theory]
+    [InlineData(IdentityAccessClass.SingleStream, true)]
+    [InlineData(IdentityAccessClass.Stream, true)]
+    [InlineData(IdentityAccessClass.Tag, false)]
+    [InlineData(IdentityAccessClass.SliceIndex, false)]
+    public void a_store_supports_streams_and_nothing_else_by_default(IdentityAccessClass @class, bool supported)
+    {
+        // Not the substitute, which would answer for the default members too
+        ((IEventStore)new BareEventStore(true)).SupportsRebuildByIdentityFor(@class).ShouldBe(supported);
+        ((IEventStore)new BareEventStore(false)).SupportsRebuildByIdentityFor(@class).ShouldBeFalse();
+    }
+
+    private sealed class BareEventStore(bool rebuildsByIdentity) : IEventStore
+    {
+        public bool SupportsRebuildByIdentity => rebuildsByIdentity;
+
+        public Task<EventStoreUsage?> TryCreateUsage(CancellationToken token) => throw new NotImplementedException();
+        public Uri Subject => throw new NotImplementedException();
+
+        public ValueTask<IProjectionDaemon> BuildProjectionDaemonAsync(
+            string? tenantIdOrDatabaseIdentifier = null, ILogger? logger = null)
+            => throw new NotImplementedException();
+
+        public ValueTask<IProjectionDaemon> BuildProjectionDaemonAsync(DatabaseId id)
+            => throw new NotImplementedException();
+
+        public Meter Meter => throw new NotImplementedException();
+        public ActivitySource ActivitySource => throw new NotImplementedException();
+        public string MetricsPrefix => throw new NotImplementedException();
+        public DatabaseCardinality DatabaseCardinality => throw new NotImplementedException();
+        public bool HasMultipleTenants => throw new NotImplementedException();
+        public EventStoreIdentity Identity => throw new NotImplementedException();
+        public IReadOnlyEventStore OpenReadOnlyEventStore() => throw new NotImplementedException();
+
+        public Task CompactStreamAsync(Guid streamId, CancellationToken token = default)
+            => throw new NotImplementedException();
+
+        public Task CompactStreamAsync(string streamKey, CancellationToken token = default)
+            => throw new NotImplementedException();
     }
 
     [Fact]

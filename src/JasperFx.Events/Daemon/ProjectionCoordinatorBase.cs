@@ -673,6 +673,14 @@ public abstract class ProjectionCoordinatorBase : IProjectionCoordinator
                 name.Identity, set.Database.Identifier);
             await releaseAfterUnstartedAgentAsync(distributor, daemon, name, set).ConfigureAwait(false);
         }
+        catch (ShardStartException e) when (e.WasReportedByDaemon)
+        {
+            // jasperfx#1321: the shard is stopped on purpose, and may be for days. The daemon has warned about it once
+            // for the state it found. Every other node would refuse it too, so the lock stays here, and the next pass
+            // asks again.
+            _logger.LogDebug(e, "Subscription {Name} on database {Database} is not started", name.Identity,
+                set.Database.Identifier);
+        }
         catch (Exception e)
         {
             _logger.LogError(e, "Error trying to start subscription {Name} on database {Database}", name.Identity,

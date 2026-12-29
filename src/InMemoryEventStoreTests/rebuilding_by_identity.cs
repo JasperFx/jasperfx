@@ -358,7 +358,7 @@ public class rebuilding_by_identity : IAsyncLifetime
 
         async Task commitAsync(RebuildByIdentityPlan plan, RebuildIdentityTicket ticket)
         {
-            var range = new EventRange(theShard, 2) { WritesProgression = false };
+            var range = new EventRange(theShard, 2) { WritesProgression = false, Events = [] };
             await using var batch = await theStore.StartProjectionBatchAsync(range, theDatabase,
                 ShardExecutionMode.Rebuild, new AsyncOptions(), Cancellation);
             source.EnlistCompletion(batch, plan, [new RebuildIdentityOutcome(ticket, 1)]);
@@ -376,6 +376,34 @@ public class rebuilding_by_identity : IAsyncLifetime
 
         (await plansAsync()).ShouldAllBe(x => x.State == RebuildByIdentityState.Completed);
         (await theDatabase.ProjectionProgressFor(theShard, Cancellation)).ShouldBe(2);
+    }
+
+    // The shared suite checks this for one tenant here, and for several only on a store with conjoined tenancy
+    [Fact]
+    public async Task abandoning_empties_the_queue_of_every_tenants_plan()
+    {
+        await aStoreAsync(0);
+        await aStreamOfAsync("blue");
+        await aStreamOfAsync("red");
+        await aStreamOfAsync("red");
+        var source = theStore.RebuildByIdentitySourceFor(theDatabase);
+        var plans = await source.PrepareAsync(
+            new RebuildByIdentityRequest(theShard, 3, IdentityAccess.SingleStream) { IdentityType = typeof(Guid) },
+            Cancellation);
+        theStore.RebuildPlansFor(theShard).Select(x => x.Pending.Count).ShouldBe([1, 2]);
+
+        await source.BeginAbandonAsync(theShard, Cancellation);
+
+        var rows = theStore.RebuildPlansFor(theShard);
+        rows.Count.ShouldBe(2);
+        rows.ShouldAllBe(x => x.Pending.Count == 0 && x.Status.State == RebuildByIdentityState.Abandoned);
+        foreach (var plan in plans)
+        {
+            (await source.NextIdentitiesAsync(plan, null, 10, Cancellation)).ShouldBeEmpty();
+        }
+
+        // The plans stay, and so does the refusal
+        (await statusAsync()).State.ShouldBe(RebuildByIdentityState.Abandoned);
     }
 
     #endregion

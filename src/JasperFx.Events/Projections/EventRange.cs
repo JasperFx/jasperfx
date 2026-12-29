@@ -55,6 +55,10 @@ public class EventRange
     /// identities' whole history rather than a stretch of the sequence. A store that answers
     /// <see cref="IEventStore.SupportsRebuildByIdentity" /> writes no progression for a range where this is false.
     /// </summary>
+    /// <remarks>
+    /// Such a range always has its <see cref="Events" />: those of the page's identities, each once, or an empty list
+    /// when they have none. A store can read them without checking for null.
+    /// </remarks>
     public bool WritesProgression { get; init; } = true;
 
     /// <summary>

@@ -6,8 +6,9 @@ namespace JasperFx.Events.InMemory;
 
 /// <summary>
 /// The plan and queue of a rebuild by identity (jasperfx#1321) on the in-memory prototyping store: the reference
-/// implementation of <see cref="IRebuildByIdentitySource" /> for identities that are streams, so the executor and the
-/// compliance suite run in this repository. A plan outlives the daemon that made it, not the store.
+/// implementation of <see cref="IRebuildByIdentitySource" /> for identities that are streams or tag values
+/// (jasperfx#1570), so the executor and the compliance suites run in this repository. A plan outlives the daemon that
+/// made it, not the store.
 /// </summary>
 public partial class InMemoryDocumentStore
 {
@@ -26,12 +27,16 @@ public partial class InMemoryDocumentStore
     /// <summary>jasperfx#1321: the store implements the rebuild-by-identity seams.</summary>
     public bool SupportsRebuildByIdentity => true;
 
+    /// <summary>jasperfx#1570: identities that are streams, and ones that are tag values.</summary>
+    public bool SupportsRebuildByIdentityFor(IdentityAccessClass access)
+        => access is IdentityAccessClass.SingleStream or IdentityAccessClass.Stream or IdentityAccessClass.Tag;
+
     /// <inheritdoc />
     public RebuildStrategy DefaultRebuildStrategy => Projections.DefaultRebuildStrategy;
 
     /// <inheritdoc />
     public IRebuildByIdentitySource RebuildByIdentitySourceFor(IEventDatabase database)
-        => new InMemoryStreamRebuildSource(this);
+        => new InMemoryRebuildByIdentitySource(this);
 
     // The tenant of a shard's only plan when no tenant has identities, and of every plan of a tenant's own shard
     internal static string RebuildTenantOf(ShardName shard) => shard.TenantId ?? StorageConstants.DefaultTenantId;
@@ -196,17 +201,18 @@ public partial class InMemoryDocumentStore
             return Task.CompletedTask;
         }, new InMemoryChangeSet(), token);
 
-    // Every stream with an event the projection reads, each tenant's in a queue of its own, by its latest such event,
+    // Every identity with an event the projection reads, each tenant's in a queue of its own, by its latest such event,
     // newest first. From the events and never from the streams' aggregate types, so every projection over a stream
-    // finds it. A tenant without such a stream is not in the result.
-    internal IReadOnlyDictionary<string, IReadOnlyDictionary<long, RebuildIdentityTicket>> QueueStreams(
+    // finds it. A tenant without such an identity is not in the result.
+    internal IReadOnlyDictionary<string, IReadOnlyDictionary<long, RebuildIdentityTicket>> QueueIdentities(
         RebuildByIdentityRequest request)
         => _events
             .Where(x => isInRebuild(x, request, request.Ceiling))
-            .GroupBy(x => x.TenantId)
+            .SelectMany(x => identitiesOf(x, request), (e, identity) => (Event: e, Identity: identity))
+            .GroupBy(x => x.Event.TenantId)
             .ToDictionary(tenant => tenant.Key, tenant => (IReadOnlyDictionary<long, RebuildIdentityTicket>)tenant
-                .GroupBy(streamText)
-                .OrderByDescending(x => x.Max(e => e.Sequence))
+                .GroupBy(x => x.Identity)
+                .OrderByDescending(x => x.Max(e => e.Event.Sequence))
                 .Select((x, i) => new RebuildIdentityTicket(tenant.Key, x.Key, i + 1))
                 .ToDictionary(x => x.Ordinal));
 
@@ -219,8 +225,9 @@ public partial class InMemoryDocumentStore
             var wanted = page.Select(x => (x.TenantId, x.Identity)).ToHashSet();
             events = _events
                 .Where(x => isInRebuild(x, plan.Request, plan.Ceiling))
-                .Where(x => wanted.Contains((x.TenantId, streamText(x))))
-                .ToLookup(x => (x.TenantId, streamText(x)));
+                .SelectMany(x => identitiesOf(x, plan.Request), (e, identity) => (Event: e, Key: (e.TenantId, identity)))
+                .Where(x => wanted.Contains(x.Key))
+                .ToLookup(x => x.Key, x => x.Event);
         }
 
         var loaded = new List<RebuildIdentityEvents>();
@@ -256,6 +263,14 @@ public partial class InMemoryDocumentStore
            (request.EventTypes.Count == 0 || request.EventTypes.Any(t => t.IsAssignableFrom(@event.EventType))) &&
            (request.IncludeArchivedEvents || !@event.IsArchived) &&
            (request.Shard.TenantId == null || @event.TenantId == request.Shard.TenantId);
+
+    // The identities one event belongs to: its stream, or every value it carries of the projection's tag types. Events
+    // keep their tags in this store, so there is nothing to read for them.
+    private static IEnumerable<string> identitiesOf(IEvent @event, RebuildByIdentityRequest request)
+        => request.IdentityAccess.Class == IdentityAccessClass.Tag
+            ? (@event.Tags ?? []).Where(x => request.TagTypes.Contains(x.TagType))
+                .Select(x => ParkedIdentityText.Format(x.Value)).Distinct()
+            : [streamText(@event)];
 
     private static string streamText(IEvent @event)
         => @event.StreamId != Guid.Empty ? ParkedIdentityText.Format(@event.StreamId) : @event.StreamKey!;

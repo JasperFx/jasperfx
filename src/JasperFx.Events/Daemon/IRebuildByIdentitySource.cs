@@ -9,10 +9,18 @@ namespace JasperFx.Events.Daemon;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The contract is the same for every way of finding identities. How this one finds them follows from
-/// <see cref="RebuildByIdentityRequest.IdentityAccess" />: today an identity is a stream, and a source for tags or the
-/// slice index (jasperfx#1570) implements this same interface. Nothing on the daemon's side takes an identity for a
+/// The contract is the same for every way of finding identities. Only <see cref="PrepareAsync" />, where it fills the
+/// queues, and <see cref="LoadEventsAsync" /> have to know which one it is, and the class of
+/// <see cref="RebuildByIdentityRequest.IdentityAccess" /> tells them. An identity is a stream
+/// (<see cref="IdentityAccessClass.SingleStream" />, <see cref="IdentityAccessClass.Stream" />), or a DCB tag value
+/// (<see cref="IdentityAccessClass.Tag" />, jasperfx#1570) in a store that answers true for it in
+/// <see cref="IEventStore.SupportsRebuildByIdentityFor" />. Nothing on the daemon's side takes an identity for a
 /// stream.
+/// </para>
+/// <para>
+/// For tags, an identity is a value of one of the <see cref="RebuildByIdentityRequest.TagTypes" />, whichever of them
+/// carries it, and its events are those that carry it in the plan's tenant. One event with several values belongs to
+/// each of them.
 /// </para>
 /// <para>
 /// A rebuild of a shard is stored as one plan per tenant. A plan has its own queue, numbered from 1, its own counts,
@@ -116,7 +124,9 @@ public interface IRebuildByIdentitySource
     /// always the first ones and at least one: the daemon asks for the rest again with the next page. That is how a
     /// source bounds the memory of a page of long streams. Apply the rules the daemon's event loader applies to the
     /// projection: its event types, archived events, and <see cref="RebuildByIdentityRequest.ErrorHandling" /> for an
-    /// event that can't be read. An unreadable event that is skipped is returned on
+    /// event that can't be read. With <see cref="RebuildByIdentityRequest.IncludeEventTags" />, which is always set for
+    /// tag identities, return the events with every tag they carry: the projection groups by them, and an event without
+    /// its tags is nobody's. An unreadable event that is skipped is returned on
     /// <see cref="RebuildIdentityEvents.Unreadable" /> and not recorded here: the daemon writes its dead letter once
     /// the page is committed, so a page that is loaded again doesn't record it again.
     /// </remarks>
@@ -131,11 +141,19 @@ public interface IRebuildByIdentitySource
     /// ticket of another tenant: its ordinal is in this plan's queue too, and stands for another identity there.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The ticket alone doesn't say which plan a page belongs to. A rebuild that starts over seeds its queue from the
     /// first ordinal again, so the tickets of the plan it replaced are pending in the new one too, up to another
     /// ceiling. A page of the old plan that committed there would leave a document short of the events between the
     /// two ceilings, with nothing to show for it. So the check is on the plan as well:
     /// <see cref="RebuildByIdentityPlan.IsSamePlanAs" /> against the stored row, in the same transaction.
+    /// </para>
+    /// <para>
+    /// Cast <paramref name="batch" /> to the store's own batch class. It is always one that this store's
+    /// <c>StartProjectionBatchAsync()</c> returned, so the cast is safe, and it is needed however the batch is typed
+    /// here: adding a statement to its transaction is a member of the store's class, not of
+    /// <see cref="IProjectionBatch{TOperations,TQuerySession}" />.
+    /// </para>
     /// </remarks>
     void EnlistCompletion(IProjectionBatch batch, RebuildByIdentityPlan plan,
         IReadOnlyList<RebuildIdentityOutcome> outcomes);
@@ -195,6 +213,13 @@ public sealed record RebuildByIdentityRequest(ShardName Shard, long Ceiling, Ide
     /// <summary>The projection's identity type, which may be a strong-typed identifier.</summary>
     public required Type IdentityType { get; init; }
 
+    /// <summary>
+    /// For <see cref="IdentityAccessClass.Tag" />, the registered tag types whose values are the identities: one for
+    /// each <c>IdentityFromTag&lt;TTag&gt;()</c>, nearly always a single one. With more than one, the identities are the
+    /// values of all of them taken together, each value once. Empty for the other classes.
+    /// </summary>
+    public IReadOnlyList<Type> TagTypes { get; init; } = [];
+
     /// <summary>The event types the projection reads. Empty means all of them.</summary>
     public IReadOnlyList<Type> EventTypes { get; init; } = [];
 
@@ -206,6 +231,13 @@ public sealed record RebuildByIdentityRequest(ShardName Shard, long Ceiling, Ide
 
     /// <summary>The projection reads archived events too.</summary>
     public bool IncludeArchivedEvents { get; init; }
+
+    /// <summary>
+    /// The projection reads the events' DCB tags (<see cref="EventFilterable.IncludeEventTags" />), so
+    /// <see cref="IRebuildByIdentitySource.LoadEventsAsync" /> returns the events with their tags, as the store's event
+    /// loader does for the shard.
+    /// </summary>
+    public bool IncludeEventTags { get; init; }
 
     /// <summary>
     /// The store's rebuild error handling, for events that can't be read: skipped and reported on
@@ -254,7 +286,8 @@ public sealed record RebuildByIdentityPlan(
 /// </summary>
 /// <param name="TenantId">The tenant of the identity's document, which is the tenant of the plan it is queued in.
 /// Never null: the default tenant when the store isn't multi-tenanted.</param>
-/// <param name="Identity">The identity as <see cref="ParkedIdentityText.Format" /> writes it.</param>
+/// <param name="Identity">The identity as <see cref="ParkedIdentityText.Format" /> writes it. For a tag that is the
+/// value inside it, the same text as <see cref="Tags.TagValueCodec.Format" />.</param>
 /// <param name="Ordinal">Its place in the queue of its plan. Every plan numbers its own.</param>
 /// <param name="Attempts">How often <see cref="IRebuildByIdentitySource.FailAsync" /> was called for it.</param>
 public sealed record RebuildIdentityTicket(string TenantId, string Identity, long Ordinal, int Attempts = 0);

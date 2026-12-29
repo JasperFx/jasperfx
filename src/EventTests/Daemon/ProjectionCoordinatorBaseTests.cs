@@ -66,6 +66,31 @@ public class ProjectionCoordinatorBaseTests
         daemon.Ejected.ShouldContain(TheShard.Identity);
     }
 
+    // jasperfx#1321: such a shard is asked for on every pass, for as long as the rebuild is unfinished. The daemon
+    // warns once for each state of the rebuild, so an error here on every pass would undo that, and giving the lock
+    // away would only have the next node refuse it.
+    [Fact]
+    public async Task a_shard_with_an_unfinished_rebuild_is_neither_an_error_nor_a_reason_to_give_up_the_lock()
+    {
+        var set = new FakeProjectionSet("db1", [TheShard], 100);
+        var daemon = new FakeDaemon
+        {
+            FailsStartsWith = new ShardStartException(TheShard.Identity, "It has an unfinished rebuild.",
+                ShardStartFailureReason.RebuildIncomplete)
+        };
+        var distributor = new FakeDistributor([set]) { LockHeld = true };
+        var logger = new CapturingLogger();
+
+        var coordinator = BuildCoordinator(distributor, daemon, TimeSpan.FromMilliseconds(25), logger);
+        await coordinator.StartAsync(CancellationToken.None);
+        await WaitFor(() => daemon.StartAttempts > 2);
+        await coordinator.StopAsync(CancellationToken.None);
+
+        daemon.StartAttempts.ShouldBeGreaterThan(2);
+        logger.Errors.ShouldBeEmpty();
+        distributor.ReleasedLocks.ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task stops_agents_for_a_set_whose_lock_we_could_not_attain()
     {
@@ -971,6 +996,9 @@ public class ProjectionCoordinatorBaseTests
     {
         public bool ThrowOnStart { get; init; }
 
+        // jasperfx#1321: a start the daemon refuses
+        public Exception? FailsStartsWith { get; init; }
+
         // jasperfx#1425: a start that is still in flight when the coordinator pauses, and so is cancelled
         public bool BlockStartUntilCancelled { get; init; }
 
@@ -1022,6 +1050,9 @@ public class ProjectionCoordinatorBaseTests
         public async Task StartAgentAsync(string shardName, CancellationToken token)
         {
             Interlocked.Increment(ref StartAttempts);
+
+            // Refused before anything of the shard exists, so there is nothing to eject afterwards
+            if (FailsStartsWith != null) throw FailsStartsWith;
 
             if (ThrowOnStart)
             {

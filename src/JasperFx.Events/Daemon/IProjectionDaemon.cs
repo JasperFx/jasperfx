@@ -144,6 +144,10 @@ public interface IProjectionDaemon: IDisposable
     /// <param name="shardName">The full identity of the desired shard. Example 'Trip:All'</param>
     /// <param name="token"></param>
     /// <returns></returns>
+    /// <exception cref="ShardStartException">The shard is refused on purpose, for example because a rebuild by identity
+    /// of it is unfinished (<see cref="ShardStartFailureReason.RebuildIncomplete" />). Given a projection's name alone,
+    /// its other shards are started first. A start that faults is logged and does not throw here; the overload that
+    /// takes a <see cref="ShardName" /> throws for that too.</exception>
     Task StartAgentAsync(string shardName, CancellationToken token);
     
     /// <summary>

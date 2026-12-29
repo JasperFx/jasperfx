@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using ImTools;
 using JasperFx.Core;
+using JasperFx.Events.Daemon;
 using JasperFx.Events.Daemon.HighWater;
 using JasperFx.Events.Descriptors;
 using JasperFx.Events.Projections;
@@ -219,7 +220,15 @@ internal class ProjectionHost: IProjectionHost
 
         foreach (var projectionName in projectionNames)
         {
-            await daemon.StartAgentAsync(projectionName, _cancellation.Token).ConfigureAwait(false);
+            try
+            {
+                await daemon.StartAgentAsync(projectionName, _cancellation.Token).ConfigureAwait(false);
+            }
+            catch (ShardStartException e) when (e.WasReportedByDaemon)
+            {
+                // jasperfx#1321: stopped on purpose, which says nothing about the other projections
+                AnsiConsole.MarkupLine($"[yellow]{e.Message.EscapeMarkup()}[/]");
+            }
         }
     }
 

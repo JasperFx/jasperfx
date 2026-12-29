@@ -47,6 +47,13 @@ internal static class GeneratorHarness
     /// </summary>
     public const string MarkerFileName = "JasperFxSourceGeneratorApplied.g.cs";
 
+    /// <summary>
+    /// The file of <c>[assembly: ProjectionCodeHash(...)]</c> attributes (jasperfx#1575), emitted for every
+    /// compilation that declares a projection class or a self-aggregating type. Filtered out of
+    /// <see cref="Run" /> for the same reason as the marker; ProjectionCodeHashTests reads it by name.
+    /// </summary>
+    public const string CodeHashesFileName = "JasperFxProjectionCodeHashes.g.cs";
+
     /// <summary>Runs the generator and returns its diagnostics plus every generated source.</summary>
     public static (ImmutableArray<Diagnostic> diagnostics, string[] generatedSources) Run(string source)
     {
@@ -55,6 +62,7 @@ internal static class GeneratorHarness
 
         var generatedSources = driver.GetRunResult().GeneratedTrees
             .Where(t => !t.FilePath.EndsWith(MarkerFileName, StringComparison.Ordinal))
+            .Where(t => !t.FilePath.EndsWith(CodeHashesFileName, StringComparison.Ordinal))
             .Select(t => t.GetText().ToString())
             .ToArray();
 

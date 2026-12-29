@@ -68,8 +68,10 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             await batch.DisposeAsync().ConfigureAwait(false);
         }
 
-        // After the commit, so a page that is done again doesn't record them twice
-        foreach (var skipped in identities.SelectMany(x => x.Result?.Skipped ?? []))
+        // After the commit, so a page that is done again doesn't record them twice. An event that carries several tag
+        // values may have failed for more than one identity of the page, and has one dead letter all the same.
+        foreach (var skipped in identities.SelectMany(x => x.Result?.Skipped ?? [])
+                     .DistinctBy(x => (x.Event.TenantId, x.Event.Sequence)))
         {
             agent.MarkSkipped(skipped.Event.Sequence);
             await agent.RecordDeadLetterEventAsync(new DeadLetterEvent(skipped.Event, plan.Shard, skipped))
@@ -170,6 +172,9 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         }
     }
 
+    // Always by the projection's own grouping, which is right for streams and for tags: both are declared rules that
+    // give an identity the same events every time. "As recorded" is for a slice index over a custom grouping, and no
+    // projection with one gets here (RebuildStrategyDecision).
     private ValueTask<EventSlice<TDoc, TId>?> sliceIdentityAsync(TOperations operations, string tenantId, TId id,
         IReadOnlyList<IEvent> candidates)
         => identityProjection!.SliceForIdentityAsync(operations, tenantId, id, candidates, false);

@@ -925,7 +925,14 @@ public abstract class ParkedIdentityCompliance<TFixture, TOperations, TQuerySess
             await eventuallyAsync(async () =>
                 (await parkedRowsAsync(ParkingWatchtowerProjection.ProjectionName)).Count == 0 ? "gone" : null,
                 TimeSpan.FromSeconds(45));
-            daemon.IsIdentityParked(ParkingWatchtowerProjection.ProjectionName, null, parked).ShouldBeFalse();
+
+            // jasperfx#1499: the rows go with the commit, and the daemon's own parked set only after it. The replay's
+            // batch need not move the shard's progression, so waiting for a position would not show that it is done.
+            await eventuallyAsync(() => Task.FromResult(
+                    daemon.IsIdentityParked(ParkingWatchtowerProjection.ProjectionName, null, parked)
+                        ? null
+                        : "unparked"),
+                TimeSpan.FromSeconds(45));
 
             await theTowerMatchesItsStreamAsync(parked);
         }

@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace JasperFx.Events.Projections.Composite;
 
-public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, IJasperFxProjection<TOperations>, IProjectionSource<TOperations, TQuerySession>, ISubscriptionFactory<TOperations, TQuerySession>, IHasIdentityAccess, IHasProjectionMembers where TOperations : TQuerySession, IStorageOperations
+public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, IJasperFxProjection<TOperations>, IProjectionSource<TOperations, TQuerySession>, ISubscriptionFactory<TOperations, TQuerySession>, IHasIdentityAccess, IHasProjectionMembers, Definitions.IProjectionDefinitionSource where TOperations : TQuerySession, IStorageOperations
 {
     IEnumerable<(string Name, AsyncOptions Options)> IHasProjectionMembers.MemberOptions()
         => AllChildren().Select(x => (x.Name, x.Options));
@@ -185,6 +185,28 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
             .Concat(base.PublishedTypes())
             .Distinct()
             .ToArray();
+    }
+
+    /// <summary>
+    /// jasperfx#1575: the stages with the names of their members, and one definition per member. A composite has
+    /// one version for all of its members, so they are recorded and compared with it.
+    /// </summary>
+    void Definitions.IProjectionDefinitionSource.DescribeDefinition(Definitions.ProjectionDefinitionBuilder builder)
+    {
+        foreach (var stage in Stages)
+        {
+            if (stage.Projections.Count == 0) continue;
+
+            builder.Set(Definitions.DefinitionKeys.CompositeStage + stage.Order,
+                string.Join(",", stage.Projections.Select(x => x.Name).OrderBy(x => x, StringComparer.Ordinal)));
+
+            foreach (var member in stage.Projections)
+            {
+                builder.Member(Definitions.ProjectionDefinition.For(member));
+            }
+        }
+
+        builder.CodeOfProjection(GetType());
     }
 
     SubscriptionType ISubscriptionSource.Type => SubscriptionType.CompositeProjection;

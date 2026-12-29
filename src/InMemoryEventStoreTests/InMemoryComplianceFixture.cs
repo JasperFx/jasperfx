@@ -224,6 +224,13 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // jasperfx#1321: the reference source for rebuilding by identity
     public override bool SupportsRebuildByIdentity => true;
 
+    // jasperfx#1570: and for tag values
+    public override bool SupportsRebuildByIdentityFromTags => true;
+
+    // This store keeps a plan's queue as the tickets still pending, and takes a finished one out
+    public override Task<long> CountRebuildQueueRowsAsync(ShardName shard, CancellationToken token)
+        => Task.FromResult(Store.RebuildPlansFor(shard).Sum(x => (long)x.Pending.Count));
+
     public override bool SupportsArchivingStreams => false;
 
     // marten#6003: the reference implementation of the parked-identity storage

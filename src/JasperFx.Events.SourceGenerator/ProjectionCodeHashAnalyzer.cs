@@ -1,0 +1,426 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace JasperFx.Events.SourceGenerator;
+
+/// <summary>
+/// The code half of a projection's definition (jasperfx#1575, marten#6006): one hash per conventional handler and
+/// one for the rest of the class, for every projection class and self-aggregating type declared in the
+/// compilation. Emitted as <c>[assembly: ProjectionCodeHash(...)]</c>, which JasperFx.Events reads back when it
+/// builds a projection's definition. Nothing reads a method body at runtime.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The hash covers the tokens of a declaration and nothing else. Whitespace, comments, line endings and the
+/// path of the file are not part of it, so it is the same on every machine. It does not follow calls: a helper
+/// in another class can change without changing any hash here.
+/// </para>
+/// <para>
+/// The result is strings only and compares by value, so an edit elsewhere in the project leaves the output step
+/// cached.
+/// </para>
+/// </remarks>
+internal static class ProjectionCodeHashAnalyzer
+{
+    internal const string AttributeMetadataName =
+        "JasperFx.Events.Projections.Definitions.ProjectionCodeHashAttribute";
+
+    internal const string FrameworkAssemblyAttributeMetadataName =
+        "JasperFx.Events.Projections.Definitions.ProjectionFrameworkAssemblyAttribute";
+
+    internal const string FileName = "JasperFxProjectionCodeHashes.g.cs";
+
+    internal const string TrackingName = "JasperFxProjectionCodeHashes";
+
+    internal const string ClassComponent = "class";
+
+    // Mirrors ProjectionDefinitions.IsFrameworkAssembly in JasperFx.Events: assemblies whose projection base classes
+    // belong to a framework. Their code is not part of an application's projection definitions.
+    private static readonly HashSet<string> FrameworkAssemblyNames = new(StringComparer.Ordinal)
+    {
+        "JasperFx.Events",
+        "Marten",
+        "Marten.EntityFrameworkCore",
+        "Polecat",
+        "Polecat.EntityFrameworkCore",
+        "Fisher",
+        "Fisher.EntityFrameworkCore"
+    };
+
+    private static readonly HashSet<string> ProjectionHandlerNames = new(StringComparer.Ordinal)
+    {
+        "Apply", "Create", "ShouldDelete", "Project", "Transform", "Evolve", "EvolveAsync", "DetermineAction",
+        "DetermineActionAsync", "ApplyAsync"
+    };
+
+    private static readonly HashSet<string> AggregateHandlerNames = new(StringComparer.Ordinal)
+    {
+        "Apply", "Create", "ShouldDelete", "Evolve", "EvolveAsync"
+    };
+
+    private static readonly SymbolDisplayFormat ShortTypeFormat = new(
+        globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
+        typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypes,
+        genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters,
+        miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes);
+
+    private static readonly SymbolDisplayFormat QualifiedTypeFormat = new(
+        globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
+        typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
+        genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters,
+        miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes);
+
+    /// <summary>
+    /// Should this compilation get code hashes at all? Not when the referenced JasperFx.Events has no attribute for
+    /// them (an older version must keep compiling), and not for a framework assembly.
+    /// </summary>
+    public static bool IsEnabledFor(Compilation compilation)
+    {
+        if (compilation.GetTypeByMetadataName(AttributeMetadataName) == null) return false;
+        if (compilation.AssemblyName != null && FrameworkAssemblyNames.Contains(compilation.AssemblyName)) return false;
+
+        foreach (var attribute in compilation.Assembly.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ToDisplayString() == FrameworkAssemblyAttributeMetadataName) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Cheap and syntactic: a class or record with a base list (a projection class may hold nothing but a
+    /// constructor) or with a method named like an aggregate's handler.
+    /// </summary>
+    public static bool IsPossibleCandidate(SyntaxNode node)
+    {
+        if (node is not (ClassDeclarationSyntax or RecordDeclarationSyntax)) return false;
+
+        var type = (TypeDeclarationSyntax)node;
+        if (type.BaseList != null) return true;
+
+        foreach (var member in type.Members)
+        {
+            if (member is MethodDeclarationSyntax method && AggregateHandlerNames.Contains(method.Identifier.ValueText))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static ProjectionCodeHashInfo? Analyze(GeneratorSyntaxContext context, CancellationToken ct)
+    {
+        if (context.Node is not TypeDeclarationSyntax declaration) return null;
+        if (context.SemanticModel.GetDeclaredSymbol(declaration, ct) is not INamedTypeSymbol type) return null;
+        if (type.IsValueType || type.TypeKind is not TypeKind.Class) return null;
+
+        var isProjection = InheritsProjectionBase(type);
+        if (!isProjection && !DeclaresAggregateHandler(type)) return null;
+
+        var handlerNames = isProjection ? ProjectionHandlerNames : AggregateHandlerNames;
+
+        var handlers = new List<IMethodSymbol>();
+        foreach (var member in type.GetMembers())
+        {
+            if (member is IMethodSymbol { MethodKind: MethodKind.Ordinary } method
+                && handlerNames.Contains(method.Name)
+                && method.DeclaringSyntaxReferences.Length > 0)
+            {
+                handlers.Add(method);
+            }
+        }
+
+        var handlerNodes = new List<SyntaxNode>();
+        var components = new List<KeyValuePair<string, string>>();
+
+        foreach (var group in NameHandlers(handlers))
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var texts = new List<string>();
+            foreach (var reference in group.Value.DeclaringSyntaxReferences)
+            {
+                var node = reference.GetSyntax(ct);
+                handlerNodes.Add(node);
+                texts.Add(NormalizedText(node, null));
+            }
+
+            components.Add(new KeyValuePair<string, string>(group.Key, Hash(texts)));
+        }
+
+        // Everything else in the class, across every partial declaration: constructors and the lambdas in them,
+        // fields, properties, helper methods, attributes and the base list.
+        var rest = new List<string>();
+        foreach (var reference in type.DeclaringSyntaxReferences)
+        {
+            ct.ThrowIfCancellationRequested();
+            rest.Add(NormalizedText(reference.GetSyntax(ct), handlerNodes));
+        }
+
+        components.Add(new KeyValuePair<string, string>(ClassComponent, Hash(rest)));
+        components.Sort((x, y) => string.CompareOrdinal(x.Key, y.Key));
+
+        return new ProjectionCodeHashInfo(MetadataFullName(type), components);
+    }
+
+    public static string Emit(ImmutableArray<ProjectionCodeHashInfo?> infos)
+    {
+        // A type split across partial declarations arrives once per declaration, each time with the same content
+        var byType = new SortedDictionary<string, ProjectionCodeHashInfo>(StringComparer.Ordinal);
+        foreach (var info in infos)
+        {
+            if (info != null && !byType.ContainsKey(info.TypeName)) byType.Add(info.TypeName, info);
+        }
+
+        var builder = new StringBuilder();
+        builder.Append("// <auto-generated/>\n");
+        builder.Append("// Code hashes of the projection classes and self-aggregating types in this assembly, one per\n");
+        builder.Append("// conventional handler and one (\"class\") for the rest of each class. JasperFx.Events reads them into\n");
+        builder.Append("// a projection's definition, so a changed handler shows up without reading a method body at runtime.\n");
+        builder.Append("// A hash covers the tokens of the declaration: not whitespace, comments or the file's path.\n");
+
+        foreach (var info in byType.Values)
+        {
+            foreach (var component in info.Components)
+            {
+                builder.Append("[assembly: global::JasperFx.Events.Projections.Definitions.ProjectionCodeHash(");
+                AppendLiteral(builder, info.TypeName);
+                builder.Append(", ");
+                AppendLiteral(builder, component.Key);
+                builder.Append(", ");
+                AppendLiteral(builder, component.Value);
+                builder.Append(")]\n");
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    private static void AppendLiteral(StringBuilder builder, string value)
+    {
+        builder.Append('"');
+        foreach (var ch in value)
+        {
+            if (ch is '"' or '\\') builder.Append('\\');
+            builder.Append(ch);
+        }
+
+        builder.Append('"');
+    }
+
+    private static bool InheritsProjectionBase(INamedTypeSymbol type)
+    {
+        for (var current = type.BaseType; current != null; current = current.BaseType)
+        {
+            if (current.Name == "ProjectionBase"
+                && current.ContainingNamespace?.ToDisplayString() == "JasperFx.Events.Projections")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The shape of a self-aggregating type: a public Apply, ShouldDelete, Evolve or EvolveAsync that takes
+    /// something, or a public Create that returns the type itself. A factory's <c>Create</c> returns another type
+    /// and is passed over.
+    /// </summary>
+    private static bool DeclaresAggregateHandler(INamedTypeSymbol type)
+    {
+        foreach (var member in type.GetMembers())
+        {
+            if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary } method) continue;
+            if (method.DeclaredAccessibility != Accessibility.Public || method.Parameters.Length == 0) continue;
+            if (!AggregateHandlerNames.Contains(method.Name)) continue;
+
+            if (method.Name != "Create") return true;
+
+            if (SymbolEqualityComparer.Default.Equals(UnwrapTask(method.ReturnType).OriginalDefinition,
+                    type.OriginalDefinition))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ITypeSymbol UnwrapTask(ITypeSymbol type)
+    {
+        return type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1, Name: "Task" or "ValueTask" } task
+            ? task.TypeArguments[0].WithNullableAnnotation(NullableAnnotation.NotAnnotated)
+            : type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
+    }
+
+    /// <summary>
+    /// <c>Apply(OrderPlaced)</c>: the method and its parameter types, by short name. Two overloads whose
+    /// parameter types share a short name are told apart by their namespaces.
+    /// </summary>
+    private static List<KeyValuePair<string, IMethodSymbol>> NameHandlers(List<IMethodSymbol> handlers)
+    {
+        var names = handlers.Select(x => ComponentName(x, ShortTypeFormat)).ToList();
+        var result = new List<KeyValuePair<string, IMethodSymbol>>(handlers.Count);
+        var used = new HashSet<string>(StringComparer.Ordinal);
+
+        for (var i = 0; i < handlers.Count; i++)
+        {
+            var name = names[i];
+            if (names.Count(x => x == name) > 1) name = ComponentName(handlers[i], QualifiedTypeFormat);
+
+            // Two declarations no name can tell apart (overloads by ref kind, or code that does not compile)
+            var unique = name;
+            for (var n = 2; !used.Add(unique); n++) unique = name + "#" + n;
+
+            result.Add(new KeyValuePair<string, IMethodSymbol>(unique, handlers[i]));
+        }
+
+        return result;
+    }
+
+    private static string ComponentName(IMethodSymbol method, SymbolDisplayFormat format)
+    {
+        var builder = new StringBuilder(method.Name);
+        builder.Append('(');
+        for (var i = 0; i < method.Parameters.Length; i++)
+        {
+            if (i > 0) builder.Append(", ");
+            builder.Append(method.Parameters[i].Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated)
+                .ToDisplayString(format));
+        }
+
+        builder.Append(')');
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// The tokens of <paramref name="node" /> separated by one space, without trivia, leaving out the tokens of
+    /// <paramref name="excluded" /> nodes. Line endings inside a token (a verbatim or raw string) are made
+    /// <c>\n</c>, so a checkout with CRLF hashes like one with LF.
+    /// </summary>
+    private static string NormalizedText(SyntaxNode node, List<SyntaxNode>? excluded)
+    {
+        var builder = new StringBuilder();
+
+        foreach (var token in node.DescendantTokens())
+        {
+            if (excluded != null && IsInside(token, excluded)) continue;
+
+            var text = token.Text;
+            if (text.Length == 0) continue;
+
+            if (builder.Length > 0) builder.Append(' ');
+
+            if (text.IndexOf('\r') >= 0) text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            builder.Append(text);
+        }
+
+        return builder.ToString();
+    }
+
+    private static bool IsInside(SyntaxToken token, List<SyntaxNode> nodes)
+    {
+        foreach (var node in nodes)
+        {
+            if (node.SyntaxTree == token.SyntaxTree && node.Span.Contains(token.Span)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// SHA-256 over the UTF-8 of the texts, sorted and joined by a line feed, cut to 64 bits. Sorting makes the
+    /// order of partial declarations, which follows file paths, irrelevant.
+    /// </summary>
+    private static string Hash(List<string> texts)
+    {
+        texts.Sort(StringComparer.Ordinal);
+        var bytes = Encoding.UTF8.GetBytes(string.Join("\n", texts));
+
+        using var sha = SHA256.Create();
+        var hash = sha.ComputeHash(bytes);
+
+        var builder = new StringBuilder(16);
+        for (var i = 0; i < 8; i++) builder.Append(hash[i].ToString("x2"));
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// What <c>Type.FullName</c> answers at runtime for the type, or for its generic type definition:
+    /// <c>Namespace.Outer+Inner`1</c>.
+    /// </summary>
+    private static string MetadataFullName(INamedTypeSymbol type)
+    {
+        var definition = type.OriginalDefinition;
+        var name = definition.MetadataName;
+
+        for (var outer = definition.ContainingType; outer != null; outer = outer.ContainingType)
+        {
+            name = outer.MetadataName + "+" + name;
+        }
+
+        return definition.ContainingNamespace is { IsGlobalNamespace: false } ns
+            ? ns.ToDisplayString() + "." + name
+            : name;
+    }
+}
+
+/// <summary>
+/// The code hashes of one type. Strings only, compared by value, so the incremental pipeline can cache on it.
+/// </summary>
+internal sealed class ProjectionCodeHashInfo : IEquatable<ProjectionCodeHashInfo>
+{
+    public ProjectionCodeHashInfo(string typeName, List<KeyValuePair<string, string>> components)
+    {
+        TypeName = typeName;
+        Components = components;
+    }
+
+    public string TypeName { get; }
+
+    /// <summary>Component name to hash, in ordinal order of the name.</summary>
+    public List<KeyValuePair<string, string>> Components { get; }
+
+    public bool Equals(ProjectionCodeHashInfo? other)
+    {
+        if (other is null) return false;
+        if (TypeName != other.TypeName || Components.Count != other.Components.Count) return false;
+
+        for (var i = 0; i < Components.Count; i++)
+        {
+            if (Components[i].Key != other.Components[i].Key || Components[i].Value != other.Components[i].Value)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public override bool Equals(object? obj) => Equals(obj as ProjectionCodeHashInfo);
+
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = TypeName.GetHashCode();
+            foreach (var component in Components)
+            {
+                hash = (hash * 397) ^ component.Key.GetHashCode();
+                hash = (hash * 397) ^ component.Value.GetHashCode();
+            }
+
+            return hash;
+        }
+    }
+}

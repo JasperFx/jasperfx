@@ -53,9 +53,9 @@ public record Started(string Name);
     {
         var paths = GeneratorHarness.GeneratedFileNamesFromTwoInstancesOfTheSameGenerator(OneAggregate);
 
-        // The evolver and the #887 marker, each emitted twice at the same path.
-        paths.Length.ShouldBe(4);
-        paths.Distinct().Count().ShouldBe(2);
+        // The evolver, the #887 marker and the code hashes (jasperfx#1575), each emitted twice at the same path.
+        paths.Length.ShouldBe(6);
+        paths.Distinct().Count().ShouldBe(3);
     }
 
     [Fact]

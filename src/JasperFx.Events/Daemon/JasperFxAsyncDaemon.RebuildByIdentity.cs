@@ -1,5 +1,7 @@
+using ImTools;
 using JasperFx.Core;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Definitions;
 using Microsoft.Extensions.Logging;
 
 namespace JasperFx.Events.Daemon;
@@ -152,6 +154,51 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
     }
 
+    // After a start that left no agent: throw when it was refused on purpose. Every start by name comes through here,
+    // whether it asked with a ShardName or with its text. A shard that has an agent, or that this daemon is rebuilding
+    // right now, is no refusal, and what is recorded for it may be older.
+    private void throwIfRefused(ShardName name)
+    {
+        if (_agents.TryFind(name.Identity, out _) || IsRebuilding(name)) return;
+        if (!_lastStartFailures.TryFind(name.Identity, out var cause) ||
+            cause is not ShardStartException { WasReportedByDaemon: true } refusal)
+        {
+            return;
+        }
+
+        // A new exception for every caller, as for any other failed start
+        if (refusal.InnerException is ProjectionDefinitionChangedException changed)
+        {
+            throw new ShardStartException(name.Identity, changed.Message, refusal.Reason, changed);
+        }
+
+        var abandoned = _reportedRebuildRefusals.TryGetValue(name.Identity, out var reported) &&
+                        reported.State == RebuildByIdentityState.Abandoned;
+        throw new ShardStartException(name.Identity, abandoned ? describeAbandonedRebuild : describeUnfinishedRebuild,
+            ShardStartFailureReason.RebuildIncomplete);
+    }
+
+    // marten#6006: what each shard was last refused with by a store that tracks definitions, logged at Warning once.
+    // Like an unfinished rebuild it can stay that way for days while a coordinator keeps asking.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _reportedDefinitionRefusals =
+        new();
+
+    // Under the registry lock, like everything that writes _lastStartFailures
+    private void recordDefinitionRefusal(ShardName name, ProjectionDefinitionChangedException refusal)
+    {
+        var again = _reportedDefinitionRefusals.TryGetValue(name.Identity, out var before) &&
+                    before == refusal.Description;
+        _reportedDefinitionRefusals[name.Identity] = refusal.Description;
+
+        Logger.Log(again ? LogLevel.Debug : LogLevel.Warning,
+            "Projection shard {Name} is not started: the event store refused it. {Reason}", name.Identity,
+            refusal.Message);
+
+        _lastStartFailures = _lastStartFailures.AddOrUpdate(name.Identity,
+            new ShardStartException(name.Identity, refusal.Message, ShardStartFailureReason.DefinitionChanged,
+                refusal));
+    }
+
     public Task ResumeRebuildAsync(string projectionName, string? tenantId, CancellationToken token)
         => ResumeRebuildAsync(projectionName, tenantId, 5.Minutes(), token);
 
@@ -222,6 +269,15 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                     .ConfigureAwait(false);
                 await drainRebuildAgentsAsync([agent], shardTimeout).ConfigureAwait(false);
             }).ConfigureAwait(false);
+
+        // marten#6006: every plan that was unfinished is done now, or the replay above threw. Reported for each
+        // tenant slot that was resumed, and with no tenant for the store-global shard. Under per-tenant partitioning
+        // a resume cannot say that the whole store was rebuilt: the rebuild that was interrupted may never have
+        // reached the tenants after the one it stopped at.
+        foreach (var tenant in unfinished.Select(x => x.Shard.Name.TenantId).Distinct().ToArray())
+        {
+            await reportRebuiltAsync(source.Name, tenant, token).ConfigureAwait(false);
+        }
     }
 
     public async Task AbandonRebuildAsync(string projectionName, string? tenantId, CancellationToken token)

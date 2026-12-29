@@ -10,6 +10,12 @@ internal interface IHasProjectionMembers
     IEnumerable<(string Name, AsyncOptions Options)> MemberOptions();
 }
 
+// An aggregation, for code that holds one without its document and identity types
+internal interface IHasIdentitySources
+{
+    IdentitySourcePlan IdentitySources { get; }
+}
+
 /// <summary>
 /// jasperfx#1321: the order a projection rebuild applies events in.
 /// </summary>
@@ -24,8 +30,8 @@ public enum RebuildStrategy
     /// Rebuild one identity after the other, the most recently changed first: read an identity's events up to the
     /// rebuild's ceiling, fold them once, and write the document once. A rebuild that was interrupted can be resumed.
     /// Only for a store that answers <see cref="IEventStore.SupportsRebuildByIdentity" /> and a projection whose
-    /// identities the store can enumerate; everything else rebuilds <see cref="BySequence" /> and reports why, see
-    /// <see cref="RebuildStrategyDecision" />.
+    /// identities the store can enumerate (<see cref="IEventStore.SupportsRebuildByIdentityFor" />); everything
+    /// else rebuilds <see cref="BySequence" /> and reports why, see <see cref="RebuildStrategyDecision" />.
     /// </summary>
     ByIdentity
 }
@@ -102,9 +108,27 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
                 $"{projection.GetType().FullNameInCode()} does not say how one identity's events are found. Only an aggregation projection that is registered directly does, not one resolved from the application's container.");
         }
 
-        if (access.Class is not (IdentityAccessClass.SingleStream or IdentityAccessClass.Stream))
+        // Streams come with SupportsRebuildByIdentity. Every other class is a capability of its own.
+        if (access.Class == IdentityAccessClass.Tag)
         {
-            return fallBack($"Only identities that are streams can be rebuilt by identity so far, and this projection is {access}");
+            if (!store.SupportsRebuildByIdentityFor(access.Class))
+            {
+                return fallBack(
+                    $"The event store {store.GetType().FullNameInCode()} rebuilds by identity only where an identity is a stream, and this projection is {access}");
+            }
+
+            // Its identities are both tag values and streams, and the request has no way to say which events count by
+            // their stream
+            if (projection is IHasIdentitySources { IdentitySources.Stream: true })
+            {
+                return fallBack(
+                    $"A projection grouped by stream as well as by tag is rebuilt by sequence in this version, and this projection is {access}");
+            }
+        }
+        else if (access.Class is not (IdentityAccessClass.SingleStream or IdentityAccessClass.Stream))
+        {
+            return fallBack(
+                $"Only identities that are streams or tag values can be rebuilt by identity so far, and this projection is {access}");
         }
 
         if (floor > 0)
