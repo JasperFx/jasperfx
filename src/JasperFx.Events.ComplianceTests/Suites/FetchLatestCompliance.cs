@@ -968,6 +968,94 @@ public abstract partial class FetchLatestComplianceBase<TFixture, TOperations, T
         (await reads.AggregateStreamAsync(EventsFor(reader), streamId, Cancellation)).ShouldBe(2);
     }
 
+    /// <summary>
+    /// marten#6513: a <c>Store()</c> of the inline aggregate's document, then an append to its stream and
+    /// <c>ProjectLatest</c>, then the commit. The commit stores the committed snapshot with the pending event folded
+    /// once, and the changes the <c>Store()</c> carried are not in the database.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is Marten's behaviour, observed against PostgreSQL before this fact was written, and the standard for every
+    /// store (marten#6507):
+    /// </para>
+    /// <list type="bullet">
+    /// <item><description>
+    /// In an identity session the stored instance is the one the session tracks, so <c>ProjectLatest</c> folds the
+    /// pending event onto it, counting from the hand-set 10, and answers 11. In a lightweight session nothing is
+    /// tracked, and <c>ProjectLatest</c> folds onto the committed state and answers 2.
+    /// </description></item>
+    /// <item><description>
+    /// <c>ProjectLatest</c> then lets go of the tracked instance, so the commit's inline projection reads the stored
+    /// snapshot, folds the pending event onto it once, and writes 2. That write lands after the <c>Store()</c>, so the
+    /// database holds 2 and nothing the <c>Store()</c> changed.
+    /// </description></item>
+    /// </list>
+    /// <para>
+    /// How a store gets there is its own business, and the fact does not look. Marten lets go of the instance in its
+    /// identity map only, so the <c>Store()</c> is still queued at the commit and the inline write overwrites it. A store
+    /// that ejects the instance from its unit of work too, so the <c>Store()</c> is dropped, ends with the same row.
+    /// </para>
+    /// <para>
+    /// Without <c>ProjectLatest</c> the outcome differs, which is why the fact is worth having: the inline projection
+    /// folds the event onto the tracked instance, and the <c>Store()</c>'s changes are committed with it.
+    /// </para>
+    /// </remarks>
+    [Theory]
+    [InlineData(ComplianceSessionKind.Identity, true)]
+    [InlineData(ComplianceSessionKind.Identity, false)]
+    [InlineData(ComplianceSessionKind.Lightweight, false)]
+    public async Task a_pending_store_of_the_inline_document_does_not_survive_project_latest_and_the_commit(
+        ComplianceSessionKind kind, bool loadFirst)
+    {
+        Assert.SkipUnless(Lifecycle == ProjectionLifecycle.Inline, "Only an inline aggregate has a document to store.");
+        var (reads, streamId) = await aCounterCountedOnceAsync(ComplianceAggregateShape.Mutable, kind);
+
+        await using (var session = openSession(kind))
+        {
+            object document;
+            if (loadFirst)
+            {
+                document = (Identity == StreamIdentity.AsString
+                    ? await LoadDocumentAsync<StringMutableSessionCounter>(session, streamId)
+                    : (object?)await LoadDocumentAsync<MutableSessionCounter>(session, streamId)).ShouldNotBeNull();
+                reads.CountOf(document).ShouldBe(1);
+            }
+            else
+            {
+                document = Identity == StreamIdentity.AsString
+                    ? new StringMutableSessionCounter { Id = (string)streamId }
+                    : new MutableSessionCounter { Id = (Guid)streamId };
+            }
+
+            // A change no event made, then the Store()
+            switch (document)
+            {
+                case StringMutableSessionCounter byString:
+                    byString.Count = 10;
+                    StoreDocument(session, byString);
+                    break;
+                case MutableSessionCounter byGuid:
+                    byGuid.Count = 10;
+                    StoreDocument(session, byGuid);
+                    break;
+            }
+
+            ComplianceStreams.Append(EventsFor(session), streamId, new SessionCounterBumped());
+
+            // In an identity session the stored instance is the tracked one, and the fold lands on it
+            var tracked = kind == ComplianceSessionKind.Identity;
+            (await reads.ProjectLatestAsync(EventsFor(session), streamId, Cancellation)).ShouldBe(tracked ? 11 : 2);
+            reads.CountOf(document).ShouldBe(tracked ? 11 : 10);
+
+            await SaveChangesAsync(session);
+        }
+
+        await using var reader = OpenSession();
+        (await reads.FetchLatestAsync(EventsFor(reader), streamId, Cancellation)).ShouldBe(2,
+            "the commit stores the committed snapshot with the pending event folded once, not the Store()'s document (marten#6513)");
+        (await reads.AggregateStreamAsync(EventsFor(reader), streamId, Cancellation)).ShouldBe(2);
+    }
+
     #endregion
 }
 
