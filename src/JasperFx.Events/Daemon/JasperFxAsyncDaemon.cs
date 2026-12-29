@@ -667,6 +667,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
 
         if (await refuseUnfinishedRebuildAsync(shard).ConfigureAwait(false)) return false;
+        if (await refuseOtherLayoutAsync(shard).ConfigureAwait(false)) return false;
 
         // wolverine#4569: no side-effect gate to resolve -- Rebuild mode publishes no side effects at all
         var agent = buildAgentForShard(shard);
@@ -708,6 +709,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     private async Task<bool> startContinuousShardAsync(AsyncShard<TOperations, TQuerySession> shard)
     {
         if (await refuseUnfinishedRebuildAsync(shard).ConfigureAwait(false)) return false;
+        if (await refuseOtherLayoutAsync(shard).ConfigureAwait(false)) return false;
 
         long gateMark;
         try
@@ -1471,6 +1473,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             .Where(x => x.Name.Name == projectionName
                         && (x.Name.TenantId == null || x.Name.TenantId == request.TenantId))
             .ToArray();
+        agents = ownersOf(agents, request.Identity);
 
         var agent = agents.FirstOrDefault(x => x.Status == AgentStatus.Running);
         if (agent != null) return agent.RebuildIdentityAsync(request, token);
@@ -1531,7 +1534,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
     private SubscriptionAgent runningAgentFor(string projectionName, string tenantId, object identity)
     {
-        var agents = agentsFor(projectionName, tenantId);
+        var agents = ownersOf(agentsFor(projectionName, tenantId), identity);
         var agent = agents.FirstOrDefault(x => x.Status == AgentStatus.Running);
         if (agent != null) return agent;
 
@@ -1595,14 +1598,30 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var batchSize = Math.Max(_store.ErrorHandlingOptions(ShardExecutionMode.Continuous).ParkedReplayBatchSize, 1);
         var results = new List<ParkedReplayResult>();
 
-        foreach (var agent in agentsFor(projectionName, tenantId).Where(x => x.Status == AgentStatus.Running))
+        var running = agentsFor(projectionName, tenantId)
+            .Where(x => x.Status == AgentStatus.Running)
+            .Select(x => (Agent: x, Parked: x.ParkedIdentities()
+                .Where(p => tenantId == null || p.TenantId == tenantId)
+                .ToList()))
+            .ToList();
+
+        if (selection.Oldest is { } oldest)
         {
-            var parked = agent.ParkedIdentities()
-                .Where(x => tenantId == null || x.TenantId == tenantId)
+            // marten#6005: the shards of a projection in ranges have its parked identities between them, so the oldest
+            // are the oldest of all of them. A projection in one shard has one agent here for each tenant slot.
+            running = running
+                .GroupBy(x => x.Agent.Name.TenantId)
+                .SelectMany(slot => slot
+                    .SelectMany(x => x.Parked.Select(p => (x.Agent, Parked: p)))
+                    .OrderBy(x => x.Parked.ParkedAt).ThenBy(x => x.Parked.FirstFailingSequence)
+                    .Take(oldest)
+                    .GroupBy(x => x.Agent)
+                    .Select(x => (Agent: x.Key, Parked: x.Select(p => p.Parked).ToList())))
                 .ToList();
+        }
 
-            if (selection.Oldest is { } oldest) parked = parked.Take(oldest).ToList();
-
+        foreach (var (agent, parked) in running)
+        {
             // At most one replay batch's worth bound to any one batch of the shard
             foreach (var chunk in parked.Chunk(batchSize))
             {
@@ -2602,6 +2621,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         foreach (var shard in _store.AllShards().Where(x => x.Name.Name.EqualsIgnoreCase(subscriptionName)))
         {
             await assertNoUnfinishedRebuildAsync(shard, token).ConfigureAwait(false);
+            await assertShardLayoutAsync(shard, token).ConfigureAwait(false);
         }
 
         await stopRunningAgents(subscriptionName).ConfigureAwait(false);
@@ -2847,6 +2867,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             var state = progress.FirstOrDefault(x => x.ShardName == asyncShard.Name.Identity)
                         ?? new ShardState(asyncShard.Name, 0);
             await assertNoUnfinishedRebuildAsync(asyncShard, cancellation).ConfigureAwait(false);
+            await assertShardLayoutAsync(asyncShard, cancellation).ConfigureAwait(false);
             var agent = buildAgentForShard(asyncShard);
 
             await agent.CatchUpAsync(HighWaterMark(), state, cancellation);
