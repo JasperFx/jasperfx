@@ -13,6 +13,7 @@ That shared core pays off twice. The stores behave the same way, because they ru
 - **Dynamic consistency boundaries.** Tag types, `EventTagQuery` and `EventBoundary<T>`, for a rule that spans several streams without a distributed transaction. See [Tagging Events for DCB](/events/dcb-tags) for `[DcbTag]` and tag rules.
 - **Natural keys, archiving, masking and compaction**, all defined once and implemented per store.
 - **The `projections` command.** Running, rebuilding, listing and repairing projections from the command line works the same against every store.
+- **Projection definitions.** What a projection is made of, as readable components, and a check for CI that says whether a change needs nothing, a backfill, a re-fold or a new version. See [Projection Definitions and the CI Check](/events/projection-definitions).
 
 ## Writing code against the abstractions
 

@@ -100,6 +100,19 @@ The generator also records which events each handler method appends, read from t
 - Each overload gets its own entry, told apart by `ParameterTypes` ([#1021](https://github.com/JasperFx/jasperfx/issues/1021)). An overload whose parameter types can't be named by `typeof` at assembly scope is recorded without them.
 - An event whose static type is `object` can't be inferred and is skipped. The manifest is a lower bound, and Wolverine's explicit `[Emits]` is the override.
 
+## Code hashes <Badge type="tip" text="3.44" />
+
+The generator also hashes the code of every projection class and self-aggregating type: one hash per handler method and one, named `class`, for the rest of the class.
+
+```csharp
+[assembly: JasperFx.Events.Projections.Definitions.ProjectionCodeHash("Orders.Order", "Apply(OrderShipped)", "79f1b9ab1359ff93")]
+[assembly: JasperFx.Events.Projections.Definitions.ProjectionCodeHash("Orders.Order", "class", "28bae2f5a77435d5")]
+```
+
+- A hash covers the tokens of the declaration. Whitespace, comments, line endings and the path of the file aren't part of it, so it's the same on every machine.
+- It doesn't follow calls. A helper method in another class can change without changing a hash.
+- Nothing reads the attributes until a [projection definition](/events/projection-definitions) is asked for, and no diagnostic comes with them.
+
 ## Where FastExpressionCompiler is still used
 
 Not for projections. JasperFx still compiles a few expression trees with FastExpressionCompiler under the JIT. Member accessors (`LambdaBuilder`, which also sets an aggregate's `Version`), strong-typed identifier wrappers (`ValueTypeInfo`, `StrongTypedIdResolver`) and message publishing check `RuntimeFeature.IsDynamicCodeSupported` and take a non-compiling path in a Native AOT binary. The rest, such as discovering a DCB tag type's inner value with `TagTypeRegistration.Create<TTag>()`, are annotated `[RequiresDynamicCode]` so the AOT publish warns about them. See [Publishing AOT](/codegen/aot) for the list and the alternatives.
