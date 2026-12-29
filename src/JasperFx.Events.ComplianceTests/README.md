@@ -239,6 +239,15 @@ stream lock under `FetchManyForWriting`. Folding the session's own events onto t
 `UseIdentityMapForAggregatesAxis` runs it with the identity map for aggregates on, which is the shape of Marten's and
 Polecat's `folding_this_sessions_own_events*` tests. JasperFx/marten#6467 is still open and has no fact.
 
+Two facts in the suite's first file pin what an Inline commit leaves in the cache (3.43.2, marten#6515), ungated, over
+`CachedLedger`, which gains `ShouldDelete(CachedLedgerClosed)`; `CachedLedgerAudited` has no `Apply` anywhere and is
+registered with `AddEventType`. `an_append_the_inline_projection_ignores_keeps_the_cached_aggregate`: a commit whose
+events the inline projection stores nothing for keeps the entry, so the next fetch is a hit with the same state.
+Marten dropped it, because its write-back followed only what the projection stored, which cost an event-sourced
+Wolverine actor its place in memory (wolverine#7072). `an_inline_projection_that_deletes_the_aggregate_is_not_served_from_the_cache`
+is the other half: a store that kept the fetched instance whenever the projection stored nothing, deletes included,
+would hand back an aggregate the database no longer has. The entry's version label is left out here too.
+
 **The async fetch races stay with Marten and Polecat.** Their `async_fetch_edge_cases`,
 `async_fetch_reads_in_a_safe_order` and `async_fetch_under_concurrent_writes` make the daemon write, advance or delete a
 snapshot, or an append commit, between an Async fetch's snapshot read and its events read. A shared
