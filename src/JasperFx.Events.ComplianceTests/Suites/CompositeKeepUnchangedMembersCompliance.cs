@@ -114,7 +114,7 @@ public abstract class CompositeKeepUnchangedMembersCompliance<TFixture, TOperati
 
         var streamId = await ProjectThreeEventsAsync();
 
-        var daemon = await StartDaemonAsync();
+        await StartDaemonAsync();
         await WaitForNonStaleProjectionDataAsync(_timeout);
         await StopDaemonAsync();
 
@@ -123,8 +123,11 @@ public abstract class CompositeKeepUnchangedMembersCompliance<TFixture, TOperati
         var database = (await EventStore.AllDatabases()).First();
         await database.DeleteProjectionProgressByShardNameAsync(ShardName.Compose(CompositeName).Identity, Cancellation);
 
-        daemon = await StartDaemonAsync();
-        await daemon.RebuildProjectionAsync(CompositeName, Cancellation);
+        // A daemon with no shard started, as `projections rebuild` runs one. Started, the composite's shard would read
+        // the events from the beginning, and once it commits, before the rebuild stops it, the composite has caught up
+        // with its members. That is what no bump looks like, and the rebuild then rightly rebuilds every member.
+        using var rebuilding = await EventStore.BuildProjectionDaemonAsync();
+        await rebuilding.RebuildProjectionAsync(CompositeName, Cancellation);
 
         await using var query = OpenSession();
 
