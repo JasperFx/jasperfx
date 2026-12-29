@@ -291,6 +291,49 @@ public interface IProjectionDaemon: IDisposable
     bool IsRebuilding(ShardName shardName) => false;
 
     /// <summary>
+    /// jasperfx#1321: carry on with a rebuild by identity (<see cref="Projections.RebuildStrategy.ByIdentity" />) that
+    /// was stopped, failed, or lost its node: with the identities still queued, up to the ceiling it started with.
+    /// Will time out if a shard takes longer than 5 minutes, which keeps the queue.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="RebuildProjectionAsync(string, CancellationToken)" /> always starts over. Until an unfinished rebuild
+    /// is resumed, started over or abandoned, its shard doesn't start
+    /// (<see cref="ShardStartFailureReason.RebuildIncomplete" />). Like any rebuild, this doesn't start the shard
+    /// afterwards.
+    /// </remarks>
+    /// <param name="projectionName"></param>
+    /// <param name="tenantId">The tenant whose shard to resume under tenant-partitioned events, or null for every
+    /// shard of the projection that has an unfinished rebuild</param>
+    /// <param name="token">Stops after the page in flight is committed or rolled back. The queue is kept.</param>
+    /// <exception cref="InvalidOperationException">
+    /// There is nothing to resume, the rebuild was abandoned, or the projection is no longer rebuilt by identity.
+    /// </exception>
+    Task ResumeRebuildAsync(string projectionName, string? tenantId, CancellationToken token)
+        => ResumeRebuildAsync(projectionName, tenantId, TimeSpan.FromMinutes(5), token);
+
+    /// <summary>
+    /// jasperfx#1321: <see cref="ResumeRebuildAsync(string, string?, CancellationToken)" /> with a timeout per shard.
+    /// </summary>
+    Task ResumeRebuildAsync(string projectionName, string? tenantId, TimeSpan shardTimeout, CancellationToken token)
+        => throw new NotSupportedException($"{GetType().FullName} does not rebuild projections by identity.");
+
+    /// <summary>
+    /// jasperfx#1321: give up an unfinished rebuild by identity: drop its queue, and the documents it wrote, and let
+    /// the shard start again. Does nothing when there is none.
+    /// </summary>
+    /// <remarks>
+    /// This leaves the projection empty and at sequence 0. A shard started from there reads every event in continuous
+    /// mode, <i>with side effects</i>. Prefer <see cref="RebuildProjectionAsync(string, CancellationToken)" />, which
+    /// also drops the queue, unless that is what you want.
+    /// </remarks>
+    /// <param name="projectionName"></param>
+    /// <param name="tenantId">The tenant under tenant-partitioned events, or null for every shard of the projection
+    /// that has an unfinished rebuild</param>
+    /// <param name="token"></param>
+    Task AbandonRebuildAsync(string projectionName, string? tenantId, CancellationToken token)
+        => throw new NotSupportedException($"{GetType().FullName} does not rebuild projections by identity.");
+
+    /// <summary>
     /// jasperfx#1201: rebuild one identity of a single-stream projection inside the shard that runs it on this
     /// daemon, without stopping the shard. The rebuild is bound to the next batch the shard builds, which re-folds
     /// the identity from nothing over its stream up to the batch's ceiling, through the projection's own write path

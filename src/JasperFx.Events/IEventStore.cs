@@ -96,6 +96,30 @@ public interface IEventStore
     int? MaxConcurrentRebuildsPerDatabase => null;
 
     /// <summary>
+    ///     jasperfx#1321: can this store rebuild a projection one identity at a time
+    ///     (<see cref="Projections.RebuildStrategy.ByIdentity" />)? A store that answers true implements
+    ///     <see cref="RebuildByIdentitySourceFor" />, <see cref="IEventDatabase.ReadRebuildByIdentityStatusAsync" /> and
+    ///     <see cref="DefaultRebuildStrategy" />, writes no progression for an <see cref="EventRange" /> whose
+    ///     <see cref="EventRange.WritesProgression" /> is false, and its projection storage implements
+    ///     <see cref="IProjectionStorage{TDoc,TId}.HardDeleteById" />.
+    /// </summary>
+    bool SupportsRebuildByIdentity => false;
+
+    /// <summary>
+    ///     jasperfx#1321: the strategy of a projection that sets none. A store that supports rebuilding by identity
+    ///     returns its <see cref="Daemon.DaemonSettings.DefaultRebuildStrategy" />.
+    /// </summary>
+    RebuildStrategy DefaultRebuildStrategy => RebuildStrategy.BySequence;
+
+    /// <summary>
+    ///     jasperfx#1321: the plan and queue storage of rebuilds by identity in <paramref name="database" />, and the
+    ///     reads behind it.
+    /// </summary>
+    IRebuildByIdentitySource RebuildByIdentitySourceFor(IEventDatabase database)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not rebuild projections by identity (jasperfx#1321).");
+
+    /// <summary>
     ///     When true, a node-distributed async daemon (e.g. Wolverine-managed event-subscription
     ///     distribution) must fan out one subscription agent per (shard, tenant) rather than a single
     ///     store-global agent per (shard, database). Required for stores where multiple tenants are

@@ -111,6 +111,30 @@ public class AsyncOptions
     public int RebuildFlushThreshold { get; set; } = 0;
 
     /// <summary>
+    /// jasperfx#1321: rebuild this projection in event order, or one identity after the other. Null (the default)
+    /// takes the store's <see cref="IEventStore.DefaultRebuildStrategy" />. A projection that can't be rebuilt by
+    /// identity is rebuilt by sequence, and the daemon reports why; see <see cref="RebuildStrategyDecision" />. Belongs
+    /// to the shard, so on a member of a composite projection it has no effect.
+    /// </summary>
+    public RebuildStrategy? RebuildStrategy { get; set; }
+
+    /// <summary>
+    /// jasperfx#1321: how many identities a <see cref="Projections.RebuildStrategy.ByIdentity" /> rebuild loads, folds
+    /// and commits together. The default is 100.
+    /// </summary>
+    public int RebuildByIdentityPageSize
+    {
+        get => _rebuildByIdentityPageSize;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            _rebuildByIdentityPageSize = value;
+        }
+    }
+
+    private int _rebuildByIdentityPageSize = 100;
+
+    /// <summary>
     /// marten#6003: the projection's slice index, or null when it has none (the default). See
     /// <see cref="UseSliceIndex()" />.
     /// </summary>
@@ -320,6 +344,9 @@ public class AsyncOptions
         if (GateSideEffectsBehindPriorVersion != defaults.GateSideEffectsBehindPriorVersion)
             settings.Add(nameof(GateSideEffectsBehindPriorVersion));
         if (WaitsForRelease) settings.Add(nameof(StartWhenReleased));
+        if (RebuildStrategy.HasValue) settings.Add(nameof(RebuildStrategy));
+        if (RebuildByIdentityPageSize != defaults.RebuildByIdentityPageSize)
+            settings.Add(nameof(RebuildByIdentityPageSize));
         if (_strategies.Count > 0) settings.Add("its starting position (SubscribeFrom*/SubscribeAsInlineToAsync)");
 
         return settings;

@@ -252,7 +252,8 @@ public class CrossProductRebuildCapTests
     internal sealed class RebuildHarness : IAsyncDisposable
     {
         public RebuildHarness(string[] tenants, string[] projectionNames,
-            Action<DaemonSettings>? configureSettings = null, bool gated = true, bool composite = false)
+            Action<DaemonSettings>? configureSettings = null, bool gated = true, bool composite = false,
+            IProjectionSource<FakeOperations, FakeSession>? projection = null)
         {
             Loader = new GatedInstrumentedLoader(gated);
 
@@ -307,6 +308,13 @@ public class CrossProductRebuildCapTests
                 shards.Add(shard);
 
                 projections.All.Add(source);
+            }
+
+            // jasperfx#1321: a real projection beside the substitutes
+            if (projection != null)
+            {
+                projections.All.Add(projection);
+                shards.AddRange(projection.Shards());
             }
 
             Daemon = new JasperFxAsyncDaemon<FakeOperations, FakeSession, IJasperFxProjection<FakeOperations>>(

@@ -75,5 +75,14 @@ public enum ShardStartFailureReason
     ///     not been released (marten#6420). Not transient: it starts after somebody releases it, and a held shard is
     ///     not in <see cref="IEventStore.RegisteredShardNames()" /> until then.
     /// </summary>
-    Held
+    Held,
+
+    /// <summary>
+    ///     A rebuild by identity of this shard was started and has not finished (jasperfx#1321), here or on another
+    ///     node. Its documents are partly rebuilt, up to a ceiling its progression doesn't have yet, so running it
+    ///     would apply events twice. Not transient: finish it with
+    ///     <see cref="IProjectionDaemon.ResumeRebuildAsync(string, string?, TimeSpan, CancellationToken)" />, start
+    ///     over with a plain rebuild, or give it up with <see cref="IProjectionDaemon.AbandonRebuildAsync" />.
+    /// </summary>
+    RebuildIncomplete
 }

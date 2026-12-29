@@ -125,7 +125,7 @@ A composite projection does not park in this version. A parked upstream document
 - An event the store can't deserialize parks its stream for a single-stream projection when `SerializationErrors` is `Park`. A multi-stream projection needs the event's body to know whose it is, so it falls back.
 - An exception from side effects (`RaiseSideEffects`) or enrichment falls back to the configured behavior.
 - Inline projections never park: the error goes back to `SaveChanges` as before.
-- A full rebuild never parks. It runs under the rebuild error options, and its teardown clears the projection's parked rows, because a rebuild re-folds every identity anyway.
+- A full rebuild doesn't park, unless it goes [by identity](/events/rebuilding-by-identity#when-an-event-fails). It runs under the rebuild error options, and its teardown clears the projection's parked rows, because a rebuild re-folds every identity anyway.
 - A transient failure never parks either. See the next section.
 
 ## Transient failures

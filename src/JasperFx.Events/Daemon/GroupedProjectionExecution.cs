@@ -66,6 +66,13 @@ public class GroupedProjectionExecution : ISubscriptionExecution
 
     public bool TryBuildReplayExecutor(out IReplayExecutor executor)
     {
+        // jasperfx#1321: only for a rebuild. A continuous shard that starts at 0 asks too, and it owes side effects.
+        if (Mode != ShardExecutionMode.Rebuild)
+        {
+            executor = default!;
+            return false;
+        }
+
         return _runner.TryBuildReplayExecutor(out executor);
     }
 

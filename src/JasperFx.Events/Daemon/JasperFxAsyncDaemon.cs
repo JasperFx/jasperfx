@@ -535,7 +535,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // (_semaphore) is now held only around the registry mutations, NOT across the replay itself —
     // holding it across the replay (the pre-#497 shape) serialized every rebuild cell in the daemon at
     // an effective concurrency of one, making any cap > 1 unreachable.
-    private async Task rebuildAgent(ISubscriptionAgent agent, long highWaterMark, TimeSpan shardTimeout)
+    private async Task rebuildAgent(ISubscriptionAgent agent, long highWaterMark, TimeSpan shardTimeout,
+        RebuildStrategyDecision? strategy, CancellationToken token)
     {
         // jasperfx#621: a rebuild agent publishes real status transitions for this daemon's shards
         armExtendedProgressionWriter();
@@ -588,6 +589,23 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 request = request with { StartingHighWater = highWaterMark };
             }
 
+            // jasperfx#1321
+            using var stopping = CancellationTokenSource.CreateLinkedTokenSource(token, _cancellation.Token);
+            if (strategy != null)
+            {
+                request = request with { RebuildStrategy = strategy };
+                if (strategy.Effective == RebuildStrategy.ByIdentity)
+                {
+                    request = request with { StartingHighWater = highWaterMark, Cancellation = stopping.Token };
+                }
+                else if (floor > 0 && _projections.TryFindProjection(agent.Name.Name, out var source) &&
+                         source.Type != Descriptors.SubscriptionType.CompositeProjection)
+                {
+                    // The projection's own hook decides for a rebuild from 0, and only the daemon knows the floor
+                    request = request with { DisableOptimizedReplay = true };
+                }
+            }
+
             await agent.ReplayAsync(request, highWaterMark, shardTimeout).ConfigureAwait(false);
 
             await _semaphore.WaitAsync(_cancellation.Token).ConfigureAwait(false);
@@ -624,6 +642,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         {
             return await startContinuousShardAsync(shard).ConfigureAwait(false);
         }
+
+        if (await refuseUnfinishedRebuildAsync(shard).ConfigureAwait(false)) return false;
 
         // wolverine#4569: no side-effect gate to resolve -- Rebuild mode publishes no side effects at all
         var agent = buildAgentForShard(shard);
@@ -664,6 +684,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
     private async Task<bool> startContinuousShardAsync(AsyncShard<TOperations, TQuerySession> shard)
     {
+        if (await refuseUnfinishedRebuildAsync(shard).ConfigureAwait(false)) return false;
+
         long gateMark;
         try
         {
@@ -913,6 +935,12 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         // explains the miss instead of masking it.
         if (_lastStartFailures.TryFind(name.Identity, out var cause))
         {
+            // jasperfx#1321: a refusal carries its own reason
+            if (cause is ShardStartException { Reason: ShardStartFailureReason.RebuildIncomplete } refusal)
+            {
+                throw new ShardStartException(name.Identity, describeUnfinishedRebuild, refusal.Reason);
+            }
+
             throw new ShardStartException(name.Identity, cause);
         }
 
@@ -2197,7 +2225,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
 
         // Tear down the current state
-        await _store.TeardownExistingProjectionStateAsync(Database, subscriptionName, token).ConfigureAwait(false);
+        var strategies = await resetForRebuildAsync(source, agents,
+            () => _store.TeardownExistingProjectionStateAsync(Database, subscriptionName, token), token)
+            .ConfigureAwait(false);
 
         if (token.IsCancellationRequested)
         {
@@ -2213,25 +2243,11 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             {
                 Tracker.MarkAsRestarted(agent.Name);
 
-                await rebuildAgent(agent, mark, shardTimeout).ConfigureAwait(false);
+                await rebuildAgent(agent, mark, shardTimeout, strategies.GetValueOrDefault(agent.Name.Identity), token)
+                    .ConfigureAwait(false);
             }).ConfigureAwait(false);
 
-        foreach (var agent in agents)
-        {
-            using var cancellation = new CancellationTokenSource();
-            cancellation.CancelAfter(shardTimeout);
-
-            try
-            {
-                await agent.StopAndDrainAsync(cancellation.Token).ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                Logger.LogError(e, "Error trying to stop and drain agent {Name} after rebuilding", agent.Name.Identity);
-            }
-
-            await disposeAgentAsync(agent).ConfigureAwait(false);
-        }
+        await drainRebuildAgentsAsync(agents, shardTimeout).ConfigureAwait(false);
 
         if (source.Lifecycle == ProjectionLifecycle.Inline)
         {
@@ -2265,32 +2281,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         if (token.IsCancellationRequested) return;
 
-        // Per-tenant rebuild ceiling = that tenant's high-water mark, looked up from the vectorized
-        // monitor. Falls back to the store-global mark until the monitor has a reading for the tenant.
-        long ceiling;
-        if (_tenantHighWater != null)
-        {
-            // jasperfx#710: Pin, not Activate — a concurrent syncTenantPolling() would otherwise drop
-            // this tenant before the poll below and leave CeilingFor null, falling back to the
-            // store-global mark. Under per-tenant partitioning that mark is max(seq_id) fanned across
-            // every tenant partition, so the rebuild would run to a ceiling far above this tenant's own
-            // height and look stuck rather than finishing.
-            _tenantHighWater.PolledTenants.Pin(tenantId);
-            try
-            {
-                await pollTenantHighWaterAsync().ConfigureAwait(false);
-                ceiling = _tenantHighWater.CeilingFor(tenantId) ?? Tracker.HighWaterMark;
-            }
-            finally
-            {
-                _tenantHighWater.PolledTenants.Unpin(tenantId);
-            }
-        }
-        else
-        {
-            await _highWater.CheckNowAsync().ConfigureAwait(false);
-            ceiling = Tracker.HighWaterMark;
-        }
+        var ceiling = await findRebuildCeilingAsync(tenantId).ConfigureAwait(false);
 
         if (ceiling == 0)
         {
@@ -2318,7 +2309,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         // the store's tenant-aware rebuild execution (keyed on ShardName.TenantId). We intentionally do
         // NOT call the store-global TeardownExistingProjectionStateAsync here — that would wipe every
         // other tenant's data.
-        await _store.DeleteProjectionProgressAsync(Database, subscriptionName, tenantId, token).ConfigureAwait(false);
+        var strategies = await resetForRebuildAsync(source, agents,
+            () => _store.DeleteProjectionProgressAsync(Database, subscriptionName, tenantId, token), token)
+            .ConfigureAwait(false);
 
         if (token.IsCancellationRequested) return;
 
@@ -2327,9 +2320,44 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             async (agent, _) =>
             {
                 Tracker.MarkAsRestarted(agent.Name);
-                await rebuildAgent(agent, ceiling, shardTimeout).ConfigureAwait(false);
+                await rebuildAgent(agent, ceiling, shardTimeout, strategies.GetValueOrDefault(agent.Name.Identity),
+                    token).ConfigureAwait(false);
             }).ConfigureAwait(false);
 
+        await drainRebuildAgentsAsync(agents, shardTimeout).ConfigureAwait(false);
+    }
+
+    // Per-tenant rebuild ceiling = that tenant's high-water mark, looked up from the vectorized
+    // monitor. Falls back to the store-global mark until the monitor has a reading for the tenant.
+    private async Task<long> findRebuildCeilingAsync(string tenantId)
+    {
+        if (_tenantHighWater != null)
+        {
+            // jasperfx#710: Pin, not Activate — a concurrent syncTenantPolling() would otherwise drop
+            // this tenant before the poll below and leave CeilingFor null, falling back to the
+            // store-global mark. Under per-tenant partitioning that mark is max(seq_id) fanned across
+            // every tenant partition, so the rebuild would run to a ceiling far above this tenant's own
+            // height and look stuck rather than finishing.
+            _tenantHighWater.PolledTenants.Pin(tenantId);
+            try
+            {
+                await pollTenantHighWaterAsync().ConfigureAwait(false);
+                return _tenantHighWater.CeilingFor(tenantId) ?? Tracker.HighWaterMark;
+            }
+            finally
+            {
+                _tenantHighWater.PolledTenants.Unpin(tenantId);
+            }
+        }
+        else
+        {
+            await _highWater.CheckNowAsync().ConfigureAwait(false);
+            return Tracker.HighWaterMark;
+        }
+    }
+
+    private async Task drainRebuildAgentsAsync(IReadOnlyList<SubscriptionAgent> agents, TimeSpan shardTimeout)
+    {
         foreach (var agent in agents)
         {
             using var cancellation = new CancellationTokenSource();
@@ -2341,7 +2369,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             }
             catch (Exception e)
             {
-                Logger.LogError(e, "Error trying to stop and drain tenant rebuild agent {Name}", agent.Name.Identity);
+                Logger.LogError(e, "Error trying to stop and drain agent {Name} after rebuilding", agent.Name.Identity);
             }
 
             await disposeAgentAsync(agent).ConfigureAwait(false);
@@ -2490,6 +2518,11 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         if (_cancellation.IsCancellationRequested) return;
 
+        foreach (var shard in _store.AllShards().Where(x => x.Name.Name.EqualsIgnoreCase(subscriptionName)))
+        {
+            await assertNoUnfinishedRebuildAsync(shard, token).ConfigureAwait(false);
+        }
+
         await stopRunningAgents(subscriptionName).ConfigureAwait(false);
 
         if (_cancellation.IsCancellationRequested) return;
@@ -2614,6 +2647,11 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         if (_cancellation.IsCancellationRequested) return;
 
+        foreach (var shard in shards)
+        {
+            await assertNoUnfinishedRebuildAsync(shard, token).ConfigureAwait(false);
+        }
+
         await stopRunningAgentsForTenant(subscriptionName, tenantId).ConfigureAwait(false);
 
         if (_cancellation.IsCancellationRequested) return;
@@ -2727,6 +2765,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         {
             var state = progress.FirstOrDefault(x => x.ShardName == asyncShard.Name.Identity)
                         ?? new ShardState(asyncShard.Name, 0);
+            await assertNoUnfinishedRebuildAsync(asyncShard, cancellation).ConfigureAwait(false);
             var agent = buildAgentForShard(asyncShard);
 
             await agent.CatchUpAsync(HighWaterMark(), state, cancellation);
@@ -2802,6 +2841,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                     var tenantShard = asyncShard with { Name = asyncShard.Name.ForTenant(tenantId) };
                     var state = progress.FirstOrDefault(x => x.ShardName == tenantShard.Name.Identity)
                                 ?? new ShardState(tenantShard.Name, 0);
+                    await assertNoUnfinishedRebuildAsync(tenantShard, cancellation).ConfigureAwait(false);
                     var agent = buildAgentForShard(tenantShard);
 
                     await agent.CatchUpAsync(ceiling, state, cancellation).ConfigureAwait(false);

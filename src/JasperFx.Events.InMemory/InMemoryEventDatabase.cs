@@ -188,6 +188,11 @@ public sealed class InMemoryEventDatabase : IEventDatabase
         => Task.FromResult<IReadOnlyList<DeadLetterEvent>>(_store.DeadLetters(shard, tenantId).Skip(offset)
             .Take(limit).ToList());
 
+    /// <inheritdoc />
+    public Task<RebuildByIdentityStatus?> ReadRebuildByIdentityStatusAsync(ShardName shard,
+        CancellationToken token = default)
+        => Task.FromResult(_store.RebuildPlanFor(shard)?.Status);
+
     // ---- marten#6003: parked identities ----
 
     /// <inheritdoc />

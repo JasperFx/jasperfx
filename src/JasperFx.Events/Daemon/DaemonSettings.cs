@@ -432,4 +432,11 @@ public class DaemonSettings: IReadOnlyDaemonSettings
     /// cap. The <c>projections rebuild --max-concurrent</c> CLI flag overrides per operation.
     /// </summary>
     public int? MaxConcurrentRebuildsPerDatabase { get; set; }
+
+    /// <summary>
+    /// jasperfx#1321: how a projection that doesn't set <see cref="Projections.AsyncOptions.RebuildStrategy" /> is
+    /// rebuilt. The default is <see cref="Projections.RebuildStrategy.BySequence" />. A store answers it from
+    /// <see cref="IEventStore.DefaultRebuildStrategy" />.
+    /// </summary>
+    public Projections.RebuildStrategy DefaultRebuildStrategy { get; set; } = Projections.RebuildStrategy.BySequence;
 }

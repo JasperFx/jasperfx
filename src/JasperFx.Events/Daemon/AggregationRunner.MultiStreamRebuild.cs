@@ -128,9 +128,21 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     {
         long after;
         long? silentThrough;
+
+        // jasperfx#1321: an identity that a rebuild by identity parked has no document at all, and its resume point is
+        // the rebuild's ceiling. Resuming from "no document" would lose everything below it, so fold from nothing,
+        // silently up to the resume point. A slice index may no longer hold those events, but such a projection
+        // doesn't rebuild by identity.
+        var resume = entry.Resume && parked != null;
+        if (resume && parked!.ResumeAfter > 0 && identitySources is { SliceIndex: false })
+        {
+            var stored = await storage.LoadManyAsync([entry.Id], cancellation).ConfigureAwait(false);
+            resume = stored.ContainsKey(entry.Id);
+        }
+
         Func<Task<(TDoc? Snapshot, IEvent? Last, bool FoldedAnything)>> start;
 
-        if (entry.Resume && parked != null)
+        if (resume && parked != null)
         {
             // The stored document is exactly the identity's events up to the resume point. Read again for every
             // attempt, because a fold that failed may have changed the instance it was given.
@@ -189,7 +201,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             RefoldResult refold;
             try
             {
-                if (entry.Resume)
+                if (resume)
                 {
                     refold = await foldAsync(entry.TenantId, entry.Id, snapshot, last, foldedAnything, folding,
                         operations, storage, cancellation).ConfigureAwait(false);

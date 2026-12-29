@@ -27,7 +27,8 @@ internal static class ResilientBatchBuild
     }
 
     private static bool isTransientOne(Exception exception)
-        => ProjectionExceptions.IsExceptionTransient(exception) &&
+        => exception is not RebuildIdentityFailedException && // jasperfx#1321: it stands for an ApplyEventException
+           ProjectionExceptions.IsExceptionTransient(exception) &&
            !ProjectionExceptions.IsSystemicDatabaseFailure(exception);
 
     public static async Task<IProjectionBatch> BuildAsync(ResiliencePipeline? pipeline, EventRange range,

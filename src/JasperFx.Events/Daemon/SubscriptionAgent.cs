@@ -443,7 +443,29 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             state.ParkedCount = parked;
         }
 
+        // jasperfx#1321
+        if (Mode == ShardExecutionMode.Rebuild)
+        {
+            state.RebuildStrategy = _rebuildStrategy;
+            state.RebuildProgress = _rebuildProgress;
+        }
+
         return state;
+    }
+
+    // jasperfx#1321: only set, and only published, while this agent replays
+    private RebuildStrategyDecision? _rebuildStrategy;
+    private volatile RebuildByIdentityStatus? _rebuildProgress;
+
+    public async ValueTask MarkRebuildProgressAsync(RebuildByIdentityStatus progress)
+    {
+        _rebuildProgress = progress;
+        await _tracker.PublishAsync(stamp(new ShardState(Name, LastCommitted)
+        {
+            Action = ShardAction.Updated,
+            LastHeartbeat = _timeProvider.GetUtcNow(),
+            AgentStatus = Status.ToString()
+        }));
     }
 
     // jasperfx#598/#610: the ceiling this agent may load up to. Inside the gate's warm-up window that is
@@ -559,6 +581,8 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         Failure = null; // jasperfx#565: see StartAsync
         LastCommitted = request.Floor; // Force it to start here!
         _bufferedCeiling = request.Floor; // jasperfx#525
+        _rebuildStrategy = request.RebuildStrategy; // jasperfx#1321
+        _rebuildProgress = null;
 
         try
         {
@@ -566,7 +590,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             {
                 _logger.LogInformation("Starting optimized rebuild for projection/subscription {ShardName}",
                     Name.Identity);
-                var cancellationSource = new CancellationTokenSource(timeout);
+                using var cancellationSource =
+                    CancellationTokenSource.CreateLinkedTokenSource(request.Cancellation);
+                cancellationSource.CancelAfter(timeout);
                 await executor.StartAsync(request, this, cancellationSource.Token).ConfigureAwait(false);
 
                 // jasperfx#1277: a replay executor reports a failed page by pausing or stopping this agent, not by

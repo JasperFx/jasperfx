@@ -11,7 +11,7 @@ namespace InMemoryEventStoreTests;
 
 /// <summary>
 /// jasperfx#1277: a rebuild that ends with its shard paused throws the shard's failure, and one that gets past its
-/// failures under the rebuild's error options counts as done. A full rebuild never parks: parking only runs for a
+/// failures under the rebuild's error options counts as done. A rebuild by sequence never parks: parking only runs for a
 /// continuous batch, so <c>RebuildErrors</c> set to Park pauses the rebuild like Pause does.
 /// </summary>
 public class rebuilding_over_a_failing_event : IAsyncLifetime

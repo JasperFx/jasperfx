@@ -805,11 +805,19 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
         ];
     }
 
+    /// <summary>
+    /// jasperfx#1321: an executor that rebuilds this projection one identity at a time, when
+    /// <see cref="RebuildStrategyDecision.For" /> says so for a rebuild from the start. Asked for a rebuild only, and
+    /// never for a member of a composite projection.
+    /// </summary>
     public virtual bool TryBuildReplayExecutor(IEventStore<TOperations, TQuerySession> store, IEventDatabase database,
         [NotNullWhen(true)]out IReplayExecutor? executor)
     {
         executor = default;
-        return false;
+        if (RebuildStrategyDecision.For(Options, this, store).Effective != RebuildStrategy.ByIdentity) return false;
+
+        executor = new RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySession>(store, database, this);
+        return true;
     }
 
     /// <summary>

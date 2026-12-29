@@ -389,10 +389,19 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         }
     }
 
+    // jasperfx#1321: the projection decides, so an override of its hook is honored
     public bool TryBuildReplayExecutor(out IReplayExecutor executor)
     {
         executor = default!;
-        return false;
+        if (Projection is not IProjectionSource<TOperations, TQuerySession> source ||
+            !source.TryBuildReplayExecutor(_store, _database, out var built))
+        {
+            return false;
+        }
+
+        if (built is IUsesLogger uses) uses.Logger = _logger;
+        executor = built;
+        return true;
     }
 
     ErrorHandlingOptions IGroupedProjectionRunner.ErrorHandlingOptions(ShardExecutionMode mode)

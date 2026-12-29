@@ -1,0 +1,255 @@
+using JasperFx.Events;
+using JasperFx.Events.Daemon;
+using JasperFx.Events.InMemory;
+using JasperFx.Events.InMemory.Projections;
+using JasperFx.Events.Projections;
+using Microsoft.Extensions.DependencyInjection;
+using Polly;
+using Polly.Retry;
+using Shouldly;
+
+namespace InMemoryEventStoreTests;
+
+/// <summary>
+/// jasperfx#1321: what the shared <c>RebuildByIdentityCompliance</c> leaves out because it needs this store's own hooks:
+/// archived and unreadable events, transient failures, parking limits, and two runners over one queue.
+/// </summary>
+public class rebuilding_by_identity : IAsyncLifetime
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
+    private readonly List<Guid> theStreams = new();
+    private InMemoryDocumentStore theStore = null!;
+    private IProjectionDaemon? theDaemon;
+
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var stream in theStreams) FlakyFaults.Forget(stream);
+
+        if (theDaemon != null)
+        {
+            await theDaemon.StopAllAsync();
+            theDaemon.Dispose();
+        }
+    }
+
+    private ShardName theShard => theStore.AllShards().Single().Name;
+
+    private IEventDatabase theDatabase => theStore.AllDatabases().GetAwaiter().GetResult().Single();
+
+    private async Task<Guid[]> aStoreAsync(int streams, Action<InMemoryProjectionGraph>? configure = null,
+        Action<AsyncOptions>? options = null, SnapshotLifecycle lifecycle = SnapshotLifecycle.Async)
+    {
+        var services = new ServiceCollection();
+        services.AddInMemoryStoreForPrototyping(store =>
+        {
+            store.ConfigureEvents(e => e.AddEventType(typeof(Flaky)));
+            store.ConfigureProjections(g =>
+            {
+                g.DefaultRebuildStrategy = RebuildStrategy.ByIdentity;
+                g.Snapshot<FlakyTally>(lifecycle);
+                options?.Invoke(g.All.OfType<ProjectionBase>().Single().Options);
+                configure?.Invoke(g);
+            });
+        });
+
+        theStore = services.BuildServiceProvider().GetRequiredService<InMemoryDocumentStore>();
+
+        var ids = Enumerable.Range(0, streams).Select(_ => Guid.NewGuid()).ToArray();
+        theStreams.AddRange(ids);
+        foreach (var id in ids) await appendAsync(id);
+
+        theDaemon = await theStore.BuildProjectionDaemonAsync();
+        return ids;
+    }
+
+    private async Task appendAsync(Guid id)
+    {
+        await using var session = theStore.LightweightSession();
+        session.Events.Append(id, new Flaky());
+        await session.SaveChangesAsync(Cancellation);
+    }
+
+    private async Task<int?> appliedAsync(Guid id)
+    {
+        await using var query = theStore.QuerySession();
+        return (await query.LoadAsync<FlakyTally>(id, Cancellation))?.Applied;
+    }
+
+    private Task rebuildAsync() => theDaemon!.RebuildProjectionAsync<FlakyTally>(Timeout, Cancellation);
+
+    private async Task<RebuildByIdentityStatus> statusAsync()
+        => (await theDatabase.ReadRebuildByIdentityStatusAsync(theShard, Cancellation)).ShouldNotBeNull();
+
+    [Fact]
+    public async Task the_stores_default_applies_and_archived_events_are_left_out()
+    {
+        var ids = await aStoreAsync(3);
+        await using (var session = theStore.QuerySession())
+        {
+            // This store can't archive a stream, but it filters on the flag
+            foreach (var @event in await session.Events.FetchStreamAsync(ids[1], token: Cancellation))
+            {
+                @event.IsArchived = true;
+            }
+        }
+
+        await rebuildAsync();
+
+        (await statusAsync()).Total.ShouldBe(2);
+        (await appliedAsync(ids[0])).ShouldBe(1);
+        (await appliedAsync(ids[1])).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task an_inline_projection_is_rebuilt_and_keeps_no_progress()
+    {
+        var ids = await aStoreAsync(3, lifecycle: SnapshotLifecycle.Inline);
+
+        await rebuildAsync();
+
+        foreach (var id in ids) (await appliedAsync(id)).ShouldBe(1);
+
+        // An inline projection is not among the store's shards
+        var shard = new ShardName(nameof(FlakyTally));
+        (await theDatabase.ReadRebuildByIdentityStatusAsync(shard, Cancellation)).ShouldNotBeNull()
+            .State.ShouldBe(RebuildByIdentityState.Completed);
+        (await theDatabase.ProjectionProgressFor(shard, Cancellation)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task a_projection_from_a_floor_is_rebuilt_by_sequence()
+    {
+        var ids = await aStoreAsync(3, options: x => x.SubscribeFromSequence(2));
+
+        await rebuildAsync();
+
+        (await theDatabase.ReadRebuildByIdentityStatusAsync(theShard, Cancellation)).ShouldBeNull();
+        (await appliedAsync(ids[0])).ShouldBeNull();
+        (await appliedAsync(ids[2])).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task a_page_whose_build_fails_transiently_is_built_again()
+    {
+        var ids = await aStoreAsync(3, g => g.RebuildErrors.ApplyErrors = ProjectionErrorAction.Pause);
+        theStore.ResiliencePipeline = new ResiliencePipelineBuilder().AddRetry(new RetryStrategyOptions
+        {
+            ShouldHandle = new PredicateBuilder().Handle<TimeoutException>(),
+            MaxRetryAttempts = 2,
+            Delay = TimeSpan.Zero
+        }).Build();
+
+        FlakyFaults.Fail(ids[1], 1, () => new TimeoutException());
+        await rebuildAsync();
+
+        foreach (var id in ids) (await appliedAsync(id)).ShouldBe(1);
+        (await statusAsync()).Completed.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task an_unreadable_event_stops_the_rebuild_or_is_skipped()
+    {
+        var ids = await aStoreAsync(3, g => g.RebuildErrors.SerializationErrors = ProjectionErrorAction.Pause);
+        theStore.MarkEventUnreadable(2);
+
+        await Should.ThrowAsync<Exception>(rebuildAsync);
+        (await statusAsync()).State.ShouldBe(RebuildByIdentityState.Rebuilding);
+
+        theStore.RebuildErrors.SerializationErrors = ProjectionErrorAction.Skip;
+        await theDaemon!.ResumeRebuildAsync(theShard.Name, null, Timeout, Cancellation);
+
+        (await statusAsync()).State.ShouldBe(RebuildByIdentityState.Completed);
+        (await appliedAsync(ids[0])).ShouldBe(1);
+        (await appliedAsync(ids[1])).ShouldBeNull();
+        theStore.DeadLetters(theShard, null).Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task a_failure_is_counted_on_its_ticket()
+    {
+        var ids = await aStoreAsync(2);
+        theStore.RebuildErrors.ApplyErrors = ProjectionErrorAction.Pause;
+        theStore.ContinuousErrors.ApplyErrors = ProjectionErrorAction.Pause;
+        FlakyFaults.Fail(ids[0], int.MaxValue, () => new InvalidOperationException("a bug in the projection"));
+
+        (await Should.ThrowAsync<ApplyEventException>(rebuildAsync)).InnerException!.Message
+            .ShouldBe("a bug in the projection");
+        await Should.ThrowAsync<ApplyEventException>(() =>
+            theDaemon!.ResumeRebuildAsync(theShard.Name, null, Timeout, Cancellation));
+
+        var row = theStore.RebuildPlanFor(theShard).ShouldNotBeNull();
+        row.Pending.Values.Single(x => x.Identity == ids[0].ToString("D")).Attempts.ShouldBe(2);
+        row.Errors.Values.Single().ShouldContain("a bug in the projection");
+    }
+
+    // A fault in the projection fails every identity. Parking them all would "finish" the rebuild with no documents.
+    [Fact]
+    public async Task a_page_that_mostly_fails_stops_the_rebuild_instead_of_parking()
+    {
+        var ids = await aStoreAsync(4, g =>
+        {
+            g.Errors.ApplyErrors = ProjectionErrorAction.Park;
+            g.Errors.ParkedTripMinimum = 3;
+            g.Errors.ParkedTripFraction = 0.5;
+        });
+        foreach (var id in ids) FlakyFaults.Fail(id, int.MaxValue, () => new InvalidOperationException("a bug"));
+
+        await Should.ThrowAsync<ParkedLimitReachedException>(rebuildAsync);
+
+        (await statusAsync()).ShouldSatisfyAllConditions(
+            x => x.State.ShouldBe(RebuildByIdentityState.Rebuilding), x => x.Failed.ShouldBe(0));
+        (await theDatabase.FetchParkedIdentitiesAsync(new ParkedIdentityQuery(), Cancellation)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task the_parking_limit_counts_what_earlier_pages_parked()
+    {
+        var ids = await aStoreAsync(4, g =>
+        {
+            g.Errors.ApplyErrors = ProjectionErrorAction.Park;
+            g.Errors.MaxParkedIdentitiesPerShard = 1;
+        }, x => x.RebuildByIdentityPageSize = 1);
+
+        // The newest is parked, the next one is over the limit
+        FlakyFaults.Fail(ids[3], int.MaxValue, () => new InvalidOperationException("a bug"));
+        FlakyFaults.Fail(ids[2], int.MaxValue, () => new InvalidOperationException("a bug"));
+
+        await Should.ThrowAsync<ParkedLimitReachedException>(rebuildAsync);
+
+        var status = await statusAsync();
+        status.Failed.ShouldBe(1);
+        status.Remaining.ShouldBe(3);
+    }
+
+    // Another node that still believes it is running the rebuild. Its page rolls back whole.
+    [Fact]
+    public async Task a_page_somebody_else_finished_does_not_commit()
+    {
+        await aStoreAsync(2);
+        var source = theStore.RebuildByIdentitySourceFor(theDatabase);
+        var plan = await source.PrepareAsync(
+            new RebuildByIdentityRequest(theShard, 2, IdentityAccess.SingleStream) { IdentityType = typeof(Guid) },
+            Cancellation);
+        var ticket = (await source.NextIdentitiesAsync(plan, 1, Cancellation)).Single();
+
+        async Task completeAsync()
+        {
+            var range = new EventRange(theShard, 2) { WritesProgression = false };
+            await using var batch = await theStore.StartProjectionBatchAsync(range, theDatabase,
+                ShardExecutionMode.Rebuild, new AsyncOptions(), Cancellation);
+            source.EnlistCompletion(batch, plan, [new RebuildIdentityOutcome(ticket, 1)]);
+            await batch.ExecuteAsync(Cancellation);
+        }
+
+        await completeAsync();
+        await Should.ThrowAsync<InvalidOperationException>(completeAsync);
+
+        (await statusAsync()).Completed.ShouldBe(1);
+        (await theDatabase.ProjectionProgressFor(theShard, Cancellation)).ShouldBe(0);
+    }
+}
