@@ -135,6 +135,7 @@ public partial class InMemoryDocumentStore : IDocumentSessionFactory<InMemoryDoc
         _parked.Clear();
         _deadLetters.Clear();
         _unreadable.Clear();
+        _rebuildPlans.Clear();
     }
 
     // jasperfx#963. One commit at a time, so two sessions' units of work never interleave, and a

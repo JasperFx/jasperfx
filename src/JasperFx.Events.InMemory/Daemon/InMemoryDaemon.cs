@@ -88,6 +88,9 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
     // marten#6003: the slice index rows, applied in the commit too
     private readonly List<SliceIndexRows> _sliceIndex = new();
 
+    // jasperfx#1321: the identities this page of a rebuild finishes
+    private readonly List<(ShardName Shard, IReadOnlyList<RebuildIdentityOutcome> Outcomes)> _rebuilt = new();
+
     internal InMemoryProjectionBatch(InMemoryDocumentStore store, ShardExecutionMode mode) : base(mode)
     {
         _store = store;
@@ -103,6 +106,9 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
 
     public override ValueTask RecordProgress(EventRange range)
     {
+        // jasperfx#1321
+        if (!range.WritesProgression) return ValueTask.CompletedTask;
+
         lock (_progress)
         {
             _progress.Add((range.ShardName, range.SequenceFloor, range.SequenceCeiling));
@@ -129,6 +135,11 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
         lock (_parks) _sliceIndex.Add(rows);
     }
 
+    internal void CompleteRebuildIdentities(ShardName shard, IReadOnlyList<RebuildIdentityOutcome> outcomes)
+    {
+        lock (_parks) _rebuilt.Add((shard, outcomes));
+    }
+
     protected override Task ExecuteOperationsInTransactionAsync(Func<CancellationToken, Task> beforeCommit,
         CancellationToken token)
     {
@@ -140,6 +151,11 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
             foreach (var (shard, floor, ceiling) in _progress)
             {
                 _store.AdvanceProgression(shard, floor, ceiling, set);
+            }
+
+            foreach (var (shard, outcomes) in _rebuilt)
+            {
+                _store.CompleteRebuildIdentities(shard, outcomes, set);
             }
 
             foreach (var session in Sessions)

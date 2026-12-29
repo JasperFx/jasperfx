@@ -67,6 +67,7 @@ export default withMermaid(
             { text: 'Unit Testing Handlers', link: '/events/unit-testing-handlers' },
             { text: 'Tagging Events for DCB', link: '/events/dcb-tags' },
             { text: 'Parking a Failing Identity', link: '/events/parked-identities' },
+            { text: 'Rebuilding by Identity', link: '/events/rebuilding-by-identity' },
             { text: 'Releasing a Projection Version', link: '/events/projection-rollouts' },
             { text: 'ASP.NET Core Helpers', link: '/events/aspnetcore' }
           ]

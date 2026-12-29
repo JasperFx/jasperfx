@@ -1292,6 +1292,21 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsIdentityRebuild => false;
 
     /// <summary>
+    /// True in a store that can rebuild a projection one identity at a time (jasperfx#1321):
+    /// <see cref="IEventStore.SupportsRebuildByIdentity" /> and <see cref="IEventStore.RebuildByIdentitySourceFor" />,
+    /// <see cref="IEventDatabase.ReadRebuildByIdentityStatusAsync" />, and a projection batch that writes no
+    /// progression for a range whose <see cref="EventRange.WritesProgression" /> is false. Gates
+    /// <see cref="RebuildByIdentityCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsRebuildByIdentity => false;
+
+    /// <summary>
+    /// False in a store whose <c>ArchiveStream()</c> throws. Every product store archives; the in-memory prototyping
+    /// store doesn't.
+    /// </summary>
+    public virtual bool SupportsArchivingStreams => true;
+
+    /// <summary>
     /// True in a store that parks a failing identity of an async projection (marten#6003):
     /// <c>IEventStore&lt;,&gt;.SupportsParkedIdentities</c>, a projection batch that writes and deletes parked rows in its
     /// transaction, the parked-identity reads on <see cref="IEventDatabase" />, dead letters, and everything

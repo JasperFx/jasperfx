@@ -255,6 +255,19 @@ public class ShardState
     /// </summary>
     public long? SideEffectGateMark { get; set; }
 
+    /// <summary>
+    /// jasperfx#1321: how far a <see cref="Projections.RebuildStrategy.ByIdentity" /> rebuild of this shard is,
+    /// published when it starts and after each page. Null otherwise. <see cref="Sequence" /> doesn't move while such
+    /// a rebuild runs: the progression goes to the ceiling in one step at the end.
+    /// </summary>
+    public RebuildByIdentityStatus? RebuildProgress { get; set; }
+
+    /// <summary>
+    /// jasperfx#1321: during a rebuild of a projection that was asked to rebuild by identity, whether it does, and if
+    /// not, why. Null otherwise.
+    /// </summary>
+    public RebuildStrategyDecision? RebuildStrategy { get; set; }
+
     public override string ToString()
     {
         return $"{nameof(ShardName)}: {ShardName}, {nameof(Sequence)}: {Sequence}, {nameof(Action)}: {Action}";

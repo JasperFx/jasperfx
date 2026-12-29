@@ -115,6 +115,10 @@ public class event_data_query_compliance
 public class identity_rebuild_compliance
     : IdentityRebuildCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// jasperfx#1321: the reference store for the plan, the queue and the stream source of a rebuild by identity
+public class rebuild_by_identity_compliance
+    : RebuildByIdentityCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 // jasperfx#1215 / #1222: the reference store for the event-range marks, the stored-event rewrite and the backfill
 public class event_range_mark_compliance
     : EventRangeMarkCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;

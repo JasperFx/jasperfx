@@ -38,4 +38,16 @@ public record SubscriptionExecutionRequest(
     /// </para>
     /// </summary>
     public long SideEffectGateMark { get; init; }
+
+    /// <summary>
+    /// jasperfx#1321: which way a replay rebuilds and why, for the states the agent publishes. Null when nobody asked
+    /// for a rebuild by identity.
+    /// </summary>
+    public Projections.RebuildStrategyDecision? RebuildStrategy { get; init; }
+
+    /// <summary>
+    /// jasperfx#1321: stops an optimized replay early, next to its timeout. Set for a rebuild by identity, which can
+    /// be cancelled and resumed.
+    /// </summary>
+    public CancellationToken Cancellation { get; init; }
 }

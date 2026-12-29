@@ -221,6 +221,11 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // jasperfx#1201: the store runs JasperFx's daemon for async projections, and implements the re-fold seams
     public override bool SupportsIdentityRebuild => true;
 
+    // jasperfx#1321: the reference source for rebuilding by identity
+    public override bool SupportsRebuildByIdentity => true;
+
+    public override bool SupportsArchivingStreams => false;
+
     // marten#6003: the reference implementation of the parked-identity storage
     public override bool SupportsParkedIdentities => true;
 

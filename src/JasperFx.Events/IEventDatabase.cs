@@ -791,4 +791,13 @@ public interface IEventDatabase
     /// </summary>
     Task<long?> PruneSliceIndexAsync(SliceIndexPruneRequest request, CancellationToken token = default)
         => Task.FromResult<long?>(null);
+
+    /// <summary>
+    ///     jasperfx#1321: the stored plan of a shard's rebuild by identity, or null when it has none. Works from any
+    ///     process, also while no node runs the rebuild. The daemon reads it before it starts a shard, so it should
+    ///     cost one indexed read.
+    /// </summary>
+    Task<RebuildByIdentityStatus?> ReadRebuildByIdentityStatusAsync(ShardName shard, CancellationToken token = default)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not rebuild projections by identity (jasperfx#1321).");
 }

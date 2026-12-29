@@ -532,6 +532,16 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
 
         await Projection.EnrichEventsAsync(group, operations, cancellation).ConfigureAwait(false);
 
+        return await foldSliceAsync(slice, lastPrefolded, foldedAnything, operations, identitySetter, cancellation)
+            .ConfigureAwait(false);
+    }
+
+    // The fold itself, over a slice whose events were enriched already
+    private async Task<RefoldResult> foldSliceAsync(EventSlice<TDoc, TId> slice, IEvent? lastPrefolded,
+        bool foldedAnything, TOperations operations, IIdentitySetter<TDoc, TId> identitySetter,
+        CancellationToken cancellation)
+    {
+        var id = slice.Id;
         var compactedMarker = slice.FastForwardForCompacting();
         var starting = slice.Snapshot;
 

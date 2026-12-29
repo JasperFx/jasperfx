@@ -1,0 +1,886 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using JasperFx.Events.Daemon;
+using JasperFx.Events.Projections;
+using Shouldly;
+using Xunit;
+
+namespace JasperFx.Events.ComplianceTests;
+
+#region Rebuild by identity fixtures
+
+/// <summary>
+/// A single-stream projection for <see cref="RebuildByIdentityCompliance{TFixture,TOperations,TQuerySession}" />, over
+/// the events and the document of <see cref="IdentityRebuildCounterProjection" />.
+/// </summary>
+/// <remarks>
+/// Like that one it reuses an alias every consumer already declares, and keeps what the facts read in static state
+/// keyed by stream.
+/// </remarks>
+public partial class RebuildByIdentityCounterProjection: ComplianceWatchtowerProjectionBase
+{
+    public const string ProjectionName = "RebuildByIdentityCounter";
+
+    /// <summary>Streams whose <see cref="CounterPoisoned" /> event throws when applied.</summary>
+    public static readonly ConcurrentDictionary<Guid, bool> Poisoned = new();
+
+    /// <summary>The sequences <c>RaiseSideEffects</c> saw for each stream.</summary>
+    public static readonly ConcurrentDictionary<Guid, ConcurrentQueue<long>> SideEffects = new();
+
+    /// <summary>Every (stream, sequence) that was applied, in order.</summary>
+    public static readonly ConcurrentQueue<(Guid Stream, long Sequence)> Applied = new();
+
+    public RebuildByIdentityCounterProjection()
+    {
+        Name = ProjectionName;
+        Options.RebuildStrategy = RebuildStrategy.ByIdentity;
+
+        // Small, so a handful of streams already takes several pages
+        Options.RebuildByIdentityPageSize = 2;
+    }
+
+    public void Apply(IEvent<CounterTicked> @event, ComplianceWatchtower tower) => count(@event, tower);
+
+    public void Apply(IEvent<CounterPoisoned> @event, ComplianceWatchtower tower)
+    {
+        if (Poisoned.ContainsKey(@event.StreamId))
+        {
+            throw new InvalidOperationException($"Stream {@event.StreamId} is poisoned");
+        }
+
+        count(@event, tower);
+    }
+
+    public bool ShouldDelete(CounterClosed _) => true;
+
+    private static void count(IEvent @event, ComplianceWatchtower tower)
+    {
+        Applied.Enqueue((@event.StreamId, @event.Sequence));
+        tower.Ticks++;
+        tower.TickSequences.Add(@event.Sequence);
+    }
+
+    public override ValueTask RaiseSideEffects(ComplianceOperations operations,
+        IEventSlice<ComplianceWatchtower> slice)
+    {
+        foreach (var @event in slice.Events())
+        {
+            SideEffects.GetOrAdd(@event.StreamId, _ => new()).Enqueue(@event.Sequence);
+        }
+
+        return new ValueTask();
+    }
+}
+
+/// <summary>
+/// A second projection over the same streams, with another document and another way of saying that an identity is a
+/// stream: <c>IdentityFromStream</c> on a multi-stream projection.
+/// </summary>
+public partial class RebuildByIdentityBalanceProjection : ComplianceBalanceProjectionBase
+{
+    public const string ProjectionName = "RebuildByIdentityBalance";
+
+    public RebuildByIdentityBalanceProjection()
+    {
+        Name = ProjectionName;
+        Options.RebuildStrategy = RebuildStrategy.ByIdentity;
+        Options.RebuildByIdentityPageSize = 2;
+        IdentityFromStream<CounterTicked>();
+    }
+
+    public void Apply(CounterTicked e, ComplianceBalance balance) => balance.Amount++;
+}
+
+#endregion
+
+/// <summary>
+/// Rebuilding a projection one identity at a time (<see cref="RebuildStrategy.ByIdentity" />, jasperfx#1321): the
+/// stored plan and queue behind <see cref="IRebuildByIdentitySource" />, and what the daemon does with them.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A store enrolls by overriding <c>SupportsRebuildByIdentity</c> on its fixture. The facts interrupt a rebuild with an
+/// event that fails to apply, which stops it at a known identity on any store; what a store has to survive is the same
+/// after a crash, because everything the next run reads was committed.
+/// </para>
+/// <para>
+/// Not covered: a database per tenant, where every database has its own plan and queue as it has its own events, and
+/// two runners racing over one queue, which needs a batch the suite can't build.
+/// </para>
+/// </remarks>
+[RequiresCapability("SupportsRebuildByIdentity")]
+public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQuerySession>
+    : EventStoreComplianceSuite<TFixture, TOperations, TQuerySession>
+    where TFixture : EventStoreComplianceFixture<TOperations, TQuerySession>, new()
+    where TOperations : TQuerySession, IStorageOperations
+{
+    private const string Counter = RebuildByIdentityCounterProjection.ProjectionName;
+    private const string Balance = RebuildByIdentityBalanceProjection.ProjectionName;
+
+    private static readonly TimeSpan _timeout = TimeSpan.FromSeconds(60);
+
+    private static void configureCore(ComplianceStoreConfig config)
+    {
+        config.SchemaName = "compliance_rebuild_by_identity";
+
+        config.AddEventType<CounterTicked>();
+        config.AddEventType<CounterPoisoned>();
+        config.AddEventType<CounterClosed>();
+        config.AddEventType<CounterNoted>();
+
+        config.AddProjection(new RebuildByIdentityCounterProjection(), ProjectionLifecycle.Async);
+        config.AddProjection(new RebuildByIdentityBalanceProjection(), ProjectionLifecycle.Async);
+    }
+
+    private static readonly Action<ComplianceStoreConfig> _configuration = configureCore;
+
+    private static readonly Action<ComplianceStoreConfig> _conjoinedConfiguration = config =>
+    {
+        configureCore(config);
+        config.SchemaName = "compliance_rebuild_by_identity_conjoined";
+        config.ConjoinedEventTenancy = true;
+    };
+
+    private static readonly Action<ComplianceStoreConfig> _partitionedConfiguration = config =>
+    {
+        configureCore(config);
+        config.SchemaName = "compliance_rebuild_by_identity_partitioned";
+        config.ConjoinedEventTenancy = true;
+        config.TenantPartitionedEvents = true;
+    };
+
+    // A grouping that can't be turned around, so there is no way to list its identities
+    private static readonly Action<ComplianceStoreConfig> _departmentConfiguration = config =>
+    {
+        config.SchemaName = "compliance_rebuild_by_identity_fallback";
+        config.AddEventType<EmployeeHired>();
+        config.AddEventType<EmployeeDeparted>();
+        config.AddEventType<DepartmentsAudited>();
+        config.AddEventType<TeamOnboarded>();
+
+        var projection = new ComplianceDepartmentProjection();
+        projection.Options.RebuildStrategy = RebuildStrategy.ByIdentity;
+        config.AddProjection(projection, ProjectionLifecycle.Async);
+    };
+
+    protected override Action<ComplianceStoreConfig> Configuration => _configuration;
+
+    private void SkipUnlessSupported()
+    {
+        Assert.SkipUnless(theFixture.SupportsRebuildByIdentity,
+            "This event store does not implement rebuilding a projection by identity (jasperfx#1321)");
+        EventStore.SupportsRebuildByIdentity.ShouldBeTrue();
+
+        // Whatever the store's own defaults are, a fact that wants parking or skipping asks for it
+        Store.ContinuousErrors.ApplyErrors = ProjectionErrorAction.Pause;
+        Store.RebuildErrors.ApplyErrors = ProjectionErrorAction.Pause;
+    }
+
+    private async Task reconfigureAsync(Action<ComplianceStoreConfig> configuration)
+    {
+        await theFixture.ConfigureAsync(configuration);
+        await theFixture.CleanEventDataAsync();
+        Store.ContinuousErrors.ApplyErrors = ProjectionErrorAction.Pause;
+        Store.RebuildErrors.ApplyErrors = ProjectionErrorAction.Pause;
+    }
+
+    private IEventStore<TOperations, TQuerySession> Store => (IEventStore<TOperations, TQuerySession>)EventStore;
+
+    private async Task<IEventDatabase> theDatabaseAsync() => (await EventStore.AllDatabases()).First();
+
+    private ShardName shardFor(string projectionName)
+        => EventStore.RegisteredShardNames().Single(x => x.Name == projectionName);
+
+    private async Task<RebuildByIdentityStatus?> statusAsync(string projectionName, string? tenantId = null)
+        => await (await theDatabaseAsync())
+            .ReadRebuildByIdentityStatusAsync(shardFor(projectionName).ForTenant(tenantId), Cancellation);
+
+    private async Task<long> progressAsync(string projectionName, string? tenantId = null)
+        => await (await theDatabaseAsync())
+            .ProjectionProgressFor(shardFor(projectionName).ForTenant(tenantId), Cancellation);
+
+    private async Task<Guid> aStreamAsync(params object[] events)
+    {
+        var id = Guid.NewGuid();
+        await using var session = OpenSession();
+        EventsFor(session).StartStream<ComplianceWatchtower>(id, events);
+        await SaveChangesAsync(session);
+        return id;
+    }
+
+    private async Task<IReadOnlyList<Guid>> streamsAsync(int count)
+    {
+        var ids = new List<Guid>();
+        for (var i = 0; i < count; i++) ids.Add(await aStreamAsync(ticks(i % 3 + 1)));
+        return ids;
+    }
+
+    private async Task appendAsync(Guid id, params object[] events)
+    {
+        await using var session = OpenSession();
+        EventsFor(session).Append(id, events);
+        await SaveChangesAsync(session);
+    }
+
+    private static object[] ticks(int count)
+        => Enumerable.Range(0, count).Select(_ => (object)new CounterTicked()).ToArray();
+
+    private async Task<T?> loadAsync<T>(Guid id) where T : class
+    {
+        await using var session = OpenSession();
+        return await LoadDocumentAsync<T>(session, id);
+    }
+
+    private async Task corruptAsync(Guid id)
+    {
+        await using var session = OpenSession();
+        StoreDocument(session, new ComplianceWatchtower { Id = id, Ticks = 999, TickSequences = [-1] });
+        await SaveChangesAsync(session);
+    }
+
+    private async Task<IReadOnlyList<long>> sequencesAsync(Guid id)
+    {
+        await using var session = OpenSession();
+        return (await EventsFor(session).FetchStreamAsync(id, token: Cancellation))
+            .Where(x => x.Data is CounterTicked or CounterPoisoned)
+            .Select(x => x.Sequence)
+            .ToList();
+    }
+
+    // Every handled event exactly once, in order. A document that "looks right" would not show a doubled one.
+    private async Task theDocumentHoldsAsync(Guid id, IReadOnlyList<long> sequences)
+    {
+        var document = await loadAsync<ComplianceWatchtower>(id);
+        document.ShouldNotBeNull($"stream {id} has no document");
+        document.TickSequences.ShouldBe(sequences, $"stream {id}: lost or doubled events");
+        document.Ticks.ShouldBe(sequences.Count);
+    }
+
+    private async Task theDocumentsMatchTheirStreamsAsync(IEnumerable<Guid> ids)
+    {
+        foreach (var id in ids) await theDocumentHoldsAsync(id, await sequencesAsync(id));
+    }
+
+    private async Task<IProjectionDaemon> aCaughtUpDaemonAsync()
+    {
+        var daemon = await StartDaemonAsync();
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        return daemon;
+    }
+
+    private static List<Guid> streamsApplied()
+        => RebuildByIdentityCounterProjection.Applied.Select(x => x.Stream).Distinct().ToList();
+
+    /// <summary>
+    /// A rebuild that stopped halfway. Queue order is newest first, so with pages of two and the third of five streams
+    /// failing, exactly the two newest are done.
+    /// </summary>
+    private async Task<InterruptedRebuild> anInterruptedRebuildAsync()
+    {
+        var oldest = await aStreamAsync(ticks(2));
+        var older = await aStreamAsync(ticks(1));
+        var failing = await aStreamAsync(new CounterTicked(), new CounterPoisoned(), new CounterTicked());
+        var newer = await aStreamAsync(ticks(3));
+        var newest = await aStreamAsync(ticks(1));
+
+        var daemon = await aCaughtUpDaemonAsync();
+        var ceiling = await progressAsync(Counter);
+
+        RebuildByIdentityCounterProjection.Poisoned[failing] = true;
+        await Should.ThrowAsync<Exception>(() => daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation));
+        RebuildByIdentityCounterProjection.Poisoned.TryRemove(failing, out _);
+
+        var status = (await statusAsync(Counter)).ShouldNotBeNull();
+        status.State.ShouldBe(RebuildByIdentityState.Rebuilding);
+
+        return new InterruptedRebuild(daemon, ceiling, status, [newest, newer], [failing, older, oldest]);
+    }
+
+    private sealed record InterruptedRebuild(
+        IProjectionDaemon Daemon,
+        long Ceiling,
+        RebuildByIdentityStatus Status,
+        Guid[] Done,
+        Guid[] Pending)
+    {
+        public IEnumerable<Guid> All => Done.Concat(Pending);
+    }
+
+    #region a rebuild that finishes
+
+    [Fact]
+    public async Task every_document_is_rebuilt_and_the_shard_carries_on_from_the_ceiling()
+    {
+        SkipUnlessSupported();
+
+        var ids = await streamsAsync(5);
+        var daemon = await aCaughtUpDaemonAsync();
+        foreach (var id in ids) await corruptAsync(id);
+        var ceiling = await progressAsync(Counter);
+
+        await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+
+        await theDocumentsMatchTheirStreamsAsync(ids);
+        (await progressAsync(Counter)).ShouldBe(ceiling);
+
+        var status = (await statusAsync(Counter)).ShouldNotBeNull();
+        status.State.ShouldBe(RebuildByIdentityState.Completed);
+        status.IsUnfinished.ShouldBeFalse();
+        status.Shard.Identity.ShouldBe(shardFor(Counter).Identity);
+        status.Ceiling.ShouldBe(ceiling);
+        status.Total.ShouldBe(5);
+        status.Completed.ShouldBe(5);
+        status.Failed.ShouldBe(0);
+        status.LastPageAt.ShouldNotBeNull();
+
+        // A store that doesn't count the events answers null
+        (status.EventsApplied ?? 9).ShouldBe(9);
+
+        // A completed plan doesn't hold the shard back
+        await daemon.StartAgentAsync(shardFor(Counter), Cancellation);
+        await appendAsync(ids[0], ticks(2));
+        ids = [.. ids, await aStreamAsync(ticks(1))];
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        await theDocumentsMatchTheirStreamsAsync(ids);
+    }
+
+    [Fact]
+    public async Task the_most_recently_changed_identity_comes_first()
+    {
+        SkipUnlessSupported();
+
+        var ids = await streamsAsync(6);
+
+        // The oldest stream becomes the most recently changed one. An event the projection doesn't read is no change.
+        await appendAsync(ids[0], new CounterTicked());
+        await appendAsync(ids[1], new CounterNoted("not read by the projection"));
+
+        var daemon = await aCaughtUpDaemonAsync();
+        RebuildByIdentityCounterProjection.Applied.Clear();
+        await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+
+        // The identities of one page may be folded at the same time, so the order is by page
+        var order = streamsApplied();
+        order.Take(2).ShouldBe([ids[0], ids[5]], ignoreOrder: true);
+        order.Skip(2).Take(2).ShouldBe([ids[4], ids[3]], ignoreOrder: true);
+        order.Skip(4).ShouldBe([ids[2], ids[1]], ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task no_side_effects_until_the_shard_runs_again()
+    {
+        SkipUnlessSupported();
+
+        var id = await aStreamAsync(ticks(3));
+        var daemon = await aCaughtUpDaemonAsync();
+
+        // They do fire in normal running, or the assertion below would pass vacuously
+        RebuildByIdentityCounterProjection.SideEffects[id].Count.ShouldBe(3);
+
+        await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+        RebuildByIdentityCounterProjection.SideEffects[id].Count.ShouldBe(3);
+
+        await daemon.StartAgentAsync(shardFor(Counter), Cancellation);
+        await appendAsync(id, new CounterTicked());
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        RebuildByIdentityCounterProjection.SideEffects[id].ShouldBe(await sequencesAsync(id));
+    }
+
+    [Fact]
+    public async Task several_projections_over_one_stream_each_find_it()
+    {
+        SkipUnlessSupported();
+
+        // A stream has at most one aggregate type, and most have another projection's, or none
+        var ids = new List<Guid>(await streamsAsync(3)) { Guid.NewGuid() };
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).StartStream(ids[3], ticks(2));
+            await SaveChangesAsync(session);
+        }
+
+        // Nothing of it is read by the balances
+        var other = await aStreamAsync(new CounterPoisoned());
+
+        var daemon = await aCaughtUpDaemonAsync();
+        foreach (var id in ids) await corruptAsync(id);
+
+        await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+        await daemon.RebuildProjectionAsync(Balance, _timeout, Cancellation);
+
+        await theDocumentsMatchTheirStreamsAsync([.. ids, other]);
+        foreach (var id in ids)
+        {
+            (await loadAsync<ComplianceBalance>(id)).ShouldNotBeNull().Amount
+                .ShouldBe((await sequencesAsync(id)).Count);
+        }
+
+        (await loadAsync<ComplianceBalance>(other)).ShouldBeNull();
+        (await statusAsync(Counter)).ShouldNotBeNull().Total.ShouldBe(5);
+        (await statusAsync(Balance)).ShouldNotBeNull().Total.ShouldBe(4);
+    }
+
+    [Fact]
+    public async Task an_identity_that_ends_deleted_has_no_document()
+    {
+        SkipUnlessSupported();
+
+        var closed = await aStreamAsync(new CounterTicked(), new CounterClosed());
+        var open = await aStreamAsync(ticks(1));
+        var daemon = await aCaughtUpDaemonAsync();
+        await corruptAsync(closed);
+
+        await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+
+        (await loadAsync<ComplianceWatchtower>(closed)).ShouldBeNull();
+        await theDocumentsMatchTheirStreamsAsync([open]);
+        (await statusAsync(Counter)).ShouldNotBeNull().Completed.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task a_projection_with_nothing_to_rebuild_goes_straight_to_the_ceiling()
+    {
+        SkipUnlessSupported();
+
+        await aStreamAsync(new CounterNoted("nobody reads this"));
+        var daemon = await aCaughtUpDaemonAsync();
+        var ceiling = await progressAsync(Counter);
+        ceiling.ShouldBeGreaterThan(0);
+
+        await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+
+        (await progressAsync(Counter)).ShouldBe(ceiling);
+        var status = (await statusAsync(Counter)).ShouldNotBeNull();
+        status.State.ShouldBe(RebuildByIdentityState.Completed);
+        status.Total.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task an_archived_stream_is_not_queued()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsArchivingStreams, "This event store can't archive a stream");
+
+        var kept = await aStreamAsync(ticks(2));
+        var archived = await aStreamAsync(ticks(2));
+        var daemon = await aCaughtUpDaemonAsync();
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).ArchiveStream(archived);
+            await SaveChangesAsync(session);
+        }
+
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+
+        await theDocumentsMatchTheirStreamsAsync([kept]);
+        (await loadAsync<ComplianceWatchtower>(archived)).ShouldBeNull();
+        (await statusAsync(Counter)).ShouldNotBeNull().Total.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task a_projection_whose_identities_cannot_be_listed_is_rebuilt_by_sequence()
+    {
+        SkipUnlessSupported();
+        await reconfigureAsync(_departmentConfiguration);
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).StartStream(Guid.NewGuid(), new EmployeeHired("engineering", "a"),
+                new EmployeeHired("engineering", "b"));
+            await SaveChangesAsync(session);
+        }
+
+        var daemon = await aCaughtUpDaemonAsync();
+        var shard = EventStore.RegisteredShardNames().Single();
+        var ceiling = await progressAsync(shard.Name);
+
+        await daemon.RebuildProjectionAsync(shard.Name, _timeout, Cancellation);
+
+        (await progressAsync(shard.Name)).ShouldBe(ceiling);
+        (await statusAsync(shard.Name)).ShouldBeNull();
+        await using var query = OpenSession();
+        (await LoadDocumentAsync<ComplianceDepartment>(query, "engineering")).ShouldNotBeNull().HeadCount.ShouldBe(2);
+    }
+
+    #endregion
+
+    #region a rebuild that doesn't
+
+    [Fact]
+    public async Task a_failing_identity_stops_the_rebuild_and_keeps_the_queue()
+    {
+        SkipUnlessSupported();
+        var rebuild = await anInterruptedRebuildAsync();
+
+        rebuild.Status.Ceiling.ShouldBe(rebuild.Ceiling);
+        rebuild.Status.Total.ShouldBe(5);
+        rebuild.Status.Completed.ShouldBe(2);
+        rebuild.Status.Failed.ShouldBe(0);
+        rebuild.Status.IsUnfinished.ShouldBeTrue();
+
+        // Finished pages stay, the failing page left nothing, and the progression has not moved
+        await theDocumentsMatchTheirStreamsAsync(rebuild.Done);
+        foreach (var id in rebuild.Pending) (await loadAsync<ComplianceWatchtower>(id)).ShouldBeNull();
+        (await progressAsync(Counter)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task resuming_does_the_rest_and_nothing_twice()
+    {
+        SkipUnlessSupported();
+        var rebuild = await anInterruptedRebuildAsync();
+
+        // Another daemon, as after a restart
+        await StopDaemonAsync();
+        var daemon = await StartDaemonAsync();
+
+        RebuildByIdentityCounterProjection.Applied.Clear();
+        await daemon.ResumeRebuildAsync(Counter, null, _timeout, Cancellation);
+
+        streamsApplied().ShouldBe(rebuild.Pending, ignoreOrder: true);
+        await theDocumentsMatchTheirStreamsAsync(rebuild.All);
+
+        var status = (await statusAsync(Counter)).ShouldNotBeNull();
+        status.State.ShouldBe(RebuildByIdentityState.Completed);
+        status.StartedAt.ShouldBe(rebuild.Status.StartedAt);
+        status.Total.ShouldBe(5);
+        status.Completed.ShouldBe(5);
+        (await progressAsync(Counter)).ShouldBe(rebuild.Ceiling);
+    }
+
+    [Fact]
+    public async Task events_after_the_ceiling_are_left_to_the_shard()
+    {
+        SkipUnlessSupported();
+        var rebuild = await anInterruptedRebuildAsync();
+
+        var before = new Dictionary<Guid, IReadOnlyList<long>>();
+        foreach (var id in rebuild.All) before[id] = await sequencesAsync(id);
+
+        // To an identity that is done, to one still queued, and to one the queue never heard of
+        await appendAsync(rebuild.Done[0], ticks(2));
+        await appendAsync(rebuild.Pending[^1], ticks(1));
+        var late = await aStreamAsync(ticks(2));
+
+        await rebuild.Daemon.ResumeRebuildAsync(Counter, null, _timeout, Cancellation);
+
+        // The ceiling is the stored one, not wherever the store is by now
+        (await progressAsync(Counter)).ShouldBe(rebuild.Ceiling);
+        (await statusAsync(Counter)).ShouldNotBeNull().Total.ShouldBe(5);
+        foreach (var (id, sequences) in before) await theDocumentHoldsAsync(id, sequences);
+        (await loadAsync<ComplianceWatchtower>(late)).ShouldBeNull();
+
+        await rebuild.Daemon.StartAgentAsync(shardFor(Counter), Cancellation);
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        await theDocumentsMatchTheirStreamsAsync([.. rebuild.All, late]);
+    }
+
+    [Fact]
+    public async Task the_shard_does_not_start_over_an_unfinished_rebuild()
+    {
+        SkipUnlessSupported();
+        var rebuild = await anInterruptedRebuildAsync();
+
+        // Starting every shard starts the others
+        await StopDaemonAsync();
+        var daemon = await StartDaemonAsync();
+        daemon.CurrentAgents().Select(x => x.Name.Name).ShouldBe([Balance]);
+
+        var refused = await Should.ThrowAsync<ShardStartException>(() =>
+            daemon.StartAgentAsync(shardFor(Counter), Cancellation));
+        refused.Reason.ShouldBe(ShardStartFailureReason.RebuildIncomplete);
+        refused.IsTransient.ShouldBeFalse();
+
+        await Should.ThrowAsync<ShardStartException>(() => daemon.RewindSubscriptionAsync(Counter, Cancellation));
+
+        await theDocumentsMatchTheirStreamsAsync(rebuild.Done);
+        (await statusAsync(Counter)).ShouldBe(rebuild.Status);
+    }
+
+    [Fact]
+    public async Task a_plain_rebuild_starts_over()
+    {
+        SkipUnlessSupported();
+        var rebuild = await anInterruptedRebuildAsync();
+        var late = await aStreamAsync(ticks(2));
+
+        RebuildByIdentityCounterProjection.Applied.Clear();
+        await rebuild.Daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+
+        streamsApplied().ShouldBe([.. rebuild.All, late], ignoreOrder: true);
+        await theDocumentsMatchTheirStreamsAsync([.. rebuild.All, late]);
+
+        var status = (await statusAsync(Counter)).ShouldNotBeNull();
+        status.State.ShouldBe(RebuildByIdentityState.Completed);
+        status.Ceiling.ShouldBeGreaterThan(rebuild.Ceiling);
+        status.Total.ShouldBe(6);
+        status.Completed.ShouldBe(6);
+    }
+
+    [Fact]
+    public async Task abandoning_drops_the_queue_and_lets_the_shard_start_from_nothing()
+    {
+        SkipUnlessSupported();
+        var rebuild = await anInterruptedRebuildAsync();
+
+        await rebuild.Daemon.AbandonRebuildAsync(Counter, null, Cancellation);
+
+        (await statusAsync(Counter)).ShouldBeNull();
+        (await progressAsync(Counter)).ShouldBe(0);
+        foreach (var id in rebuild.All) (await loadAsync<ComplianceWatchtower>(id)).ShouldBeNull();
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            rebuild.Daemon.ResumeRebuildAsync(Counter, null, _timeout, Cancellation));
+
+        await rebuild.Daemon.StartAgentAsync(shardFor(Counter), Cancellation);
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        await theDocumentsMatchTheirStreamsAsync(rebuild.All);
+    }
+
+    [Fact]
+    public async Task nothing_to_resume_is_an_error_and_nothing_to_abandon_is_not()
+    {
+        SkipUnlessSupported();
+        var id = await aStreamAsync(ticks(2));
+        var daemon = await aCaughtUpDaemonAsync();
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            daemon.ResumeRebuildAsync(Counter, null, _timeout, Cancellation));
+        await daemon.AbandonRebuildAsync(Counter, null, Cancellation);
+
+        // Neither one touched the running shard
+        await appendAsync(id, ticks(1));
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        await theDocumentsMatchTheirStreamsAsync([id]);
+    }
+
+    #endregion
+
+    #region the source by itself
+
+    [Fact]
+    public async Task preparing_again_returns_the_stored_plan()
+    {
+        SkipUnlessSupported();
+
+        var ids = await streamsAsync(3);
+        await aCaughtUpDaemonAsync();
+        await StopDaemonAsync();
+
+        var database = await theDatabaseAsync();
+        var source = EventStore.RebuildByIdentitySourceFor(database);
+        var ceiling = await progressAsync(Counter);
+        var request = new RebuildByIdentityRequest(shardFor(Counter), ceiling, IdentityAccess.SingleStream)
+        {
+            IdentityType = typeof(Guid),
+            EventTypes = [typeof(CounterTicked), typeof(CounterPoisoned), typeof(CounterClosed)]
+        };
+
+        var plan = await source.PrepareAsync(request, Cancellation);
+        plan.Resumed.ShouldBeFalse();
+        plan.Ceiling.ShouldBe(ceiling);
+        plan.Status.Total.ShouldBe(3);
+
+        var tickets = await source.NextIdentitiesAsync(plan, 2, Cancellation);
+        tickets.Select(x => x.Identity).ShouldBe([ids[2].ToString("D"), ids[1].ToString("D")]);
+        tickets.ShouldAllBe(x => x.Attempts == 0);
+
+        // Asking doesn't take them off the queue
+        (await source.NextIdentitiesAsync(plan, 2, Cancellation)).ShouldBe(tickets);
+
+        await source.FailAsync(plan, tickets[0], new DivideByZeroException("boom"), Cancellation);
+        await aStreamAsync(ticks(1));
+        await appendAsync(ids[2], ticks(1));
+
+        var again = await source.PrepareAsync(request with { Ceiling = ceiling + 100 }, Cancellation);
+        again.Resumed.ShouldBeTrue();
+        again.Ceiling.ShouldBe(ceiling);
+        again.Status.Total.ShouldBe(3);
+
+        var first = (await source.NextIdentitiesAsync(again, 1, Cancellation)).Single();
+        first.ShouldBe(tickets[0] with { Attempts = 1 });
+
+        // Nor does it load what came after the ceiling
+        var loaded = (await source.LoadEventsAsync(again, [first], Cancellation)).Single();
+        loaded.Ticket.ShouldBe(first);
+        loaded.Events.Count.ShouldBe(3);
+        loaded.Events.Select(x => x.Sequence).ShouldBeInOrder();
+        loaded.Events.ShouldAllBe(x => x.Sequence <= ceiling);
+
+        // Not while identities are pending
+        await Should.ThrowAsync<Exception>(() => source.CompleteAsync(again, Cancellation));
+
+        await source.BeginAbandonAsync(request.Shard, Cancellation);
+        (await statusAsync(Counter)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Abandoned);
+
+        var fresh = await source.PrepareAsync(request, Cancellation);
+        fresh.Resumed.ShouldBeFalse();
+        (await source.NextIdentitiesAsync(fresh, 1, Cancellation)).Single().Attempts.ShouldBe(0);
+
+        await source.AbandonAsync(request.Shard, Cancellation);
+        (await statusAsync(Counter)).ShouldBeNull();
+    }
+
+    #endregion
+
+    #region errors
+
+    [Fact]
+    public async Task a_failing_identity_is_parked_when_the_projection_parks()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsParkedIdentities,
+            "This event store does not implement the parked-identity seams (marten#6003)");
+
+        var failing = await aStreamAsync(new CounterTicked(), new CounterPoisoned(), new CounterTicked());
+        var ids = await streamsAsync(4);
+        var daemon = await aCaughtUpDaemonAsync();
+        var ceiling = await progressAsync(Counter);
+        RebuildByIdentityCounterProjection.SideEffects.Clear();
+
+        Store.ContinuousErrors.ApplyErrors = ProjectionErrorAction.Park;
+        RebuildByIdentityCounterProjection.Poisoned[failing] = true;
+        await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+
+        await theDocumentsMatchTheirStreamsAsync(ids);
+        (await loadAsync<ComplianceWatchtower>(failing)).ShouldBeNull();
+        (await progressAsync(Counter)).ShouldBe(ceiling);
+
+        var status = (await statusAsync(Counter)).ShouldNotBeNull();
+        status.State.ShouldBe(RebuildByIdentityState.Completed);
+        status.Completed.ShouldBe(4);
+        status.Failed.ShouldBe(1);
+
+        var parked = (await (await theDatabaseAsync()).FetchParkedIdentitiesAsync(
+            new ParkedIdentityQuery { ProjectionName = Counter }, Cancellation)).Single();
+        parked.IdentityText.ShouldBe(failing.ToString("D"));
+        parked.FirstFailingSequence.ShouldBe((await sequencesAsync(failing))[1]);
+
+        // The shard runs, and holds what comes in for the parked identity
+        await daemon.StartAgentAsync(shardFor(Counter), Cancellation);
+        await appendAsync(failing, ticks(1));
+        await appendAsync(ids[0], ticks(1));
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        await theDocumentsMatchTheirStreamsAsync(ids);
+        (await loadAsync<ComplianceWatchtower>(failing)).ShouldBeNull();
+
+        // Replayed, it has all of its events, and side effects only for the one the rebuild did not cover
+        RebuildByIdentityCounterProjection.Poisoned.TryRemove(failing, out _);
+        await daemon.ReplayParkedIdentityAsync(Counter, null, failing, Cancellation);
+        await theDocumentsMatchTheirStreamsAsync([failing]);
+        RebuildByIdentityCounterProjection.SideEffects[failing].ShouldBe([(await sequencesAsync(failing))[^1]]);
+    }
+
+    [Fact]
+    public async Task a_failing_event_is_skipped_when_the_rebuild_skips()
+    {
+        SkipUnlessSupported();
+
+        var failing = await aStreamAsync(new CounterTicked(), new CounterPoisoned(), new CounterTicked());
+        var ids = await streamsAsync(2);
+        var daemon = await aCaughtUpDaemonAsync();
+
+        Store.RebuildErrors.ApplyErrors = ProjectionErrorAction.Skip;
+        RebuildByIdentityCounterProjection.Poisoned[failing] = true;
+        await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+        RebuildByIdentityCounterProjection.Poisoned.TryRemove(failing, out _);
+
+        await theDocumentsMatchTheirStreamsAsync(ids);
+        var sequences = await sequencesAsync(failing);
+        await theDocumentHoldsAsync(failing, [sequences[0], sequences[2]]);
+
+        var status = (await statusAsync(Counter)).ShouldNotBeNull();
+        status.Completed.ShouldBe(3);
+        status.Failed.ShouldBe(0);
+    }
+
+    #endregion
+
+    #region tenancy
+
+    private async Task<Guid> aStreamForAsync(string tenantId, Guid id, int count)
+    {
+        await using var session = Store.OpenSession(await theDatabaseAsync(), tenantId);
+        EventsFor(session).StartStream<ComplianceWatchtower>(id, ticks(count));
+        await SaveChangesAsync(session);
+        return id;
+    }
+
+    private async Task<int?> ticksForAsync(string tenantId, Guid id)
+    {
+        await using var session = Store.OpenSession(await theDatabaseAsync(), tenantId);
+        return (await LoadDocumentAsync<ComplianceWatchtower>(session, id))?.Ticks;
+    }
+
+    [Fact]
+    public async Task one_queue_holds_every_tenants_identities_under_conjoined_tenancy()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsConjoinedEventTenancy, "This event store has no conjoined event tenancy");
+        await reconfigureAsync(_conjoinedConfiguration);
+
+        // The same stream id in two tenants is two identities
+        var shared = Guid.NewGuid();
+        await aStreamForAsync("red", shared, 3);
+        await aStreamForAsync("blue", shared, 2);
+        var red = await aStreamForAsync("red", Guid.NewGuid(), 1);
+
+        var daemon = await aCaughtUpDaemonAsync();
+        await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+
+        (await ticksForAsync("red", shared)).ShouldBe(3);
+        (await ticksForAsync("blue", shared)).ShouldBe(2);
+        (await ticksForAsync("red", red)).ShouldBe(1);
+        (await ticksForAsync("blue", red)).ShouldBeNull();
+
+        var status = (await statusAsync(Counter)).ShouldNotBeNull();
+        status.State.ShouldBe(RebuildByIdentityState.Completed);
+        status.Total.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task each_tenant_has_its_own_plan_under_tenant_partitioned_events()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsTenantPartitionedEvents,
+            "This event store does not implement tenant-partitioned events.");
+        await reconfigureAsync(_partitionedConfiguration);
+
+        var tenants = Enumerable.Range(0, 2).Select(_ => "rbi_" + Guid.NewGuid().ToString("N")[..12]).ToArray();
+        await theFixture.RegisterTenantsAsync(tenants);
+
+        // Each tenant numbers its events from 1, so the two ceilings differ
+        var first = await aStreamForAsync(tenants[0], Guid.NewGuid(), 3);
+        var second = await aStreamForAsync(tenants[1], Guid.NewGuid(), 1);
+        await aStreamForAsync(tenants[1], Guid.NewGuid(), 1);
+
+        var daemon = await StartDaemonAsync();
+        await WaitForTheDaemonToCatchUpAsync(daemon, _timeout);
+
+        // One tenant alone
+        await daemon.RebuildProjectionAsync(Counter, tenants[0], _timeout, Cancellation);
+        (await ticksForAsync(tenants[0], first)).ShouldBe(3);
+        (await statusAsync(Counter, tenants[0])).ShouldNotBeNull().Total.ShouldBe(1);
+        (await statusAsync(Counter, tenants[1])).ShouldBeNull();
+
+        // And all of them
+        await daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+        (await ticksForAsync(tenants[0], first)).ShouldBe(3);
+        (await ticksForAsync(tenants[1], second)).ShouldBe(1);
+
+        var one = (await statusAsync(Counter, tenants[0])).ShouldNotBeNull();
+        var two = (await statusAsync(Counter, tenants[1])).ShouldNotBeNull();
+        (one.State, one.Total, one.Ceiling).ShouldBe((RebuildByIdentityState.Completed, 1, 3));
+        (two.State, two.Total, two.Ceiling).ShouldBe((RebuildByIdentityState.Completed, 2, 2));
+        (await progressAsync(Counter, tenants[0])).ShouldBe(3);
+        (await progressAsync(Counter, tenants[1])).ShouldBe(2);
+        (await statusAsync(Counter)).ShouldBeNull();
+    }
+
+    #endregion
+}

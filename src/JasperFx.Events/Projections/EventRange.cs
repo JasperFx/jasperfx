@@ -50,6 +50,14 @@ public class EventRange
     public BatchBehavior BatchBehavior { get; set; } = BatchBehavior.Individual;
 
     /// <summary>
+    /// jasperfx#1321: does the batch built for this range move the shard's progression to
+    /// <see cref="SequenceCeiling" />? True except for a page of a rebuild by identity, whose events are some
+    /// identities' whole history rather than a stretch of the sequence. A store that answers
+    /// <see cref="IEventStore.SupportsRebuildByIdentity" /> writes no progression for a range where this is false.
+    /// </summary>
+    public bool WritesProgression { get; init; } = true;
+
+    /// <summary>
     /// When running a projection as a composite, you need to create clean
     /// clones of the initial EventRange
     /// </summary>
@@ -62,7 +70,8 @@ public class EventRange
             Events = Events,
             BatchBehavior = BatchBehavior,
             ActiveBatch = ActiveBatch,
-            Upstream = Upstream
+            Upstream = Upstream,
+            WritesProgression = WritesProgression
         };
     }
     

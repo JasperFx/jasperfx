@@ -25,6 +25,12 @@ public interface ISubscriptionController
     ValueTask MarkRangeBufferedAsync(long ceiling) => default;
 
     /// <summary>
+    ///     jasperfx#1321: tell the governing agent how far a rebuild by identity is, so it can publish it. The
+    ///     shard's progression doesn't move. No-op by default.
+    /// </summary>
+    ValueTask MarkRebuildProgressAsync(RebuildByIdentityStatus progress) => default;
+
+    /// <summary>
     ///     Tell the governing subscription agent that there was a critical error that
     ///     should pause the subscription or projection
     /// </summary>
