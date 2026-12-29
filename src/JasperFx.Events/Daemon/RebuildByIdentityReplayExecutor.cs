@@ -13,6 +13,13 @@ internal interface IUsesLogger
     ILogger Logger { get; set; }
 }
 
+// A replay that takes the timeout it is given as the longest it may go without progress, and watches that itself,
+// instead of having the agent cut it off after that time as a whole
+internal interface IHasIdleTimeout
+{
+    TimeSpan IdleTimeout { get; set; }
+}
+
 /// <summary>
 /// jasperfx#1321: rebuilds an aggregation projection one identity at a time over a store's
 /// <see cref="IRebuildByIdentitySource" />: take a page of queued identities, load their events up to the plan's
@@ -23,8 +30,8 @@ internal interface IUsesLogger
 /// It knows identities only as the source's tickets. Whether an identity is a stream is between the source and the
 /// projection's own grouping, which the runner applies to what the source loaded.
 /// </remarks>
-internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySession> : IReplayExecutor, IUsesLogger
-    where TOperations : TQuerySession, IStorageOperations where TId : notnull where TDoc : notnull
+internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySession> : IReplayExecutor, IUsesLogger,
+    IHasIdleTimeout where TOperations : TQuerySession, IStorageOperations where TId : notnull where TDoc : notnull
 {
     private readonly IEventDatabase _database;
     private readonly JasperFxAggregationProjectionBase<TDoc, TId, TOperations, TQuerySession> _projection;
@@ -39,6 +46,14 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
     }
 
     public ILogger Logger { get; set; } = NullLogger.Instance;
+
+    /// <summary>
+    /// How long the rebuild may go without committing a page before it is stopped with a
+    /// <see cref="TimeoutException" />. The clock starts when the queue is ready and starts again with every page, so
+    /// it bounds one page and not the rebuild. Filling the queue is not under it: a seeding that was cut short is
+    /// seeded again from the start, so a timeout there could never be got past by resuming.
+    /// </summary>
+    public TimeSpan IdleTimeout { get; set; } = Timeout.InfiniteTimeSpan;
 
     public async Task StartAsync(SubscriptionExecutionRequest request, ISubscriptionController controller,
         CancellationToken cancellation)
@@ -57,9 +72,21 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
                 $"Shard '{agent.Name.Identity}' can only be rebuilt by identity from sequence 0 and in {ShardExecutionMode.Rebuild} mode, not from {request.Floor} in {request.Mode} mode.");
         }
 
+        // The ceiling is the high water mark the daemon read for this shard. The highest sequence in the store is no
+        // stand-in for it: events below it may still be in flight, and under tenant-partitioned events it is another
+        // tenant's number.
+        if (request.StartingHighWater is not { } ceiling)
+        {
+            throw new InvalidOperationException(
+                $"Shard '{agent.Name.Identity}' can't be rebuilt by identity without the high water mark to rebuild up to ({nameof(SubscriptionExecutionRequest)}.{nameof(SubscriptionExecutionRequest.StartingHighWater)}).");
+        }
+
+        // The caller's token stops the rebuild. The idle clock is this run's own, so the two can be told apart.
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+
         try
         {
-            await rebuildAsync(request, agent, cancellation).ConfigureAwait(false);
+            await rebuildAsync(request, ceiling, agent, cancellation, idle).ConfigureAwait(false);
         }
         catch (Exception) when (cancellation.IsCancellationRequested)
         {
@@ -70,6 +97,16 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
             // What a cancelled command surfaces as differs by driver
             cancellation.ThrowIfCancellationRequested();
         }
+        catch (Exception e) when (idle.IsCancellationRequested)
+        {
+            Logger.LogWarning(
+                "The rebuild by identity of {Shard} committed no page of identities for {IdleTimeout} and was stopped. Its queue is kept, and ResumeRebuildAsync() carries on from there",
+                agent.Name.Identity, IdleTimeout);
+
+            throw new TimeoutException(
+                $"The rebuild by identity of '{agent.Name.Identity}' committed no page of identities for {IdleTimeout} and was stopped. Its queue is kept: {nameof(IProjectionDaemon.ResumeRebuildAsync)}() carries on from where it stopped. The timeout of a rebuild by identity is for one page and not for the whole rebuild, so give it a longer one if a page of this projection takes that long.",
+                e);
+        }
         catch (Exception e)
         {
             // Pauses the shard, and the agent's replay throws the failure to whoever asked for the rebuild
@@ -78,12 +115,10 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
         }
     }
 
-    private async Task rebuildAsync(SubscriptionExecutionRequest request, ISubscriptionAgent agent,
-        CancellationToken cancellation)
+    private async Task rebuildAsync(SubscriptionExecutionRequest request, long ceiling, ISubscriptionAgent agent,
+        CancellationToken stopping, CancellationTokenSource idle)
     {
         var source = _store.RebuildByIdentitySourceFor(_database);
-        var ceiling = request.StartingHighWater ??
-                      await _database.FetchHighestEventSequenceNumber(cancellation).ConfigureAwait(false);
 
         var plan = await source.PrepareAsync(new RebuildByIdentityRequest(agent.Name, ceiling,
             _projection.IdentityAccess)
@@ -93,9 +128,17 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
             StreamType = _projection.StreamType,
             IncludeArchivedEvents = _projection.IncludeArchivedEvents,
             ErrorHandling = request.ErrorHandling
-        }, cancellation).ConfigureAwait(false);
+        }, stopping).ConfigureAwait(false);
 
+        // From here on a page has to be committed every so often
+        idle.CancelAfter(IdleTimeout);
+        var cancellation = idle.Token;
+
+        // A store that keeps no count of the events answers null. A new plan has applied none yet, so this run can
+        // count them all the same. What a resumed plan applied before isn't known.
         var progress = plan.Status;
+        if (!plan.Resumed && progress.EventsApplied == null) progress = progress with { EventsApplied = 0 };
+
         Logger.LogInformation(
             "{Action} the rebuild by identity of {Shard} up to sequence {Ceiling}: {Remaining} of {Total} identities to do",
             plan.Resumed ? "Resuming" : "Starting", agent.Name.Identity, plan.Ceiling, progress.Remaining,
@@ -140,17 +183,31 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
 
             agent.Metrics.UpdateProcessed(applied);
             await agent.MarkRebuildProgressAsync(progress).ConfigureAwait(false);
+
+            // A page is done: the idle clock starts again
+            idle.CancelAfter(IdleTimeout);
         }
 
         await source.CompleteAsync(plan, cancellation).ConfigureAwait(false);
+        idle.CancelAfter(Timeout.InfiniteTimeSpan);
 
         progress = progress with { State = RebuildByIdentityState.Completed };
         await agent.MarkRebuildProgressAsync(progress).ConfigureAwait(false);
         await agent.MarkSuccessAsync(plan.Ceiling).ConfigureAwait(false);
 
-        Logger.LogInformation(
-            "Finished the rebuild by identity of {Shard} at sequence {Ceiling}: {Completed} identities rebuilt, {Failed} parked",
-            agent.Name.Identity, plan.Ceiling, progress.Completed, progress.Failed);
+        if (progress.Failed > 0)
+        {
+            // The rebuild is done and the caller is told so, but these identities are not
+            Logger.LogWarning(
+                "Finished the rebuild by identity of {Shard} at sequence {Ceiling} with {Failed} identities parked: they have no document until they are replayed or discarded. {Completed} identities were rebuilt",
+                agent.Name.Identity, plan.Ceiling, progress.Failed, progress.Completed);
+        }
+        else
+        {
+            Logger.LogInformation(
+                "Finished the rebuild by identity of {Shard} at sequence {Ceiling}: {Completed} identities rebuilt",
+                agent.Name.Identity, plan.Ceiling, progress.Completed);
+        }
     }
 
     private static bool isSameIdentity(RebuildIdentityTicket one, RebuildIdentityTicket other)

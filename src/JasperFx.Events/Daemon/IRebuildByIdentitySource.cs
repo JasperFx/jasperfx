@@ -133,11 +133,17 @@ public interface IRebuildByIdentitySource
     /// none. The daemon calls it before it removes the projection's documents. From here on the plan can't be resumed,
     /// because the documents of its finished identities may be gone, and it still keeps the shard from starting.
     /// </summary>
+    /// <remarks>
+    /// Delete the plan's queue in the same transaction. Nothing reads it again, and the abandoned plan itself stays
+    /// for as long as the projection isn't rebuilt: <see cref="IProjectionDaemon.AbandonRebuildAsync" /> ends here,
+    /// so that the shard doesn't start from the first event.
+    /// </remarks>
     Task BeginAbandonAsync(ShardName shard, CancellationToken token);
 
     /// <summary>
     /// Delete the shard's plan and queue, whatever state they are in. The daemon calls it after the projection's
-    /// documents and progression were removed.
+    /// documents and progression were removed, when the rebuild that follows goes by sequence and so replaces
+    /// neither.
     /// </summary>
     Task AbandonAsync(ShardName shard, CancellationToken token);
 }
@@ -243,7 +249,10 @@ public enum RebuildByIdentityState
     /// <summary>Every identity is done and the shard's progression is at the ceiling.</summary>
     Completed,
 
-    /// <summary>Given up. It can't be resumed; a new rebuild replaces it.</summary>
+    /// <summary>
+    /// Given up, and what it had written was removed. It can't be resumed, and it keeps the shard from starting until
+    /// a new rebuild replaces it.
+    /// </summary>
     Abandoned
 }
 
@@ -275,8 +284,9 @@ public sealed record RebuildByIdentityStatus(
     long? EventsApplied = null)
 {
     /// <summary>
-    /// The rebuild started and did not finish. The shard does not run until the rebuild is resumed, started again or
-    /// abandoned, because its documents and its progression don't agree.
+    /// The rebuild started and did not finish. The shard does not run until the rebuild is resumed or started again,
+    /// because its documents and its progression don't agree. An abandoned one is unfinished too: only a new rebuild
+    /// lets the shard run.
     /// </summary>
     public bool IsUnfinished => State != RebuildByIdentityState.Completed;
 

@@ -81,8 +81,10 @@ public enum ShardStartFailureReason
     ///     A rebuild by identity of this shard was started and has not finished (jasperfx#1321), here or on another
     ///     node. Its documents are partly rebuilt, up to a ceiling its progression doesn't have yet, so running it
     ///     would apply events twice. Not transient: finish it with
-    ///     <see cref="IProjectionDaemon.ResumeRebuildAsync(string, string?, TimeSpan, CancellationToken)" />, start
-    ///     over with a plain rebuild, or give it up with <see cref="IProjectionDaemon.AbandonRebuildAsync" />.
+    ///     <see cref="IProjectionDaemon.ResumeRebuildAsync(string, string?, TimeSpan, CancellationToken)" />, or start
+    ///     over with a plain rebuild. Also the reason after <see cref="IProjectionDaemon.AbandonRebuildAsync" />, which
+    ///     leaves the projection empty: a plain rebuild is then the only way on, because the shard would otherwise
+    ///     apply every event from the first one with side effects.
     /// </summary>
     RebuildIncomplete
 }

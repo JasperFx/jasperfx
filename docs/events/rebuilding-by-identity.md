@@ -29,10 +29,11 @@ This version rebuilds by identity when all of this is true:
 
 - Every identity is a stream: a single-stream projection, or a multi-stream projection that groups with `IdentityFromStream<T>()` only.
 - The projection isn't a composite, or a member of one.
+- Its lifecycle is `Async`. An `Inline` projection is written together with the events. It has no shard that could be stopped while the rebuild runs, and none that applies the events after the rebuild's ceiling.
 - It starts at the first event, without `SubscribeFromSequence()` or a similar setting.
 - It isn't resolved from the application's container for each batch.
 
-Any other projection is rebuilt by sequence. The daemon logs the reason, and publishes it on `ShardState.RebuildStrategy`.
+Any other projection is rebuilt by sequence. The daemon logs the reason, and publishes it on `ShardState.RebuildStrategy`. That includes a composite one of whose members sets `RebuildStrategy` on its own options: the reason names the member.
 
 ## What happens
 
@@ -43,11 +44,22 @@ You start it like any other rebuild, for example with `RebuildProjectionAsync()`
 3. Each page of identities is committed together with its place in the queue. Side effects don't run.
 4. After the last page, the projection's progress is set to the ceiling. When the shard starts again it continues from there.
 
-`ShardState.RebuildProgress` is published for every page, and `IEventDatabase.ReadRebuildByIdentityStatusAsync()` reads the stored state from any process, also when no daemon is running.
+`ShardState.RebuildProgress` is published for every page, and `IEventDatabase.ReadRebuildByIdentityStatusAsync()` reads the stored state from any process, also when no daemon is running. `EventsApplied` counts the events that went into the documents. A store that has no place to keep that count stores null. The published progress of a new rebuild still has it, and that of a resumed one doesn't.
 
 All events of a page are in memory at once. With very long streams, use a smaller `RebuildByIdentityPageSize`.
 
-The timeout you give a rebuild covers all of it, for each shard, and is five minutes unless you pass another. A rebuild that runs into it keeps its queue.
+When the rebuild parked identities, it ends with a warning in the log instead of a line at Information. The call itself returns normally.
+
+## The timeout
+
+A rebuild by sequence is under its timeout as a whole. A rebuild by identity isn't, because it takes as long as the store is large. For a rebuild by identity the same timeout is an *idle* timeout: how long a shard may go without committing a page of identities.
+
+- It is the `shardTimeout` you pass to `RebuildProjectionAsync()` or `ResumeRebuildAsync()`, and five minutes when you pass none.
+- The clock starts when the queue is ready, and starts again with every page.
+- Filling the queue is not under it. A seeding that was cut short is seeded again from the start, so no resume could get past a timeout there. Cancel it with the token if you have to.
+- A rebuild that runs into it throws a `TimeoutException` and keeps its queue. `ResumeRebuildAsync()` carries on from there.
+
+If one page really takes longer than five minutes, pass a longer timeout or use a smaller `RebuildByIdentityPageSize`.
 
 ## When it is interrupted
 
@@ -59,18 +71,23 @@ await daemon.ResumeRebuildAsync("Trip", tenantId: null, token);
 
 // Or start over
 await daemon.RebuildProjectionAsync("Trip", token);
-
-// Or give it up
-await daemon.AbandonRebuildAsync("Trip", tenantId: null, token);
 ```
 
-Until you do one of these, the shard doesn't start. `StartAllAsync()` passes over it with a warning, and starting it by name throws a `ShardStartException` whose `Reason` is `RebuildIncomplete`. Half of the documents hold every event up to the ceiling and the projection's progress is still 0, so a running shard would apply those events twice.
+Until you do one of these, the shard doesn't start. `StartAllAsync()` passes over it, and starting it by name throws a `ShardStartException` whose `Reason` is `RebuildIncomplete`. Half of the documents hold every event up to the ceiling and the projection's progress is still 0, so a running shard would apply those events twice.
+
+The daemon logs the refusal as a warning once for each state it finds the rebuild in, and at Debug after that, however often something asks for the shard. It reads the stored plan every time, because another node may have finished the rebuild in the meantime.
 
 Like a rebuild, resuming doesn't start the shard afterwards.
 
-::: warning
-`AbandonRebuildAsync()` leaves the projection empty. If you then start the shard, it reads every event as if it were new, and side effects do run. Rebuild it instead if you don't want that.
-:::
+### Giving it up
+
+```cs
+await daemon.AbandonRebuildAsync("Trip", tenantId: null, token);
+```
+
+`AbandonRebuildAsync()` removes the queue and the documents the rebuild wrote. Use it when the rebuild has to wait and half-rebuilt documents shouldn't stay.
+
+The shard still doesn't start afterwards. The projection is empty and at sequence 0, so a shard started there would read every event as if it were new and run every side effect again. Starting it throws the same `ShardStartException`, and its message says what to do: rebuild the projection with `RebuildProjectionAsync()`, which runs no side effects. An abandoned rebuild can't be resumed.
 
 ## When an event fails
 

@@ -5,6 +5,7 @@ using JasperFx.Events;
 using JasperFx.Events.Aggregation;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
 using RebuildHarness = EventTests.Daemon.CrossProductRebuildCapTests.RebuildHarness;
@@ -33,6 +34,8 @@ public class RebuiltCountProjection : SingleStreamProjection<RebuiltCount, Guid>
 
     public override RebuiltCount? Evolve(RebuiltCount? snapshot, Guid id, IEvent e)
     {
+        if (e.Data is Counted { Counter: "poison" }) throw new InvalidOperationException("This event can't be applied");
+
         snapshot ??= new RebuiltCount { Id = id };
         snapshot.Sequences.Add(e.Sequence);
         return snapshot;
@@ -76,13 +79,52 @@ public class RebuildByIdentityTests
     private static ShardName shardOf(string? tenantId) => new ShardName(Projection).ForTenant(tenantId);
 
     private static (RebuildHarness Harness, FakeRebuildSource Source) aStore(string[] tenants,
-        Action<DaemonSettings>? configure = null, Action<RebuiltCountProjection>? alter = null)
+        Action<DaemonSettings>? configure = null, Action<RebuiltCountProjection>? alter = null,
+        ILogger? logger = null)
     {
         var projection = new RebuiltCountProjection { Lifecycle = ProjectionLifecycle.Async };
         alter?.Invoke(projection);
-        var harness = new RebuildHarness(tenants, [], configure, gated: false, projection: projection);
+        var harness = new RebuildHarness(tenants, [], configure, gated: false, projection: projection,
+            logger: logger);
         return (harness, new FakeRebuildSource(harness));
     }
+
+    private sealed class RecordingLogger : ILogger
+    {
+        private readonly ConcurrentQueue<(LogLevel Level, string Message)> _entries = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+            => _entries.Enqueue((logLevel, formatter(state, exception)));
+
+        public IReadOnlyList<string> Messages(LogLevel level, string containing)
+            => _entries.Where(x => x.Level == level && x.Message.Contains(containing)).Select(x => x.Message).ToList();
+
+        public int Count(LogLevel level, string containing) => Messages(level, containing).Count;
+    }
+
+    // The agent of an executor that is run by itself
+    private static ISubscriptionAgent anAgentFor(string projectionName, AsyncOptions options)
+    {
+        var agent = Substitute.For<ISubscriptionAgent>();
+        agent.Name.Returns(new ShardName(projectionName));
+        agent.Options.Returns(options);
+        agent.Metrics.Returns(Substitute.For<ISubscriptionMetrics>());
+        agent.TenantLoadGovernor.Returns((TenantLoadGovernor?)null);
+        agent.TenantBatchQueue.Returns((TenantBatchQueue?)null);
+        agent.BatchWriteThrottle.Returns((SemaphoreSlim?)null);
+        return agent;
+    }
+
+    private static SubscriptionExecutionRequest aRebuildUpTo(long? ceiling, ErrorHandlingOptions? errors = null)
+        => new(0, ShardExecutionMode.Rebuild, errors ?? new ErrorHandlingOptions(), Substitute.For<IDaemonRuntime>())
+        {
+            StartingHighWater = ceiling
+        };
 
     [Fact]
     public async Task every_tenant_has_a_plan_of_its_own_up_to_its_own_mark()
@@ -164,26 +206,77 @@ public class RebuildByIdentityTests
         source.DocumentsOf("t1").Count.ShouldBe(3);
     }
 
+    // An abandoned rebuild left the projection empty at 0. Its shard would read every event as new, side effects
+    // included, and under a coordinator it would do so within seconds of the abandon.
     [Fact]
-    public async Task an_abandoned_rebuild_is_not_resumed_and_can_be_abandoned_again()
+    public async Task an_abandoned_rebuild_keeps_its_shard_stopped_until_the_projection_is_rebuilt()
     {
         var (harness, source) = aStore(["t1", "t2"]);
         await using var _ = harness;
         source.Add("t1", 3);
-        source.Seed(shardOf("t1"), 7, RebuildByIdentityState.Abandoned, done: 1);
-
-        await Should.ThrowAsync<InvalidOperationException>(() =>
-            harness.Daemon.ResumeRebuildAsync(Projection, "t1", Timeout, Cancellation));
-        (await Should.ThrowAsync<ShardStartException>(() =>
-                harness.Daemon.StartAgentAsync(shardOf("t1"), Cancellation)))
-            .Reason.ShouldBe(ShardStartFailureReason.RebuildIncomplete);
+        source.Seed(shardOf("t1"), 7, RebuildByIdentityState.Rebuilding, done: 1);
 
         await harness.Daemon.AbandonRebuildAsync(Projection, null, Cancellation);
 
-        source.Plans.ShouldBeEmpty();
-        source.Calls.ShouldBe(["begin-abandon", "teardown", "abandon"]);
+        // The documents are gone and the plan stays, abandoned
+        source.Calls.ShouldBe(["begin-abandon", "teardown"]);
+        source.Plans[shardOf("t1").Identity].State.ShouldBe(RebuildByIdentityState.Abandoned);
         await harness.Store.Received(1).DeleteProjectionProgressAsync(harness.Database, Projection, "t1",
             Arg.Any<CancellationToken>());
+
+        var refused = await Should.ThrowAsync<ShardStartException>(() =>
+            harness.Daemon.StartAgentAsync(shardOf("t1"), Cancellation));
+        refused.Reason.ShouldBe(ShardStartFailureReason.RebuildIncomplete);
+        refused.IsTransient.ShouldBeFalse();
+        refused.Message.ShouldContain("was abandoned");
+        refused.Message.ShouldContain("RebuildProjectionAsync()");
+        refused.Message.ShouldNotContain("ResumeRebuildAsync");
+        harness.Daemon.CurrentAgents().ShouldBeEmpty();
+
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+                harness.Daemon.ResumeRebuildAsync(Projection, "t1", Timeout, Cancellation)))
+            .Message.ShouldContain("RebuildProjectionAsync()");
+
+        // Abandoning again changes nothing
+        await harness.Daemon.AbandonRebuildAsync(Projection, null, Cancellation);
+        source.Plans[shardOf("t1").Identity].State.ShouldBe(RebuildByIdentityState.Abandoned);
+        source.Calls.ShouldNotContain("abandon");
+
+        // A rebuild is the way on
+        await harness.Daemon.RebuildProjectionAsync(Projection, "t1", Timeout, Cancellation);
+        source.Plans[shardOf("t1").Identity].State.ShouldBe(RebuildByIdentityState.Completed);
+        source.DocumentsOf("t1").Count.ShouldBe(3);
+    }
+
+    // A coordinator asks the daemon for every shard that has no agent on every pass, and a rebuild can stay unfinished
+    // for days
+    [Fact]
+    public async Task a_refused_shard_is_warned_about_once_for_each_state_of_its_plan()
+    {
+        var logger = new RecordingLogger();
+        var (harness, source) = aStore(["t1"], logger: logger);
+        await using var _ = harness;
+        source.Add("t1", 3);
+        source.Seed(shardOf("t1"), 7, RebuildByIdentityState.Rebuilding, done: 1);
+
+        // The start that doesn't throw, which is the one a coordinator makes
+        for (var i = 0; i < 3; i++) await harness.Daemon.StartAgentAsync(shardOf("t1").Identity, Cancellation);
+
+        logger.Count(LogLevel.Warning, "is not started").ShouldBe(1);
+        logger.Count(LogLevel.Debug, "is not started").ShouldBe(2);
+        logger.Messages(LogLevel.Warning, "is not started").Single().ShouldContain("ResumeRebuildAsync()");
+
+        // The plan is read each time: another node may have finished the rebuild since
+        await harness.Database.Received(3)
+            .ReadRebuildByIdentityStatusAsync(shardOf("t1"), Arg.Any<CancellationToken>());
+
+        // Another state is news
+        await harness.Daemon.AbandonRebuildAsync(Projection, "t1", Cancellation);
+        for (var i = 0; i < 2; i++) await harness.Daemon.StartAgentAsync(shardOf("t1").Identity, Cancellation);
+
+        logger.Count(LogLevel.Warning, "is not started").ShouldBe(2);
+        logger.Messages(LogLevel.Warning, "is not started").Last().ShouldContain("was abandoned");
+        harness.Daemon.CurrentAgents().ShouldBeEmpty();
     }
 
     // Were the plan still open while the documents go, a crash in between would leave a queue to resume whose finished
@@ -337,6 +430,177 @@ public class RebuildByIdentityTests
         published.ShouldAllBe(x => x.ShardName == shardOf("t1").Identity);
     }
 
+    private static async Task<List<RebuildByIdentityStatus>> publishedProgressAsync(RebuildHarness harness,
+        Func<Task> rebuild)
+    {
+        var states = new ConcurrentQueue<ShardState>();
+        harness.Database.Tracker.Subscribe(new Observer(states));
+
+        await rebuild();
+        await harness.Database.Tracker.Complete();
+
+        return states.Where(x => x.RebuildProgress != null).Select(x => x.RebuildProgress!).ToList();
+    }
+
+    // A store without a column for the count stores null. The rebuild still knows what it applied itself.
+    [Fact]
+    public async Task events_are_counted_from_the_start_of_a_new_plan_on_a_store_that_keeps_no_count()
+    {
+        var (harness, source) = aStore(["t1"]);
+        await using var _ = harness;
+        source.Add("t1", 5);
+
+        var published = await publishedProgressAsync(harness,
+            () => harness.Daemon.RebuildProjectionAsync(Projection, "t1", Timeout, Cancellation));
+
+        source.Plans[shardOf("t1").Identity].EventsApplied.ShouldBeNull();
+        published.Select(x => x.EventsApplied).Distinct().ShouldBe([0, 2, 4, 5]);
+    }
+
+    [Fact]
+    public async Task what_a_resumed_plan_applied_before_is_not_known_on_such_a_store()
+    {
+        var (harness, source) = aStore(["t1"]);
+        await using var _ = harness;
+        source.Add("t1", 5);
+        source.Seed(shardOf("t1"), 7, RebuildByIdentityState.Rebuilding, done: 2);
+
+        var published = await publishedProgressAsync(harness,
+            () => harness.Daemon.ResumeRebuildAsync(Projection, "t1", Timeout, Cancellation));
+
+        published.ShouldNotBeEmpty();
+        published.ShouldAllBe(x => x.EventsApplied == null);
+    }
+
+    // The highest sequence in the store is not the mark: events below it may be in flight, and under tenant
+    // partitioning it is another tenant's number
+    [Fact]
+    public async Task the_executor_does_not_guess_a_ceiling()
+    {
+        await using var harness = new RebuildHarness([], [], gated: false);
+        var source = new FakeRebuildSource(harness);
+        var projection = new RebuiltCountProjection();
+        projection.AssembleAndAssertValidity();
+        source.Add("*DEFAULT*", 1);
+
+        var executor = new RebuildByIdentityReplayExecutor<RebuiltCount, Guid, FakeOperations, FakeSession>(
+            harness.Store, harness.Database, projection);
+
+        var failure = await Should.ThrowAsync<InvalidOperationException>(() => executor.StartAsync(
+            aRebuildUpTo(null), anAgentFor(RebuiltCountProjection.ProjectionName, projection.Options), Cancellation));
+
+        failure.Message.ShouldContain(nameof(SubscriptionExecutionRequest.StartingHighWater));
+        await harness.Database.DidNotReceiveWithAnyArgs().FetchHighestEventSequenceNumber(default);
+        source.Calls.ShouldBeEmpty();
+    }
+
+    // The rebuild returns normally with identities parked, as decided. They have no document, so it is not just
+    // another line at Information.
+    [Fact]
+    public async Task a_rebuild_that_parked_identities_ends_with_a_warning()
+    {
+        await using var harness = new RebuildHarness([], [], gated: false);
+        var source = new FakeRebuildSource(harness);
+        harness.Store.SupportsParkedIdentities.Returns(true);
+        var projection = new RebuiltCountProjection();
+        projection.AssembleAndAssertValidity();
+
+        var poisoned = Guid.NewGuid();
+        source.AddIdentity("*DEFAULT*", poisoned.ToString("D"),
+            [new Event<Counted>(new Counted("poison")) { StreamId = poisoned, Sequence = 9, TenantId = "*DEFAULT*" }]);
+        source.Add("*DEFAULT*", 2);
+
+        var logger = new RecordingLogger();
+        var executor = new RebuildByIdentityReplayExecutor<RebuiltCount, Guid, FakeOperations, FakeSession>(
+            harness.Store, harness.Database, projection) { Logger = logger };
+        var agent = anAgentFor(RebuiltCountProjection.ProjectionName, projection.Options);
+
+        await executor.StartAsync(
+            aRebuildUpTo(10, new ErrorHandlingOptions { ApplyErrors = ProjectionErrorAction.Park }), agent,
+            Cancellation);
+
+        await agent.DidNotReceiveWithAnyArgs().ReportCriticalFailureAsync(default!);
+        await agent.Received(1).MarkSuccessAsync(10);
+        source.Documents.Count.ShouldBe(2);
+
+        logger.Messages(LogLevel.Warning, "Finished the rebuild").ShouldHaveSingleItem()
+            .ShouldContain("1 identities parked");
+        logger.Count(LogLevel.Information, "Finished the rebuild").ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task a_rebuild_that_parked_nothing_ends_at_information()
+    {
+        var logger = new RecordingLogger();
+        var (harness, source) = aStore(["t1"], logger: logger);
+        await using var _ = harness;
+        source.Add("t1", 3);
+
+        await harness.Daemon.RebuildProjectionAsync(Projection, "t1", Timeout, Cancellation);
+
+        logger.Count(LogLevel.Information, "Finished the rebuild").ShouldBe(1);
+        logger.Count(LogLevel.Warning, "Finished the rebuild").ShouldBe(0);
+    }
+
+    #region the timeout
+
+    // A rebuild by identity is as long as the store is large. What can be bounded is how long it may make no progress.
+    [Fact]
+    public async Task the_timeout_is_for_a_page_and_not_for_the_whole_rebuild()
+    {
+        var (harness, source) = aStore(["t1"]);
+        await using var _ = harness;
+        source.Add("t1", 10);
+        source.LoadDelay = TimeSpan.FromMilliseconds(400);
+
+        // Five pages of 400 ms each, under a timeout of 1500 ms
+        var watch = Stopwatch.StartNew();
+        await harness.Daemon.RebuildProjectionAsync(Projection, "t1", TimeSpan.FromMilliseconds(1500), Cancellation);
+
+        watch.Elapsed.ShouldBeGreaterThan(TimeSpan.FromMilliseconds(1500));
+        source.DocumentsOf("t1").Count.ShouldBe(10);
+        source.Plans[shardOf("t1").Identity].State.ShouldBe(RebuildByIdentityState.Completed);
+    }
+
+    [Fact]
+    public async Task a_page_that_makes_no_progress_times_out_and_the_rebuild_can_be_resumed()
+    {
+        var (harness, source) = aStore(["t1"]);
+        await using var _ = harness;
+        source.Add("t1", 4);
+        source.HangsOnLoad = 2;
+
+        var failure = await Should.ThrowAsync<TimeoutException>(() =>
+            harness.Daemon.RebuildProjectionAsync(Projection, "t1", TimeSpan.FromMilliseconds(300), Cancellation));
+
+        // The caller is told what happened and what to do, not that somebody cancelled
+        failure.Message.ShouldContain("ResumeRebuildAsync()");
+        var plan = source.Plans[shardOf("t1").Identity];
+        plan.State.ShouldBe(RebuildByIdentityState.Rebuilding);
+        plan.Completed.ShouldBe(2);
+        source.Failures.ShouldBeEmpty();
+
+        source.HangsOnLoad = 0;
+        await harness.Daemon.ResumeRebuildAsync(Projection, "t1", Timeout, Cancellation);
+        source.DocumentsOf("t1").Count.ShouldBe(4);
+    }
+
+    // A seeding that was cut short is seeded again from the start, so a timeout there would come back on every resume
+    [Fact]
+    public async Task filling_the_queue_is_not_under_the_timeout()
+    {
+        var (harness, source) = aStore(["t1"]);
+        await using var _ = harness;
+        source.Add("t1", 2);
+        source.PrepareDelay = TimeSpan.FromMilliseconds(900);
+
+        await harness.Daemon.RebuildProjectionAsync(Projection, "t1", TimeSpan.FromMilliseconds(300), Cancellation);
+
+        source.Plans[shardOf("t1").Identity].State.ShouldBe(RebuildByIdentityState.Completed);
+    }
+
+    #endregion
+
     private sealed class Observer(ConcurrentQueue<ShardState> states) : IObserver<ShardState>
     {
         public void OnCompleted() { }
@@ -439,6 +703,14 @@ public class RebuildByIdentityTests
         public bool LeavesThemQueued { get; set; }
         public bool IgnoresTheCursor { get; set; }
 
+        /// <summary>How long every load of a page takes, and filling the queue.</summary>
+        public TimeSpan LoadDelay { get; set; }
+        public TimeSpan PrepareDelay { get; set; }
+
+        /// <summary>The load, counted from 1, that never comes back until it is cancelled.</summary>
+        public int HangsOnLoad { get; set; }
+        private int _loaded;
+
         public IReadOnlyList<string> DocumentsOf(string tenantId)
             => Documents.Keys.Where(x => x.TenantId == tenantId).Select(x => x.Id.ToString()!).ToList();
 
@@ -513,7 +785,14 @@ public class RebuildByIdentityTests
             return storage;
         }
 
-        public Task<RebuildByIdentityPlan> PrepareAsync(RebuildByIdentityRequest request, CancellationToken token)
+        public async Task<RebuildByIdentityPlan> PrepareAsync(RebuildByIdentityRequest request,
+            CancellationToken token)
+        {
+            if (PrepareDelay > TimeSpan.Zero) await Task.Delay(PrepareDelay, token);
+            return prepare(request);
+        }
+
+        private RebuildByIdentityPlan prepare(RebuildByIdentityRequest request)
         {
             lock (_lock)
             {
@@ -521,7 +800,7 @@ public class RebuildByIdentityTests
                 var resumed = Plans.TryGetValue(request.Shard.Identity, out var plan) &&
                               plan.State == RebuildByIdentityState.Rebuilding;
                 if (!resumed) Seed(request.Shard, request.Ceiling, RebuildByIdentityState.Rebuilding, 0);
-                return Task.FromResult(new RebuildByIdentityPlan(request, Plans[request.Shard.Identity], resumed));
+                return new RebuildByIdentityPlan(request, Plans[request.Shard.Identity], resumed);
             }
         }
 
@@ -551,6 +830,12 @@ public class RebuildByIdentityTests
 
             // Room for one more to come in, were there one
             if (HoldLoadsUntil > 0) await Task.Delay(20, token);
+
+            if (LoadDelay > TimeSpan.Zero) await Task.Delay(LoadDelay, token);
+            if (Interlocked.Increment(ref _loaded) == HangsOnLoad)
+            {
+                await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
+            }
 
             lock (_lock)
             {

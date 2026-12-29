@@ -938,7 +938,10 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             // jasperfx#1321: a refusal carries its own reason
             if (cause is ShardStartException { Reason: ShardStartFailureReason.RebuildIncomplete } refusal)
             {
-                throw new ShardStartException(name.Identity, describeUnfinishedRebuild, refusal.Reason);
+                var abandoned = _reportedRebuildRefusals.TryGetValue(name.Identity, out var reported) &&
+                                reported.State == RebuildByIdentityState.Abandoned;
+                throw new ShardStartException(name.Identity,
+                    abandoned ? describeAbandonedRebuild : describeUnfinishedRebuild, refusal.Reason);
             }
 
             throw new ShardStartException(name.Identity, cause);

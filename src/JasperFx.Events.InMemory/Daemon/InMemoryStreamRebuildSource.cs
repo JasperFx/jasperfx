@@ -80,7 +80,13 @@ internal sealed class InMemoryStreamRebuildSource(InMemoryDocumentStore store) :
     public Task BeginAbandonAsync(ShardName shard, CancellationToken token)
         => store.WriteRebuildPlanAsync(shard,
             row => row is { Status.IsUnfinished: true }
-                ? row with { Status = row.Status with { State = RebuildByIdentityState.Abandoned } }
+                ? row with
+                {
+                    // The queue goes with it: nothing reads it again
+                    Status = row.Status with { State = RebuildByIdentityState.Abandoned },
+                    Pending = new Dictionary<long, RebuildIdentityTicket>(),
+                    Errors = new Dictionary<long, string>()
+                }
                 : row, token);
 
     public Task AbandonAsync(ShardName shard, CancellationToken token)

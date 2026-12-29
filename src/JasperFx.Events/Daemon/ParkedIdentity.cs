@@ -52,8 +52,24 @@ public sealed record ParkedIdentity
     /// <summary>The sequence of the event that failed.</summary>
     public long FirstFailingSequence { get; init; }
 
-    /// <summary>The identity's document holds every one of its events up to and including this sequence.</summary>
+    /// <summary>
+    /// The identity's document holds every one of its events up to and including this sequence. For an identity that
+    /// a rebuild by identity parked (<see cref="WasParkedByARebuild" />) there is no such document: it is the
+    /// rebuild's ceiling, up to which a replay folds without side effects.
+    /// </summary>
     public long ResumeAfter { get; init; }
+
+    /// <summary>
+    /// jasperfx#1321: a rebuild by identity parked this identity instead of rebuilding it, so it has no document that
+    /// a replay could carry on from, only one from before the rebuild or none. A replay folds it from its first
+    /// event.
+    /// </summary>
+    /// <remarks>
+    /// Told from the row alone. A running shard parks with the floor of the failing batch as the resume point, and
+    /// the event that failed is above it. A rebuild parks with its ceiling as the resume point, and the event that
+    /// failed is at or below it.
+    /// </remarks>
+    internal bool WasParkedByARebuild => FirstFailingSequence <= ResumeAfter;
 
     /// <summary><see cref="ShardFailureCategory.ApplyEvent" /> or <see cref="ShardFailureCategory.EventSerialization" />.</summary>
     public ShardFailureCategory Category { get; init; }

@@ -253,7 +253,7 @@ public class CrossProductRebuildCapTests
     {
         public RebuildHarness(string[] tenants, string[] projectionNames,
             Action<DaemonSettings>? configureSettings = null, bool gated = true, bool composite = false,
-            IProjectionSource<FakeOperations, FakeSession>? projection = null)
+            IProjectionSource<FakeOperations, FakeSession>? projection = null, ILogger? logger = null)
         {
             Loader = new GatedInstrumentedLoader(gated);
 
@@ -318,7 +318,7 @@ public class CrossProductRebuildCapTests
             }
 
             Daemon = new JasperFxAsyncDaemon<FakeOperations, FakeSession, IJasperFxProjection<FakeOperations>>(
-                Store, Database, new NulloLogger(), Detector, projections);
+                Store, Database, logger ?? new NulloLogger(), Detector, projections);
         }
 
         public IEventStore<FakeOperations, FakeSession> Store { get; }

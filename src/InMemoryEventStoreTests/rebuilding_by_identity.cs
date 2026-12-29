@@ -105,8 +105,11 @@ public class rebuilding_by_identity : IAsyncLifetime
         (await appliedAsync(ids[1])).ShouldBeNull();
     }
 
+    // An inline projection is written with the events. Nothing stops it during a rebuild by identity or while an
+    // unfinished one waits, and nothing applies the events after the ceiling, so a resumed rebuild would write
+    // documents that end at the ceiling over newer ones.
     [Fact]
-    public async Task an_inline_projection_is_rebuilt_and_keeps_no_progress()
+    public async Task an_inline_projection_is_rebuilt_by_sequence()
     {
         var ids = await aStoreAsync(3, lifecycle: SnapshotLifecycle.Inline);
 
@@ -116,9 +119,53 @@ public class rebuilding_by_identity : IAsyncLifetime
 
         // An inline projection is not among the store's shards
         var shard = new ShardName(nameof(FlakyTally));
-        (await theDatabase.ReadRebuildByIdentityStatusAsync(shard, Cancellation)).ShouldNotBeNull()
-            .State.ShouldBe(RebuildByIdentityState.Completed);
+        (await theDatabase.ReadRebuildByIdentityStatusAsync(shard, Cancellation)).ShouldBeNull();
         (await theDatabase.ProjectionProgressFor(shard, Cancellation)).ShouldBe(0);
+    }
+
+    // What a caller sees of a rebuild that ran out of time is the same either way: a timeout, not a cancellation
+    // nobody asked for
+    [Theory]
+    [InlineData(RebuildStrategy.ByIdentity)]
+    [InlineData(RebuildStrategy.BySequence)]
+    public async Task a_rebuild_that_runs_out_of_time_throws_a_timeout(RebuildStrategy strategy)
+    {
+        var ids = await aStoreAsync(3, g =>
+        {
+            g.DefaultRebuildStrategy = strategy;
+            g.RebuildErrors.ApplyErrors = ProjectionErrorAction.Skip;
+        }, x =>
+        {
+            x.RebuildByIdentityPageSize = 1;
+            x.BatchSize = 1;
+        });
+
+        // Every stream takes longer than the timeout to apply
+        foreach (var id in ids)
+        {
+            FlakyFaults.Fail(id, 1, () =>
+            {
+                Thread.Sleep(700);
+                return new InvalidOperationException("slow, then skipped");
+            });
+        }
+
+        var failure = await Should.ThrowAsync<TimeoutException>(() =>
+            theDaemon!.RebuildProjectionAsync<FlakyTally>(TimeSpan.FromMilliseconds(300), Cancellation));
+
+        var status = await theDatabase.ReadRebuildByIdentityStatusAsync(theShard, Cancellation);
+        if (strategy == RebuildStrategy.BySequence)
+        {
+            status.ShouldBeNull();
+            return;
+        }
+
+        // By identity the queue is kept, and the caller is told how to go on
+        failure.Message.ShouldContain("ResumeRebuildAsync()");
+        status.ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Rebuilding);
+
+        await theDaemon!.ResumeRebuildAsync(theShard.Name, null, Timeout, Cancellation);
+        (await statusAsync()).State.ShouldBe(RebuildByIdentityState.Completed);
     }
 
     [Fact]

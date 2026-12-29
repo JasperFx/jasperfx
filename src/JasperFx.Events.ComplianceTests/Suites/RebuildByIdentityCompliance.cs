@@ -84,6 +84,9 @@ public partial class RebuildByIdentityBalanceProjection : ComplianceBalanceProje
 {
     public const string ProjectionName = "RebuildByIdentityBalance";
 
+    /// <summary>Streams whose events throw when applied.</summary>
+    public static readonly ConcurrentDictionary<Guid, bool> Poisoned = new();
+
     public RebuildByIdentityBalanceProjection()
     {
         Name = ProjectionName;
@@ -92,7 +95,15 @@ public partial class RebuildByIdentityBalanceProjection : ComplianceBalanceProje
         IdentityFromStream<CounterTicked>();
     }
 
-    public void Apply(CounterTicked e, ComplianceBalance balance) => balance.Amount++;
+    public void Apply(IEvent<CounterTicked> e, ComplianceBalance balance)
+    {
+        if (Poisoned.ContainsKey(e.StreamId))
+        {
+            throw new InvalidOperationException($"Stream {e.StreamId} is poisoned");
+        }
+
+        balance.Amount++;
+    }
 }
 
 #endregion
@@ -150,6 +161,21 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         config.SchemaName = "compliance_rebuild_by_identity_partitioned";
         config.ConjoinedEventTenancy = true;
         config.TenantPartitionedEvents = true;
+    };
+
+    // The balances keep their documents over a rebuild, which then writes over what is there
+    private static readonly Action<ComplianceStoreConfig> _keptDocumentsConfiguration = config =>
+    {
+        config.SchemaName = "compliance_rebuild_by_identity_kept";
+
+        config.AddEventType<CounterTicked>();
+        config.AddEventType<CounterPoisoned>();
+        config.AddEventType<CounterClosed>();
+        config.AddEventType<CounterNoted>();
+
+        var balances = new RebuildByIdentityBalanceProjection();
+        balances.Options.TeardownDataOnRebuild = false;
+        config.AddProjection(balances, ProjectionLifecycle.Async);
     };
 
     // A grouping that can't be turned around, so there is no way to list its identities
@@ -622,21 +648,44 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         status.Completed.ShouldBe(6);
     }
 
+    // Abandoning leaves the projection empty at sequence 0. Started there, its shard would read every event as if it
+    // were new and run every side effect again, and a host with a coordinator starts it within seconds.
     [Fact]
-    public async Task abandoning_drops_the_queue_and_lets_the_shard_start_from_nothing()
+    public async Task abandoning_removes_what_was_rebuilt_and_the_shard_stays_stopped_until_a_rebuild()
     {
         SkipUnlessSupported();
         var rebuild = await anInterruptedRebuildAsync();
+        RebuildByIdentityCounterProjection.SideEffects.Clear();
 
         await rebuild.Daemon.AbandonRebuildAsync(Counter, null, Cancellation);
 
-        (await statusAsync(Counter)).ShouldBeNull();
+        var abandoned = (await statusAsync(Counter)).ShouldNotBeNull();
+        abandoned.State.ShouldBe(RebuildByIdentityState.Abandoned);
+        abandoned.IsUnfinished.ShouldBeTrue();
         (await progressAsync(Counter)).ShouldBe(0);
         foreach (var id in rebuild.All) (await loadAsync<ComplianceWatchtower>(id)).ShouldBeNull();
+
+        // Nothing is left to resume, and the shard is told what to do instead
         await Should.ThrowAsync<InvalidOperationException>(() =>
             rebuild.Daemon.ResumeRebuildAsync(Counter, null, _timeout, Cancellation));
+        var refused = await Should.ThrowAsync<ShardStartException>(() =>
+            rebuild.Daemon.StartAgentAsync(shardFor(Counter), Cancellation));
+        refused.Reason.ShouldBe(ShardStartFailureReason.RebuildIncomplete);
+        refused.IsTransient.ShouldBeFalse();
+        refused.Message.ShouldContain("RebuildProjectionAsync()");
+
+        // Abandoning again is harmless
+        await rebuild.Daemon.AbandonRebuildAsync(Counter, null, Cancellation);
+        (await statusAsync(Counter)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Abandoned);
+
+        // A rebuild is the way on, and it runs no side effects
+        await rebuild.Daemon.RebuildProjectionAsync(Counter, _timeout, Cancellation);
+        (await statusAsync(Counter)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Completed);
+        await theDocumentsMatchTheirStreamsAsync(rebuild.All);
+        foreach (var id in rebuild.All) RebuildByIdentityCounterProjection.SideEffects.ContainsKey(id).ShouldBeFalse();
 
         await rebuild.Daemon.StartAgentAsync(shardFor(Counter), Cancellation);
+        await appendAsync(rebuild.Done[0], ticks(1));
         await WaitForNonStaleProjectionDataAsync(_timeout);
         await theDocumentsMatchTheirStreamsAsync(rebuild.All);
     }
@@ -903,6 +952,57 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         await daemon.ReplayParkedIdentityAsync(Counter, null, failing, Cancellation);
         await theDocumentsMatchTheirStreamsAsync([failing]);
         RebuildByIdentityCounterProjection.SideEffects[failing].ShouldBe([(await sequencesAsync(failing))[^1]]);
+    }
+
+    // A rebuild that parks an identity never folds it. With TeardownDataOnRebuild off its old document is still
+    // there, and a replay must not take that for the identity's events up to the rebuild's ceiling.
+    [Fact]
+    public async Task an_identity_parked_by_a_rebuild_that_keeps_its_documents_is_replayed_from_nothing()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsParkedIdentities,
+            "This event store does not implement the parked-identity seams (marten#6003)");
+        await reconfigureAsync(_keptDocumentsConfiguration);
+
+        var failing = await aStreamAsync(ticks(2));
+        var other = await aStreamAsync(ticks(1));
+        var daemon = await aCaughtUpDaemonAsync();
+
+        // What the rebuild is for: the stored documents are wrong
+        await using (var session = OpenSession())
+        {
+            StoreDocument(session, new ComplianceBalance { Id = failing, Amount = 100 });
+            StoreDocument(session, new ComplianceBalance { Id = other, Amount = 100 });
+            await SaveChangesAsync(session);
+        }
+
+        Store.ContinuousErrors.ApplyErrors = ProjectionErrorAction.Park;
+        RebuildByIdentityBalanceProjection.Poisoned[failing] = true;
+        try
+        {
+            await daemon.RebuildProjectionAsync(Balance, _timeout, Cancellation);
+        }
+        finally
+        {
+            RebuildByIdentityBalanceProjection.Poisoned.TryRemove(failing, out _);
+        }
+
+        var status = (await statusAsync(Balance)).ShouldNotBeNull();
+        (status.State, status.Completed, status.Failed).ShouldBe((RebuildByIdentityState.Completed, 1, 1));
+
+        // The rebuilt identity was written over. The parked one still has the document from before the rebuild.
+        (await loadAsync<ComplianceBalance>(other)).ShouldNotBeNull().Amount.ShouldBe(1);
+        (await loadAsync<ComplianceBalance>(failing))
+            .ShouldNotBeNull("With TeardownDataOnRebuild off a rebuild keeps the documents that are there")
+            .Amount.ShouldBe(100);
+
+        await daemon.StartAgentAsync(shardFor(Balance), Cancellation);
+        await appendAsync(failing, ticks(1));
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        await daemon.ReplayParkedIdentityAsync(Balance, null, failing, Cancellation);
+
+        // All three of its events, and not the old document with the last one on top
+        (await loadAsync<ComplianceBalance>(failing)).ShouldNotBeNull().Amount.ShouldBe(3);
     }
 
     [Fact]
