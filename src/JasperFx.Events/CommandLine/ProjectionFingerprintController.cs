@@ -70,7 +70,10 @@ public class ProjectionFingerprintController
             return false;
         }
 
-        if (input.ProjectionFlag.IsNotEmpty() && !input.ProjectionFlag.EqualsIgnoreCase(input.AcceptFlag))
+        // Not empty, or this method is not reached
+        var accepted = input.AcceptFlag!;
+
+        if (input.ProjectionFlag.IsNotEmpty() && !input.ProjectionFlag.EqualsIgnoreCase(accepted))
         {
             _view.WriteError("The projection is named twice, with different names. Name it once, after --accept.");
             return false;
@@ -96,7 +99,7 @@ public class ProjectionFingerprintController
                 continue;
             }
 
-            if (definitions.FirstOrDefault(x => x.Name.EqualsIgnoreCase(input.AcceptFlag)) is { } definition)
+            if (definitions.FirstOrDefault(x => x.Name.EqualsIgnoreCase(accepted)) is { } definition)
             {
                 targets.Add((store, definition.Name));
             }

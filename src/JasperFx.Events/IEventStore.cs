@@ -1454,7 +1454,8 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     /// <param name="name">The shard, with its version and, under per-tenant partitioning, its tenant.</param>
     /// <param name="mode">
     ///     <see cref="ShardExecutionMode.Continuous" />, or <see cref="ShardExecutionMode.Rebuild" /> for an agent
-    ///     that follows the store in rebuild mode. The replay of a projection rebuild does not come through here.
+    ///     that follows the store in rebuild mode. The replay of a projection rebuild does not come through here,
+    ///     and neither does the restart of a subscription that was rewound.
     /// </param>
     /// <param name="token">Cancelled when the daemon stops.</param>
     /// <remarks>
