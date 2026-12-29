@@ -83,6 +83,52 @@ public interface IEventStore
             $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(RegisteredAggregateTypes)} (jasperfx#1282).");
 
     /// <summary>
+    ///     jasperfx#1575 / marten#6006: the definition of every projection registered with this store, as this
+    ///     build of the application has it: structure read from types and signatures, code from the hashes the
+    ///     source generator emitted. By name and version. Subscriptions and live aggregations have none.
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///     It touches no database, and nothing is computed until it is called, so a store that does not track
+    ///     definitions pays nothing. The check that runs in CI (<c>projections fingerprint</c>) is built on it.
+    ///     </para>
+    ///     <para>
+    ///     A store built on <see cref="IEventStore{TOperations,TQuerySession}" /> answers from its async shards
+    ///     without changing anything. A store that also has inline projections overrides this with
+    ///     <see cref="ProjectionGraph{TProjection,TOperations,TQuerySession}.ProjectionDefinitions" />, which
+    ///     lists every registered projection.
+    ///     </para>
+    /// </remarks>
+    /// <exception cref="NotSupportedException">From the default implementation, on a store that implements only this interface.</exception>
+    IReadOnlyList<Projections.Definitions.ProjectionDefinition> ProjectionDefinitions()
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(ProjectionDefinitions)} (jasperfx#1575).");
+
+    /// <summary>
+    ///     marten#6006: for a store that tracks projection definitions, take the definition a projection runs
+    ///     under now as the one its documents were built under. It ends the "mixed" state that a change without
+    ///     a version bump leaves, without a rebuild: the caller says that the documents are right as they are.
+    ///     <c>projections fingerprint --accept</c> calls it.
+    /// </summary>
+    /// <param name="projectionName">The projection, by its registered name.</param>
+    /// <param name="databaseIdentifier">
+    ///     The database to accept it in, as <see cref="IEventDatabase.Identifier" />, or null for every database
+    ///     of the store.
+    /// </param>
+    /// <param name="token">Cancels the write.</param>
+    /// <remarks>
+    ///     Unlike <see cref="ProjectionDefinitions" /> this writes to a database. A finished rebuild does the
+    ///     same by itself, through <see cref="IEventStore{TOperations,TQuerySession}.AfterProjectionRebuiltAsync" />.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">
+    ///     From the default implementation, on a store that does not track projection definitions, or has the
+    ///     tracking turned off.
+    /// </exception>
+    Task AcceptProjectionDefinitionAsync(string projectionName, string? databaseIdentifier, CancellationToken token)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not track projection definitions, so there is nothing to accept for projection '{projectionName}' (marten#6006).");
+
+    /// <summary>
     ///     jasperfx#420 — the configured default cap on how many projection rebuild cells may run
     ///     concurrently within a single database during a rebuild operation. <c>null</c> means
     ///     "unbounded" to JasperFx.Events, which is store-agnostic and has no notion of a connection
@@ -1398,6 +1444,85 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     /// </summary>
     IReadOnlyList<ShardName> IEventStore.RegisteredShardNames(bool includeCompositeMembers)
         => registeredShardNames(includeCompositeMembers);
+
+    /// <summary>
+    ///     marten#6006: called by the daemon when it is about to start a shard on a database, before it reads
+    ///     where the shard starts. A store that tracks projection definitions compares the running definition
+    ///     with the stored one here. The default does nothing.
+    /// </summary>
+    /// <param name="database">The database the shard starts on.</param>
+    /// <param name="name">The shard, with its version and, under per-tenant partitioning, its tenant.</param>
+    /// <param name="mode">
+    ///     <see cref="ShardExecutionMode.Continuous" />, or <see cref="ShardExecutionMode.Rebuild" /> for an agent
+    ///     that follows the store in rebuild mode. The replay of a projection rebuild does not come through here,
+    ///     and neither does the restart of a subscription that was rewound.
+    /// </param>
+    /// <param name="token">Cancelled when the daemon stops.</param>
+    /// <remarks>
+    ///     <para>
+    ///     An exception thrown here is a failed start of this one shard, and the other shards start as usual. It
+    ///     is logged and kept, and a start of the shard by name throws a <see cref="ShardStartException" /> with
+    ///     the reason <see cref="ShardStartFailureReason.Faulted" /> and this exception as its
+    ///     <see cref="Exception.InnerException" />. The next start asks again.
+    ///     </para>
+    ///     <para>
+    ///     It runs after the checks that refuse a start outright: a version that waits for its release, and an
+    ///     unfinished rebuild by identity (<see cref="ShardStartFailureReason.RebuildIncomplete" />). A shard
+    ///     refused there never reaches this step. It is called once for every start that gets this far, also a
+    ///     restart, and for a subscription's shard as well as a projection's
+    ///     (<see cref="ShardName.Name" /> is the registered name either way). It is awaited under the daemon's
+    ///     agent registry lock, so it should be one small read or write.
+    ///     </para>
+    /// </remarks>
+    Task BeforeShardStartAsync(IEventDatabase database, ShardName name, ShardExecutionMode mode,
+        CancellationToken token)
+        => Task.CompletedTask;
+
+    /// <summary>
+    ///     marten#6006: called by the daemon once when a rebuild of a projection has finished on a database:
+    ///     every document of the projection there was built again from its events. A store that tracks
+    ///     projection definitions records the running definition as the one the documents were built under.
+    ///     The default does nothing.
+    /// </summary>
+    /// <param name="database">The database the projection was rebuilt on.</param>
+    /// <param name="projectionName">The projection's registered name. For a composite, the composite's.</param>
+    /// <param name="tenantId">
+    ///     The tenant when the rebuild was for one tenant, and then only that tenant's documents were built
+    ///     again. Null when the rebuild covered the projection in the whole database.
+    /// </param>
+    /// <param name="token">The token the rebuild was given.</param>
+    /// <remarks>
+    ///     <para>
+    ///     Called for a rebuild by sequence and for a rebuild by identity, and for
+    ///     <see cref="IProjectionDaemon.ResumeRebuildAsync(string,string,CancellationToken)" /> when it finishes
+    ///     what an interrupted rebuild by identity left. Not called for a rebuild that failed, timed out, was
+    ///     cancelled or abandoned, and not for one that did nothing because the store holds no events.
+    ///     </para>
+    ///     <para>
+    ///     Under per-tenant event partitioning a rebuild of the whole store rebuilds tenant by tenant. It is
+    ///     reported once at the end, with a null tenant. A resumed rebuild is reported per tenant it finished,
+    ///     because it cannot know that the tenants it never reached were rebuilt.
+    ///     </para>
+    ///     <para>
+    ///     The rebuild is done when this runs. An exception thrown here is logged as an error and does not fail
+    ///     the rebuild.
+    ///     </para>
+    /// </remarks>
+    Task AfterProjectionRebuiltAsync(IEventDatabase database, string projectionName, string? tenantId,
+        CancellationToken token)
+        => Task.CompletedTask;
+
+    /// <summary>
+    ///     jasperfx#1575: satisfies the non-generic <see cref="IEventStore.ProjectionDefinitions" /> from
+    ///     <see cref="AllShards" />, which holds every async projection. Inline projections are not in it: a
+    ///     store that has them overrides the member from its projection graph.
+    /// </summary>
+    IReadOnlyList<Projections.Definitions.ProjectionDefinition> IEventStore.ProjectionDefinitions()
+    {
+        return Projections.Definitions.ProjectionDefinition.ForAll(AllShards()
+            .Select(shard => shard.Factory)
+            .OfType<Subscriptions.ISubscriptionSource>());
+    }
 
     /// <summary>
     ///     marten#6004: satisfies the non-generic <see cref="IEventStore.AsyncShardNamesFor" /> from

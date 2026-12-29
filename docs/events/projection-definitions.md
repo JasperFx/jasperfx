@@ -1,0 +1,260 @@
+# Projection Definitions and the CI Check <Badge type="tip" text="3.44" />
+
+Whether a change to a projection needs a rebuild is usually decided by a person who remembers to bump `Version`. Forget it, and the documents written before the change stay as they were, without a warning. Bump it when it wasn't needed, and you pay for a new table and a full replay.
+
+A projection's *definition* is what JasperFx knows about a projection without running it. Two definitions can be compared, and the comparison says what the change needs:
+
+| Answer | Meaning |
+|---|---|
+| Nothing | The stored documents are as the new code would build them |
+| Backfill a member | Only members were added to the document |
+| Re-fold | A handler, a mapping or a member that the documents still carry changed. Build the documents again from their events |
+| New version | The structure changed in a way that affects every document |
+
+The `projections fingerprint` command writes the definitions of every projection in your application to a file that you check in, and compares a build with that file. It runs in CI, and it needs no database.
+
+## What is in a definition
+
+A definition is a list of readable components for one projection name and version. It isn't one hash, so a comparison can say which part changed.
+
+**Structure** is read from types and member signatures when the definition is asked for:
+
+- the kind of projection and its lifecycle
+- the document type and its members with their types, walked into the member types you declared yourself
+- the identity type, and how one identity's events are found
+- the handled event types, each with its kinds of handler (`Create`, `Apply`, `ShouldDelete`, `DeleteEvent`, `Project`)
+- for a multi-stream projection, the kind of identity rule for each event type (`Identity`, `Identities`, `IdentityFromStream`, `IdentityFromTag`, `FanOut`, a custom grouping)
+- the stream type filter and `IncludeArchivedEvents`, when they are set
+- for a composite, its stages and one definition per member
+
+**Code** is hashed by the JasperFx.Events source generator when you compile:
+
+- one hash per handler method, such as `Apply(OrderShipped)`
+- one hash named `class` for everything else in the class: the constructor with its `Identity<T>(...)` lambdas, fields, properties and helper methods
+
+The generator hashes projection classes, self-aggregating types and event projections that are written in C#. A hash covers the code without whitespace and comments, so reformatting a file changes nothing. Renaming a local variable does change it.
+
+Nothing reads a method body at runtime. The hashes are written into your assembly as `[assembly: ProjectionCodeHash(...)]` attributes, and nothing looks at them until a definition is asked for.
+
+## The command
+
+Print the definition of every projection:
+
+```bash
+dotnet run -- projections fingerprint
+```
+
+Write them to a lock file, and check the file in:
+
+```bash
+dotnet run -- projections fingerprint --write projections.lock.json
+```
+
+Compare the build with the lock file. The command exits with a non-zero code when they differ:
+
+```bash
+dotnet run -- projections fingerprint --check projections.lock.json
+```
+
+The output names each projection that changed, the components that changed, and the answer:
+
+```text
+2 of 3 projection definition(s) differ from the lock file.
+
+CustomerTotals (version 1): Re-fold
+  changed  code:CustomerTotalsProjection:Apply(OrderPlaced, CustomerTotals): c8469836029b4e9b -> 014fa13a65d899b2
+  Re-fold if behaviour changed: code:CustomerTotalsProjection:Apply(OrderPlaced, CustomerTotals) changed and the structure is the same. The check cannot tell a refactor from a change in behaviour, and a rename trips it too.
+
+Order (version 1): Backfill a member
+  changed  code:Order:Apply(OrderShipped): 79f1b9ab1359ff93 -> 3e45884a2b204122
+  changed  code:Order:class: 28bae2f5a77435d5 -> 640f00b6d6047300
+  added    document.member:ShippedCount = int
+  Backfill a member: ShippedCount added, nothing removed. Changed with it: code:Order:Apply(OrderShipped), code:Order:class. This is advice: the check cannot tell whether the changed handlers only set the new member. Backfilling a member without a version bump is not available yet (marten#5632): re-fold the projection or bump its version.
+
+Most needed: Re-fold.
+```
+
+By default any difference fails the check, also one that needs nothing, because the lock file no longer describes the build. `--fail-on` relaxes that:
+
+| Option | Fails when |
+|---|---|
+| `--fail-on Any` | Anything differs. The default |
+| `--fail-on Refold` | A change needs a re-fold or a new version |
+| `--fail-on NewVersion` | A change needs a new version |
+
+### No database
+
+The command builds your application's host and never starts it. It asks each event store for its registered projections and for nothing else. No connection is opened, no schema is checked and no daemon runs, so a CI job without a database can run it.
+
+### Accepting a change
+
+An event store can also record definitions in its database, and report at startup when a projection changed without a version bump. Its documents are then a mix of two definitions, until the projection is rebuilt. When you know the documents are right as they are, for example after a refactor, accept the definition instead:
+
+```bash
+dotnet run -- projections fingerprint --accept CustomerTotals
+```
+
+This is the one mode that writes to a database. It asks before it changes anything, unless you pass `--yes`. `--database` names one database, and without it every database of the store is meant. A store that doesn't track definitions answers that it doesn't.
+
+## The lock file
+
+The file is JSON, written the same way on every machine: keys in order, one component per line, line feeds.
+
+```json
+{
+  "format": 1,
+  "projections": [
+    {
+      "store": "marten://main/",
+      "name": "CustomerTotals",
+      "version": 1,
+      "scheme": 1,
+      "code": "visible",
+      "components": {
+        "code:CustomerTotalsProjection:Apply(OrderPlaced, CustomerTotals)": "c8469836029b4e9b",
+        "code:CustomerTotalsProjection:class": "8ab3bfa636d5f820",
+        "document": "CustomerTotals",
+        "document.member:Id": "string",
+        "document.member:Total": "decimal",
+        "event:OrderPlaced": "Apply",
+        "identity": "string",
+        "identity.access": "ScanOnly",
+        "identity.rule:OrderPlaced": "Identity",
+        "kind": "MultiStreamProjection",
+        "lifecycle": "Async"
+      }
+    }
+  ]
+}
+```
+
+A pull request that changes a projection and leaves the lock file alone fails the check. The author then does what the answer asks for, and writes the lock file again. The diff of the lock file shows the reviewer what kind of change it is.
+
+## From a test
+
+The same check runs from a unit test. It needs the event store built, and no database:
+
+```cs
+using JasperFx.Events.TestSupport;
+
+[Fact]
+public void projections_match_the_lock_file()
+{
+    // The lock file sits beside this test file
+    theHost.Services.AssertProjectionDefinitionsMatch("projections.lock.json");
+}
+```
+
+`AssertProjectionDefinitionsMatch()` is also an extension method on `IEventStore`. A relative path is read from the directory of the test's source file. When the definitions differ, it throws a `ProjectionDefinitionMismatchException` with the report the command prints.
+
+To write the file again, run the test once with the environment variable `JASPERFX_UPDATE_PROJECTION_LOCK=true`, as you would for a snapshot test.
+
+## How far to trust each answer
+
+The answers are a worst case, and they aren't equally reliable.
+
+- **Nothing** is reliable for what a definition holds. See [what it does not see](#what-it-does-not-see).
+- **New version** is exact for structural changes: the type of a document member, the identity type, an identity rule, a handler that was removed, the document type, the stream type filter. Every document is affected. Whether you bump the version or rebuild in place is your choice.
+- **Re-fold** for a changed handler body can't tell a refactor from a change in behaviour. It also fires on a rename. The text says "re-fold if behaviour changed".
+- **Re-fold** for a removed or renamed document member is exact: the stored documents still carry the old member. Old JSON still reads.
+- **Backfill a member** is advice. The check can't tell whether the handlers that changed only set the new member. Backfilling a member without a version bump isn't available yet, so the advice printed is to re-fold or to bump the version.
+- **Added event types** need nothing when the store holds no events of those types, and a re-fold otherwise. The check has no database, so it prints both.
+
+When part of a projection's code wasn't hashed, the comparison says "code not compared" and answers from the structure alone. It never passes in silence: a projection whose code was visible when the lock file was written and isn't visible now is reported as a difference.
+
+## What it does not see
+
+A change in one of these places changes no component:
+
+- a method that a handler calls: a helper in another class, an extension method, a service
+- a base class in a framework assembly, such as your event store's `SingleStreamProjection<TDoc, TId>`
+- a lambda that is passed where the projection is registered, outside the class
+- serializer settings and upcasters
+- F# code
+
+These projections get their structure and the marker `"code": "not visible"`, with the reason in `codeNotes`:
+
+- a projection that implements `IProjection` directly
+- a projection or an aggregate in an assembly that was built without the source generator, or with a version that doesn't hash code yet
+- anything that isn't C#
+
+The definition of an event projection doesn't hold the documents it writes yet. Subscriptions have no definition, because they write no documents. Live aggregations have none either, because nothing is stored.
+
+::: warning
+The check is as good as the habit around it. Every refactor of a handler trips the code hash. If a team learns to write the lock file again without reading the report, the check is worth nothing.
+:::
+
+## For an event store
+
+This is what an event store needs from JasperFx.Events to record definitions and to notice a change at runtime. Everything is in the namespace `JasperFx.Events.Projections.Definitions`.
+
+**The definitions of this build.** `IEventStore.ProjectionDefinitions()` returns one `ProjectionDefinition` for every registered projection. A store built on `IEventStore<TOperations, TQuerySession>` answers from its async shards without a change. A store with inline projections overrides it from its projection graph, which lists all of them:
+
+```cs
+IReadOnlyList<ProjectionDefinition> IEventStore.ProjectionDefinitions()
+    => Options.Projections.ProjectionDefinitions();
+```
+
+`ProjectionDefinition.For(source)` builds the definition of one projection. Nothing is computed until one of these is called, and none of them touches a database.
+
+A store's own projection type adds what only it knows by implementing `IProjectionDefinitionSource`:
+
+```cs
+void IProjectionDefinitionSource.DescribeDefinition(ProjectionDefinitionBuilder builder)
+{
+    builder.Set("table", TableName);
+    builder.CodeOfProjection(GetType());
+}
+```
+
+**The form to store.** `ProjectionDefinition.ToJson()` and `ProjectionDefinition.FromJson()`. The name and the version are the key. The JSON is the same text for the same definition.
+
+**The comparison.** `ProjectionDefinitionComparison.Compare(stored, current)` returns:
+
+| Member | Meaning |
+|---|---|
+| `Status` | `Same`, `Changed`, `Added` or `Removed` |
+| `Answer` | `Nothing`, `BackfillMember`, `Refold` or `NewVersion` |
+| `Changes` | Each component that differs, with its values before and after |
+| `CodeCompared` | False when a code half is missing or the hashing scheme differs |
+| `DependsOnStoredEvents`, `AddedEventTypes` | The answer is `Refold` only because event types were added. `WithStoredEvents(bool)` settles it once the store knows whether it holds such events |
+| `Advice`, `Notes`, `Describe()` | The text, with how far to trust the answer |
+
+**The state of a tracked projection.** `StoredProjectionDefinition` holds the rules without any storage. It keeps the definition the documents were last fully built under (`Clean`), the one that ran last (`Current`) and the ones before it (`History`).
+
+```cs
+var evaluation = StoredProjectionDefinition.Evaluate(stored, running);
+
+// FirstSeen, Unchanged, StillMixed, Changed or Superseded
+var finding = evaluation.Finding;
+
+// The row to write, or null when the stored row stands
+var toStore = evaluation.ToStore;
+```
+
+- After a change without a version bump the documents are a mix of two definitions (`IsMixed`). That stays so until a rebuild of the projection finishes or somebody accepts it, and the store then calls `Accept()`.
+- `Superseded` means this node runs a definition that another node has already replaced. It is reported and nothing is refused.
+
+**The daemon's steps.** Three members let a store act at the right moments. All have a default, so a store that doesn't track definitions implements none of them.
+
+```cs
+// On IEventStore<TOperations, TQuerySession>. Awaited when the daemon is about to start a shard,
+// before it reads where the shard starts. Does nothing by default.
+Task BeforeShardStartAsync(IEventDatabase database, ShardName name, ShardExecutionMode mode,
+    CancellationToken token);
+
+// On IEventStore<TOperations, TQuerySession>. Awaited once when a rebuild of a projection has
+// finished on a database. Does nothing by default.
+Task AfterProjectionRebuiltAsync(IEventDatabase database, string projectionName, string? tenantId,
+    CancellationToken token);
+
+// On IEventStore. What `projections fingerprint --accept` calls. Throws NotSupportedException by default.
+Task AcceptProjectionDefinitionAsync(string projectionName, string? databaseIdentifier,
+    CancellationToken token);
+```
+
+- `BeforeShardStartAsync` is where a store calls `StoredProjectionDefinition.Evaluate()`. An exception it throws fails the start of that one shard: the other shards start, and a start of the shard by name throws a `ShardStartException` with the store's exception inside. It runs after the checks that refuse a start outright, so a shard with an unfinished rebuild by identity never reaches it. It is called for every start of a shard that gets that far, a restart included. It isn't called for the replay of a projection rebuild, which `AfterProjectionRebuiltAsync` covers, and it isn't called when a subscription is rewound.
+- `AfterProjectionRebuiltAsync` is where a store calls `Accept()`. It is called for a rebuild by sequence, a rebuild by identity and a resumed one. It isn't called for a rebuild that failed, timed out, was cancelled or abandoned, or that found no events. `tenantId` is set when only one tenant was rebuilt. An exception it throws is logged as an error and doesn't fail the rebuild, which is done by then. The store's state is then as it was, and `--accept` records it by hand.
+- `AcceptProjectionDefinitionAsync` does by hand what a finished rebuild does. `databaseIdentifier` is null for every database of the store.
+
+An assembly that ships projection base classes for others marks itself with `[assembly: ProjectionFrameworkAssembly]`, so that its own code is left out of every definition. JasperFx.Events, Marten, Polecat and Fisher are known by name.

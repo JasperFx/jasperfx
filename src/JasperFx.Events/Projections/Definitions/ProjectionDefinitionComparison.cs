@@ -1,0 +1,634 @@
+using System.Text;
+
+namespace JasperFx.Events.Projections.Definitions;
+
+/// <summary>
+/// What a change to a projection's definition needs (jasperfx#1575), from least to most.
+/// </summary>
+public enum ProjectionChangeAnswer
+{
+    /// <summary>The stored documents are as this definition would build them. No rebuild.</summary>
+    Nothing = 0,
+
+    /// <summary>
+    /// Only members were added to the document. The existing documents lack the new members and are right in
+    /// everything else.
+    /// </summary>
+    BackfillMember = 1,
+
+    /// <summary>
+    /// A handler, a mapping or a member the documents still carry changed. The documents have to be built again
+    /// from their events, in place.
+    /// </summary>
+    Refold = 2,
+
+    /// <summary>
+    /// The structure changed in a way that affects every document: a new version of the projection, or a
+    /// rebuild in place.
+    /// </summary>
+    NewVersion = 3
+}
+
+/// <summary>How one definition stands against another.</summary>
+public enum ProjectionDefinitionStatus
+{
+    /// <summary>Every component is the same.</summary>
+    Same,
+
+    /// <summary>At least one component differs. See <see cref="ProjectionDefinitionComparison.Changes" />.</summary>
+    Changed,
+
+    /// <summary>The projection is new: there was no definition to compare with.</summary>
+    Added,
+
+    /// <summary>The projection is gone: there is no definition now.</summary>
+    Removed
+}
+
+public enum ComponentChangeKind
+{
+    Added,
+    Removed,
+    Changed
+}
+
+/// <summary>
+/// One component that differs between two definitions, and what that difference needs by itself.
+/// </summary>
+/// <param name="Key">The component's key. See <see cref="DefinitionKeys" />.</param>
+/// <param name="Kind">Whether the component was added, removed or changed.</param>
+/// <param name="Before">The value before, or null for an added component.</param>
+/// <param name="After">The value now, or null for a removed component.</param>
+/// <param name="Needs">
+/// What this change needs when it is the only one. The answer for the projection can be lower: a changed handler
+/// beside an added member reads as a backfill.
+/// </param>
+public sealed record ComponentChange(
+    string Key,
+    ComponentChangeKind Kind,
+    string? Before,
+    string? After,
+    ProjectionChangeAnswer Needs)
+{
+    public override string ToString() => Kind switch
+    {
+        ComponentChangeKind.Added => $"added    {Key} = {After}",
+        ComponentChangeKind.Removed => $"removed  {Key} (was {Before})",
+        _ => $"changed  {Key}: {Before} -> {After}"
+    };
+}
+
+/// <summary>
+/// The result of comparing a projection's definition with an earlier one (jasperfx#1575, marten#6006): the
+/// components that differ and one answer for what the change needs.
+/// </summary>
+/// <remarks>
+/// <para>How far each answer can be trusted is part of the result, in <see cref="Advice" /> and
+/// <see cref="Notes" />:</para>
+/// <list type="bullet">
+/// <item><see cref="ProjectionChangeAnswer.Nothing" /> is reliable for what a definition holds. It is blind to
+/// helper methods outside the class, base classes in other assemblies, lambdas passed at registration outside
+/// the class, and F#.</item>
+/// <item><see cref="ProjectionChangeAnswer.NewVersion" /> is exact for structural changes.</item>
+/// <item><see cref="ProjectionChangeAnswer.Refold" /> for a changed handler body cannot tell a refactor from a
+/// change in behaviour.</item>
+/// <item><see cref="ProjectionChangeAnswer.BackfillMember" /> is advice. The comparison cannot tell whether the
+/// handlers that changed only set the new member.</item>
+/// </list>
+/// </remarks>
+public sealed class ProjectionDefinitionComparison
+{
+    /// <summary>What every <see cref="ProjectionChangeAnswer.Nothing" /> is blind to.</summary>
+    public const string BlindSpots =
+        "A definition does not see helper methods outside the projection class and its aggregate, base classes in other assemblies, lambdas passed at registration outside the class, or F# code. A change there changes no component.";
+
+    /// <summary>
+    /// The advice for <see cref="ProjectionChangeAnswer.BackfillMember" /> until a member can be backfilled
+    /// without a version bump (marten#5632).
+    /// </summary>
+    public const string BackfillAdvice =
+        "Backfilling a member without a version bump is not available yet (marten#5632): re-fold the projection or bump its version.";
+
+    private ProjectionDefinitionComparison(string name, ProjectionDefinition? before, ProjectionDefinition? after)
+    {
+        Name = name;
+        Before = before;
+        After = after;
+    }
+
+    /// <summary>The projection's name.</summary>
+    public string Name { get; }
+
+    /// <summary>The earlier definition: the stored one, or the one in the lock file. Null for a new projection.</summary>
+    public ProjectionDefinition? Before { get; }
+
+    /// <summary>The definition now. Null for a projection that is gone.</summary>
+    public ProjectionDefinition? After { get; }
+
+    public ProjectionDefinitionStatus Status { get; private init; }
+
+    /// <summary>
+    /// What the change needs. A worst case: the least that is certain to be enough for what was compared.
+    /// </summary>
+    public ProjectionChangeAnswer Answer { get; private init; }
+
+    /// <summary>Are the two definitions the same in every component?</summary>
+    public bool IsSame => Status == ProjectionDefinitionStatus.Same;
+
+    /// <summary>The components that differ, in ordinal order of the key. A composite's members are in <see cref="Members" />.</summary>
+    public IReadOnlyList<ComponentChange> Changes { get; private init; } = [];
+
+    /// <summary>
+    /// Was the code half compared? False when either definition has no code the source generator saw, or when
+    /// the two were hashed under different schemes. The answer is then from structure alone.
+    /// </summary>
+    public bool CodeCompared { get; private init; }
+
+    /// <summary>
+    /// True when <see cref="Answer" /> is <see cref="ProjectionChangeAnswer.Refold" /> only because event types
+    /// were added: if the store holds no events of <see cref="AddedEventTypes" />, nothing is needed. A caller
+    /// that has a database settles it with <see cref="WithStoredEvents" />.
+    /// </summary>
+    public bool DependsOnStoredEvents { get; private init; }
+
+    /// <summary>The event types the definition now handles and did not before.</summary>
+    public IReadOnlyList<string> AddedEventTypes { get; private init; } = [];
+
+    /// <summary>The document members that were added.</summary>
+    public IReadOnlyList<string> AddedMembers { get; private init; } = [];
+
+    /// <summary>One sentence or two: the answer, why, and how far to trust it.</summary>
+    public string Advice { get; private init; } = string.Empty;
+
+    /// <summary>What was not compared, and why.</summary>
+    public IReadOnlyList<string> Notes { get; private init; } = [];
+
+    /// <summary>For a composite projection, the comparison of each member that is not the same.</summary>
+    public IReadOnlyList<ProjectionDefinitionComparison> Members { get; private init; } = [];
+
+    /// <summary>
+    /// Compare the definition a build has now with an earlier one of the same projection.
+    /// </summary>
+    /// <param name="before">The stored definition, or the one in the lock file. Null when there is none.</param>
+    /// <param name="after">The definition of this build. Null when the projection is gone.</param>
+    public static ProjectionDefinitionComparison Compare(ProjectionDefinition? before, ProjectionDefinition? after)
+    {
+        if (before == null && after == null) throw new ArgumentNullException(nameof(after), "There is no definition to compare.");
+
+        if (before == null)
+        {
+            return new ProjectionDefinitionComparison(after!.Name, null, after)
+            {
+                Status = ProjectionDefinitionStatus.Added,
+                Answer = ProjectionChangeAnswer.Nothing,
+                CodeCompared = false,
+                Advice = "New projection. It builds its documents from the start, so nothing is needed for existing ones."
+            };
+        }
+
+        if (after == null)
+        {
+            return new ProjectionDefinitionComparison(before.Name, before, null)
+            {
+                Status = ProjectionDefinitionStatus.Removed,
+                Answer = ProjectionChangeAnswer.Nothing,
+                CodeCompared = false,
+                Advice = "The projection is no longer registered. Nothing rebuilds. Its documents and progress stay until they are removed."
+            };
+        }
+
+        if (before.Version != after.Version)
+        {
+            return new ProjectionDefinitionComparison(after.Name, before, after)
+            {
+                Status = ProjectionDefinitionStatus.Changed,
+                Answer = ProjectionChangeAnswer.NewVersion,
+                CodeCompared = false,
+                Changes =
+                [
+                    new ComponentChange("version", ComponentChangeKind.Changed, before.Version.ToString(),
+                        after.Version.ToString(), ProjectionChangeAnswer.NewVersion)
+                ],
+                Advice =
+                    $"New version, already declared: {before.Version} -> {after.Version}. The new version builds its own documents from the start."
+            };
+        }
+
+        return compareSameVersion(before, after);
+    }
+
+    /// <summary>
+    /// Settle <see cref="DependsOnStoredEvents" /> with what a database knows: whether the store holds any event
+    /// of <see cref="AddedEventTypes" />. With none, an addition of event types needs nothing.
+    /// </summary>
+    public ProjectionDefinitionComparison WithStoredEvents(bool anyEventsOfTheAddedTypes)
+    {
+        if (!DependsOnStoredEvents) return this;
+
+        var types = string.Join(", ", AddedEventTypes);
+
+        return new ProjectionDefinitionComparison(Name, Before, After)
+        {
+            Status = Status,
+            Changes = Changes,
+            CodeCompared = CodeCompared,
+            AddedEventTypes = AddedEventTypes,
+            AddedMembers = AddedMembers,
+            Notes = Notes,
+            Members = Members,
+            DependsOnStoredEvents = false,
+            Answer = anyEventsOfTheAddedTypes ? ProjectionChangeAnswer.Refold : ProjectionChangeAnswer.Nothing,
+            Advice = anyEventsOfTheAddedTypes
+                ? $"Re-fold: the projection now handles {types}, and the store holds events of those types that the documents never saw."
+                : $"Nothing: the projection now handles {types}, and the store holds no events of those types."
+        };
+    }
+
+    /// <summary>
+    /// The answer as a short label: <c>Nothing</c>, <c>Backfill a member</c>, <c>Re-fold</c>, <c>New version</c>.
+    /// </summary>
+    public static string Label(ProjectionChangeAnswer answer) => answer switch
+    {
+        ProjectionChangeAnswer.Nothing => "Nothing",
+        ProjectionChangeAnswer.BackfillMember => "Backfill a member",
+        ProjectionChangeAnswer.Refold => "Re-fold",
+        _ => "New version"
+    };
+
+    /// <summary>
+    /// The comparison as text: the projection, the answer, each changed component on its own line, then the
+    /// advice and the notes.
+    /// </summary>
+    public string Describe()
+    {
+        var builder = new StringBuilder();
+        writeTo(builder, string.Empty);
+        return builder.ToString().TrimEnd('\n');
+    }
+
+    public override string ToString() => $"{Name}: {Label(Answer)} ({Status})";
+
+    private void writeTo(StringBuilder builder, string indent)
+    {
+        var version = (After ?? Before)!.Version;
+        builder.Append(indent).Append(Name).Append(" (version ").Append(version).Append("): ")
+            .Append(statusLabel()).Append('\n');
+
+        foreach (var change in Changes)
+        {
+            builder.Append(indent).Append("  ").Append(change).Append('\n');
+        }
+
+        if (Advice.Length > 0) builder.Append(indent).Append("  ").Append(Advice).Append('\n');
+
+        foreach (var note in Notes)
+        {
+            builder.Append(indent).Append("  Note: ").Append(note).Append('\n');
+        }
+
+        foreach (var member in Members)
+        {
+            member.writeTo(builder, indent + "  ");
+        }
+    }
+
+    private string statusLabel() => Status switch
+    {
+        ProjectionDefinitionStatus.Same => "same",
+        ProjectionDefinitionStatus.Added => "new projection",
+        ProjectionDefinitionStatus.Removed => "removed",
+        _ => DependsOnStoredEvents ? "Nothing or Re-fold" : Label(Answer)
+    };
+
+    private static ProjectionDefinitionComparison compareSameVersion(ProjectionDefinition before, ProjectionDefinition after)
+    {
+        var notes = new List<string>();
+        var codeCompared = canCompareCode(before, after, notes);
+
+        // An owner (a class) whose code is in one definition and not in the other was not seen on one side. Its
+        // components are not "removed" or "added": they are not comparable.
+        var ownersBefore = codeOwners(before);
+        var ownersAfter = codeOwners(after);
+
+        if (codeCompared)
+        {
+            foreach (var owner in ownersBefore.Except(ownersAfter, StringComparer.Ordinal).Concat(ownersAfter.Except(ownersBefore, StringComparer.Ordinal))
+                         .OrderBy(x => x, StringComparer.Ordinal))
+            {
+                notes.Add($"The code of {owner} is in one definition and not in the other, so it was not compared.");
+            }
+        }
+
+        var changes = new List<ComponentChange>();
+        var addedEvents = addedKeys(before, after, DefinitionKeys.Event);
+
+        foreach (var key in before.Components.Keys.Union(after.Components.Keys, StringComparer.Ordinal)
+                     .OrderBy(x => x, StringComparer.Ordinal))
+        {
+            var had = before.Components.TryGetValue(key, out var old);
+            var has = after.Components.TryGetValue(key, out var now);
+
+            if (had && has && old == now) continue;
+
+            if (DefinitionKeys.IsCode(key))
+            {
+                if (!codeCompared) continue;
+
+                var owner = DefinitionKeys.CodeOwner(key);
+                if (!ownersBefore.Contains(owner) || !ownersAfter.Contains(owner)) continue;
+            }
+
+            var kind = !had ? ComponentChangeKind.Added : !has ? ComponentChangeKind.Removed : ComponentChangeKind.Changed;
+            changes.Add(new ComponentChange(key, kind, old, now, needs(key, kind, old, now, addedEvents)));
+        }
+
+        var members = compareMembers(before, after);
+
+        if (changes.Count == 0 && members.Count == 0)
+        {
+            if (before.Equals(after))
+            {
+                return new ProjectionDefinitionComparison(after.Name, before, after)
+                {
+                    Status = ProjectionDefinitionStatus.Same,
+                    Answer = ProjectionChangeAnswer.Nothing,
+                    CodeCompared = codeCompared,
+                    Notes = notes,
+                    Advice = codeCompared
+                        ? string.Empty
+                        : "The structure is the same. The code was not compared."
+                };
+            }
+
+            // The definitions differ only in what could not be compared: code that one side does not have, or
+            // hashes under another scheme. That is a difference to record, and not a known change to the
+            // projection.
+            return new ProjectionDefinitionComparison(after.Name, before, after)
+            {
+                Status = ProjectionDefinitionStatus.Changed,
+                Answer = ProjectionChangeAnswer.Nothing,
+                CodeCompared = codeCompared,
+                Notes = notes,
+                Advice = before.Scheme != after.Scheme && before.HasCode && after.HasCode
+                    ? "Unknown for the code: the hashing scheme changed, so the hashes cannot be compared. The structure is the same. Record the definition again."
+                    : "The structure is the same. Whether the code changed is unknown, because part of it could not be compared. Record the definition again."
+            };
+        }
+
+        var addedMembers = changes
+            .Where(x => x.Kind == ComponentChangeKind.Added && x.Key.StartsWith(DefinitionKeys.DocumentMember, StringComparison.Ordinal))
+            .Select(x => x.Key[DefinitionKeys.DocumentMember.Length..]).ToArray();
+
+        var addedEventTypes = addedEvents.Select(x => x[DefinitionKeys.Event.Length..])
+            .OrderBy(x => x, StringComparer.Ordinal).ToList();
+
+        // From a list of event types to every event type
+        if (after.Components.ContainsKey(DefinitionKeys.Events) && !before.Components.ContainsKey(DefinitionKeys.Events))
+        {
+            addedEventTypes.Add("every event type");
+        }
+
+        var (answer, dependsOnEvents, advice) = changes.Count == 0
+            ? (ProjectionChangeAnswer.Nothing, false, "Nothing for the projection itself: only its members differ, in ways that change no stored document.")
+            : decide(changes, addedMembers, addedEventTypes.ToArray(), codeCompared);
+
+        foreach (var member in members)
+        {
+            if (member.Answer > answer)
+            {
+                answer = member.Answer;
+                dependsOnEvents = member.DependsOnStoredEvents;
+                advice = $"Member {member.Name} needs the most: {Label(member.Answer)}. A composite has one version for all of its members.";
+            }
+        }
+
+        return new ProjectionDefinitionComparison(after.Name, before, after)
+        {
+            Status = ProjectionDefinitionStatus.Changed,
+            Answer = answer,
+            Changes = changes,
+            CodeCompared = codeCompared,
+            DependsOnStoredEvents = dependsOnEvents,
+            AddedEventTypes = addedEventTypes,
+            AddedMembers = addedMembers,
+            Advice = advice,
+            Notes = notes,
+            Members = members
+        };
+    }
+
+    private static bool canCompareCode(ProjectionDefinition before, ProjectionDefinition after, List<string> notes)
+    {
+        if (!before.HasCode && !after.HasCode)
+        {
+            if (before.Code != ProjectionCodeVisibility.Visible || after.Code != ProjectionCodeVisibility.Visible)
+            {
+                notes.Add("Code not compared: the source generator did not see this projection's code. " +
+                          describeNotes(after.CodeNotes.Count > 0 ? after : before));
+                return false;
+            }
+
+            // Visible, and nothing to hash: a framework projection class over a document without handlers
+            return true;
+        }
+
+        if (!before.HasCode || !after.HasCode)
+        {
+            var missing = before.HasCode ? after : before;
+            var side = before.HasCode ? "the definition now" : "the earlier definition";
+            notes.Add($"Code not compared: {side} has no code hashes. " + describeNotes(missing));
+            return false;
+        }
+
+        if (before.Scheme != after.Scheme)
+        {
+            notes.Add(
+                $"Code not compared: the hashing scheme changed ({before.Scheme} -> {after.Scheme}), so the hashes cannot be compared. This is not a change to the projection.");
+            return false;
+        }
+
+        if (before.Code != ProjectionCodeVisibility.Visible || after.Code != ProjectionCodeVisibility.Visible)
+        {
+            notes.Add("Code partly compared: " + describeNotes(after.CodeNotes.Count > 0 ? after : before));
+        }
+
+        return true;
+    }
+
+    private static string describeNotes(ProjectionDefinition definition)
+    {
+        return definition.CodeNotes.Count == 0
+            ? "The answer is from structure alone."
+            : string.Join("; ", definition.CodeNotes) + ". The answer is from structure alone for that part.";
+    }
+
+    private static HashSet<string> codeOwners(ProjectionDefinition definition)
+    {
+        return definition.Components.Keys.Where(DefinitionKeys.IsCode).Select(DefinitionKeys.CodeOwner)
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static HashSet<string> addedKeys(ProjectionDefinition before, ProjectionDefinition after, string prefix)
+    {
+        return after.Components.Keys
+            .Where(x => x.StartsWith(prefix, StringComparison.Ordinal) && !before.Components.ContainsKey(x))
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
+    // What one changed component needs when it is the only change
+    private static ProjectionChangeAnswer needs(string key, ComponentChangeKind kind, string? old, string? now,
+        HashSet<string> addedEvents)
+    {
+        if (DefinitionKeys.IsCode(key)) return ProjectionChangeAnswer.Refold;
+
+        if (key is DefinitionKeys.Lifecycle or DefinitionKeys.IdentityAccess) return ProjectionChangeAnswer.Nothing;
+
+        if (key is DefinitionKeys.Kind or DefinitionKeys.Document or DefinitionKeys.Identity
+            or DefinitionKeys.StreamTypeFilter)
+        {
+            return ProjectionChangeAnswer.NewVersion;
+        }
+
+        if (key.StartsWith(DefinitionKeys.DocumentMember, StringComparison.Ordinal))
+        {
+            return kind switch
+            {
+                ComponentChangeKind.Added => ProjectionChangeAnswer.BackfillMember,
+                // Old documents still carry the member, and old JSON still reads
+                ComponentChangeKind.Removed => ProjectionChangeAnswer.Refold,
+                _ => ProjectionChangeAnswer.NewVersion
+            };
+        }
+
+        if (key.StartsWith(DefinitionKeys.Event, StringComparison.Ordinal))
+        {
+            return kind switch
+            {
+                ComponentChangeKind.Added => ProjectionChangeAnswer.Refold,
+                ComponentChangeKind.Removed => ProjectionChangeAnswer.NewVersion,
+                // A kind of handler taken away is a handler removed. One added is new behaviour for stored events.
+                _ => kinds(old).IsSubsetOf(kinds(now)) ? ProjectionChangeAnswer.Refold : ProjectionChangeAnswer.NewVersion
+            };
+        }
+
+        if (key == DefinitionKeys.Events)
+        {
+            // From some event types to every one adds event types. The other way removes handlers.
+            return kind == ComponentChangeKind.Added ? ProjectionChangeAnswer.Refold : ProjectionChangeAnswer.NewVersion;
+        }
+
+        if (key.StartsWith(DefinitionKeys.IdentityRule, StringComparison.Ordinal))
+        {
+            // A rule for an event type the projection did not handle before changes no stored document by itself
+            var subject = key[DefinitionKeys.IdentityRule.Length..];
+            return kind == ComponentChangeKind.Added && addedEvents.Contains(DefinitionKeys.Event + subject)
+                ? ProjectionChangeAnswer.Refold
+                : ProjectionChangeAnswer.NewVersion;
+        }
+
+        // Which events are read, a composite's stages, and any component a store added that this version of
+        // JasperFx.Events does not know: the documents may differ, and their shape is not known to have changed.
+        return ProjectionChangeAnswer.Refold;
+    }
+
+    private static HashSet<string> kinds(string? value)
+    {
+        return (value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static (ProjectionChangeAnswer Answer, bool DependsOnStoredEvents, string Advice) decide(
+        List<ComponentChange> changes, string[] addedMembers, string[] addedEventTypes, bool codeCompared)
+    {
+        var codeSuffix = codeCompared ? string.Empty : " The code was not compared, so a changed handler is not in this answer.";
+
+        var newVersion = changes.Where(x => x.Needs == ProjectionChangeAnswer.NewVersion).ToArray();
+        if (newVersion.Length > 0)
+        {
+            return (ProjectionChangeAnswer.NewVersion, false,
+                $"New version, or a rebuild in place: {list(newVersion)} changed, which affects every stored document. That much is exact. Whether it becomes a new version or a rebuild in place is a deployment choice.{codeSuffix}");
+        }
+
+        var code = changes.Where(x => DefinitionKeys.IsCode(x.Key)).ToArray();
+        var changedCode = code.Where(x => x.Kind != ComponentChangeKind.Added).ToArray();
+
+        // Structure that needs a re-fold whatever the code did. An added event type, and an identity rule or a new
+        // handler for it, is weighed after the members.
+        var refold = changes.Where(x => x.Needs == ProjectionChangeAnswer.Refold && !DefinitionKeys.IsCode(x.Key)
+                                        && !isPartOfAnAddedEventType(x)).ToArray();
+        if (refold.Length > 0)
+        {
+            var removed = refold.Where(x => x.Kind == ComponentChangeKind.Removed &&
+                                            x.Key.StartsWith(DefinitionKeys.DocumentMember, StringComparison.Ordinal)).ToArray();
+
+            var why = removed.Length == refold.Length
+                ? $"{list(removed)} removed or renamed. Stored documents still carry the old member until they are folded again. Old JSON still reads."
+                : $"{list(refold)} changed.";
+
+            return (ProjectionChangeAnswer.Refold, false, $"Re-fold: {why}{codeSuffix}");
+        }
+
+        if (addedMembers.Length > 0)
+        {
+            var handlers = code.Length > 0 ? $" Changed with it: {list(code)}." : string.Empty;
+            var events = addedEventTypes.Length > 0 ? $" Newly handled: {string.Join(", ", addedEventTypes)}." : string.Empty;
+
+            return (ProjectionChangeAnswer.BackfillMember, false,
+                $"Backfill a member: {string.Join(", ", addedMembers)} added, nothing removed.{handlers}{events} This is advice: the check cannot tell whether the changed handlers only set the new member. {BackfillAdvice}{codeSuffix}");
+        }
+
+        if (changedCode.Length > 0)
+        {
+            return (ProjectionChangeAnswer.Refold, false,
+                $"Re-fold if behaviour changed: {list(changedCode)} changed and the structure is the same. The check cannot tell a refactor from a change in behaviour, and a rename trips it too.");
+        }
+
+        if (addedEventTypes.Length > 0)
+        {
+            return (ProjectionChangeAnswer.Refold, true,
+                $"Nothing if the store holds no events of the added types ({string.Join(", ", addedEventTypes)}), otherwise re-fold. This check has no database, so it cannot tell which.{codeSuffix}");
+        }
+
+        if (code.Length > 0)
+        {
+            return (ProjectionChangeAnswer.Refold, false,
+                $"Re-fold if behaviour changed: {list(code)} added and the structure is the same. The check cannot tell a refactor from a change in behaviour.");
+        }
+
+        return (ProjectionChangeAnswer.Nothing, false,
+            $"Nothing: {list(changes)} changed, which changes no stored document.{codeSuffix}");
+    }
+
+    private static bool isPartOfAnAddedEventType(ComponentChange change)
+    {
+        return change.Kind == ComponentChangeKind.Added
+               && (change.Key.StartsWith(DefinitionKeys.Event, StringComparison.Ordinal)
+                   || change.Key.StartsWith(DefinitionKeys.IdentityRule, StringComparison.Ordinal)
+                   || change.Key == DefinitionKeys.Events);
+    }
+
+    private static string list(IEnumerable<ComponentChange> changes)
+    {
+        return string.Join(", ", changes.Select(x => x.Key));
+    }
+
+    private static IReadOnlyList<ProjectionDefinitionComparison> compareMembers(ProjectionDefinition before,
+        ProjectionDefinition after)
+    {
+        if (before.Members.Count == 0 && after.Members.Count == 0) return [];
+
+        var result = new List<ProjectionDefinitionComparison>();
+        var names = before.Members.Select(x => x.Name).Union(after.Members.Select(x => x.Name), StringComparer.Ordinal)
+            .OrderBy(x => x, StringComparer.Ordinal);
+
+        foreach (var name in names)
+        {
+            var comparison = Compare(before.Members.FirstOrDefault(x => x.Name == name),
+                after.Members.FirstOrDefault(x => x.Name == name));
+
+            if (!comparison.IsSame) result.Add(comparison);
+        }
+
+        return result;
+    }
+}

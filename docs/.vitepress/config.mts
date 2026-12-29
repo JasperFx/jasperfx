@@ -69,6 +69,7 @@ export default withMermaid(
             { text: 'Parking a Failing Identity', link: '/events/parked-identities' },
             { text: 'Rebuilding by Identity', link: '/events/rebuilding-by-identity' },
             { text: 'Releasing a Projection Version', link: '/events/projection-rollouts' },
+            { text: 'Projection Definitions and the CI Check', link: '/events/projection-definitions' },
             { text: 'ASP.NET Core Helpers', link: '/events/aspnetcore' }
           ]
         },
