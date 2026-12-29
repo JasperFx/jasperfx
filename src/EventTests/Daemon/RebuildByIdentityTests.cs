@@ -253,6 +253,71 @@ public class RebuildByIdentityTests
         source.DocumentsOf("t1").Count.ShouldBe(6);
     }
 
+    // The source seeks to a page by the queue's key instead of passing over every finished identity for each page
+    [Fact]
+    public async Task each_page_is_asked_for_after_the_last_ticket_of_the_page_before()
+    {
+        var (harness, source) = aStore(["t1"]);
+        await using var _ = harness;
+        source.Add("t1", 5);
+
+        await harness.Daemon.RebuildProjectionAsync(Projection, "t1", Timeout, Cancellation);
+
+        // Pages of two from the start of the queue, and one more question to find the end
+        source.Afters.ShouldBe([null, 2, 4, 5]);
+        source.DocumentsOf("t1").Count.ShouldBe(5);
+    }
+
+    [Fact]
+    public async Task a_resumed_run_begins_at_the_start_of_the_queue()
+    {
+        var (harness, source) = aStore(["t1"]);
+        await using var _ = harness;
+        source.Add("t1", 5);
+        source.Seed(shardOf("t1"), 7, RebuildByIdentityState.Rebuilding, done: 2);
+
+        await harness.Daemon.ResumeRebuildAsync(Projection, "t1", Timeout, Cancellation);
+
+        source.Afters.ShouldBe([null, 4, 5]);
+        source.DocumentsOf("t1").Count.ShouldBe(3);
+    }
+
+    // A source may load only the first identities of a page, to bound the memory of long streams
+    [Fact]
+    public async Task what_a_source_did_not_load_of_a_page_is_asked_for_again()
+    {
+        var (harness, source) = aStore(["t1"]);
+        await using var _ = harness;
+        source.Add("t1", 3);
+        source.LoadsAtMost = 1;
+
+        await harness.Daemon.RebuildProjectionAsync(Projection, "t1", Timeout, Cancellation);
+
+        source.Afters.ShouldBe([null, 1, 2, 3]);
+        source.Ranges.Count.ShouldBe(3);
+        source.DocumentsOf("t1").Count.ShouldBe(3);
+        source.Plans[shardOf("t1").Identity].ShouldSatisfyAllConditions(
+            x => x.State.ShouldBe(RebuildByIdentityState.Completed), x => x.Completed.ShouldBe(3));
+    }
+
+    // Without the check the loop would write the same page for ever
+    [Fact]
+    public async Task a_source_that_hands_out_a_finished_page_again_stops_the_rebuild()
+    {
+        var (harness, source) = aStore(["t1"]);
+        await using var _ = harness;
+        source.Add("t1", 3);
+        source.LeavesThemQueued = true;
+        source.IgnoresTheCursor = true;
+
+        var failure = await Should.ThrowAsync<InvalidOperationException>(() =>
+            harness.Daemon.RebuildProjectionAsync(Projection, "t1", Timeout, Cancellation));
+
+        failure.Message.ShouldContain("again after its page was committed");
+        source.Ranges.Count.ShouldBe(1);
+        source.Calls.ShouldNotContain("complete");
+    }
+
     [Fact]
     public async Task progress_and_strategy_are_published_with_each_page()
     {
@@ -364,6 +429,16 @@ public class RebuildByIdentityTests
         public int PeakLoads { get; private set; }
         public Action? AfterCommit { get; set; }
 
+        /// <summary>The ordinal each page was asked for after, null for the start of the queue.</summary>
+        public List<long?> Afters { get; } = [];
+
+        /// <summary>A source may load only the first tickets of the page it was given.</summary>
+        public int LoadsAtMost { get; set; } = int.MaxValue;
+
+        /// <summary>Two faults a source can have that would keep a rebuild on one page for ever.</summary>
+        public bool LeavesThemQueued { get; set; }
+        public bool IgnoresTheCursor { get; set; }
+
         public IReadOnlyList<string> DocumentsOf(string tenantId)
             => Documents.Keys.Where(x => x.TenantId == tenantId).Select(x => x.Id.ToString()!).ToList();
 
@@ -450,13 +525,16 @@ public class RebuildByIdentityTests
             }
         }
 
-        public Task<IReadOnlyList<RebuildIdentityTicket>> NextIdentitiesAsync(RebuildByIdentityPlan plan, int count,
-            CancellationToken token)
+        public Task<IReadOnlyList<RebuildIdentityTicket>> NextIdentitiesAsync(RebuildByIdentityPlan plan,
+            RebuildIdentityTicket? after, int count, CancellationToken token)
         {
             lock (_lock)
             {
-                return Task.FromResult<IReadOnlyList<RebuildIdentityTicket>>(
-                    _pending[plan.Shard.Identity].Take(count).ToList());
+                Afters.Add(after?.Ordinal);
+
+                var pending = _pending[plan.Shard.Identity].AsEnumerable();
+                if (!IgnoresTheCursor) pending = pending.Where(x => after == null || x.Ordinal > after.Ordinal);
+                return Task.FromResult<IReadOnlyList<RebuildIdentityTicket>>(pending.Take(count).ToList());
             }
         }
 
@@ -477,7 +555,7 @@ public class RebuildByIdentityTests
             lock (_lock)
             {
                 _loads--;
-                return page.Select(t => new RebuildIdentityEvents(t,
+                return page.Take(LoadsAtMost).Select(t => new RebuildIdentityEvents(t,
                         _identities.Single(x => x.TenantId == t.TenantId && x.Identity == t.Identity).Events))
                     .ToList();
             }
@@ -488,7 +566,11 @@ public class RebuildByIdentityTests
             => _staged[batch].Add(() =>
             {
                 var key = plan.Shard.Identity;
-                foreach (var outcome in outcomes) _pending[key].RemoveAll(x => x.Ordinal == outcome.Ticket.Ordinal);
+                if (!LeavesThemQueued)
+                {
+                    foreach (var outcome in outcomes) _pending[key].RemoveAll(x => x.Ordinal == outcome.Ticket.Ordinal);
+                }
+
                 Plans[key] = Plans[key] with { Completed = Plans[key].Completed + outcomes.Count };
             });
 

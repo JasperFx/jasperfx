@@ -20,6 +20,14 @@ namespace JasperFx.Events.Daemon;
 /// <see cref="RebuildIdentityTicket.TenantId" />; with tenant-partitioned events each tenant's shard has its own plan;
 /// with a database per tenant each database has its own.
 /// </para>
+/// <para>
+/// A shard has at most one plan at a time, and a plain rebuild replaces it with a new one whose queue starts at the
+/// same ordinals. Which plan is meant is told by <see cref="RebuildByIdentityStatus.StartedAt" /> together with
+/// <see cref="RebuildByIdentityStatus.Ceiling" />, see <see cref="RebuildByIdentityPlan.IsSamePlanAs" />. Every write
+/// that takes a plan (<see cref="EnlistCompletion" />, <see cref="FailAsync" />, <see cref="CompleteAsync" />) applies
+/// to the stored plan only while it is still that plan, so a runner that was replaced can't write into the rebuild
+/// that replaced it.
+/// </para>
 /// </remarks>
 public interface IRebuildByIdentitySource
 {
@@ -41,15 +49,35 @@ public interface IRebuildByIdentitySource
     /// <see cref="RebuildByIdentityRequest.IncludeArchivedEvents" /> is set. The plan may only become
     /// <see cref="RebuildByIdentityState.Rebuilding" /> in the transaction that completes its queue.
     /// </para>
+    /// <para>
+    /// A new plan's <see cref="RebuildByIdentityStatus.StartedAt" /> is later than that of the plan it replaces, and
+    /// the returned status carries it exactly as it is stored, at the store's own precision: it is compared with the
+    /// stored value from then on.
+    /// </para>
     /// </remarks>
     Task<RebuildByIdentityPlan> PrepareAsync(RebuildByIdentityRequest request, CancellationToken token);
 
     /// <summary>
-    /// The next <paramref name="count" /> identities still pending, in queue order, without taking them off the queue.
-    /// Empty when none are left.
+    /// The next <paramref name="count" /> identities still pending that come after <paramref name="after" /> in queue
+    /// order, without taking them off the queue. Empty when none are left.
     /// </summary>
-    Task<IReadOnlyList<RebuildIdentityTicket>> NextIdentitiesAsync(RebuildByIdentityPlan plan, int count,
-        CancellationToken token);
+    /// <param name="plan"></param>
+    /// <param name="after">
+    /// The last ticket of the page the daemon finished before this one, or null for the start of the queue: the first
+    /// page of a run, new or resumed. A ticket at or before it is never returned, pending or not.
+    /// </param>
+    /// <param name="count"></param>
+    /// <param name="token"></param>
+    /// <remarks>
+    /// The daemon works through a queue in order and one page at a time, so within a run nothing pending is left
+    /// behind <paramref name="after" />. It is there so the store can seek to the page by the queue's key, instead of
+    /// passing over every finished identity from the start of the queue for each page. It is the whole ticket, not an
+    /// ordinal, so it also works for a queue that is ordered by more than the ordinal. Asking twice with the same
+    /// <paramref name="after" /> returns the same tickets as long as none of them was completed in between: the source
+    /// keeps no cursor of its own.
+    /// </remarks>
+    Task<IReadOnlyList<RebuildIdentityTicket>> NextIdentitiesAsync(RebuildByIdentityPlan plan,
+        RebuildIdentityTicket? after, int count, CancellationToken token);
 
     /// <summary>
     /// The events of the identities in <paramref name="page" /> up to and including
@@ -61,22 +89,33 @@ public interface IRebuildByIdentitySource
     /// always the first ones and at least one: the daemon asks for the rest again with the next page. That is how a
     /// source bounds the memory of a page of long streams. Apply the rules the daemon's event loader applies to the
     /// projection: its event types, archived events, and <see cref="RebuildByIdentityRequest.ErrorHandling" /> for an
-    /// event that can't be read.
+    /// event that can't be read. An unreadable event that is skipped is returned on
+    /// <see cref="RebuildIdentityEvents.Unreadable" /> and not recorded here: the daemon writes its dead letter once
+    /// the page is committed, so a page that is loaded again doesn't record it again.
     /// </remarks>
     Task<IReadOnlyList<RebuildIdentityEvents>> LoadEventsAsync(RebuildByIdentityPlan plan,
         IReadOnlyList<RebuildIdentityTicket> page, CancellationToken token);
 
     /// <summary>
     /// Take these identities off the queue and add to the plan's counts, in the transaction of
-    /// <paramref name="batch" />, which holds their documents. The batch must fail as a whole when one of the
-    /// identities is no longer pending, so two runners can't both write a page.
+    /// <paramref name="batch" />, which holds their documents. The batch must fail as a whole when the stored plan is
+    /// not <paramref name="plan" /> any more, when it is not <see cref="RebuildByIdentityState.Rebuilding" />, or when
+    /// one of the identities is no longer pending, so two runners can't both write a page.
     /// </summary>
+    /// <remarks>
+    /// The ticket alone doesn't say which plan a page belongs to. A rebuild that starts over seeds its queue from the
+    /// first ordinal again, so the tickets of the plan it replaced are pending in the new one too, up to another
+    /// ceiling. A page of the old plan that committed there would leave a document short of the events between the
+    /// two ceilings, with nothing to show for it. So the check is on the plan as well:
+    /// <see cref="RebuildByIdentityPlan.IsSamePlanAs" /> against the stored row, in the same transaction.
+    /// </remarks>
     void EnlistCompletion(IProjectionBatch batch, RebuildByIdentityPlan plan,
         IReadOnlyList<RebuildIdentityOutcome> outcomes);
 
     /// <summary>
     /// Record that folding this identity failed and the rebuild stops here: add one to its attempts and keep the
-    /// error's text. The identity stays pending, so a resumed rebuild tries it again.
+    /// error's text. The identity stays pending, so a resumed rebuild tries it again. Does nothing when the stored
+    /// plan is not <paramref name="plan" /> any more.
     /// </summary>
     Task FailAsync(RebuildByIdentityPlan plan, RebuildIdentityTicket ticket, Exception exception,
         CancellationToken token);
@@ -84,7 +123,8 @@ public interface IRebuildByIdentitySource
     /// <summary>
     /// In one transaction: set the shard's progression to <see cref="RebuildByIdentityPlan.Ceiling" />, inserting the
     /// row if it isn't there, set its mode to continuous where the store keeps one, and mark the plan
-    /// <see cref="RebuildByIdentityState.Completed" />. Refuse while an identity is still pending.
+    /// <see cref="RebuildByIdentityState.Completed" />. Refuse while an identity is still pending, and when the
+    /// stored plan is not <paramref name="plan" /> any more or is not <see cref="RebuildByIdentityState.Rebuilding" />.
     /// </summary>
     Task CompleteAsync(RebuildByIdentityPlan plan, CancellationToken token);
 
@@ -126,9 +166,9 @@ public sealed record RebuildByIdentityRequest(ShardName Shard, long Ceiling, Ide
     public bool IncludeArchivedEvents { get; init; }
 
     /// <summary>
-    /// The store's rebuild error handling, for events that can't be read: skipped and dead-lettered when
-    /// <see cref="ErrorHandlingOptions.SkipSerializationErrors" /> or
-    /// <see cref="ErrorHandlingOptions.SkipUnknownEvents" /> says so, and thrown otherwise.
+    /// The store's rebuild error handling, for events that can't be read: skipped and reported on
+    /// <see cref="RebuildIdentityEvents.Unreadable" /> when <see cref="ErrorHandlingOptions.SkipSerializationErrors" />
+    /// or <see cref="ErrorHandlingOptions.SkipUnknownEvents" /> says so, and thrown otherwise.
     /// </summary>
     public ErrorHandlingOptions ErrorHandling { get; init; } = new();
 }
@@ -148,6 +188,17 @@ public sealed record RebuildByIdentityPlan(
 
     /// <summary>The last sequence the rebuild covers. It never changes over the life of a plan.</summary>
     public long Ceiling => Status.Ceiling;
+
+    /// <summary>
+    /// Is <paramref name="stored" />, the shard's plan as the store holds it now, still this plan? A plan is told from
+    /// the one that replaced it by when it started and by its ceiling, neither of which changes over its life.
+    /// </summary>
+    /// <remarks>
+    /// A source checks this, inside the transaction, wherever it writes for a plan. See
+    /// <see cref="IRebuildByIdentitySource.EnlistCompletion" />.
+    /// </remarks>
+    public bool IsSamePlanAs(RebuildByIdentityStatus? stored)
+        => stored != null && stored.StartedAt == Status.StartedAt && stored.Ceiling == Status.Ceiling;
 }
 
 /// <summary>
@@ -161,7 +212,15 @@ public sealed record RebuildByIdentityPlan(
 public sealed record RebuildIdentityTicket(string TenantId, string Identity, long Ordinal, int Attempts = 0);
 
 /// <summary>jasperfx#1321: the events of one queued identity.</summary>
-public sealed record RebuildIdentityEvents(RebuildIdentityTicket Ticket, IReadOnlyList<IEvent> Events);
+public sealed record RebuildIdentityEvents(RebuildIdentityTicket Ticket, IReadOnlyList<IEvent> Events)
+{
+    /// <summary>
+    /// The identity's events that could not be read and were skipped, because
+    /// <see cref="RebuildByIdentityRequest.ErrorHandling" /> says so. They are not among <see cref="Events" />. The
+    /// source only reports them; the daemon records a dead letter for each after the page is committed.
+    /// </summary>
+    public IReadOnlyList<UnreadableEvent> Unreadable { get; init; } = [];
+}
 
 /// <summary>
 /// jasperfx#1321: how one identity of a page ended.
@@ -199,7 +258,8 @@ public enum RebuildByIdentityState
 /// <param name="Total">How many identities were queued.</param>
 /// <param name="Completed">How many are done, without the failed ones.</param>
 /// <param name="Failed">How many failed and were parked.</param>
-/// <param name="StartedAt"></param>
+/// <param name="StartedAt">When the plan was made. With <paramref name="Ceiling" /> it is what tells this plan from one
+/// that replaced it, so a store returns it exactly as it is stored and never changes it.</param>
 /// <param name="LastPageAt">When the last page was committed, or null before the first.</param>
 /// <param name="EventsApplied">How many events went into the finished documents, or null when it isn't known. A store
 /// that doesn't keep the count answers null, and so does a resumed rebuild on such a store.</param>

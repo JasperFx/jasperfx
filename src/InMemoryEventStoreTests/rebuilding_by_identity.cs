@@ -12,7 +12,7 @@ namespace InMemoryEventStoreTests;
 
 /// <summary>
 /// jasperfx#1321: what the shared <c>RebuildByIdentityCompliance</c> leaves out because it needs this store's own hooks:
-/// archived and unreadable events, transient failures, parking limits, and two runners over one queue.
+/// archived and unreadable events, transient failures and parking limits.
 /// </summary>
 public class rebuilding_by_identity : IAsyncLifetime
 {
@@ -166,7 +166,76 @@ public class rebuilding_by_identity : IAsyncLifetime
         (await statusAsync()).State.ShouldBe(RebuildByIdentityState.Completed);
         (await appliedAsync(ids[0])).ShouldBe(1);
         (await appliedAsync(ids[1])).ShouldBeNull();
-        theStore.DeadLetters(theShard, null).Count.ShouldBe(1);
+        (await deadLettersAsync(1)).Single().EventSequence.ShouldBe(2);
+    }
+
+    // The daemon writes dead letters in the background. Wait for as many as are expected, then a little longer for
+    // one too many.
+    private async Task<IReadOnlyList<DeadLetterEvent>> deadLettersAsync(int expected)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (theStore.DeadLetters(theShard, null).Count < expected && waited.Elapsed < Timeout)
+        {
+            await Task.Delay(20, Cancellation);
+        }
+
+        await Task.Delay(250, Cancellation);
+        return theStore.DeadLetters(theShard, null);
+    }
+
+    // The source only reports what it left out. Were it to record the dead letter when it loads, a page that is
+    // loaded again would record it again.
+    [Fact]
+    public async Task an_unreadable_event_is_dead_lettered_once_however_often_its_page_is_loaded()
+    {
+        var ids = await aStoreAsync(3, g =>
+        {
+            g.RebuildErrors.SerializationErrors = ProjectionErrorAction.Skip;
+            g.RebuildErrors.ApplyErrors = ProjectionErrorAction.Pause;
+            g.Errors.ApplyErrors = ProjectionErrorAction.Pause;
+        });
+        theStore.MarkEventUnreadable(2);
+
+        // All three are one page. It is loaded, fails on another identity, and is loaded again by the resume.
+        FlakyFaults.Fail(ids[0], 1, () => new InvalidOperationException("a bug in the projection"));
+        await Should.ThrowAsync<ApplyEventException>(rebuildAsync);
+        theStore.DeadLetters(theShard, null).ShouldBeEmpty();
+
+        await theDaemon!.ResumeRebuildAsync(theShard.Name, null, Timeout, Cancellation);
+
+        (await statusAsync()).State.ShouldBe(RebuildByIdentityState.Completed);
+        var letter = (await deadLettersAsync(1)).ShouldHaveSingleItem();
+        letter.EventSequence.ShouldBe(2);
+        letter.ExceptionType.ShouldBe(typeof(EventDeserializationFailureException).FullName);
+    }
+
+    [Fact]
+    public async Task the_source_reports_an_unreadable_event_it_skipped_and_records_nothing()
+    {
+        var ids = await aStoreAsync(2);
+        theStore.MarkEventUnreadable(1);
+        var source = theStore.RebuildByIdentitySourceFor(theDatabase);
+        var plan = await source.PrepareAsync(
+            new RebuildByIdentityRequest(theShard, 2, IdentityAccess.SingleStream)
+            {
+                IdentityType = typeof(Guid),
+                ErrorHandling = new ErrorHandlingOptions { SerializationErrors = ProjectionErrorAction.Skip }
+            }, Cancellation);
+
+        var tickets = await source.NextIdentitiesAsync(plan, null, 5, Cancellation);
+        var loaded = await source.LoadEventsAsync(plan, tickets, Cancellation);
+
+        // Newest first: the readable stream, then the one whose only event can't be read
+        loaded[0].Events.Count.ShouldBe(1);
+        loaded[0].Unreadable.ShouldBeEmpty();
+        loaded[1].Ticket.Identity.ShouldBe(ids[0].ToString("D"));
+        loaded[1].Events.ShouldBeEmpty();
+        var unreadable = loaded[1].Unreadable.ShouldHaveSingleItem();
+        unreadable.Sequence.ShouldBe(1);
+        unreadable.StreamId.ShouldBe(ids[0]);
+        unreadable.Exception.ShouldBeOfType<EventDeserializationFailureException>();
+
+        theStore.DeadLetters(theShard, null).ShouldBeEmpty();
     }
 
     [Fact]
@@ -224,32 +293,5 @@ public class rebuilding_by_identity : IAsyncLifetime
         var status = await statusAsync();
         status.Failed.ShouldBe(1);
         status.Remaining.ShouldBe(3);
-    }
-
-    // Another node that still believes it is running the rebuild. Its page rolls back whole.
-    [Fact]
-    public async Task a_page_somebody_else_finished_does_not_commit()
-    {
-        await aStoreAsync(2);
-        var source = theStore.RebuildByIdentitySourceFor(theDatabase);
-        var plan = await source.PrepareAsync(
-            new RebuildByIdentityRequest(theShard, 2, IdentityAccess.SingleStream) { IdentityType = typeof(Guid) },
-            Cancellation);
-        var ticket = (await source.NextIdentitiesAsync(plan, 1, Cancellation)).Single();
-
-        async Task completeAsync()
-        {
-            var range = new EventRange(theShard, 2) { WritesProgression = false };
-            await using var batch = await theStore.StartProjectionBatchAsync(range, theDatabase,
-                ShardExecutionMode.Rebuild, new AsyncOptions(), Cancellation);
-            source.EnlistCompletion(batch, plan, [new RebuildIdentityOutcome(ticket, 1)]);
-            await batch.ExecuteAsync(Cancellation);
-        }
-
-        await completeAsync();
-        await Should.ThrowAsync<InvalidOperationException>(completeAsync);
-
-        (await statusAsync()).Completed.ShouldBe(1);
-        (await theDatabase.ProjectionProgressFor(theShard, Cancellation)).ShouldBe(0);
     }
 }

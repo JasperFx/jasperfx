@@ -226,7 +226,8 @@ public sealed record ParkedActionRequest
 
 /// <summary>
 /// An event the store could not deserialize, reported on <see cref="EventPage.Unreadable" /> instead of throwing
-/// when the shard parks unreadable events (marten#6003).
+/// when the shard parks unreadable events (marten#6003), and on <see cref="RebuildIdentityEvents.Unreadable" /> when a
+/// rebuild by identity skips them (jasperfx#1321).
 /// </summary>
 public sealed record UnreadableEvent(
     long Sequence,

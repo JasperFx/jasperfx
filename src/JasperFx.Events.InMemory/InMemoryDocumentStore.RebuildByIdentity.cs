@@ -63,14 +63,33 @@ public partial class InMemoryDocumentStore
         }
     }
 
+    // A new plan starts later than any plan this store made before it, also under a clock that stands still, because
+    // that is what tells a plan from the one it replaces. Inside a commit.
+    private DateTimeOffset _lastRebuildPlanStart = DateTimeOffset.MinValue;
+
+    internal DateTimeOffset NextRebuildPlanStart()
+    {
+        var now = Events.TimeProvider.GetUtcNow();
+        if (now <= _lastRebuildPlanStart) now = _lastRebuildPlanStart.AddTicks(1);
+        return _lastRebuildPlanStart = now;
+    }
+
     // Inside a projection batch's commit
-    internal void CompleteRebuildIdentities(ShardName shard, IReadOnlyList<RebuildIdentityOutcome> outcomes,
+    internal void CompleteRebuildIdentities(RebuildByIdentityPlan plan, IReadOnlyList<RebuildIdentityOutcome> outcomes,
         InMemoryChangeSet changes)
-        => WriteRebuildPlan(shard, row =>
+        => WriteRebuildPlan(plan.Shard, row =>
         {
+            var shard = plan.Shard;
             if (row is not { Status.State: RebuildByIdentityState.Rebuilding })
             {
                 throw new InvalidOperationException($"Shard '{shard.Identity}' has no rebuild by identity in progress.");
+            }
+
+            // The tickets of a plan that was replaced are pending in the new one too, up to another ceiling
+            if (!plan.IsSamePlanAs(row.Status))
+            {
+                throw new InvalidOperationException(
+                    $"The rebuild by identity of '{shard.Identity}' that started at {plan.Status.StartedAt:O} up to sequence {plan.Ceiling} was replaced by one that started at {row.Status.StartedAt:O} up to sequence {row.Status.Ceiling}. This page belongs to the old one and is not written.");
             }
 
             var pending = new Dictionary<long, RebuildIdentityTicket>(row.Pending);
@@ -105,6 +124,12 @@ public partial class InMemoryDocumentStore
                 {
                     throw new InvalidOperationException(
                         $"The rebuild by identity of '{plan.Shard.Identity}' is not at its end.");
+                }
+
+                if (!plan.IsSamePlanAs(row.Status))
+                {
+                    throw new InvalidOperationException(
+                        $"The rebuild by identity of '{plan.Shard.Identity}' that started at {plan.Status.StartedAt:O} was replaced by another one, which this run can't complete.");
                 }
 
                 return row with { Status = row.Status with { State = RebuildByIdentityState.Completed } };
@@ -149,6 +174,7 @@ public partial class InMemoryDocumentStore
         foreach (var ticket in page)
         {
             var own = new List<IEvent>();
+            var unreadable = new List<UnreadableEvent>();
             foreach (var @event in events[(ticket.TenantId, ticket.Identity)])
             {
                 if (!IsUnreadable(@event.Sequence))
@@ -157,13 +183,16 @@ public partial class InMemoryDocumentStore
                     continue;
                 }
 
-                // As the shard's loader treats it
+                // Thrown or skipped as the shard's loader does. A skipped one is only reported: the daemon records
+                // its dead letter when the page is committed.
                 var failure = UnreadableFailure(@event);
                 if (!plan.Request.ErrorHandling.SkipSerializationErrors) throw failure;
-                StoreDeadLetter(failure.ToDeadLetterEvent(plan.Shard));
+                unreadable.Add(new UnreadableEvent(@event.Sequence,
+                    @event.StreamId == Guid.Empty ? null : @event.StreamId, @event.StreamKey, @event.TenantId,
+                    @event.EventTypeName, failure));
             }
 
-            loaded.Add(new RebuildIdentityEvents(ticket, own));
+            loaded.Add(new RebuildIdentityEvents(ticket, own) { Unreadable = unreadable });
         }
 
         return loaded;

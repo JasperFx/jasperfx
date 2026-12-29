@@ -106,15 +106,28 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
             _projection, SliceBehavior.None, new NulloEventSlicer(), Logger);
 
         var pageSize = _projection.Options.RebuildByIdentityPageSize;
+
+        // Pages are finished strictly in queue order, so the last ticket of one is where the next begins. A run, new
+        // or resumed, begins at the start of the queue.
+        RebuildIdentityTicket? after = null;
+        IReadOnlyList<RebuildIdentityOutcome> outcomes = [];
         while (true)
         {
             cancellation.ThrowIfCancellationRequested();
 
-            var tickets = await source.NextIdentitiesAsync(plan, pageSize, cancellation).ConfigureAwait(false);
+            var tickets = await source.NextIdentitiesAsync(plan, after, pageSize, cancellation).ConfigureAwait(false);
             if (tickets.Count == 0) break;
 
-            var outcomes = await rebuildPageAsync(source, plan, progress, tickets, runner, request, agent, cancellation)
+            // A source that hands out what the page before finished would have this loop write that page forever
+            if (tickets.FirstOrDefault(t => outcomes.Any(x => isSameIdentity(x.Ticket, t))) is { } repeated)
+            {
+                throw new InvalidOperationException(
+                    $"{source.GetType().FullName} returned identity '{repeated.Identity}' (tenant '{repeated.TenantId}', ordinal {repeated.Ordinal}) of '{plan.Shard.Identity}' again after its page was committed, so the rebuild by identity can't make progress. A committed identity must leave the queue, and nothing at or before the ticket the page is asked after may come back.");
+            }
+
+            outcomes = await rebuildPageAsync(source, plan, progress, tickets, runner, request, agent, cancellation)
                 .ConfigureAwait(false);
+            after = outcomes[^1].Ticket;
 
             var applied = outcomes.Sum(x => x.EventsApplied);
             progress = progress with
@@ -139,6 +152,9 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
             "Finished the rebuild by identity of {Shard} at sequence {Ceiling}: {Completed} identities rebuilt, {Failed} parked",
             agent.Name.Identity, plan.Ceiling, progress.Completed, progress.Failed);
     }
+
+    private static bool isSameIdentity(RebuildIdentityTicket one, RebuildIdentityTicket other)
+        => one.Ordinal == other.Ordinal && one.TenantId == other.TenantId && one.Identity == other.Identity;
 
     private static async Task<IReadOnlyList<RebuildIdentityOutcome>> rebuildPageAsync(IRebuildByIdentitySource source,
         RebuildByIdentityPlan plan, RebuildByIdentityStatus progress, IReadOnlyList<RebuildIdentityTicket> tickets,

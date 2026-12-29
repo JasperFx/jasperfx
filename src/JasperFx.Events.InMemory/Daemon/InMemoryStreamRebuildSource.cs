@@ -22,18 +22,23 @@ internal sealed class InMemoryStreamRebuildSource(InMemoryDocumentStore store) :
             var queue = store.QueueStreams(request);
             return row = new InMemoryDocumentStore.RebuildPlanRow(
                 new RebuildByIdentityStatus(request.Shard, RebuildByIdentityState.Rebuilding, request.Ceiling,
-                    queue.Count, 0, 0, store.Events.TimeProvider.GetUtcNow(), EventsApplied: 0), queue);
+                    queue.Count, 0, 0, store.NextRebuildPlanStart(), EventsApplied: 0), queue);
         }, token).ConfigureAwait(false);
 
         return new RebuildByIdentityPlan(request, row!.Status, resumed);
     }
 
-    public Task<IReadOnlyList<RebuildIdentityTicket>> NextIdentitiesAsync(RebuildByIdentityPlan plan, int count,
-        CancellationToken token)
+    public Task<IReadOnlyList<RebuildIdentityTicket>> NextIdentitiesAsync(RebuildByIdentityPlan plan,
+        RebuildIdentityTicket? after, int count, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+
+        // The queue is in ordinal order here, so the ordinal is all of the ticket this one needs
         var pending = store.RebuildPlanFor(plan.Shard)?.Pending.Values ?? [];
-        return Task.FromResult<IReadOnlyList<RebuildIdentityTicket>>(pending.OrderBy(x => x.Ordinal).Take(count)
+        return Task.FromResult<IReadOnlyList<RebuildIdentityTicket>>(pending
+            .Where(x => after == null || x.Ordinal > after.Ordinal)
+            .OrderBy(x => x.Ordinal)
+            .Take(count)
             .ToList());
     }
 
@@ -46,13 +51,18 @@ internal sealed class InMemoryStreamRebuildSource(InMemoryDocumentStore store) :
 
     public void EnlistCompletion(IProjectionBatch batch, RebuildByIdentityPlan plan,
         IReadOnlyList<RebuildIdentityOutcome> outcomes)
-        => ((InMemoryProjectionBatch)batch).CompleteRebuildIdentities(plan.Shard, outcomes);
+        => ((InMemoryProjectionBatch)batch).CompleteRebuildIdentities(plan, outcomes);
 
     public Task FailAsync(RebuildByIdentityPlan plan, RebuildIdentityTicket ticket, Exception exception,
         CancellationToken token)
         => store.WriteRebuildPlanAsync(plan.Shard, row =>
         {
-            if (row == null || !row.Pending.TryGetValue(ticket.Ordinal, out var pending)) return row;
+            // Not into the queue of a plan that replaced this one
+            if (row == null || !plan.IsSamePlanAs(row.Status) ||
+                !row.Pending.TryGetValue(ticket.Ordinal, out var pending))
+            {
+                return row;
+            }
 
             return row with
             {
