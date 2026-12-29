@@ -642,6 +642,15 @@ public partial class InMemoryDocumentSession : IInMemoryDocumentSession, IMetada
                 // A COPY, not the caller's instance: a real store serializes at commit, so a caller
                 // mutating its object afterwards must not rewrite stored state behind the store's back.
                 // Taken after guardVersion so the caller's own instance carries the landed version.
+                if (changes.CapturingPreImages)
+                {
+                    changes.RecordPreImage(storage, id,
+                        storage.TryGetValue(id, out var prior)
+                        && !_store.IsDeleted(typeof(T), _store.ScopeFor(typeof(T), _tenantId), id)
+                            ? prior
+                            : null);
+                }
+
                 storage[id] = InMemoryDocumentStore.Copy<T>(entity)!;
                 _store.RecordWrite(typeof(T), _store.ScopeFor(typeof(T), _tenantId), id, entity.GetType());
 
@@ -860,10 +869,16 @@ public partial class InMemoryDocumentSession : IInMemoryDocumentSession, IMetada
                 // EventProjection's Store) can be told apart from the caller's own work and drained.
                 _pending.Clear();
 
+                // marten#6513: the caller's own writes land first, but an inline projection reads what a document
+                // the session stored held before this commit, folds onto that, and writes after. That is Marten's
+                // order: its inline projection reads the database before the commit's operations run.
+                set.CapturingPreImages = true;
                 foreach (var change in pending)
                 {
                     change(set);
                 }
+
+                set.CapturingPreImages = false;
 
                 // jasperfx#1343: before this session's own events are appended, so only someone else's commit
                 // can move a boundary this session read
@@ -980,6 +995,32 @@ internal class InMemoryChangeSet : IDocumentChangeSet
 
     internal void RecordDeleted(Type documentType, object? id)
         => _deleted.Add(new InMemoryDeletion(documentType, id));
+
+    // marten#6513: what a document the session itself stored held before this commit, keyed by the storage bucket's
+    // instance and the id. An inline projection reads that, not the session's write, as Marten's inline projection
+    // reads the database before the commit's own writes run.
+    private Dictionary<(object Bucket, object Id), object?>? _preImages;
+
+    /// <summary>True while the session's own pending changes are applied, so their pre-images are recorded.</summary>
+    internal bool CapturingPreImages { get; set; }
+
+    /// <summary>Record what <paramref name="bucket" /> held under <paramref name="id" /> before the session's write.
+    /// The first write in the commit wins.</summary>
+    internal void RecordPreImage(object bucket, object id, object? before)
+    {
+        _preImages ??= new Dictionary<(object, object), object?>();
+        _preImages.TryAdd((bucket, id), before);
+    }
+
+    /// <summary>What an inline projection reads for a document the session itself stored in this commit.</summary>
+    internal bool TryFindPreImage(object bucket, object id, out object? before)
+    {
+        before = null;
+        return _preImages != null && _preImages.TryGetValue((bucket, id), out before);
+    }
+
+    /// <summary>Once a projection writes the document, its later reads see that write.</summary>
+    internal void ForgetPreImage(object bucket, object id) => _preImages?.Remove((bucket, id));
 }
 
 /// <summary>

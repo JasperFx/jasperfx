@@ -1630,6 +1630,7 @@ nothing new is enrolled.
 |---|---|---|
 | `project_latest_applies_the_appended_event_once`, `project_latest_answers_the_same_when_called_twice`, `project_latest_after_fetch_latest_applies_the_appended_event_once`, `committing_after_project_latest_leaves_the_aggregate_counted_once`, `reads_after_the_commit_include_the_committed_event`, `fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate`, `project_latest_applies_an_event_appended_after_the_commit` | `FetchLatestComplianceBase`, so every lifecycle and stream identity cell; each a theory over a mutable and an immutable counter, and a lightweight and an identity session | `reading_after_fetch_for_writing_in_the_same_session` (marten#6104, marten#6106, polecat#1094) |
 | `project_latest_in_an_identity_session_folds_onto_the_tracked_document_once` (was `project_latest_in_an_identity_session_does_not_fold_onto_the_tracked_document` until marten#6507) | `FetchLatestComplianceBase`, inline cells only | Polecat's `bug_1135_fetch_plan_folds` |
+| `a_pending_store_of_the_inline_document_does_not_survive_project_latest_and_the_commit` (3.43.1) | `FetchLatestComplianceBase`, inline cells only; the identity-session rows need `SupportsIdentitySessions` | marten#6513, from a probe of Marten against PostgreSQL |
 | `project_latest_on_an_async_aggregate_leaves_the_snapshot_to_the_daemon` | `AsyncFetchLatestComplianceBase` | `*fetch_plan_folds` (marten#6145) |
 | `project_latest_on_an_inline_strong_typed_id_aggregate_stores_the_committed_state`, `fetch_latest_on_an_inline_strong_typed_id_aggregate` | `StrongTypedIdentityCompliance` | `*fetch_plan_folds` (marten#6148) |
 | `reading_back_after_an_append_does_not_double_count_the_next_fetch_for_writing` | `AggregateWriteCacheCompliance`, over inline, async and live | `*fetch_plan_folds` (marten#6147) |
@@ -1651,6 +1652,12 @@ to match it:
   pins that call order. The shortcut exists for the read after the commit, which needs no query. No store promises
   that `FetchLatest` shows unsaved events, as the remarks on `fetch_latest_after_fetch_for_writing_and_save_is_not_stale`
   record.
+- *A pending `Store()` of the inline document loses to the commit's inline write* (marten#6513). After `Store()`,
+  an append and `ProjectLatest`, the commit stores the committed snapshot with the pending event folded once, and
+  nothing the `Store()` changed. Marten keeps the `Store()` queued (it ejects the folded instance from its identity map
+  only) and the inline write overwrites it. A store that drops the `Store()` ends with the same row. Without
+  `ProjectLatest`, the inline projection folds onto the tracked instance and the `Store()`'s change is committed.
+  `a_pending_store_of_the_inline_document_does_not_survive_project_latest_and_the_commit` pins the outcome.
 
 **To opt in to the rest**, two seams, both off by default:
 
@@ -1856,6 +1863,12 @@ answers `TimeProvider` with the suite's clock, any type the store implements wit
 with the daemon the fact started. The last is for a store whose progression does not carry a shard's failure, as the
 in-memory store's does not, so its check reads the running agents to see a shard paused at the cap; a store that
 persists the failure columns ignores it.
+
+The parking-cap fact waits until the cap is recorded where the store's check reads it, not just for the shard's
+`Paused` status (jasperfx#1564). With `IEventStore.ExtendedProgressionEnabled` that is the progression row, which the
+`ExtendedProgressionWriter` writes in the background after the agent pauses. Without it, it is the running agent's
+`Failure`, which the agent sets before its status. Waiting on the status alone raced in Marten's CI: the probe read
+Degraded before the row carried `ParkedLimitReached`.
 
 The high-water facts judge the store-global mark by the sequence gap, the one signal every store has. A store that
 judges by a poll time its agent re-stamps every cycle (Fisher's `HighWaterLivenessInterval`, Marten's per-tenant rows)

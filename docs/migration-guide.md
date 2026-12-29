@@ -1,6 +1,19 @@
 # Migration Guide
 
-## Next Release
+## Key Changes in 3.43.1
+
+Two fixes in `JasperFx.Events.ComplianceTests`, and one change to the in-memory store. The other runtime packages are unchanged apart from the version.
+
+* **A pending `Store()` of an inline document doesn't survive `ProjectLatest` and the commit** ([marten#6513](https://github.com/JasperFx/marten/issues/6513)). The new `FetchLatestComplianceBase` fact `a_pending_store_of_the_inline_document_does_not_survive_project_latest_and_the_commit` pins Marten's behaviour, which every store follows. It runs on the inline cells, with no new flag. Its identity-session rows need `SupportsIdentitySessions`.
+  * The session stores a counter document with a count no event set. It then appends to the stream and calls `ProjectLatest`, then commits.
+  * In an identity session the stored instance is the tracked one, so `ProjectLatest` folds onto it. In a lightweight session, `ProjectLatest` folds onto the committed state.
+  * After the commit the database holds the committed snapshot with the pending event folded once. The `Store()`'s change is gone, because the commit's inline write lands after it.
+  * Marten keeps the `Store()` queued and the inline write overwrites it. A store that drops the `Store()` when it ejects the folded instance ends with the same row, and passes.
+  * The in-memory store (`JasperFx.Events.InMemory`) now does the same. At the commit, an inline projection reads a document the session stored itself as it was before the commit, and its write lands after the session's. It used to fold onto the session's `Store()`. This is the only runtime change in 3.43.1.
+
+* **The parking-cap health check fact no longer races** ([#1564](https://github.com/JasperFx/jasperfx/issues/1564)). `the_parked_identities_check_is_unhealthy_while_a_shard_is_paused_at_the_parking_cap` used to wait only for the shard's `Paused` status. It now also waits until the cap is recorded where the check reads it. With extended progression on, that's the progression row; without it, it's the running agent's `Failure`. Under CI load, Marten's background progression write could land after the probe, and the probe read `Degraded`.
+
+## Key Changes in 3.43.0
 
 * **The `ProjectLatest` and `FetchLatest` shared facts follow Marten's fold-in-place behaviour** ([marten#6507](https://github.com/JasperFx/marten/issues/6507)). It is a performance optimization, and every store is expected to match it. A store whose `ProjectLatest` reads a fresh instance fails these facts until it changes.
   * `ProjectLatest` folds the pending events onto the instance the session already holds: the write handle's `stream.Aggregate`, or on an inline aggregate the document the session tracks. A mutable aggregate (`void Apply`) shows the pending events afterwards; an immutable one doesn't. The store then lets go of that instance, so the next read and the commit apply the events once. `project_latest_applies_the_appended_event_once` asserts this.

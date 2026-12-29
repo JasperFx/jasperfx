@@ -66,6 +66,7 @@ internal sealed class InMemoryProjectionStorage<TDoc, TId> : IProjectionStorage<
         var document = (object)snapshot!;
         var storage = _store.StorageFor(typeof(TDoc), tenantId);
         var existed = storage.ContainsKey(key) && !_store.IsDeleted(typeof(TDoc), scope(tenantId), key);
+        _changes.ForgetPreImage(storage, key);
 
         // A copy, as the session stores one: what is stored must not change if the projection's instance does
         storage[key] = InMemoryDocumentStore.Copy<TDoc>(document)!;
@@ -88,6 +89,7 @@ internal sealed class InMemoryProjectionStorage<TDoc, TId> : IProjectionStorage<
 
     public void Delete(TId identity, string tenantId)
     {
+        forgetPreImage(identity, tenantId);
         _store.Remove(typeof(TDoc), tenantId, identity!);
         _changes.RecordDeleted(typeof(TDoc), identity);
     }
@@ -97,6 +99,7 @@ internal sealed class InMemoryProjectionStorage<TDoc, TId> : IProjectionStorage<
     public void HardDelete(TDoc snapshot, string tenantId)
     {
         var id = Identity(snapshot);
+        forgetPreImage(id, tenantId);
         _store.HardRemove(typeof(TDoc), tenantId, id!);
         _changes.RecordDeleted(typeof(TDoc), id);
     }
@@ -104,6 +107,7 @@ internal sealed class InMemoryProjectionStorage<TDoc, TId> : IProjectionStorage<
     // jasperfx#1201: a per-identity rebuild clears the identity outright before it writes the re-fold
     public void HardDeleteById(TId identity)
     {
+        forgetPreImage(identity, TenantId);
         _store.HardRemove(typeof(TDoc), TenantId, identity!);
         _changes.RecordDeleted(typeof(TDoc), identity);
     }
@@ -140,11 +144,27 @@ internal sealed class InMemoryProjectionStorage<TDoc, TId> : IProjectionStorage<
     }
 
     private TDoc? load(TId id, string tenantId)
-        => _store.StorageFor(typeof(TDoc), tenantId).TryGetValue(id!, out var stored)
-           && stored is TDoc
-           && !_store.IsDeleted(typeof(TDoc), scope(tenantId), id!)
+    {
+        var bucket = _store.StorageFor(typeof(TDoc), tenantId);
+
+        // marten#6513: a document the committing session stored itself reads as it was before the commit, until this
+        // projection writes it
+        if (_changes.TryFindPreImage(bucket, id!, out var before))
+        {
+            return before is TDoc ? InMemoryDocumentStore.Copy<TDoc>(before) : default;
+        }
+
+        return bucket.TryGetValue(id!, out var stored)
+               && stored is TDoc
+               && !_store.IsDeleted(typeof(TDoc), scope(tenantId), id!)
             ? InMemoryDocumentStore.Copy<TDoc>(stored)
             : default;
+    }
+
+    private void forgetPreImage(object? id, string tenantId)
+    {
+        if (id != null) _changes.ForgetPreImage(_store.StorageFor(typeof(TDoc), tenantId), id);
+    }
 
     private string scope(string tenantId) => _store.ScopeFor(typeof(TDoc), tenantId);
 }

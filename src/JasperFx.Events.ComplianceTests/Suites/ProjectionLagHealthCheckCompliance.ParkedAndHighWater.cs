@@ -257,6 +257,36 @@ public abstract partial class ProjectionLagHealthCheckCompliance<TFixture, TOper
         }
     }
 
+    /// <summary>
+    /// jasperfx#1564: true once the shard is paused AND the pause is recorded as
+    /// <see cref="ShardFailureCategory.ParkedLimitReached" /> where the store's check reads it. A store with extended
+    /// progression (Marten) reads the progression row, which <see cref="ExtendedProgressionWriter" /> writes in the
+    /// background after the agent flips to Paused, so under CI load the status alone came first and the probe read
+    /// Degraded. A store without it (the in-memory store) reads the running agent, whose failure is set before its status.
+    /// </summary>
+    private async Task<bool> theCapIsRecordedAsync(string shard)
+    {
+        if (_daemon!.StatusFor(shard) != AgentStatus.Paused) return false;
+
+        if (!EventStore.ExtendedProgressionEnabled)
+        {
+            return _daemon.CurrentAgents().Any(x =>
+                x.Name.Identity == shard && x.Failure?.Category == ShardFailureCategory.ParkedLimitReached);
+        }
+
+        foreach (var database in await EventStore.AllDatabases())
+        {
+            var progress = await database.AllProjectionProgress(Cancellation);
+            if (progress.Any(x =>
+                    x.ShardName == shard && x.Failure?.Category == ShardFailureCategory.ParkedLimitReached))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     [Fact]
     public async Task the_parked_identities_check_is_healthy_with_nothing_parked()
     {
@@ -365,8 +395,8 @@ public abstract partial class ProjectionLagHealthCheckCompliance<TFixture, TOper
             (await ProbeAsync<ParkedIdentityHealthCheck>(registration)).Status.ShouldBe(HealthStatus.Degraded);
 
             await PoisonAsync([second]);
-            await EventuallyAsync(() => Task.FromResult(_daemon.StatusFor(shard) == AgentStatus.Paused),
-                "the shard never paused at the parking cap");
+            await EventuallyAsync(() => theCapIsRecordedAsync(shard),
+                "the shard never paused at the parking cap, or the pause was never recorded as ParkedLimitReached");
 
             var result = await ProbeAsync<ParkedIdentityHealthCheck>(registration);
             result.Status.ShouldBe(HealthStatus.Unhealthy);
