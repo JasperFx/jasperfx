@@ -152,6 +152,24 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
     }
 
+    // After a start that left no agent: throw when it was refused on purpose. Every start by name comes through here,
+    // whether it asked with a ShardName or with its text. A shard that has an agent, or that this daemon is rebuilding
+    // right now, is no refusal, and what is recorded for it may be older.
+    private void throwIfRefused(ShardName name)
+    {
+        if (_agents.TryFind(name.Identity, out _) || IsRebuilding(name)) return;
+        if (!_lastStartFailures.TryFind(name.Identity, out var cause) ||
+            cause is not ShardStartException { WasReportedByDaemon: true })
+        {
+            return;
+        }
+
+        var abandoned = _reportedRebuildRefusals.TryGetValue(name.Identity, out var reported) &&
+                        reported.State == RebuildByIdentityState.Abandoned;
+        throw new ShardStartException(name.Identity, abandoned ? describeAbandonedRebuild : describeUnfinishedRebuild,
+            ShardStartFailureReason.RebuildIncomplete);
+    }
+
     public Task ResumeRebuildAsync(string projectionName, string? tenantId, CancellationToken token)
         => ResumeRebuildAsync(projectionName, tenantId, 5.Minutes(), token);
 

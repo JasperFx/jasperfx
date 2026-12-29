@@ -145,9 +145,9 @@ public class RebuildByIdentityTests
         source.DocumentsOf("t1").ShouldBe(one, ignoreOrder: true);
         source.DocumentsOf("t2").ShouldBe(two, ignoreOrder: true);
 
-        // One batch per page, and never the progression
+        // One batch per page, never the progression, and always with the page's events
         source.Ranges.Count.ShouldBe(5);
-        source.Ranges.ShouldAllBe(x => !x.WritesProgression);
+        source.Ranges.ShouldAllBe(x => !x.WritesProgression && x.Events != null);
     }
 
     [Fact]
@@ -259,8 +259,8 @@ public class RebuildByIdentityTests
         source.Add("t1", 3);
         source.Seed(shardOf("t1"), 7, RebuildByIdentityState.Rebuilding, done: 1);
 
-        // The start that doesn't throw, which is the one a coordinator makes
-        for (var i = 0; i < 3; i++) await harness.Daemon.StartAgentAsync(shardOf("t1").Identity, Cancellation);
+        // The start by name, which is the one a coordinator makes
+        for (var i = 0; i < 3; i++) await refusedAsync();
 
         logger.Count(LogLevel.Warning, "is not started").ShouldBe(1);
         logger.Count(LogLevel.Debug, "is not started").ShouldBe(2);
@@ -272,10 +272,44 @@ public class RebuildByIdentityTests
 
         // Another state is news
         await harness.Daemon.AbandonRebuildAsync(Projection, "t1", Cancellation);
-        for (var i = 0; i < 2; i++) await harness.Daemon.StartAgentAsync(shardOf("t1").Identity, Cancellation);
+        for (var i = 0; i < 2; i++) await refusedAsync();
 
         logger.Count(LogLevel.Warning, "is not started").ShouldBe(2);
         logger.Messages(LogLevel.Warning, "is not started").Last().ShouldContain("was abandoned");
+        harness.Daemon.CurrentAgents().ShouldBeEmpty();
+
+        Task refusedAsync() => Should.ThrowAsync<ShardStartException>(() =>
+            harness.Daemon.StartAgentAsync(shardOf("t1").Identity, Cancellation));
+    }
+
+    // marten#6518: the start by text returned as if it had started the shard, where the one by ShardName threw
+    [Theory]
+    [InlineData(RebuildByIdentityState.Rebuilding, "ResumeRebuildAsync()")]
+    [InlineData(RebuildByIdentityState.Abandoned, "was abandoned")]
+    public async Task both_ways_to_start_a_shard_refuse_an_unfinished_rebuild_alike(RebuildByIdentityState state,
+        string expected)
+    {
+        var (harness, source) = aStore(["t1"]);
+        await using var _ = harness;
+        source.Add("t1", 3);
+        source.Seed(shardOf("t1"), 7, state, done: 1);
+        source.Seed(shardOf(null), 7, state, done: 1);
+
+        foreach (var shard in new[] { shardOf("t1"), shardOf(null) })
+        {
+            var byName = await Should.ThrowAsync<ShardStartException>(() =>
+                harness.Daemon.StartAgentAsync(shard, Cancellation));
+            var byText = await Should.ThrowAsync<ShardStartException>(() =>
+                harness.Daemon.StartAgentAsync(shard.Identity, Cancellation));
+
+            byText.Reason.ShouldBe(ShardStartFailureReason.RebuildIncomplete);
+            byText.Message.ShouldContain(expected);
+            (byText.Reason, byText.Message).ShouldBe((byName.Reason, byName.Message));
+        }
+
+        // By the projection's name alone too
+        (await Should.ThrowAsync<ShardStartException>(() => harness.Daemon.StartAgentAsync(Projection, Cancellation)))
+            .Reason.ShouldBe(ShardStartFailureReason.RebuildIncomplete);
         harness.Daemon.CurrentAgents().ShouldBeEmpty();
     }
 
@@ -875,6 +909,21 @@ public class RebuildByIdentityTests
         ((NamedCount)source.Documents[("*DEFAULT*", "blue")]).Sequences.ShouldBe([2, 4]);
     }
 
+    // marten#6518: a store had to find the projection by its name to know whether to read the tags
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task the_request_says_whether_the_projection_reads_the_tags(bool readsTags)
+    {
+        var (harness, source) = aStore(["t1"], alter: x => x.IncludeEventTags = readsTags);
+        await using var _ = harness;
+        source.Add("t1", 1);
+
+        await harness.Daemon.RebuildProjectionAsync(Projection, "t1", Timeout, Cancellation);
+
+        source.Requests.ShouldHaveSingleItem().IncludeEventTags.ShouldBe(readsTags);
+    }
+
     private static Event<Counted> counted(Guid stream, string counter, long sequence)
         => new(new Counted(counter)) { StreamId = stream, Sequence = sequence, TenantId = "*DEFAULT*" };
 
@@ -935,6 +984,7 @@ public class RebuildByIdentityTests
         public Dictionary<(string TenantId, object Id), object> Documents { get; } = new();
         public List<EventRange> Ranges { get; } = [];
         public List<string> Calls { get; } = [];
+        public List<RebuildByIdentityRequest> Requests { get; } = [];
         public List<Exception> Failures { get; } = [];
         public int HoldLoadsUntil { get; set; }
         public int PeakLoads { get; private set; }
@@ -1081,6 +1131,7 @@ public class RebuildByIdentityTests
             lock (_lock)
             {
                 Calls.Add("prepare");
+                Requests.Add(request);
                 var resumed = plansOf(request.Shard).Count > 0 &&
                               plansOf(request.Shard).All(x => x.State == RebuildByIdentityState.Rebuilding);
                 if (!resumed) Seed(request.Shard, request.Ceiling, RebuildByIdentityState.Rebuilding, 0);

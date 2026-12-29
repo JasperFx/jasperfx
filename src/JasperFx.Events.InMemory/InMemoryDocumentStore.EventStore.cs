@@ -225,6 +225,15 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
         EventRange range, IEventDatabase database, ShardExecutionMode mode, AsyncOptions projectionOptions,
         CancellationToken token)
     {
+        // jasperfx#1321: the reference store holds a rebuild page's range to the contract of WritesProgression, so
+        // that a store may read the events without looking
+        if (range is { WritesProgression: false, Events: null })
+        {
+            throw new ArgumentException(
+                $"The range of a page of a rebuild by identity has its events, or an empty list, and this one of '{range.ShardName.Identity}' has none.",
+                nameof(range));
+        }
+
         var batch = new Daemon.InMemoryProjectionBatch(this, mode);
         await batch.RecordProgress(range).ConfigureAwait(false);
         return batch;

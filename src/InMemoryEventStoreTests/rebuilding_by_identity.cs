@@ -358,7 +358,7 @@ public class rebuilding_by_identity : IAsyncLifetime
 
         async Task commitAsync(RebuildByIdentityPlan plan, RebuildIdentityTicket ticket)
         {
-            var range = new EventRange(theShard, 2) { WritesProgression = false };
+            var range = new EventRange(theShard, 2) { WritesProgression = false, Events = [] };
             await using var batch = await theStore.StartProjectionBatchAsync(range, theDatabase,
                 ShardExecutionMode.Rebuild, new AsyncOptions(), Cancellation);
             source.EnlistCompletion(batch, plan, [new RebuildIdentityOutcome(ticket, 1)]);

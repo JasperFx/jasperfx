@@ -106,6 +106,35 @@ public partial class RebuildByIdentityBalanceProjection : ComplianceBalanceProje
     }
 }
 
+/// <summary>A single-stream projection over string-keyed streams, for a store with <c>StreamIdentity.AsString</c>.</summary>
+public partial class RebuildByIdentityQuestProjection : ComplianceStringPartyProjectionBase
+{
+    public const string ProjectionName = "RebuildByIdentityQuest";
+
+    /// <summary>Stream keys whose <see cref="StringMonsterSlain" /> events throw when applied.</summary>
+    public static readonly ConcurrentDictionary<string, bool> Poisoned = new();
+
+    public RebuildByIdentityQuestProjection()
+    {
+        Name = ProjectionName;
+        Options.RebuildStrategy = RebuildStrategy.ByIdentity;
+        Options.RebuildByIdentityPageSize = 2;
+    }
+
+    public static StringQuestParty Create(IEvent<StringQuestStarted> @event)
+        => new() { Id = @event.StreamKey!, Name = @event.Data.Name };
+
+    public void Apply(IEvent<StringMonsterSlain> @event, StringQuestParty party)
+    {
+        if (Poisoned.ContainsKey(@event.StreamKey!))
+        {
+            throw new InvalidOperationException($"Stream {@event.StreamKey} is poisoned");
+        }
+
+        party.MonstersSlain.Add(@event.Data.Name);
+    }
+}
+
 #endregion
 
 /// <summary>
@@ -176,6 +205,17 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         var balances = new RebuildByIdentityBalanceProjection();
         balances.Options.TeardownDataOnRebuild = false;
         config.AddProjection(balances, ProjectionLifecycle.Async);
+    };
+
+    private static readonly Action<ComplianceStoreConfig> _stringConfiguration = config =>
+    {
+        config.SchemaName = "compliance_rebuild_by_identity_string";
+        config.StreamIdentity = StreamIdentity.AsString;
+
+        config.AddEventType<StringQuestStarted>();
+        config.AddEventType<StringMonsterSlain>();
+
+        config.AddProjection(new RebuildByIdentityQuestProjection(), ProjectionLifecycle.Async);
     };
 
     // A grouping that can't be turned around, so there is no way to list its identities
@@ -854,7 +894,8 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
     private async Task commitPageAsync(IRebuildByIdentitySource source, RebuildByIdentityPlan plan,
         params RebuildIdentityTicket[] tickets)
     {
-        var range = new EventRange(plan.Shard, plan.Ceiling) { WritesProgression = false };
+        // With its events, as the daemon builds one: here a page whose identities have none
+        var range = new EventRange(plan.Shard, plan.Ceiling) { WritesProgression = false, Events = [] };
         await using var batch = await Store.StartProjectionBatchAsync(range, await theDatabaseAsync(),
             ShardExecutionMode.Rebuild, new AsyncOptions(), Cancellation);
         source.EnlistCompletion(batch, plan, tickets.Select(x => new RebuildIdentityOutcome(x, 1)).ToArray());
@@ -962,6 +1003,138 @@ public abstract class RebuildByIdentityCompliance<TFixture, TOperations, TQueryS
         // And the new one goes on as if nothing had happened
         await commitPageAsync(source, replacement, ticket);
         (await statusAsync(Counter)).ShouldNotBeNull().Completed.ShouldBe(1);
+    }
+
+    #endregion
+
+    #region string stream identities
+
+    private const string Quest = RebuildByIdentityQuestProjection.ProjectionName;
+
+    // Oldest first. A key is taken as it is: one that reads as a Guid is not written another way, and one with a quote,
+    // a slash or a space is no different from any other.
+    private async Task<string[]> questsAsync()
+    {
+        var unique = Guid.NewGuid().ToString("N");
+        string[] keys = [$"quest/{unique}-01", unique, $"o'quest {unique}", $"quest-{unique}", $"quest-{unique}-1"];
+
+        for (var i = 0; i < keys.Length; i++)
+        {
+            await using var session = OpenSession();
+            EventsFor(session).StartStream(keys[i], new StringQuestStarted($"quest {i}"),
+                new StringMonsterSlain($"first of {i}"), new StringMonsterSlain($"second of {i}"));
+            await SaveChangesAsync(session);
+        }
+
+        return keys;
+    }
+
+    private async Task<StringQuestParty?> partyAsync(string key)
+    {
+        await using var session = OpenSession();
+        return await LoadDocumentAsync<StringQuestParty>(session, key);
+    }
+
+    private async Task theQuestsAreCompleteAsync(string[] keys)
+    {
+        for (var i = 0; i < keys.Length; i++)
+        {
+            var party = (await partyAsync(keys[i])).ShouldNotBeNull($"stream '{keys[i]}' has no document");
+            party.Name.ShouldBe($"quest {i}");
+            party.MonstersSlain.ShouldBe([$"first of {i}", $"second of {i}"], $"stream '{keys[i]}'");
+        }
+    }
+
+    [Fact]
+    public async Task string_keyed_streams_are_rebuilt()
+    {
+        SkipUnlessSupported();
+        await reconfigureAsync(_stringConfiguration);
+
+        var keys = await questsAsync();
+        var daemon = await aCaughtUpDaemonAsync();
+        var ceiling = await progressAsync(Quest);
+        await using (var session = OpenSession())
+        {
+            foreach (var key in keys)
+            {
+                StoreDocument(session, new StringQuestParty { Id = key, Name = "wrong", MonstersSlain = ["nobody"] });
+            }
+
+            await SaveChangesAsync(session);
+        }
+
+        await daemon.RebuildProjectionAsync(Quest, _timeout, Cancellation);
+
+        await theQuestsAreCompleteAsync(keys);
+        (await progressAsync(Quest)).ShouldBe(ceiling);
+        var status = (await statusAsync(Quest)).ShouldNotBeNull();
+        (status.State, status.Total, status.Completed).ShouldBe((RebuildByIdentityState.Completed, 5, 5));
+    }
+
+    [Fact]
+    public async Task an_interrupted_rebuild_of_string_keyed_streams_resumes()
+    {
+        SkipUnlessSupported();
+        await reconfigureAsync(_stringConfiguration);
+
+        var keys = await questsAsync();
+        var daemon = await aCaughtUpDaemonAsync();
+
+        // Pages of two, newest first: the third page is never reached, and the second fails
+        RebuildByIdentityQuestProjection.Poisoned[keys[2]] = true;
+        try
+        {
+            await Should.ThrowAsync<Exception>(() => daemon.RebuildProjectionAsync(Quest, _timeout, Cancellation));
+        }
+        finally
+        {
+            RebuildByIdentityQuestProjection.Poisoned.TryRemove(keys[2], out _);
+        }
+
+        (await statusAsync(Quest)).ShouldNotBeNull().Completed.ShouldBe(2);
+        (await partyAsync(keys[4])).ShouldNotBeNull();
+        (await partyAsync(keys[3])).ShouldNotBeNull();
+        foreach (var key in keys.Take(3)) (await partyAsync(key)).ShouldBeNull();
+
+        await daemon.ResumeRebuildAsync(Quest, null, _timeout, Cancellation);
+
+        await theQuestsAreCompleteAsync(keys);
+        (await statusAsync(Quest)).ShouldNotBeNull().State.ShouldBe(RebuildByIdentityState.Completed);
+    }
+
+    [Fact]
+    public async Task a_ticket_of_a_string_keyed_stream_is_its_key()
+    {
+        SkipUnlessSupported();
+        await reconfigureAsync(_stringConfiguration);
+
+        var keys = await questsAsync();
+        await aCaughtUpDaemonAsync();
+        await StopDaemonAsync();
+
+        var source = EventStore.RebuildByIdentitySourceFor(await theDatabaseAsync());
+        var request = new RebuildByIdentityRequest(shardFor(Quest), await progressAsync(Quest),
+            IdentityAccess.SingleStream)
+        {
+            IdentityType = typeof(string),
+            EventTypes = [typeof(StringQuestStarted), typeof(StringMonsterSlain)]
+        };
+
+        var plan = (await source.PrepareAsync(request, Cancellation)).ShouldHaveSingleItem();
+        var tickets = await source.NextIdentitiesAsync(plan, null, 10, Cancellation);
+        tickets.Select(x => x.Identity).ShouldBe(keys.Reverse());
+
+        var loaded = await source.LoadEventsAsync(plan, tickets, Cancellation);
+        loaded.Select(x => x.Ticket).ShouldBe(tickets);
+        foreach (var (ticket, events) in loaded)
+        {
+            events.Count.ShouldBe(3, $"stream '{ticket.Identity}'");
+            events.ShouldAllBe(x => x.StreamKey == ticket.Identity);
+        }
+
+        await commitPageAsync(source, plan, tickets.Take(4).ToArray());
+        (await source.NextIdentitiesAsync(plan, null, 10, Cancellation)).ShouldBe([tickets[4]]);
     }
 
     #endregion

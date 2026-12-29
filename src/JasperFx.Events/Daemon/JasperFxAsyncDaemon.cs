@@ -811,11 +811,21 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             var shardNames = _store.AllShards().Where(x => x.Name.Name.EqualsIgnoreCase(shardName)).ToArray();
             if (shardNames.Any())
             {
+                // jasperfx#1321: one refused shard doesn't keep the projection's others from starting
+                ShardStartException? refused = null;
                 foreach (var name in shardNames)
                 {
-                    await startAgentAsync(name.Name.Identity, followInRebuildMode, token).ConfigureAwait(false);
+                    try
+                    {
+                        await startAgentAsync(name.Name.Identity, followInRebuildMode, token).ConfigureAwait(false);
+                    }
+                    catch (ShardStartException e) when (e.WasReportedByDaemon)
+                    {
+                        refused ??= e;
+                    }
                 }
 
+                if (refused != null) throw refused;
                 return;
             }
         }
@@ -827,7 +837,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         if (shard != null)
         {
             await assertReleasedAsync(shard.Name, shard.Options, token).ConfigureAwait(false);
-            await startShardAsync(shard, followInRebuildMode).ConfigureAwait(false);
+            if (!await startShardAsync(shard, followInRebuildMode).ConfigureAwait(false)) throwIfRefused(shard.Name);
             return;
         }
 
@@ -893,6 +903,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 // Reconcile the polled-tenant set so a failed start doesn't leave the coordinator
                 // polling (and persisting high-water rows for) a tenant with no agent on this node.
                 syncTenantPolling();
+                throwIfRefused(baseShard.Name.ForTenant(requested.TenantId));
             }
 
             return;
@@ -933,17 +944,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         // got a bare Exception with no context and wedged in a permanent retry loop with no way to see why.
         // If a start attempt actually faulted, attach that cause; otherwise surface the daemon state that
         // explains the miss instead of masking it.
+        // A refusal has already been thrown by startAgentAsync(), see throwIfRefused().
         if (_lastStartFailures.TryFind(name.Identity, out var cause))
         {
-            // jasperfx#1321: a refusal carries its own reason
-            if (cause is ShardStartException { Reason: ShardStartFailureReason.RebuildIncomplete } refusal)
-            {
-                var abandoned = _reportedRebuildRefusals.TryGetValue(name.Identity, out var reported) &&
-                                reported.State == RebuildByIdentityState.Abandoned;
-                throw new ShardStartException(name.Identity,
-                    abandoned ? describeAbandonedRebuild : describeUnfinishedRebuild, refusal.Reason);
-            }
-
             throw new ShardStartException(name.Identity, cause);
         }
 

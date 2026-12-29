@@ -219,7 +219,15 @@ internal class ProjectionHost: IProjectionHost
 
         foreach (var projectionName in projectionNames)
         {
-            await daemon.StartAgentAsync(projectionName, _cancellation.Token).ConfigureAwait(false);
+            try
+            {
+                await daemon.StartAgentAsync(projectionName, _cancellation.Token).ConfigureAwait(false);
+            }
+            catch (ShardStartException e) when (e.WasReportedByDaemon)
+            {
+                // jasperfx#1321: stopped on purpose, which says nothing about the other projections
+                AnsiConsole.MarkupLine($"[yellow]{e.Message.EscapeMarkup()}[/]");
+            }
         }
     }
 

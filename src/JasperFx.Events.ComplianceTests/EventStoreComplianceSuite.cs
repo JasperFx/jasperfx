@@ -241,34 +241,52 @@ public abstract class EventStoreComplianceSuite<TFixture, TOperations, TQuerySes
     /// the aggregate cache -- and moves its <see cref="ISubscriptionAgent.Position" />. A fact that asks the daemon about
     /// that in-process state right after the store says it caught up, such as
     /// <see cref="IProjectionDaemon.IsIdentityParked" />, raced that window, and lost it about one run in seventy on the
-    /// in-memory store. The position moves after the batch's in-process state is published, so a shard at the highest
-    /// sequence has published all of it.
+    /// in-memory store. The position moves after the batch's in-process state is published, so a shard at its own stored
+    /// progression has published all of it.
+    /// <para>
+    /// Each shard is held against its own progression and not against the highest sequence of the database. With
+    /// tenant-partitioned events every tenant numbers its own events, so a tenant with fewer of them than another never
+    /// gets to that sequence, and one without any stays at 0 (marten#6518).
+    /// </para>
     /// </remarks>
     protected async Task WaitForTheDaemonToCatchUpAsync(IProjectionDaemon daemon, TimeSpan timeout)
     {
         var deadline = DateTimeOffset.UtcNow.Add(timeout);
         await WaitForNonStaleProjectionDataAsync(timeout).ConfigureAwait(false);
 
-        long highest = 0;
-        foreach (var database in await EventStore.AllDatabases().ConfigureAwait(false))
-        {
-            highest = Math.Max(highest,
-                await database.FetchHighestEventSequenceNumber(Cancellation).ConfigureAwait(false));
-        }
+        // Read once for each shard: the store has caught up, so this is where the shard has to get to
+        var databases = await EventStore.AllDatabases().ConfigureAwait(false);
+        var stored = new Dictionary<string, long>();
 
         while (true)
         {
-            var behind = daemon.CurrentAgents()
-                .Where(x => x.Status == AgentStatus.Running && x.Position < highest)
-                .ToList();
+            var behind = new List<string>();
+            foreach (var agent in daemon.CurrentAgents().Where(x => x.Status == AgentStatus.Running))
+            {
+                if (!stored.TryGetValue(agent.Name.Identity, out var target))
+                {
+                    // A daemon doesn't say which database it runs on, so with several this is the least it can be
+                    target = long.MaxValue;
+                    foreach (var database in databases)
+                    {
+                        target = Math.Min(target,
+                            await database.ProjectionProgressFor(agent.Name, Cancellation).ConfigureAwait(false));
+                    }
+
+                    stored[agent.Name.Identity] = target;
+                }
+
+                var position = agent.Position;
+                if (position < target) behind.Add($"{agent.Name.Identity} at {position} of {target}");
+            }
 
             if (behind.Count == 0) return;
 
             if (DateTimeOffset.UtcNow > deadline)
             {
                 throw new TimeoutException(
-                    $"The daemon's shards did not take in event sequence {highest} within {timeout}: " +
-                    string.Join(", ", behind.Select(x => $"{x.Name.Identity} at {x.Position}")));
+                    $"The daemon's shards did not take in what the store has committed within {timeout}: " +
+                    string.Join(", ", behind));
             }
 
             await Task.Delay(10, Cancellation).ConfigureAwait(false);

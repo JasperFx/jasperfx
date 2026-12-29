@@ -73,7 +73,7 @@ await daemon.ResumeRebuildAsync("Trip", tenantId: null, token);
 await daemon.RebuildProjectionAsync("Trip", token);
 ```
 
-Until you do one of these, the shard doesn't start. `StartAllAsync()` passes over it, and starting it by name throws a `ShardStartException` whose `Reason` is `RebuildIncomplete`. Half of the documents hold every event up to the ceiling and the projection's progress is still 0, so a running shard would apply those events twice.
+Until you do one of these, the shard doesn't start. `StartAllAsync()` passes over it, and so does a projection coordinator. Both overloads of `StartAgentAsync()`, the one that takes a `ShardName` and the one that takes its text, throw a `ShardStartException` whose `Reason` is `RebuildIncomplete`. Half of the documents hold every event up to the ceiling and the projection's progress is still 0, so a running shard would apply those events twice.
 
 The daemon logs the refusal as a warning once for each state it finds the rebuild in, and at Debug after that, however often something asks for the shard. It reads the stored plan every time, because another node may have finished the rebuild in the meantime.
 
@@ -123,6 +123,12 @@ Each running rebuild counts against `MaxConcurrentRebuildsPerDatabase`, by ident
 A store implements `IRebuildByIdentitySource`, which owns the stored plan and the queue and knows how to find identities and their events. It returns it from `IEventStore.RebuildByIdentitySourceFor()`. Its projection batch must not write progress for a range whose `WritesProgression` is false. `RebuildByIdentityCompliance` in JasperFx.Events.ComplianceTests checks the result.
 
 `PrepareAsync()` returns the plans of a rebuild, one for each tenant with identities, which is a single plan everywhere but under conjoined tenancy. Seed all of them together, without a round trip per tenant, and let none become `Rebuilding` before every queue is complete. `CompleteAsync()` gets all of them and finishes the shard in one transaction. `ReadRebuildByIdentityStatusAsync()` is read before every shard start, so make it one aggregate over the shard's plan rows.
+
+`LoadEventsAsync()` applies what your event loader applies to the projection. Everything it needs is on `RebuildByIdentityRequest`: the event types, the stream type, archived events, the error handling, and `IncludeEventTags`, which says to read the events' DCB tags too. There is no need to look the projection up by its name.
+
+The batch a page is written in is started like any other, with an `EventRange`. For a page its `Events` are the events of the page's identities, and an empty list when they have none. They are never null.
+
+`EnlistCompletion()` gets the batch as an `IProjectionBatch`, and casting it to your store's own batch class is the expected way to add to its transaction. The daemon only passes batches that your store's `StartProjectionBatchAsync()` returned.
 
 Five rules of the contract are easy to get wrong:
 

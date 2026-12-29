@@ -131,11 +131,19 @@ public interface IRebuildByIdentitySource
     /// ticket of another tenant: its ordinal is in this plan's queue too, and stands for another identity there.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The ticket alone doesn't say which plan a page belongs to. A rebuild that starts over seeds its queue from the
     /// first ordinal again, so the tickets of the plan it replaced are pending in the new one too, up to another
     /// ceiling. A page of the old plan that committed there would leave a document short of the events between the
     /// two ceilings, with nothing to show for it. So the check is on the plan as well:
     /// <see cref="RebuildByIdentityPlan.IsSamePlanAs" /> against the stored row, in the same transaction.
+    /// </para>
+    /// <para>
+    /// Cast <paramref name="batch" /> to the store's own batch class. It is always one that this store's
+    /// <c>StartProjectionBatchAsync()</c> returned, so the cast is safe, and it is needed however the batch is typed
+    /// here: adding a statement to its transaction is a member of the store's class, not of
+    /// <see cref="IProjectionBatch{TOperations,TQuerySession}" />.
+    /// </para>
     /// </remarks>
     void EnlistCompletion(IProjectionBatch batch, RebuildByIdentityPlan plan,
         IReadOnlyList<RebuildIdentityOutcome> outcomes);
@@ -206,6 +214,13 @@ public sealed record RebuildByIdentityRequest(ShardName Shard, long Ceiling, Ide
 
     /// <summary>The projection reads archived events too.</summary>
     public bool IncludeArchivedEvents { get; init; }
+
+    /// <summary>
+    /// The projection reads the events' DCB tags (<see cref="EventFilterable.IncludeEventTags" />), so
+    /// <see cref="IRebuildByIdentitySource.LoadEventsAsync" /> returns the events with their tags, as the store's event
+    /// loader does for the shard.
+    /// </summary>
+    public bool IncludeEventTags { get; init; }
 
     /// <summary>
     /// The store's rebuild error handling, for events that can't be read: skipped and reported on

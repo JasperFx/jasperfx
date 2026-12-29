@@ -129,6 +129,7 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
             EventTypes = _projection.IncludedEventTypes.ToArray(),
             StreamType = _projection.StreamType,
             IncludeArchivedEvents = _projection.IncludeArchivedEvents,
+            IncludeEventTags = _projection.IncludeEventTags,
             ErrorHandling = request.ErrorHandling
         }, stopping).ConfigureAwait(false);
 
