@@ -98,6 +98,8 @@ public class ShardStartFailureReasonTests
     [InlineData(ShardStartFailureReason.Unknown)]
     [InlineData(ShardStartFailureReason.AgentPaused)]
     [InlineData(ShardStartFailureReason.ShardNotRegistered)]
+    [InlineData(ShardStartFailureReason.RebuildIncomplete)] // jasperfx#1321
+    [InlineData(ShardStartFailureReason.DefinitionChanged)] // marten#6006
     public void nothing_else_is_transient(ShardStartFailureReason reason)
     {
         // ShardNotRegistered is the one that matters: retrying it is the permanent retry loop of

@@ -6,6 +6,7 @@ using JasperFx.Core;
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Daemon.HighWater;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Definitions;
 using JasperFx.Events.Subscriptions;
 using Microsoft.Extensions.Logging;
 using Timer = System.Timers.Timer;
@@ -421,8 +422,24 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             // marten#6006: the store's own step before a shard starts, where one that tracks projection definitions
             // compares the running definition with the stored one. After the refusals above and the ones the callers
             // make (a held version, an unfinished rebuild by identity), so a shard that is refused is not evaluated
-            // as well. A throw is a failed start of this shard alone, handled below like any other.
-            await _store.BeforeShardStartAsync(Database, agent.Name, mode, _cancellation.Token).ConfigureAwait(false);
+            // as well. A throw is a failed start of this shard alone, handled below like any other, unless it is the
+            // refusal of a changed definition.
+            try
+            {
+                await _store.BeforeShardStartAsync(Database, agent.Name, mode, _cancellation.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (ProjectionDefinitionChangedException refusal)
+            {
+                // Nothing of the agent has started yet, and the caller disposes it
+                recordDefinitionRefusal(agent.Name, refusal);
+                return false;
+            }
+
+            if (!_reportedDefinitionRefusals.IsEmpty)
+            {
+                _reportedDefinitionRefusals.TryRemove(agent.Name.Identity, out var _);
+            }
 
             var highWaterMark = HighWaterMark();
 

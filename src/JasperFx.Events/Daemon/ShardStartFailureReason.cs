@@ -86,5 +86,15 @@ public enum ShardStartFailureReason
     ///     leaves the projection empty: a plain rebuild is then the only way on, because the shard would otherwise
     ///     apply every event from the first one with side effects.
     /// </summary>
-    RebuildIncomplete
+    RebuildIncomplete,
+
+    /// <summary>
+    ///     The store refused to start the shard, because the definition of its projection changed without a new
+    ///     version (marten#6006), so its documents would become a mix of two definitions. The store's
+    ///     <see cref="Projections.Definitions.ProjectionDefinitionChangedException" /> is the
+    ///     <see cref="Exception.InnerException" /> and says what changed. Not transient: rebuild the projection, give
+    ///     it a new version, or accept the definition with
+    ///     <see cref="IEventStore.AcceptProjectionDefinitionAsync" />.
+    /// </summary>
+    DefinitionChanged
 }

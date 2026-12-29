@@ -77,6 +77,8 @@ Until you do one of these, the shard doesn't start. `StartAllAsync()` passes ove
 
 The daemon logs the refusal as a warning once for each state it finds the rebuild in, and at Debug after that, however often something asks for the shard. It reads the stored plan every time, because another node may have finished the rebuild in the meantime.
 
+A store can refuse a shard for one more reason, a [changed projection definition](/events/projection-definitions#a-refused-shard), with the `Reason` `DefinitionChanged`. An unfinished rebuild is checked first.
+
 Like a rebuild, resuming doesn't start the shard afterwards.
 
 ### Giving it up

@@ -1466,6 +1466,13 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     ///     <see cref="Exception.InnerException" />. The next start asks again.
     ///     </para>
     ///     <para>
+    ///     To refuse a shard on purpose, throw a
+    ///     <see cref="Projections.Definitions.ProjectionDefinitionChangedException" />. The reason is then
+    ///     <see cref="ShardStartFailureReason.DefinitionChanged" />, with that exception inside, so a caller can tell
+    ///     it from a fault. It is logged as a warning once for each description and not as an error on every
+    ///     attempt.
+    ///     </para>
+    ///     <para>
     ///     It runs after the checks that refuse a start outright: a version that waits for its release, and an
     ///     unfinished rebuild by identity (<see cref="ShardStartFailureReason.RebuildIncomplete" />). A shard
     ///     refused there never reaches this step. It is called once for every start that gets this far, also a

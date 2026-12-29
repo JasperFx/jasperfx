@@ -3,6 +3,8 @@ using JasperFx.Events;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.InMemory;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Definitions;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 
 namespace InMemoryEventStoreTests;
@@ -123,6 +125,7 @@ public class store_steps_around_a_shard_start_and_a_rebuild : IAsyncLifetime
 
         // And a start by name carries the store's exception as its cause
         var failure = await Should.ThrowAsync<ShardStartException>(() => theDaemon.StartAgentAsync(theShard, Cancellation));
+        failure.Reason.ShouldBe(ShardStartFailureReason.Faulted);
         failure.InnerException.ShouldBeOfType<InvalidOperationException>()
             .Message.ShouldBe("the definition of this projection changed");
 
@@ -131,6 +134,89 @@ public class store_steps_around_a_shard_start_and_a_rebuild : IAsyncLifetime
         await theDaemon.StartAgentAsync(theShard, Cancellation);
         theDaemon.CurrentAgents().Select(x => x.Name.Identity).OrderBy(x => x)
             .ShouldBe([theOtherShard.Identity, theShard.Identity]);
+    }
+
+    private sealed class LogLines : ILogger
+    {
+        private readonly ConcurrentQueue<(LogLevel Level, string Text)> _lines = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+            => _lines.Enqueue((logLevel, formatter(state, exception)));
+
+        public string[] At(LogLevel level) => _lines.Where(x => x.Level == level).Select(x => x.Text).ToArray();
+
+        public string[] Refusals(LogLevel level) => At(level).Where(x => x.Contains("the event store refused it")).ToArray();
+    }
+
+    // A store that refuses a changed definition does so on purpose, and callers can tell
+    [Fact]
+    public async Task a_changed_definition_is_a_refusal_and_not_a_fault()
+    {
+        await aStoreAsync(1, withASecondProjection: true);
+        theDaemon.Dispose();
+        var logger = new LogLines();
+        theDaemon = await theStore.BuildProjectionDaemonAsync(logger: logger);
+
+        var changed = "Re-fold: Apply(Flaky) changed";
+        theStore.RefuseStart = name => name.Name == nameof(FlakyTally)
+            ? new ProjectionDefinitionChangedException(name, changed)
+            : null;
+
+        await theDaemon.StartAllAsync();
+        theDaemon.CurrentAgents().Select(x => x.Name.Identity).ShouldBe([theOtherShard.Identity]);
+
+        // Whether it is asked for with a ShardName or with its text
+        foreach (var failure in new[]
+                 {
+                     await Should.ThrowAsync<ShardStartException>(() => theDaemon.StartAgentAsync(theShard, Cancellation)),
+                     await Should.ThrowAsync<ShardStartException>(() =>
+                         theDaemon.StartAgentAsync(theShard.Identity, Cancellation))
+                 })
+        {
+            failure.Reason.ShouldBe(ShardStartFailureReason.DefinitionChanged);
+            failure.IsTransient.ShouldBeFalse();
+            failure.Message.ShouldContain(changed);
+            var refusal = failure.InnerException.ShouldBeOfType<ProjectionDefinitionChangedException>();
+            (refusal.ProjectionName, refusal.Shard, refusal.Description)
+                .ShouldBe((nameof(FlakyTally), theShard, changed));
+        }
+
+        // A warning for the first of the three, and no error for any
+        logger.Refusals(LogLevel.Warning).ShouldHaveSingleItem().ShouldContain(changed);
+        logger.Refusals(LogLevel.Debug).Length.ShouldBe(2);
+        logger.At(LogLevel.Error).ShouldBeEmpty();
+
+        // Another change is news
+        changed = "New version: the identity changed";
+        await Should.ThrowAsync<ShardStartException>(() => theDaemon.StartAgentAsync(theShard, Cancellation));
+        logger.Refusals(LogLevel.Warning).Length.ShouldBe(2);
+
+        // And so is the same one after the shard has run in between
+        theStore.RefuseStart = null;
+        await theDaemon.StartAgentAsync(theShard, Cancellation);
+        await theDaemon.StopAgentAsync(theShard.Identity);
+        theStore.RefuseStart = name => new ProjectionDefinitionChangedException(name, changed);
+        await Should.ThrowAsync<ShardStartException>(() => theDaemon.StartAgentAsync(theShard, Cancellation));
+        logger.Refusals(LogLevel.Warning).Length.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task a_refusal_can_carry_the_comparison_behind_it()
+    {
+        await aStoreAsync(0);
+        var running = ((IEventStore)theStore).ProjectionDefinitions().Single();
+        var comparison = ProjectionDefinitionComparison.Compare(null, running);
+
+        var refusal = new ProjectionDefinitionChangedException(theShard, comparison);
+
+        refusal.Comparison.ShouldBeSameAs(comparison);
+        refusal.Description.ShouldBe(comparison.Describe());
+        refusal.Message.ShouldContain(comparison.Describe());
     }
 
     [Fact]

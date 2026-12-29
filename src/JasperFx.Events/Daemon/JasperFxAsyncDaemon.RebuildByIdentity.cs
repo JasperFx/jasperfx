@@ -1,5 +1,7 @@
+using ImTools;
 using JasperFx.Core;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Definitions;
 using Microsoft.Extensions.Logging;
 
 namespace JasperFx.Events.Daemon;
@@ -159,15 +161,42 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         if (_agents.TryFind(name.Identity, out _) || IsRebuilding(name)) return;
         if (!_lastStartFailures.TryFind(name.Identity, out var cause) ||
-            cause is not ShardStartException { WasReportedByDaemon: true })
+            cause is not ShardStartException { WasReportedByDaemon: true } refusal)
         {
             return;
+        }
+
+        // A new exception for every caller, as for any other failed start
+        if (refusal.InnerException is ProjectionDefinitionChangedException changed)
+        {
+            throw new ShardStartException(name.Identity, changed.Message, refusal.Reason, changed);
         }
 
         var abandoned = _reportedRebuildRefusals.TryGetValue(name.Identity, out var reported) &&
                         reported.State == RebuildByIdentityState.Abandoned;
         throw new ShardStartException(name.Identity, abandoned ? describeAbandonedRebuild : describeUnfinishedRebuild,
             ShardStartFailureReason.RebuildIncomplete);
+    }
+
+    // marten#6006: what each shard was last refused with by a store that tracks definitions, logged at Warning once.
+    // Like an unfinished rebuild it can stay that way for days while a coordinator keeps asking.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _reportedDefinitionRefusals =
+        new();
+
+    // Under the registry lock, like everything that writes _lastStartFailures
+    private void recordDefinitionRefusal(ShardName name, ProjectionDefinitionChangedException refusal)
+    {
+        var again = _reportedDefinitionRefusals.TryGetValue(name.Identity, out var before) &&
+                    before == refusal.Description;
+        _reportedDefinitionRefusals[name.Identity] = refusal.Description;
+
+        Logger.Log(again ? LogLevel.Debug : LogLevel.Warning,
+            "Projection shard {Name} is not started: the event store refused it. {Reason}", name.Identity,
+            refusal.Message);
+
+        _lastStartFailures = _lastStartFailures.AddOrUpdate(name.Identity,
+            new ShardStartException(name.Identity, refusal.Message, ShardStartFailureReason.DefinitionChanged,
+                refusal));
     }
 
     public Task ResumeRebuildAsync(string projectionName, string? tenantId, CancellationToken token)

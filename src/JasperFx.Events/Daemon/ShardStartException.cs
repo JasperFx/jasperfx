@@ -41,6 +41,17 @@ public class ShardStartException: Exception
     }
 
     /// <summary>
+    ///     A start that was refused for a classified reason, with the exception that says why, for example
+    ///     <see cref="ShardStartFailureReason.DefinitionChanged" />.
+    /// </summary>
+    public ShardStartException(string projectionIdentity, string description, ShardStartFailureReason reason,
+        Exception innerException): base(
+        $"Unable to start a subscription agent for '{projectionIdentity}'. {description}", innerException)
+    {
+        Reason = reason;
+    }
+
+    /// <summary>
     ///     Why the start failed, as a value. See <see cref="ShardStartFailureReason" />.
     /// </summary>
     public ShardStartFailureReason Reason { get; }
@@ -56,5 +67,6 @@ public class ShardStartException: Exception
 
     // The daemon keeps the shard stopped on purpose, and has logged that once for the state it found. Whoever asks for
     // the shard on every pass has nothing to add.
-    internal bool WasReportedByDaemon => Reason is ShardStartFailureReason.RebuildIncomplete;
+    internal bool WasReportedByDaemon => Reason is ShardStartFailureReason.RebuildIncomplete
+        or ShardStartFailureReason.DefinitionChanged;
 }

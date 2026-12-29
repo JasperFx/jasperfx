@@ -254,7 +254,19 @@ Task AcceptProjectionDefinitionAsync(string projectionName, string? databaseIden
 ```
 
 - `BeforeShardStartAsync` is where a store calls `StoredProjectionDefinition.Evaluate()`. An exception it throws fails the start of that one shard: the other shards start, and a start of the shard by name throws a `ShardStartException` with the store's exception inside. It runs after the checks that refuse a start outright, so a shard with an unfinished rebuild by identity never reaches it. It is called for every start of a shard that gets that far, a restart included. It isn't called for the replay of a projection rebuild, which `AfterProjectionRebuiltAsync` covers, and it isn't called when a subscription is rewound.
+- To refuse a shard because its definition changed, throw a `ProjectionDefinitionChangedException` from `BeforeShardStartAsync`. It takes the shard's name and the comparison, or the text of `Describe()` with what your store adds to it. See [a refused shard](#a-refused-shard) for what callers see. Any other exception is reported as a fault.
 - `AfterProjectionRebuiltAsync` is where a store calls `Accept()`. It is called for a rebuild by sequence, a rebuild by identity and a resumed one. It isn't called for a rebuild that failed, timed out, was cancelled or abandoned, or that found no events. `tenantId` is set when only one tenant was rebuilt. An exception it throws is logged as an error and doesn't fail the rebuild, which is done by then. The store's state is then as it was, and `--accept` records it by hand.
 - `AcceptProjectionDefinitionAsync` does by hand what a finished rebuild does. `databaseIdentifier` is null for every database of the store.
+
+### A refused shard
+
+A shard that the store refuses stays stopped, and the other shards start. Asking for it by name throws a `ShardStartException`:
+
+| | `Reason` | `InnerException` |
+|---|---|---|
+| The store refused a changed definition | `DefinitionChanged` | The store's `ProjectionDefinitionChangedException`, with `ProjectionName`, `Shard`, `Description` and `Comparison` |
+| The step failed in any other way | `Faulted` | What the step threw |
+
+`DefinitionChanged` isn't transient, so don't retry it in a loop. Rebuild the projection, give it a new version, or accept the definition. The daemon logs the refusal as a warning once for each description, and at Debug for every later attempt that finds the same one.
 
 An assembly that ships projection base classes for others marks itself with `[assembly: ProjectionFrameworkAssembly]`, so that its own code is left out of every definition. JasperFx.Events, Marten, Polecat and Fisher are known by name.
