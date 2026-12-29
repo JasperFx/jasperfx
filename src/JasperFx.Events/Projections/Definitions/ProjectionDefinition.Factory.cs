@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Reflection;
 using JasperFx.Events.Descriptors;
 using JasperFx.Events.Subscriptions;
@@ -70,6 +71,13 @@ public sealed partial class ProjectionDefinition
         if (source is IHasIdentityAccess identified)
         {
             builder.Set(DefinitionKeys.IdentityAccess, identified.IdentityAccess.Class.ToString());
+        }
+
+        // marten#6005: left out for one shard, so the definition of a projection that isn't split stays what it was
+        if (source.Lifecycle == ProjectionLifecycle.Async && source.ShardNames() is { Length: > 1 } shards &&
+            ShardLayout.ShardCountOf(shards[0]) is { } shardCount)
+        {
+            builder.Set(DefinitionKeys.ShardCount, shardCount.ToString(CultureInfo.InvariantCulture));
         }
 
         // A projection registered through a wrapper (an explicit IProjection in ProjectionWrapper) describes

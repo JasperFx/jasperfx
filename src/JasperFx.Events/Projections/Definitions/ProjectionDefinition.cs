@@ -320,6 +320,13 @@ public static class DefinitionKeys
     /// <summary><c>true</c> when the projection reads archived events.</summary>
     public const string IncludeArchived = "filter.includeArchived";
 
+    /// <summary>
+    /// The number of shards of an async projection (<see cref="AsyncOptions.ShardCount" />) when it has more than one
+    /// (marten#6005). The documents it builds are the same with any number, but the shards of a changed number don't
+    /// start until the projection is rebuilt or has a new version.
+    /// </summary>
+    public const string ShardCount = "shard.count";
+
     /// <summary><c>composite.stage:{n}</c> to the names of the stage's members.</summary>
     public const string CompositeStage = "composite.stage:";
 

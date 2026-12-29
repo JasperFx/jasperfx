@@ -135,6 +135,48 @@ public class AsyncOptions
     private int _rebuildByIdentityPageSize = 100;
 
     /// <summary>
+    /// marten#6005: run this projection as this many shards, each with the events of its own range of the streams. The
+    /// shards have their own agents, loaders, write batches and progress, so they can run on different nodes, and one
+    /// that is slow or paused doesn't hold up the others. A power of two from 1 to <see cref="StreamSlices.Count" />.
+    /// The default is 1: one shard, with the shard key <see cref="ShardName.All" />.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Only for an asynchronous aggregation projection whose identity is the stream
+    /// (<see cref="IdentityAccessClass.SingleStream" /> or <see cref="IdentityAccessClass.Stream" />), registered on
+    /// its own and not in a composite projection, on an event store that supports it. Anything else is refused when the
+    /// store is built.
+    /// </para>
+    /// <para>
+    /// The shard keys are ranges of the <see cref="StreamSlices.Count" /> slices every stream is hashed into, for
+    /// example <c>0000-0255</c> for the first of four; see <see cref="SliceRange" />. Changing the number for a
+    /// projection that has data needs a new version of the projection or a rebuild. Until then its shards don't start,
+    /// with the reason <see cref="Daemon.ShardStartFailureReason.ShardCountChanged" />.
+    /// </para>
+    /// <para>
+    /// Every shard reads the whole sequence range and leaves out the streams of the others, so N shards read it N
+    /// times. Settings such as <see cref="BatchSize" /> and
+    /// <see cref="Daemon.ErrorHandlingOptions.MaxParkedIdentitiesPerShard" /> hold for each shard.
+    /// </para>
+    /// </remarks>
+    public int ShardCount
+    {
+        get => _shardCount;
+        set
+        {
+            if (!SliceRange.IsValidShardCount(value))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value,
+                    $"{nameof(ShardCount)} has to be a power of two from 1 to {StreamSlices.Count}.");
+            }
+
+            _shardCount = value;
+        }
+    }
+
+    private int _shardCount = 1;
+
+    /// <summary>
     /// marten#6003: the projection's slice index, or null when it has none (the default). See
     /// <see cref="UseSliceIndex()" />.
     /// </summary>

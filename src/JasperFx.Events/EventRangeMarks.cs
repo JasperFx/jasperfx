@@ -99,6 +99,10 @@ public static class EventRangeMarks
     // jasperfx#480: the HIGHEST prior version's persisted progression for the same (projection, shard key, tenant).
     // The version is part of the progression row's identity (Trips:V2:All vs Trips:V3:All), so the prior mark
     // survives the version bump and parses back out of AllProjectionProgress. Null when no prior version has a row.
+    //
+    // marten#6005: the prior version can have had another number of shards. Then it is the lowest position of the prior
+    // shards that share streams with this one: up to there every one of them has processed its events. Past it some
+    // side effects can come a second time, where the highest position would have left some out for good.
     internal static async Task<long?> FindPriorVersionProgressAsync(IEventDatabase database, ShardName name,
         CancellationToken token)
     {
@@ -121,11 +125,14 @@ public static class EventRangeMarks
             }
 
             if (!parsed.Name.EqualsIgnoreCase(name.Name)) continue;
-            if (!parsed.ShardKey.EqualsIgnoreCase(name.ShardKey)) continue;
+            if (!ShardLayout.ShareStreams(parsed.ShardKey, name.ShardKey)) continue;
             if (!string.Equals(parsed.TenantId, name.TenantId)) continue;
+            if (ShardLayout.IsFence(state.Sequence)) continue;
 
+            mark = parsed.Version == priorVersion && mark is { } lowest
+                ? Math.Min(lowest, state.Sequence)
+                : state.Sequence;
             priorVersion = parsed.Version;
-            mark = state.Sequence;
         }
 
         return mark;

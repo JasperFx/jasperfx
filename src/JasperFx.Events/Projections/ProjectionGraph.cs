@@ -161,6 +161,22 @@ public abstract partial class ProjectionGraph<TProjection, TOperations, TQuerySe
     /// </summary>
     protected virtual bool CanStoreRollouts => false;
 
+    /// <summary>
+    ///     marten#6005: why this event store can't run a projection as several shards
+    ///     (<see cref="AsyncOptions.ShardCount" />), as the end of a sentence that starts with the projection. Null when
+    ///     it can. The default is a reason, so a shard count is a configuration error on a store that has not taken it up.
+    /// </summary>
+    /// <remarks>
+    ///     A store that answers null loads only the events of a shard's own streams when its shard key is a
+    ///     <see cref="SliceRange" />, with <see cref="StreamSlices" /> as the definition of a stream's slice; removes
+    ///     the progress of every layout of the projection version when it is rebuilt; and stores
+    ///     <see cref="ShardLayout.Fence" /> for a projection in ranges when nodes with another configuration can run
+    ///     against the same database.
+    /// </remarks>
+    protected virtual string? ShardCountRefusal => "this event store does not run a projection as several shards";
+
+    internal bool CanRunInSliceRanges => ShardCountRefusal == null;
+
     public IEnumerable<Type> AllAggregateTypes()
     {
         var seen = new HashSet<Type>();
@@ -832,6 +848,7 @@ public abstract partial class ProjectionGraph<TProjection, TOperations, TQuerySe
             .Concat(FindUnregisteredIdentityTagTypes())
             .Concat(findInlineProjectionsWaitingForRelease(all))
             .Concat(findVersionsWaitingForReleaseWithoutRollouts(all, subscriptions))
+            .Concat(findRefusedShardCounts(all, subscriptions))
             .Concat(_events is EventRegistry registry ? registry.ValidateStreamIdentityTags() : [])
             .ToArray();
 
