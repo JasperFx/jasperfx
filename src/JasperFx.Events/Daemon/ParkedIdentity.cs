@@ -32,9 +32,18 @@ public sealed record ParkedIdentity
     public required string TenantId { get; init; }
 
     /// <summary>
-    /// The identity in its native type: a <see cref="Guid" />, <see cref="string" />, <see cref="int" />,
-    /// <see cref="long" />, <see cref="DateOnly" />, or the projection's strong-typed identifier.
+    /// The identity as a value and not as text. For a projection keyed by a <see cref="Guid" />,
+    /// <see cref="string" />, <see cref="int" />, <see cref="long" /> or <see cref="DateOnly" /> it is that value. For
+    /// one keyed by a strong-typed identifier it is either that identifier or the simple value inside it: a store that
+    /// reads the row back from a database knows only the simple value.
     /// </summary>
+    /// <remarks>
+    /// Every call that takes a parked identity accepts either form and means the same identity, so pass on what this
+    /// holds: <see cref="IProjectionDaemon.ReplayParkedIdentityAsync" />,
+    /// <see cref="IProjectionDaemon.DiscardParkedIdentityAsync" />, <see cref="IProjectionDaemon.IsIdentityParked" />,
+    /// the per-identity rebuilds, and reading or stepping one identity's events. To compare two of them, compare
+    /// <see cref="IdentityText" />, which is the same for both forms.
+    /// </remarks>
     public required object Identity { get; init; }
 
     /// <summary>The canonical text of the unwrapped identity. See <see cref="ParkedIdentityText" />.</summary>
@@ -339,6 +348,30 @@ public static class ParkedIdentityText
 
     /// <summary>Read an identity back as <typeparamref name="TId" />.</summary>
     public static TId Parse<TId>(string text) where TId : notnull => (TId)Parse(text, typeof(TId));
+
+    /// <summary>
+    /// Take an identity a caller passed as <typeparamref name="TId" />, the identity type of the projection: it is one
+    /// already, or it is the simple value a strong-typed <typeparamref name="TId" /> wraps, which is what a store reads
+    /// back from a parked row. Doesn't read text, and never converts one simple type to another.
+    /// </summary>
+    internal static bool TryCoerce<TId>(object? identity, [MaybeNullWhen(false)] out TId id)
+    {
+        if (identity is TId typed)
+        {
+            id = typed;
+            return true;
+        }
+
+        if (identity != null && StrongTypedIdResolver.TryResolve(typeof(TId), out var info, StrongTypedIdStyle.AnyType) &&
+            info.SimpleType.IsInstanceOfType(identity))
+        {
+            id = (TId)StrongTypedIdResolver.Wrap(info, identity);
+            return true;
+        }
+
+        id = default;
+        return false;
+    }
 }
 
 /// <summary>

@@ -130,15 +130,24 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         return parked != null && parked.TryFind((tenantId, id), out var row) ? row : null;
     }
 
-    private bool tryCoerce(object identity, out TId id)
+    // The projection's own identity, the simple value inside a strong-typed one (what a store reads back from a parked
+    // row), or its text
+    private static bool tryCoerce(object identity, out TId id)
     {
-        if (identity is TId typed)
-        {
-            id = typed;
-            return true;
-        }
-
         if (identity is string text && typeof(TId) != typeof(string)) return tryParse(text, out id);
+
+        try
+        {
+            if (ParkedIdentityText.TryCoerce<TId>(identity, out var coerced))
+            {
+                id = coerced;
+                return true;
+            }
+        }
+        catch (Exception)
+        {
+            // A strong-typed identifier that refuses the value: then nothing is parked under it
+        }
 
         id = default!;
         return false;
@@ -556,7 +565,10 @@ internal interface IParkedIdentityHost
     /// <summary>Should the agent ask its loader to report unreadable events instead of throwing?</summary>
     bool ParksUnreadableEvents(ErrorHandlingOptions options);
 
-    /// <summary>Find a parked identity. The identity may be the projection's own identity type, or its text.</summary>
+    /// <summary>
+    /// Find a parked identity. The identity may be the projection's own identity type, the simple value inside a
+    /// strong-typed one, or its text.
+    /// </summary>
     bool TryFindParked(string tenantId, object identity, out ParkedIdentity parked);
 
     /// <summary>

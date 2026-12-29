@@ -362,7 +362,7 @@ public interface IProjectionDaemon: IDisposable
     /// </summary>
     /// <param name="projectionName">The projection's name</param>
     /// <param name="tenantId">The tenant the identity belongs to, or null for the default tenant</param>
-    /// <param name="identity">The projected document's identity</param>
+    /// <param name="identity">The projected document's identity: a strong-typed identifier, or the simple value inside it</param>
     /// <param name="token"></param>
     /// <exception cref="IdentityRebuildRefusedException">
     /// The projection is not a single-stream aggregation, its shard is not running here, is rebuilding, or has
@@ -412,6 +412,8 @@ public interface IProjectionDaemon: IDisposable
     /// it, all in that batch. If the re-fold fails again, the identity stays parked and the result says
     /// <see cref="ParkedReplayOutcome.FailedAgain" />. From another process, use
     /// <see cref="IEventDatabase.RequestParkedActionAsync" /> instead, which the node that runs the shard picks up.
+    /// The identity may be the projection's own, the simple value inside a strong-typed one, or its text, so
+    /// <see cref="ParkedIdentity.Identity" /> works as it was read.
     /// </summary>
     /// <exception cref="IdentityRebuildRefusedException">The shard is not running on this daemon.</exception>
     Task<ParkedReplayResult> ReplayParkedIdentityAsync(string projectionName, string? tenantId, object identity,
@@ -428,7 +430,8 @@ public interface IProjectionDaemon: IDisposable
 
     /// <summary>
     /// marten#6003: discard one parked identity: re-fold it, dropping and dead-lettering each event that still fails,
-    /// and unpark it. Nothing is lost beyond what a skip would have lost.
+    /// and unpark it. Nothing is lost beyond what a skip would have lost. Takes the identity in the same forms as
+    /// <see cref="ReplayParkedIdentityAsync" />.
     /// </summary>
     /// <exception cref="IdentityRebuildRefusedException">The shard is not running on this daemon.</exception>
     Task<ParkedReplayResult> DiscardParkedIdentityAsync(string projectionName, string? tenantId, object identity,
@@ -437,7 +440,8 @@ public interface IProjectionDaemon: IDisposable
 
     /// <summary>
     /// marten#6003: is this identity parked in a shard this daemon runs? False when the shard isn't running here.
-    /// Late-event recovery uses it to leave a parked identity to its replay.
+    /// Late-event recovery uses it to leave a parked identity to its replay. Takes the identity in the same forms as
+    /// <see cref="ReplayParkedIdentityAsync" />.
     /// </summary>
     bool IsIdentityParked(string projectionName, string? tenantId, object identity) => false;
 

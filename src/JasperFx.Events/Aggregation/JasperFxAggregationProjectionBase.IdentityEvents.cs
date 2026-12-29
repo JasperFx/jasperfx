@@ -194,7 +194,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     {
         ArgumentNullException.ThrowIfNull(identity);
 
-        if (identity is TId id) return id;
+        if (ParkedIdentityText.TryCoerce<TId>(identity, out var id)) return id;
         if (identity is string text) return ParkedIdentityText.Parse<TId>(text);
 
         throw new ArgumentOutOfRangeException(nameof(identity),

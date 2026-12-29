@@ -162,6 +162,17 @@ await daemon.ReplayParkedIdentitiesAsync("Trip", null, ParkedSelection.OldestFir
 await daemon.DiscardParkedIdentityAsync("Trip", null, tripId, token);
 ```
 
+For a projection keyed by a strong-typed identifier, `ParkedIdentity.Identity` may hold the identifier or the simple value inside it, because a store reads the row back from a database that only has the simple value. Since 3.44.0 every call that takes a parked identity accepts either one, so you can pass on what you read:
+
+```cs
+foreach (var row in parked)
+{
+    await daemon.ReplayParkedIdentityAsync(row.ProjectionName, row.TenantId, row.Identity, token);
+}
+```
+
+That goes for `ReplayParkedIdentityAsync`, `DiscardParkedIdentityAsync`, `IsIdentityParked`, `RebuildIdentityAsync`, `RebuildIdentityByScanAsync`, `LoadIdentityEventsAsync` and `RunMultiStreamProjectionForIdentityAsync`. To compare two identities yourself, compare `IdentityText`, which is the same either way.
+
 From anywhere else, write a durable request. The node that runs the shard picks it up on its heartbeat:
 
 ```cs
