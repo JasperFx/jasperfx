@@ -22,7 +22,7 @@ Changing a projection gets cheaper ([jasperfx#1569](https://github.com/JasperFx/
 ### For event stores
 
 * **All new members have defaults.** Rebuilding by identity is `IEventStore.SupportsRebuildByIdentity`, `SupportsRebuildByIdentityFor()`, `SupportsRebuildByIdentityOfComposites` and `RebuildByIdentitySourceFor()`. Definitions are the hooks `BeforeShardStartAsync`, `AfterProjectionRebuiltAsync` and `AcceptProjectionDefinitionAsync`. Shard counts are `ProjectionGraph.ShardCountRefusal`, which refuses every count but 1 until you override it.
-* **New compliance suites:** `RebuildByIdentityCompliance`, `RebuildByIdentityFromTagCompliance` and `ShardCountCompliance`, each behind a fixture flag that is off by default. A store that runs `ComplianceSuiteInventory.AssertEnrolled` has to enroll or excuse them.
+* **New compliance suites:** `RebuildByIdentityCompliance`, `RebuildByIdentityFromTagCompliance`, `RebuildByIdentityFromSliceIndexCompliance`, `CompositeSliceIndexCompliance`, `CompositeRebuildByIdentityCompliance` and `ShardCountCompliance`, each behind a fixture flag that is off by default. A store that runs `ComplianceSuiteInventory.AssertEnrolled` has to enroll or excuse them.
 
 ## Key Changes in 3.43.2
 
