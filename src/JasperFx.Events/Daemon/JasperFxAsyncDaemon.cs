@@ -1495,22 +1495,17 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         if (!_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex)) return;
 
-        if (agent.Options.SliceIndex != null)
-        {
-            await markSliceIndexStartAsync(agent.Name, floor).ConfigureAwait(false);
-        }
+        if (!_projections.TryFindProjection(agent.Name.Name, out var source)) return;
 
         // jasperfx#1571: a composite's members have an index of their own
-        if (!_projections.TryFindProjection(agent.Name.Name, out var source) ||
-            source is not CompositeProjection<TOperations, TQuerySession> composite)
+        if (source is not CompositeProjection<TOperations, TQuerySession> composite)
         {
+            await markSliceIndexStartAsync(agent.Name, source, floor).ConfigureAwait(false);
             return;
         }
 
         foreach (var (name, member) in composite.ConstituentMembers(agent.Name))
         {
-            if (member.Options.SliceIndex == null) continue;
-
             // The teardown leaves a member that is kept (jasperfx#684) its progress, and with it its index
             if (composite.KeepsUnchangedMembers &&
                 await Database.ProjectionProgressFor(name, _cancellation.Token).ConfigureAwait(false) > floor)
@@ -1518,21 +1513,34 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 continue;
             }
 
-            await markSliceIndexStartAsync(name, floor).ConfigureAwait(false);
+            await markSliceIndexStartAsync(name, member, floor).ConfigureAwait(false);
         }
     }
 
-    private async Task markSliceIndexStartAsync(ShardName shard, long floor)
+    // A rebuild that can't write this fails, because the marks of an earlier run would vouch for rows that are gone
+    private async Task markSliceIndexStartAsync(ShardName shard, object projection, long floor)
     {
-        try
+        if (projection is not IHasIdentitySources { CanKeepSliceIndex: true } grouped) return;
+
+        var key = SliceIndexMarks.KeyFor(shard);
+        var token = _cancellation.Token;
+
+        if (!grouped.IdentitySources.SliceIndex)
         {
-            await Database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, floor,
-                _cancellation.Token).ConfigureAwait(false);
+            // The rebuild writes no rows, so an index from before it is worth nothing afterwards
+            var start = await Database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
+            if (start is not (null or SliceIndexMarks.Interrupted))
+            {
+                await Database.SetEventRangeMarkAsync(key, shard.TenantId, SliceIndexMarks.Interrupted, token)
+                    .ConfigureAwait(false);
+            }
+
+            return;
         }
-        catch (Exception e)
-        {
-            Logger.LogWarning(e, "Could not mark where the slice index of {ShardName} starts", shard.Identity);
-        }
+
+        await Database.SetEventRangeMarkAsync(SliceIndexMarks.GroupingKeyFor(shard), shard.TenantId,
+            grouped.TryGetGroupingCode(out var hash, out _) ? hash : 0, token).ConfigureAwait(false);
+        await Database.SetEventRangeMarkAsync(key, shard.TenantId, floor, token).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

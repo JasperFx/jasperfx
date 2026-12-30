@@ -227,6 +227,23 @@ public sealed class ProjectionDefinitionBuilder
         return this;
     }
 
+    // jasperfx#1571: the code of a grouper, or of the class a grouping delegate was written in. Nested in the projection
+    // class (a closure is) it is part of that class's hash.
+    internal void CodeOfGrouping(Type? type, Type projectionType)
+    {
+        for (var outer = type; outer != null; outer = outer.DeclaringType)
+        {
+            var definition = outer.IsGenericType ? outer.GetGenericTypeDefinition() : outer;
+            if (_codeRead.Contains(definition)) return;
+        }
+
+        if (type != null && readCode(type)) return;
+
+        CodeNotVisible(type == null
+            ? "a grouping rule was built at runtime"
+            : $"{DefinitionTypeNames.For(type)}, which takes part in the grouping of {DefinitionTypeNames.For(projectionType)}, was not seen by the source generator");
+    }
+
     /// <summary>Say that a part of the projection's code is not in the definition, and why.</summary>
     public ProjectionDefinitionBuilder CodeNotVisible(string note)
     {

@@ -14,6 +14,14 @@ internal interface IHasProjectionMembers
 internal interface IHasIdentitySources
 {
     IdentitySourcePlan IdentitySources { get; }
+
+    /// <summary>jasperfx#1571: is this a multi-stream projection, which can keep a slice index?</summary>
+    bool CanKeepSliceIndex { get; }
+
+    /// <summary>
+    /// jasperfx#1571: a hash of everything that decides which identities an event goes to, or why there is none.
+    /// </summary>
+    bool TryGetGroupingCode(out long hash, out string reason);
 }
 
 /// <summary>

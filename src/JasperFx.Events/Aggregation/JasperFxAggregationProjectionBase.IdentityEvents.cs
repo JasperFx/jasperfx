@@ -14,6 +14,22 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
 {
     IdentitySourcePlan IHasIdentitySources.IdentitySources => IdentitySources;
 
+    bool IHasIdentitySources.CanKeepSliceIndex => Scope == AggregationScope.MultiStream;
+
+    bool IHasIdentitySources.TryGetGroupingCode(out long hash, out string reason)
+        => TryGetGroupingCode(out hash, out reason);
+
+    /// <summary>
+    /// jasperfx#1571: a hash of everything that decides which identities an event goes to, or why there is none. A slice
+    /// index is only as good as a new grouping while the hash is the same.
+    /// </summary>
+    internal virtual bool TryGetGroupingCode(out long hash, out string reason)
+    {
+        hash = 0;
+        reason = "it is not a multi-stream projection";
+        return false;
+    }
+
     /// <summary>How this projection finds one identity's events.</summary>
     internal virtual IdentitySourcePlan IdentitySources => Scope == AggregationScope.SingleStream
         ? IdentitySourcePlan.ForStream(IdentityAccess)
@@ -136,8 +152,10 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
         var exact = !scan;
         if (plan.SliceIndex && !scan)
         {
-            var mark = await database.FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(Name, Version), null, token)
-                .ConfigureAwait(false);
+            // A tenant with a shard of its own has a mark of its own
+            var key = SliceIndexMarks.KeyFor(Name, Version);
+            var mark = await database.FetchEventRangeMarkAsync(key, null, token).ConfigureAwait(false)
+                       ?? await database.FetchEventRangeMarkAsync(key, tenantId, token).ConfigureAwait(false);
 
             // Every row above the mark is there; below it the index may be missing rows
             exact = mark is { } start && request.AfterSequence >= start;

@@ -1,0 +1,63 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
+using JasperFx.Events.Grouping;
+using JasperFx.Events.Projections.Definitions;
+
+namespace JasperFx.Events.Aggregation;
+
+public abstract partial class JasperFxMultiStreamProjectionBase<TDoc, TId, TOperations, TQuerySession>
+{
+    private (bool Known, long Hash, string Reason)? _groupingCode;
+
+    // jasperfx#1571: the rows of a slice index are what the grouping answered when an event was applied. They only stand
+    // for what it would answer now while everything that decides it is the same: the rules, the event types, and the code
+    // of the projection class apart from its handlers (constructors, the lambdas in them, helper methods), as the source
+    // generator hashed it. A helper in another class isn't seen.
+    internal override bool TryGetGroupingCode(out long hash, out string reason)
+    {
+        _groupingCode ??= computeGroupingCode();
+        (var known, hash, reason) = _groupingCode.Value;
+        return known;
+    }
+
+    private (bool, long, string) computeGroupingCode()
+    {
+        var builder = new ProjectionDefinitionBuilder(Name, Version);
+        describeIdentityRules(builder);
+        builder.CodeOfProjection(GetType());
+
+        // A grouper with a class of its own, or a rule that was added from outside the projection class
+        var types = _customSlicer != null ? [_customSlicer.GetType()] : _defaultSlicer.Rules.Code;
+        foreach (var type in types)
+        {
+            builder.CodeOfGrouping(type, GetType());
+        }
+
+        foreach (var eventType in AllEventTypes) builder.Handler(eventType, "handled");
+        if (StreamType != null) builder.Set(DefinitionKeys.StreamTypeFilter, DefinitionTypeNames.For(StreamType));
+        if (IncludeArchivedEvents) builder.Set(DefinitionKeys.IncludeArchived, "true");
+
+        var definition = builder.Build();
+        if (definition.Code != ProjectionCodeVisibility.Visible)
+        {
+            return (false, 0, string.Join("; ", definition.CodeNotes));
+        }
+
+        var text = new StringBuilder();
+        text.Append(definition.Scheme);
+        foreach (var (key, value) in definition.Components)
+        {
+            // Not the handlers: what they do with an event has nothing to do with who gets it
+            if (DefinitionKeys.IsCode(key) && DefinitionKeys.CodeComponent(key) != "class") continue;
+
+            text.Append('\n').Append(key).Append('=').Append(value);
+        }
+
+        var hash = BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString()))) &
+                   long.MaxValue;
+
+        // 0 is what an index of unknown origin is marked with
+        return (true, Math.Max(hash, 1), string.Empty);
+    }
+}

@@ -174,4 +174,21 @@ public static class SliceIndexMarks
 
     /// <summary>The event-range mark key of the slice index a shard writes.</summary>
     public static string KeyFor(ShardName shard) => KeyFor(shard.Name, shard.Version);
+
+    /// <summary>
+    /// jasperfx#1571: the event-range mark key of the grouping that wrote one projection version's slice index. Its mark
+    /// is a hash and not a sequence, and 0 for an index whose rows are not all known to come from one grouping. A rebuild
+    /// by identity only trusts an index that the projection's current grouping wrote.
+    /// </summary>
+    public static string GroupingKeyFor(string projectionName, uint version)
+        => $"slice-index-grouping:{projectionName}:{version}";
+
+    /// <summary>The event-range mark key of the grouping that wrote a shard's slice index.</summary>
+    public static string GroupingKeyFor(ShardName shard) => GroupingKeyFor(shard.Name, shard.Version);
+
+    /// <summary>
+    /// jasperfx#1571: the start of an index that stopped being written, because the projection ran without
+    /// <see cref="AsyncOptions.UseSliceIndex()" />. No row stands for anything any more.
+    /// </summary>
+    public const long Interrupted = long.MaxValue;
 }

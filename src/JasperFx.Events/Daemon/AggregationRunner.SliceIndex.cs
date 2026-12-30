@@ -84,34 +84,75 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             distinct));
     }
 
+    private bool _sliceIndexChecked;
+
     // At the first continuous build: where the index starts. A projection that turns the index on for existing data
     // starts it at the shard's position, so every identity parked from now on finds its rows. One that starts from
     // nothing writes every row again, so what an earlier run left goes. A composite with a new version does that to the
     // members whose own version is the same.
     private async Task ensureSliceIndexStartAsync(ShardName shard, long position, CancellationToken token)
     {
-        if (!writesSliceIndex || _sliceIndexStart.HasValue) return;
+        if (_sliceIndexChecked) return;
 
-        var key = SliceIndexMarks.KeyFor(shard);
-        if (position <= 0 &&
-            await _database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false) != null)
+        if (Projection.Scope != AggregationScope.MultiStream || identityProjection == null ||
+            !_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex))
         {
-            await _database.PruneSliceIndexAsync(new SliceIndexPruneRequest
-            {
-                ProjectionName = shard.Name,
-                ProjectionVersion = shard.Version,
-                TenantId = shard.TenantId,
-                DeleteThrough = long.MaxValue,
-                OlderThan = DateTimeOffset.MaxValue
-            }, token).ConfigureAwait(false);
-
-            await _database.SetEventRangeMarkAsync(key, shard.TenantId, 0, token).ConfigureAwait(false);
-            _sliceIndexStart = 0;
+            _sliceIndexChecked = true;
             return;
         }
 
-        _sliceIndexStart = await _database.TrySetEventRangeMarkAsync(key, shard.TenantId, position, token)
-            .ConfigureAwait(false);
+        var key = SliceIndexMarks.KeyFor(shard);
+        var start = await _database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
+
+        if (!writesSliceIndex)
+        {
+            // jasperfx#1571: from here on there are events without rows, whatever the index held before
+            if (start is not (null or SliceIndexMarks.Interrupted))
+            {
+                await _database.SetEventRangeMarkAsync(key, shard.TenantId, SliceIndexMarks.Interrupted, token)
+                    .ConfigureAwait(false);
+            }
+
+            _sliceIndexChecked = true;
+            return;
+        }
+
+        var groupingKey = SliceIndexMarks.GroupingKeyFor(shard);
+        var grouping = identityProjection.TryGetGroupingCode(out var hash, out _) ? hash : 0;
+
+        if (position <= 0 || start is null or SliceIndexMarks.Interrupted)
+        {
+            if (position <= 0 && start != null)
+            {
+                await _database.PruneSliceIndexAsync(new SliceIndexPruneRequest
+                {
+                    ProjectionName = shard.Name,
+                    ProjectionVersion = shard.Version,
+                    TenantId = shard.TenantId,
+                    DeleteThrough = long.MaxValue,
+                    OlderThan = DateTimeOffset.MaxValue
+                }, token).ConfigureAwait(false);
+            }
+
+            await _database.SetEventRangeMarkAsync(groupingKey, shard.TenantId, grouping, token).ConfigureAwait(false);
+
+            start = Math.Max(position, 0);
+            await _database.SetEventRangeMarkAsync(key, shard.TenantId, start, token).ConfigureAwait(false);
+        }
+        else
+        {
+            // Rows of another grouping, or of one from before this was recorded, stay next to the new ones. Only a
+            // rebuild that writes the whole index again changes that.
+            var writtenBy = await _database.FetchEventRangeMarkAsync(groupingKey, shard.TenantId, token)
+                .ConfigureAwait(false);
+            if (writtenBy != grouping && writtenBy != 0)
+            {
+                await _database.SetEventRangeMarkAsync(groupingKey, shard.TenantId, 0, token).ConfigureAwait(false);
+            }
+        }
+
+        _sliceIndexStart = start;
+        _sliceIndexChecked = true;
 
         if (_sliceIndexStart > 0)
         {

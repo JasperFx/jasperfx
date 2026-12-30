@@ -108,6 +108,16 @@ internal sealed class IdentityRuleLog
     /// <summary>Every rule by kind (<c>Identity</c>, <c>IdentityFromStream</c>, ...) and subject type.</summary>
     public IReadOnlyList<(string Kind, Type? Subject)> Declared => _declared;
 
+    // jasperfx#1571: the types whose code decides who gets an event: a grouper, or the class a delegate was written in.
+    // Null for a delegate that no class declares.
+    private readonly List<Type?> _code = new();
+
+    /// <summary>The types that hold the code of the grouping rules.</summary>
+    public IReadOnlyList<Type?> Code => _code;
+
+    /// <summary>A delegate that takes part in the grouping: an identity, a grouping or a fan-out.</summary>
+    public void WrittenIn(Delegate code) => _code.Add(code.Method.DeclaringType);
+
     public void Stream(Type eventType)
     {
         _rules.Add((IdentityAccessClass.Stream, $"IdentityFromStream<{eventType.ShortNameInCode()}>()"));
@@ -134,6 +144,7 @@ internal sealed class IdentityRuleLog
     {
         _rules.Add((IdentityAccessClass.ScanOnly, rule));
         _declared.Add(("CustomGrouping", grouperType));
+        if (grouperType != null) _code.Add(grouperType);
     }
 
     public IdentityAccess Classify()

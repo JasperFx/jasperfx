@@ -10,7 +10,7 @@ namespace JasperFx.Events.Aggregation;
     Justification = "Class-level: inherits aggregation method discovery from JasperFxAggregationProjectionBase; reflective handler lookup propagates RUC. Aggregate/Id types preserved by registration.")]
 [UnconditionalSuppressMessage("Trimming", "IL2087:DynamicallyAccessedMembers",
     Justification = "Class-level: generic method parameter receives Type values obtained reflectively via inherited helpers. TDoc/TId preserved at registration.")]
-public abstract class JasperFxMultiStreamProjectionBase<TDoc, TId, TOperations, TQuerySession> :
+public abstract partial class JasperFxMultiStreamProjectionBase<TDoc, TId, TOperations, TQuerySession> :
     JasperFxAggregationProjectionBase<TDoc, TId, TOperations, TQuerySession>, IInlineProjection<TOperations>,
     ITagGroupedProjection
     where TOperations : TQuerySession, IStorageOperations where TDoc : notnull where TId : notnull
