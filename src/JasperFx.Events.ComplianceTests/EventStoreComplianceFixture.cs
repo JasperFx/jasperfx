@@ -1320,6 +1320,15 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsShardCount => false;
 
     /// <summary>
+    /// True in a store that can build a projection a second time beside its live tables and switch to them
+    /// (jasperfx#1572): <see cref="IEventStore.SupportsProjectionSwitchovers" /> once
+    /// <see cref="ComplianceStoreConfig.ProjectionSwitchovers" /> turned it on, <see cref="IEventStore.ProjectionCopyStorageFor" />,
+    /// <c>StoreForCopy</c>, and progression reads without the rows of a copy. Its fixture runs the async daemon. Gates
+    /// <see cref="ProjectionSwitchoverCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsProjectionSwitchovers => false;
+
+    /// <summary>
     /// jasperfx#1321: how many rows the queues of a shard's rebuild by identity hold, over the plan of every tenant
     /// and whatever state a row is in, finished ones included if the store keeps them. Only called when
     /// <see cref="SupportsRebuildByIdentity" /> is true.
