@@ -33,7 +33,7 @@ A definition is a list of readable components for one projection name and versio
 - one hash per handler method, such as `Apply(OrderShipped)`
 - one hash named `class` for everything else in the class: the constructor with its `Identity<T>(...)` lambdas, fields, properties and helper methods
 
-The generator hashes projection classes, self-aggregating types and event projections that are written in C#. A hash covers the code without whitespace and comments, so reformatting a file changes nothing. Renaming a local variable does change it.
+The generator hashes projection classes, self-aggregating types, event projections and, <Badge type="tip" text="3.44" />, custom groupers and slicers that are written in C#. A hash covers the code without whitespace and comments, so reformatting a file changes nothing. Renaming a local variable does change it.
 
 Nothing reads a method body at runtime. The hashes are written into your assembly as `[assembly: ProjectionCodeHash(...)]` attributes, and nothing looks at them until a definition is asked for.
 

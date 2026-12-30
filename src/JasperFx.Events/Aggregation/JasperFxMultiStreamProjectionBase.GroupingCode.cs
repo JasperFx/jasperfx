@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
-using JasperFx.Events.Grouping;
 using JasperFx.Events.Projections.Definitions;
 
 namespace JasperFx.Events.Aggregation;
@@ -44,11 +43,22 @@ public abstract partial class JasperFxMultiStreamProjectionBase<TDoc, TId, TOper
             return (false, 0, string.Join("; ", definition.CodeNotes));
         }
 
+        return (true, GroupingCode.HashOf(definition), string.Empty);
+    }
+}
+
+internal static class GroupingCode
+{
+    /// <summary>
+    /// A positive hash of what decides who gets an event. Not the handlers: what they do with an event has nothing to do
+    /// with that.
+    /// </summary>
+    public static long HashOf(ProjectionDefinition definition)
+    {
         var text = new StringBuilder();
         text.Append(definition.Scheme);
         foreach (var (key, value) in definition.Components)
         {
-            // Not the handlers: what they do with an event has nothing to do with who gets it
             if (DefinitionKeys.IsCode(key) && DefinitionKeys.CodeComponent(key) != "class") continue;
 
             text.Append('\n').Append(key).Append('=').Append(value);
@@ -57,7 +67,7 @@ public abstract partial class JasperFxMultiStreamProjectionBase<TDoc, TId, TOper
         var hash = BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString()))) &
                    long.MaxValue;
 
-        // 0 is what an index of unknown origin is marked with
-        return (true, Math.Max(hash, 1), string.Empty);
+        // 0 marks an index whose rows are not known to come from one grouping
+        return Math.Max(hash, 1);
     }
 }
