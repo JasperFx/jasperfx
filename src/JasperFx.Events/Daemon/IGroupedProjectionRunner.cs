@@ -45,6 +45,19 @@ public interface IGroupedProjectionRunner : IAsyncDisposable
     void ApplyPendingCacheUpdates() { }
 
     /// <summary>
+    /// Forget the aggregates that the last build folded, because its batch was thrown away. A cached aggregate can be the
+    /// very object the build applied events to, so it is dropped even if the cache was not written.
+    /// No-op for runners that don't keep a cache.
+    /// </summary>
+    void AbandonBuild() { }
+
+    /// <summary>
+    /// Can the range of a failed build be built again? False when the build changed what earlier ranges left in memory only,
+    /// as with <see cref="AsyncOptions.RebuildFlushThreshold"/>. The failure then stops the rebuild.
+    /// </summary>
+    bool CanBuildAgain => true;
+
+    /// <summary>
     /// jasperfx#525: does this runner defer projected-document writes for the given range instead of writing
     /// per page? True only for an Individual aggregation batch during a rebuild when
     /// <see cref="AsyncOptions.RebuildFlushThreshold"/> is greater than 0. When true the execution accumulates

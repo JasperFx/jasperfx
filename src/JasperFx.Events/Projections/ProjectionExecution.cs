@@ -190,6 +190,13 @@ public class ProjectionExecution<TOperations, TQuerySession> : ISubscriptionExec
                     _shardName.Identity);
             }
         }
+        catch (Exception e) when (range.BatchBehavior == BatchBehavior.Composite &&
+                                  _store.ErrorHandlingOptions(Mode).SkipApplyErrors &&
+                                  Composite.CompositeMemberApplyException.For(_shardName, e) != null)
+        {
+            activity?.AddException(e);
+            throw Composite.CompositeMemberApplyException.For(_shardName, e)!;
+        }
         catch (Exception e)
         {
             activity?.AddException(e);
@@ -211,7 +218,8 @@ public class ProjectionExecution<TOperations, TQuerySession> : ISubscriptionExec
         {
             var options = _store.ErrorHandlingOptions(Mode);
 
-            batch = options.SkipApplyErrors
+            // A composite member leaves skipping to the composite
+            batch = options.SkipApplyErrors && range.BatchBehavior == BatchBehavior.Individual
                 ? await buildBatchWithSkipping(range, _cancellation.Token).ConfigureAwait(false)
                 : await buildBatchResilientlyAsync(range, _cancellation.Token).ConfigureAwait(false);
             return batch;
@@ -311,7 +319,8 @@ public class ProjectionExecution<TOperations, TQuerySession> : ISubscriptionExec
             }
             // jasperfx#1029: a systemic database failure is not this event's fault, so it pauses the shard
             // rather than being dead-lettered -- otherwise every following event would be skipped the same way
-            catch (ApplyEventException e) when (!ProjectionExceptions.IsSystemicDatabaseFailure(e))
+            catch (ApplyEventException e) when (!ProjectionExceptions.IsSystemicDatabaseFailure(e) &&
+                                               range.Events.Any(x => x.Sequence == e.Event.Sequence))
             {
                 await range.SkipEventSequence(e.Event.Sequence).ConfigureAwait(false);
                 await range.Agent.RecordDeadLetterEventAsync(new DeadLetterEvent(e.Event, range.ShardName, e))
@@ -323,7 +332,7 @@ public class ProjectionExecution<TOperations, TQuerySession> : ISubscriptionExec
     }
 
     // jasperfx#1256: a build that fails transiently is built again for as long as the store's pipeline retries
-    private Task<IProjectionBatch> buildBatchResilientlyAsync(EventRange range, CancellationToken cancellationToken)
+    private protected Task<IProjectionBatch> buildBatchResilientlyAsync(EventRange range, CancellationToken cancellationToken)
         => ResilientBatchBuild.BuildAsync(_store.ResiliencePipeline, range,
             token => buildBatchWithNoSkippingAsync(range, token), cancellationToken);
 

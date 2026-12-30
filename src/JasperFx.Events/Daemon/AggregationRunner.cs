@@ -114,6 +114,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         }
         catch
         {
+            AbandonBuild();
+
             // jasperfx#1256: a build that fails is built again into a new batch, so this one would never be disposed.
             // A composite member's batch is its parent's to dispose.
             if (!ReferenceEquals(batch, range.ActiveBatch))
@@ -144,6 +146,10 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
             // This will need to pass in the database somehow for slicers that use a Marten database
             await range.SliceAsync(Slicer);
         }
+
+        // Kept for AbandonBuild, whatever leaves the grouping below
+        _lastBuild = range.Groups.OfType<SliceGroup<TDoc, TId>>()
+            .Select(x => (x.TenantId, (IReadOnlyList<TId>)x.Slices.Select(slice => slice.Id).ToArray())).ToArray();
 
         // marten#6003: the slice index rows of this page, taken before anything leaves the grouping
         var sliceIndex = collectSliceIndex(range);
@@ -252,6 +258,42 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         // entities without them being evicted out from under it. See JasperFx/marten#4329.
 
         await Projection.EndBatchAsync();
+
+        lock (_bufferLock)
+        {
+            if (_deferWrites) _flush!.HoldsEarlierRanges = true;
+        }
+    }
+
+    // The identities the last build folded, by tenant
+    private (string TenantId, IReadOnlyList<TId> Identities)[] _lastBuild = [];
+
+    public void AbandonBuild()
+    {
+        foreach (var (tenantId, identities) in _lastBuild)
+        {
+            var cache = CacheFor(tenantId);
+            foreach (var identity in identities) cache.TryRemove(identity);
+        }
+
+        _lastBuild = [];
+
+        lock (_bufferLock)
+        {
+            if (_deferWrites) _flush?.AbandonRange();
+        }
+    }
+
+    // False once a failed build has folded onto what earlier pages buffered: those pages would have to be read again
+    public bool CanBuildAgain
+    {
+        get
+        {
+            lock (_bufferLock)
+            {
+                return !_deferWrites || _flush is not { IsBroken: true };
+            }
+        }
     }
 
     public Task CompactCachesAsync()
@@ -744,7 +786,10 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
     public bool DefersRebuildWrites(ShardExecutionMode mode, EventRange range)
         => mode == ShardExecutionMode.Rebuild
            && range.BatchBehavior == BatchBehavior.Individual
-           && rebuildFlushThreshold > 0;
+           && rebuildFlushThreshold > 0
+           // Skipping a failing event builds the page again, and what the pages before it buffered is only in memory,
+           // where the failed build has folded onto it
+           && _store.ErrorHandlingOptions(mode) is not { SkipApplyErrors: true };
 
     // jasperfx#525
     public int DeferredWriteCount
@@ -955,6 +1000,26 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
 
         public int DirtyCount { get; private set; }
 
+        // Does the window hold the writes of a range that was built completely?
+        public bool HoldsEarlierRanges { get; set; }
+
+        // The build of a range failed after earlier ones were buffered, so the window can't be trusted or restored
+        public bool IsBroken { get; private set; }
+
+        // The build of a range failed
+        public void AbandonRange()
+        {
+            if (HoldsEarlierRanges)
+            {
+                IsBroken = true;
+                return;
+            }
+
+            _pending.Clear();
+            SliceIndex.Clear();
+            DirtyCount = 0;
+        }
+
         // The event-sequence floor of the CURRENT (un-flushed) window == the projection's committed progression
         // right now. The flush batch must key its optimistic progression update on this value (Marten does
         // `set last_seq_id = ceiling where last_seq_id = floor`), so it tracks the last flushed ceiling — seeded
@@ -1040,6 +1105,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
 
             _pending.Clear();
             DirtyCount = 0;
+            HoldsEarlierRanges = false;
         }
     }
 

@@ -24,7 +24,7 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
                 var keptTo = keptThrough != null && keptThrough.TryGetValue(execution, out var position) ? position : 0;
                 if (keptTo >= range.SequenceCeiling)
                 {
-                    return (execution, actions: (IReadOnlyList<ICanWrapEvent>)[], skipped: true);
+                    return (execution, recorded: (EventRange?)null);
                 }
 
                 var cloned = keptTo > range.SequenceFloor
@@ -37,6 +37,12 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
                     }
                     : range.CloneForExecutionLeaf(execution.ShardName);
                 cloned.BatchBehavior = BatchBehavior.Composite;
+
+                // What the member failed on in an earlier attempt at this range, when failing events are skipped
+                if (range.CompositeBuild != null && cloned.Events != null)
+                {
+                    cloned.Events = range.CompositeBuild.EventsFor(execution.ShardName, cloned.Events);
+                }
 
                 // #4751 guard: a composite member MUST record its progress and accumulate its read-model
                 // writes into the SAME ProjectionBatch as the parent composite, so that the member's
@@ -58,7 +64,7 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
 
                 await execution.ProcessRangeAsync(cloned);
 
-                return (execution, actions: cloned.AllRecordedActions(), skipped: false);
+                return (execution, recorded: (EventRange?)cloned);
             });
         }).ToArray();
 
@@ -67,12 +73,25 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
         // Propagate aggregate cache data to downstream aggregations.
         // This must happen sequentially after Task.WhenAll to avoid
         // a race condition on the shared Upstream list (GH-4151).
-        foreach (var (execution, _, skipped) in results)
+        foreach (var (execution, recorded) in results)
         {
-            if (!skipped) range.Upstream.Add(execution);
+            if (recorded != null) range.Upstream.Add(execution);
         }
 
         // This propagates changes from upstream to downstream stages
-        range.Events.InsertRange(0, results.SelectMany(x => x.actions.Select(o => o.ToEvent())));
+        var updates = new List<IEvent>();
+        foreach (var (execution, recorded) in results)
+        {
+            if (recorded == null) continue;
+
+            var actions = recorded.AllRecordedActions();
+            for (var i = 0; i < actions.Count; i++)
+            {
+                updates.Add(range.CompositeBuild?.ForLaterStages(execution.ShardName, actions[i],
+                    recorded.RecordedIdentities[i]) ?? actions[i].ToEvent());
+            }
+        }
+
+        range.Events.InsertRange(0, updates);
     }
 }
