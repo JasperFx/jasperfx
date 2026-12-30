@@ -191,4 +191,25 @@ public static class SliceIndexMarks
     /// <see cref="AsyncOptions.UseSliceIndex()" />. No row stands for anything any more.
     /// </summary>
     public const long Interrupted = long.MaxValue;
+
+    /// <summary>
+    /// The projection runs or is rebuilt without writing its slice index. If it had one before, there are events without
+    /// rows from here on, whatever the index holds.
+    /// </summary>
+    internal static async Task InterruptAsync(IEventDatabase database, ShardName shard, CancellationToken token)
+    {
+        var key = KeyFor(shard);
+        try
+        {
+            var start = await database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
+            if (start is null or Interrupted) return;
+        }
+        catch (NotSupportedException)
+        {
+            // A store without event-range marks can't have started an index, and nobody asked for one
+            return;
+        }
+
+        await database.SetEventRangeMarkAsync(key, shard.TenantId, Interrupted, token).ConfigureAwait(false);
+    }
 }
