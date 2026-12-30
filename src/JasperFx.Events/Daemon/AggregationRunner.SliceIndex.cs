@@ -93,7 +93,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     // members whose own version is the same.
     private async Task ensureSliceIndexStartAsync(ShardName shard, long position, CancellationToken token)
     {
-        if (_sliceIndexChecked || shard.IsCopy) return;
+        if (_sliceIndexChecked) return;
 
         if (Projection.Scope != AggregationScope.MultiStream || identityProjection == null ||
             !_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex))
@@ -102,22 +102,17 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             return;
         }
 
-        var key = SliceIndexMarks.KeyFor(shard);
-        var start = await _database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
+        if (shard.IsCopy) return;
 
         if (!writesSliceIndex)
         {
-            // jasperfx#1571: from here on there are events without rows, whatever the index held before
-            if (start is not (null or SliceIndexMarks.Interrupted))
-            {
-                await _database.SetEventRangeMarkAsync(key, shard.TenantId, SliceIndexMarks.Interrupted, token)
-                    .ConfigureAwait(false);
-            }
-
+            await SliceIndexMarks.InterruptAsync(_database, shard, token).ConfigureAwait(false);
             _sliceIndexChecked = true;
             return;
         }
 
+        var key = SliceIndexMarks.KeyFor(shard);
+        var start = await _database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
         var groupingKey = SliceIndexMarks.GroupingKeyFor(shard);
         var grouping = identityProjection.TryGetGroupingCode(out var hash, out _) ? hash : 0;
 
