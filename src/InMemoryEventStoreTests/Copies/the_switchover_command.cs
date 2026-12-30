@@ -121,6 +121,7 @@ public class the_switchover_command : CopiedTrips
         await WaitForStateAsync(ProjectionCopyState.Switched);
         (await run("--remove-protection", "--yes")).ShouldBeFalse();
         theView.Databases.Single().Problems.Single().Projection.ShouldBe("Trips");
+        theView.Messages.ShouldNotContain(x => x.StartsWith("Before the next switchover"));
 
         (await run("Trips", "--drop-old", "--yes")).ShouldBeTrue();
         await WaitForStateAsync(null);
@@ -139,6 +140,7 @@ public class the_switchover_command : CopiedTrips
             theView.Answer = true;
             (await run("--remove-protection", "--json", file)).ShouldBeTrue();
             theView.Databases.Single().IsProtected.ShouldBe(false);
+            theView.Messages.Last().ShouldStartWith("Before the next switchover, stop every node on an older version");
             var json = JsonDocument.Parse(await File.ReadAllTextAsync(file)).RootElement[0];
             json.GetProperty("isProtected").GetBoolean().ShouldBeFalse();
             json.GetProperty("database").GetString().ShouldBe(TheDatabase.Identifier);

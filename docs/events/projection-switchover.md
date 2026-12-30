@@ -227,6 +227,7 @@ After a switch the projection would stand still on an older version, or with the
 1. Finish or abandon every switchover, and drop the old tables with `--drop-old`.
 2. Run `projections switchover --remove-protection`. A database in which a projection still has a switchover or its old tables is refused, with the name of the projection.
 3. Deploy the older version, or turn the feature off.
+4. When you use switchovers again later, first stop every node on an older version, or with the feature turned off. Without the protection a switch can go through beside such a node, because it can't notice all of them. In Marten that is a node whose daemon runs with `DaemonMode.Solo`.
 
 ```cs
 foreach (var database in await eventStore.ProjectionSwitchovers().RemoveProtectionAsync())
