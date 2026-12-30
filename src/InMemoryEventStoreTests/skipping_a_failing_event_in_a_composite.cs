@@ -157,20 +157,47 @@ public class skipping_a_failing_event_in_a_composite : IAsyncLifetime
         (await query.LoadAsync<FlakyTally>(streams[1], Cancellation)).ShouldNotBeNull().Applied.ShouldBe(2);
     }
 
-    [Fact]
-    public async Task side_effects_of_the_other_identities_happen_once()
+    // A composite that starts at zero with events already in the store replays them first, and side effects are quiet in
+    // that replay on purpose. So the event that fails here comes after it, when side effects are on.
+    private async Task<Guid[]> failOneOfThreeWhileRunningAsync(FlakyTallyProjection member)
     {
         var streams = await threeStreamsAsync();
+        await runAsync(new InMemoryComposite("Skipping").With(member));
+
         FlakyFaults.Fail(streams[0], int.MaxValue, () => new InvalidOperationException("a bug in the projection"));
+        await using var session = theStore.LightweightSession();
+        foreach (var stream in streams) session.Events.Append(stream, new Flaky());
+        await session.SaveChangesAsync(Cancellation);
 
-        await runAsync(new InMemoryComposite("Skipping").With(new FlakyTallyProjection()));
+        await theDatabase.WaitForNonStaleProjectionDataAsync(Timeout);
+        return streams;
+    }
 
+    private async Task theOthersWereDoneOnceAsync(Guid[] streams)
+    {
         await using var query = theStore.QuerySession();
+        (await query.LoadAsync<FlakyTally>(streams[0], Cancellation)).ShouldNotBeNull().Applied.ShouldBe(1);
+
         foreach (var stream in streams.Skip(1))
         {
+            (await query.LoadAsync<FlakyTally>(stream, Cancellation)).ShouldNotBeNull().Applied.ShouldBe(2);
             (await query.Events.FetchStreamAsync(stream, token: Cancellation)).Count(x => x.Data is FlakyTallied)
                 .ShouldBe(1);
         }
+    }
+
+    [Fact]
+    public async Task side_effects_of_the_other_identities_happen_once()
+        => await theOthersWereDoneOnceAsync(await failOneOfThreeWhileRunningAsync(new FlakyTallyProjection()));
+
+    // Without a cache every build loads its documents, but the members of a composite still share one batch
+    [Fact]
+    public async Task a_member_without_a_cache_gets_its_events_and_side_effects_once_too()
+    {
+        var member = new FlakyTallyProjection();
+        member.Options.CacheLimitPerTenant = 0;
+
+        await theOthersWereDoneOnceAsync(await failOneOfThreeWhileRunningAsync(member));
     }
 
     // The same projection by itself, whose cache holds the very object the failed build folded onto
@@ -217,7 +244,7 @@ public class skipping_a_failing_event_in_a_composite : IAsyncLifetime
         (await query.LoadAsync<FlakyTally>(streams[2], Cancellation)).ShouldNotBeNull().Applied.ShouldBe(1);
     }
 
-    // An update from an earlier stage has no sequence, so skipping "the event with that sequence" took all of them out
+    // An update from an earlier stage has no sequence of its own, so the skip must not take the others out with it
     [Fact]
     public async Task skipping_one_update_from_an_earlier_stage_keeps_the_others()
     {
