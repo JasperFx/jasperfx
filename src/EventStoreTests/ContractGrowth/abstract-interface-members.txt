@@ -189,6 +189,8 @@ JasperFx.Events.Aggregation.ISingleTagProjection :: System.Type get_IdentityType
 JasperFx.Events.Aggregation.ISingleTagProjection :: System.Type get_TagType()
 JasperFx.Events.Aggregation.ISingleTagProjection`1 :: System.Threading.Tasks.Task`1[JasperFx.Events.Daemon.ActionType] RebuildIdentityAsync(TOperations, System.String, System.Object, System.Collections.Generic.IReadOnlyList`1[JasperFx.Events.IEvent], System.Threading.CancellationToken)
 JasperFx.Events.Aggregation.ISteppableAggregation`1 :: System.Threading.Tasks.Task`1[JasperFx.Descriptors.MultiAggregateProjectionResult] BuildTimelinesAsync(System.Collections.Generic.IReadOnlyList`1[JasperFx.Events.IEvent], TQuerySession, System.Func`2[System.Object,System.Nullable`1[System.Text.Json.JsonElement]], System.Func`2[JasperFx.Events.IEvent,JasperFx.Descriptors.EventRecord], JasperFx.Events.Projections.IProjectionStepObserver, System.Threading.CancellationToken)
+JasperFx.Events.CommandLine.ICompositeKeepReportView :: Void WriteError(System.String)
+JasperFx.Events.CommandLine.ICompositeKeepReportView :: Void WriteReport(System.String)
 JasperFx.Events.CommandLine.IConsoleView :: Void DisplayEmptyEventsMessage(JasperFx.Events.CommandLine.EventStoreDatabaseIdentifier)
 JasperFx.Events.CommandLine.IConsoleView :: Void DisplayInvalidShardTimeoutValue()
 JasperFx.Events.CommandLine.IConsoleView :: Void DisplayNoAsyncProjections()
