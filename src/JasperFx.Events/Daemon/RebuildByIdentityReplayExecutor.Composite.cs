@@ -27,6 +27,15 @@ internal partial class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, T
         return plans;
     }
 
+    async Task<IReadOnlyList<IEvent>> ICompositeMemberRebuild<TOperations, TQuerySession>.DryRunAsync(
+        IReadOnlyList<IEvent> events, long ceiling, ISubscriptionAgent agent,
+        CompositeMemberContext<TOperations, TQuerySession> context, CancellationToken token)
+    {
+        await using var runner = new AggregationRunner<TDoc, TId, TOperations, TQuerySession>(_store, _database,
+            _projection, SliceBehavior.None, new NulloEventSlicer(), Logger) { CompositeMember = context };
+        return await runner.DryRunAsync(events, ceiling, agent, token).ConfigureAwait(false);
+    }
+
     async Task<IReadOnlyList<IEvent>> ICompositeMemberRebuild<TOperations, TQuerySession>.OutputEventsAsync(
         TOperations operations, string tenantId, IReadOnlyList<RebuildOutput> outputs, CompositeRebuildView? view,
         CancellationToken token)

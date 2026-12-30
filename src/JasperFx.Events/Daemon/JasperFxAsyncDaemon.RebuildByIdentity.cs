@@ -32,13 +32,23 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // finished documents were removed, and nobody can start the shard over the documents of half a rebuild.
     private async Task<IReadOnlyDictionary<string, RebuildStrategyDecision>> resetForRebuildAsync(
         IProjectionSource<TOperations, TQuerySession> source, IReadOnlyList<SubscriptionAgent> agents,
-        Func<bool, Task> teardown, CancellationToken token)
+        Func<bool, Task> teardown, long ceiling, CancellationToken token)
     {
         var strategies = new Dictionary<string, RebuildStrategyDecision>();
         foreach (var agent in agents)
         {
             var strategy = await decideRebuildStrategyAsync(source, agent.Name, agent.Options, token)
                 .ConfigureAwait(false);
+
+            // jasperfx#1573: while the old documents are still there
+            if (strategy.Effective == RebuildStrategy.ByIdentity &&
+                source is CompositeProjection<TOperations, TQuerySession> composite &&
+                await composite.DryRunByIdentityAsync(_store, Database, Logger, agent, this, ceiling, token)
+                    .ConfigureAwait(false) is { } refused)
+            {
+                strategy = new RebuildStrategyDecision(strategy.Requested, RebuildStrategy.BySequence,
+                    $"A dry run over the newest events was stopped, before anything was removed. {refused}");
+            }
 
             // Nothing to report where nobody asked
             if (strategy.Requested == RebuildStrategy.ByIdentity) strategies[agent.Name.Identity] = strategy;

@@ -60,6 +60,13 @@ internal interface ICompositeMemberRebuild<TOperations, TQuerySession>
     Task<IReadOnlyList<RebuildInput>> GroupOutputsAsync(TQuerySession session,
         IReadOnlyList<(RebuildOutput Output, IEvent Event)> outputs);
 
+    /// <summary>
+    /// Run the member over these events and write nothing. Answers what the later stages would be handed, and throws
+    /// <see cref="UnfinishedDocumentException" /> when it reads documents that wouldn't be there.
+    /// </summary>
+    Task<IReadOnlyList<IEvent>> DryRunAsync(IReadOnlyList<IEvent> events, long ceiling, ISubscriptionAgent agent,
+        CompositeMemberContext<TOperations, TQuerySession> context, CancellationToken token);
+
     /// <summary>Rebuild every document of the member up to the ceiling, or carry on with that.</summary>
     Task<IReadOnlyList<RebuildByIdentityPlan>> RunAsync(SubscriptionExecutionRequest request, long ceiling,
         ISubscriptionAgent agent, CompositeMemberContext<TOperations, TQuerySession> context,
@@ -71,6 +78,8 @@ internal interface ICompositeMemberRebuild<TOperations, TQuerySession>
 internal sealed record CompositeMemberContext<TOperations, TQuerySession>(ShardName Shard)
     where TOperations : TQuerySession, IStorageOperations
 {
+    public required int Stage { get; init; }
+
     /// <summary>The composite's own filter: a member is given all of the composite's events, as when it runs.</summary>
     public required EventFilterable Filter { get; init; }
 

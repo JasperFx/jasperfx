@@ -150,6 +150,7 @@ public partial class CompositeProjection<TOperations, TQuerySession> : IRebuiltW
             rebuilds.Add((own.Member, new CompositeMemberContext<TOperations, TQuerySession>(own.Shard)
             {
                 Filter = this,
+                Stage = own.Stage,
                 Sources = member.SourcesInComposite,
                 RecordsOutputs = members.Any(x => x.Finished.Stage > own.Stage && mightTake(x.Member, member)),
                 Earlier = members.Where(x => x.Finished.Stage < own.Stage && mightTake(member, x.Member))

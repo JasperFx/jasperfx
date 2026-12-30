@@ -433,10 +433,35 @@ public abstract class CompositeRebuildByIdentityCompliance<TFixture, TOperations
     }
 
     [Fact]
-    public async Task a_read_that_was_not_declared_stops_the_rebuild()
+    public async Task a_dry_run_finds_a_read_that_was_not_declared_before_anything_is_removed()
     {
         await reconfigureAsync(configure("compliance_composite_by_identity_untruthful", composite =>
         {
+            composite.Add(new RebuiltOrderProjection(), 1);
+            composite.Add(new RebuiltUntruthfulProjection(), 1);
+            composite.Add(new RebuiltCustomerProjection(), 2);
+        }));
+
+        var orders = await someOrdersAsync();
+        var daemon = await aCaughtUpDaemonAsync();
+        var ceiling = await progressAsync(CompositeName);
+
+        RebuiltUntruthfulProjection.Reads = true;
+        await daemon.RebuildProjectionAsync(CompositeName, _timeout, Cancellation);
+
+        // By sequence, where a running composite reads whatever is there
+        (await statusAsync(RebuiltOrderProjection.ProjectionName)).ShouldBeNull();
+        (await progressAsync(CompositeName)).ShouldBe(ceiling);
+        (await loadAsync<ComplianceWatchtower>(orders[0])).ShouldNotBeNull().OrderTotal.ShouldBe(101);
+    }
+
+    // The newest event is none of that member's, so the dry run doesn't come to the read
+    [Fact]
+    public async Task a_read_that_was_not_declared_stops_the_rebuild()
+    {
+        await reconfigureAsync(configure("compliance_composite_by_identity_untruthful_later", composite =>
+        {
+            composite.Options.BatchSize = 1;
             composite.Add(new RebuiltOrderProjection(), 1);
             composite.Add(new RebuiltUntruthfulProjection(), 1);
             composite.Add(new RebuiltCustomerProjection(), 2);

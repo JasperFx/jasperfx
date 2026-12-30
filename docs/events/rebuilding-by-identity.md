@@ -175,7 +175,9 @@ Always with a reason that names the member, before anything is removed:
 
 ### When a declaration is wrong
 
-While the rebuild runs, the sessions of the daemon check every document type that is loaded or queried through them. A member that reads documents of its own or a later stage stops the rebuild with an error that names both. The composite then doesn't start until you resume, repeat or abandon the rebuild. This is a safety net and not a replacement for the declarations. It can't see raw SQL, a session the projection opens itself, or a wrong `UpstreamStateIsEnough`.
+Before anything is removed, the daemon runs all stages over the newest page of events and writes nothing. The page is as large as the composite's `Options.BatchSize`. If a member reads documents of its own or a later stage, the rebuild goes by sequence, and the reason names both. This runs the members' `EnrichEventsAsync()` once more than usual, which matters if yours calls something outside the database. Other errors in this run say nothing about the declarations and are only logged, at Debug.
+
+The newest events are a sample. So the check stays on while the rebuild runs: the sessions of the daemon check every document type that is loaded or queried through them. A read that the sample didn't come to stops the rebuild with an error. The composite then doesn't start until you resume, repeat or abandon the rebuild. This is a safety net and not a replacement for the declarations. It can't see raw SQL, a session the projection opens itself, or a wrong `UpstreamStateIsEnough`.
 
 ### Progress, resuming and errors
 

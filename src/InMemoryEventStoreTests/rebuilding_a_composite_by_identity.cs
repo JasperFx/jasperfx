@@ -127,7 +127,10 @@ public partial class CbReadingProjection : SingleStreamProjection<CbReader, Guid
     public override async Task EnrichEventsAsync(SliceGroup<CbReader, Guid> group, IInMemoryQuerySession querySession,
         CancellationToken cancellation)
     {
-        if (Reads != null) await querySession.LoadAsync<CbCustomer>(Reads, cancellation);
+        if (Reads != null && group.Slices.Any(x => x.Events().Any(e => e.Data is CbOrderPlaced)))
+        {
+            await querySession.LoadAsync<CbCustomer>(Reads, cancellation);
+        }
     }
 
     public void Apply(CbOrderPlaced e, CbReader reader) => reader.Total = e.Total;
@@ -523,8 +526,32 @@ public class rebuilding_a_composite_by_identity : IAsyncLifetime
         theDecision.Reason.ShouldContain("CbCustomer");
     }
 
-    // The declaration is wrong, and nobody can see that before the code runs. What must not happen is a finished
-    // rebuild with documents that were made without what they read.
+    // The declaration is wrong, and nobody can see that before the code runs. So it runs over the newest events first.
+    [Fact]
+    public async Task a_dry_run_finds_a_read_against_the_declaration_before_anything_is_removed()
+    {
+        var reader = new CbReadingProjection();
+        reader.Options.ReadsNoOtherMember();
+        await useAsync(new InMemoryComposite("Shop").With(new CbOrderProjection()).With(reader)
+            .With(new CbCustomerProjection(), 2));
+        await runAsync();
+        await someHistoryAsync();
+        await theDatabase.WaitForNonStaleProjectionDataAsync(Timeout);
+        var before = await documentsAsync();
+
+        reader.Reads = "customer0";
+        await rebuildAsync();
+
+        foreach (var name in theComposite.ConstituentMembers(theStore.AllShards().Single().Name).Select(x => x.Name))
+        {
+            (await theDatabase.ReadRebuildByIdentityStatusAsync(name, Cancellation)).ShouldBeNull(name.Identity);
+        }
+
+        (await documentsAsync()).ShouldBe(before);
+    }
+
+    // The newest page of events doesn't come to that read. What must not happen is a finished rebuild with documents
+    // that were made without what they read.
     [Fact]
     public async Task a_read_against_the_declaration_stops_the_rebuild()
     {
@@ -532,6 +559,7 @@ public class rebuilding_a_composite_by_identity : IAsyncLifetime
         reader.Options.ReadsNoOtherMember();
         await useAsync(new InMemoryComposite("Shop").With(new CbOrderProjection()).With(reader)
             .With(new CbCustomerProjection(), 2));
+        theComposite.Options.BatchSize = 1;
         theDecision.Effective.ShouldBe(RebuildStrategy.ByIdentity, theDecision.Reason);
         await runAsync();
         await someHistoryAsync();

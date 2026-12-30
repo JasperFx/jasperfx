@@ -2376,7 +2376,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var strategies = await resetForRebuildAsync(source, agents,
             keepIndex => keepIndex
                 ? _store.TeardownKeepingSliceIndexAsync(Database, subscriptionName, null, token)
-                : _store.TeardownExistingProjectionStateAsync(Database, subscriptionName, token), token)
+                : _store.TeardownExistingProjectionStateAsync(Database, subscriptionName, token),
+            Tracker.HighWaterMark, token)
             .ConfigureAwait(false);
 
         if (token.IsCancellationRequested)
@@ -2468,7 +2469,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var strategies = await resetForRebuildAsync(source, agents,
             keepIndex => keepIndex
                 ? _store.TeardownKeepingSliceIndexAsync(Database, subscriptionName, tenantId, token)
-                : _store.DeleteProjectionProgressAsync(Database, subscriptionName, tenantId, token), token)
+                : _store.DeleteProjectionProgressAsync(Database, subscriptionName, tenantId, token), ceiling, token)
             .ConfigureAwait(false);
 
         if (token.IsCancellationRequested) return false;
