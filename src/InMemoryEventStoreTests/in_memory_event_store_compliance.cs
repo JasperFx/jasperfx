@@ -131,6 +131,9 @@ public class in_memory_rebuild_by_identity_from_slice_index_compliance
 public class in_memory_composite_rebuild_by_identity_compliance
     : CompositeRebuildByIdentityCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+public class in_memory_composite_identity_rebuild_compliance
+    : CompositeIdentityRebuildCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 // marten#6005: one projection as several shards
 public class shard_count_compliance
     : ShardCountCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;

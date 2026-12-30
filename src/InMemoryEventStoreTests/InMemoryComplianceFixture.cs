@@ -233,6 +233,8 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     public override bool SupportsRebuildByIdentityOfComposites => true;
 
+    public override bool SupportsIdentityRebuildInComposites => true;
+
     // marten#6005: and for a projection in several shards
     public override bool SupportsShardCount => true;
 
