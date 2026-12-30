@@ -81,6 +81,12 @@ internal interface IIdentityRebuilder
     IdentityRebuildRefusal? CanRebuildIdentities { get; }
 
     /// <summary>
+    /// The refusal for this one request, or null when it can be taken. A composite judges each member (jasperfx#1573).
+    /// </summary>
+    IdentityRebuildRefusedException? Refuse(IdentityRebuildTicket ticket)
+        => CanRebuildIdentities is { } reason ? ticket.Refusal(reason) : null;
+
+    /// <summary>
     /// Take a request. <paramref name="committedPosition" /> is the shard's committed position at this
     /// moment; a long stream is pre-folded up to it off the loop. <paramref name="whenReady" /> runs once the
     /// request can be bound to a batch.

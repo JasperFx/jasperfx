@@ -1476,10 +1476,18 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             .ToArray();
         agents = ownersOf(agents, request.Identity);
 
+        // jasperfx#1573: a member of a composite has no shard to itself
+        if (agents.Length == 0 && compositesWith(projectionName, request.TenantId) is { Length: > 0 } composites)
+        {
+            agents = composites;
+            request = request with { Member = projectionName };
+        }
+
         var agent = agents.FirstOrDefault(x => x.Status == AgentStatus.Running);
         if (agent != null) return agent.RebuildIdentityAsync(request, token);
 
-        var shard = ShardName.Compose(projectionName, tenantId: request.TenantId);
+        var shard = ShardName.Compose(request.Member == null ? projectionName : agents[0].Name.Name,
+            tenantId: request.TenantId);
         var reason = IsRebuilding(shard)
             ? IdentityRebuildRefusal.ShardIsRebuilding
             : agents.Length > 0
@@ -1489,6 +1497,16 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         return Task.FromException<IdentityRebuildResult>(
             new IdentityRebuildRefusedException(projectionName, request.Identity, reason));
     }
+
+    private SubscriptionAgent[] compositesWith(string member, string tenantId)
+        => _agents.Enumerate()
+            .Select(x => x.Value)
+            .OfType<SubscriptionAgent>()
+            .Where(x => !x.Name.IsCopy && (x.Name.TenantId == null || x.Name.TenantId == tenantId) &&
+                        _projections.TryFindProjection(x.Name.Name, out var source) &&
+                        source is CompositeProjection<TOperations, TQuerySession> composite &&
+                        composite.AllProjections().Any(m => m.Name == member))
+            .ToArray();
 
     // marten#6003: a rebuild writes the slice index again from its floor, so the index starts there
     private async Task markSliceIndexStartAsync(ISubscriptionAgent agent, long floor,

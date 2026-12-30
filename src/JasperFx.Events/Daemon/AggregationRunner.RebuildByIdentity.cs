@@ -209,7 +209,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
 
             if (CompositeMember is { RecordsOutputs: true })
             {
-                identity.Output = await outputOfAsync(identity, result, operations, storage, cancellation)
+                identity.Output = await outputOfAsync(CompositeMember.Shard, identity, result, operations, storage, cancellation)
                     .ConfigureAwait(false);
             }
 
@@ -250,27 +250,32 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 .ThenBy(x => x.Identity, StringComparer.Ordinal)
                 .ToArray();
 
-            var merged = new List<IEvent>(identity.Candidates.Count + inputs.Length);
-            var next = 0;
-            foreach (var @event in identity.Candidates)
-            {
-                while (next < inputs.Length && inputs[next].Position <= @event.Sequence)
-                {
-                    merged.Add(events[inputs[next++]]);
-                }
-
-                merged.Add(@event);
-            }
-
-            while (next < inputs.Length) merged.Add(events[inputs[next++]]);
-            identity.AllCandidates = merged;
+            identity.AllCandidates = withInputs(identity.Candidates,
+                inputs.Select(x => (x.Position, events[x])).ToArray());
         }
     }
 
-    private async Task<RebuildOutput?> outputOfAsync(PageIdentity identity, RefoldResult result, TOperations operations,
+    // Each in front of the stored event at its position
+    private static List<IEvent> withInputs(IReadOnlyList<IEvent> stored,
+        IReadOnlyList<(long Position, IEvent Event)> inputs)
+    {
+        var merged = new List<IEvent>(stored.Count + inputs.Count);
+        var next = 0;
+        foreach (var @event in stored)
+        {
+            while (next < inputs.Count && inputs[next].Position <= @event.Sequence) merged.Add(inputs[next++].Event);
+
+            merged.Add(@event);
+        }
+
+        while (next < inputs.Count) merged.Add(inputs[next++].Event);
+        return merged;
+    }
+
+    private async Task<RebuildOutput?> outputOfAsync(ShardName member, PageIdentity identity, RefoldResult result, TOperations operations,
         IProjectionStorage<TDoc, TId> storage, CancellationToken cancellation)
     {
-        RebuildOutput output(long position, bool deleted) => new(CompositeMember!.Shard, identity.Ticket.TenantId,
+        RebuildOutput output(long position, bool deleted) => new(member, identity.Ticket.TenantId,
             identity.Ticket.Identity, position, deleted);
 
         // A document that only came from other documents is where the first of those is

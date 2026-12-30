@@ -1715,6 +1715,13 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     bool SupportsIdentityRebuild => false;
 
     /// <summary>
+    /// jasperfx#1573: can this store rebuild one document of a composite's member while the composite runs? It then
+    /// implements everything <see cref="SupportsIdentityRebuild" /> asks for in the batch of a composite too, and reads a
+    /// member's events with <see cref="LoadEventsForIdentityAsync" />. False by default, which refuses the request.
+    /// </summary>
+    bool SupportsIdentityRebuildInComposites => false;
+
+    /// <summary>
     /// marten#6003: can this store park a failing identity of an async projection? A store that answers true
     /// implements <see cref="IProjectionBatch.ParkIdentity" /> and <see cref="IProjectionBatch.UnparkIdentity" /> on
     /// its projection batch, and the parked-identity reads on <see cref="IEventDatabase" />

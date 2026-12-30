@@ -91,7 +91,8 @@ public class EventRange
             BatchBehavior = BatchBehavior,
             ActiveBatch = ActiveBatch,
             Upstream = Upstream,
-            WritesProgression = WritesProgression
+            WritesProgression = WritesProgression,
+            Repair = Repair
         };
     }
     
@@ -230,4 +231,7 @@ public class EventRange
 
     // On the range of a composite, not on its members' clones
     internal Composite.CompositeBuild? CompositeBuild { get; set; }
+
+    // jasperfx#1573: the rebuild of one document that a composite's batch carries, for all of its members
+    internal Composite.CompositeRepair? Repair { get; set; }
 }

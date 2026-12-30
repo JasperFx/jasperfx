@@ -1426,17 +1426,14 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var ticket = new IdentityRebuildTicket(Name.Name, request);
+        var ticket = new IdentityRebuildTicket(request.Member ?? Name.Name, request);
 
         if (!_execution.TryGetIdentityRebuilder(out var rebuilder))
         {
             throw ticket.Refusal(IdentityRebuildRefusal.NotASingleStreamProjection);
         }
 
-        if (rebuilder.CanRebuildIdentities is { } refusal)
-        {
-            throw ticket.Refusal(refusal);
-        }
+        if (rebuilder.Refuse(ticket) is { } refusal) throw refusal;
 
         // A shard that stops before its command loop takes the ticket would otherwise leave it waiting forever
         await using var stopped = _cancellation.Token.Register(() =>
@@ -1502,9 +1499,10 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         {
             refusal = IdentityRebuildRefusal.NotASingleStreamProjection;
         }
-        else if (rebuilder.CanRebuildIdentities is { } why)
+        else if (rebuilder.Refuse(ticket) is { } why)
         {
-            refusal = why;
+            ticket.TryFault(why);
+            return;
         }
         else
         {

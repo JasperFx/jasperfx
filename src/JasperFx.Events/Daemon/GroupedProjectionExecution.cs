@@ -335,6 +335,12 @@ public class GroupedProjectionExecution : ISubscriptionExecution
                     ShardName.Identity);
             }
         }
+        // jasperfx#1573: the composite builds the batch again without the request
+        catch (CompositeRepairException e) when (range.BatchBehavior == BatchBehavior.Composite)
+        {
+            activity?.AddException(e);
+            throw;
+        }
         catch (Exception e) when (range.BatchBehavior == BatchBehavior.Composite &&
                                   _runner.ErrorHandlingOptions(Mode).SkipApplyErrors &&
                                   CompositeMemberApplyException.For(ShardName, e) != null)

@@ -262,6 +262,9 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
     public bool SupportsIdentityRebuild => true;
 
     /// <inheritdoc />
+    public bool SupportsIdentityRebuildInComposites => true;
+
+    /// <inheritdoc />
     public Task<IReadOnlyList<IEvent>> LoadEventsForIdentityRebuildAsync(IEventDatabase database,
         IdentityRebuildEventRequest request, CancellationToken token)
         => Task.FromResult(EventsForIdentityRebuild(request));

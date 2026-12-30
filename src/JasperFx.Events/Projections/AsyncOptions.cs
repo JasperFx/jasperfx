@@ -125,7 +125,8 @@ public class AsyncOptions
     /// is enough for this projection to see each of those documents once, in its final state
     /// (<see cref="Updated{T}" />), and for one that was deleted it is enough to know that it was deleted
     /// (<see cref="ProjectionDeleted{TDoc,TId}" />). Nothing can check this promise. The default is false, which means
-    /// that the composite is rebuilt by sequence, and that is always right.
+    /// that the composite is rebuilt by sequence, and that is always right. It is for the developer who knows the data to
+    /// decide: an AI assistant asks, and never sets it by itself.
     /// </summary>
     /// <remarks>
     /// A rebuild of the composite by identity finishes one stage before it begins the next, so a later stage never sees
@@ -139,6 +140,22 @@ public class AsyncOptions
     /// projection's definition (jasperfx#1575).
     /// </remarks>
     public bool UpstreamStateIsEnough { get; set; }
+
+    /// <summary>
+    /// jasperfx#1573: a promise about a member of a composite projection that takes documents of an earlier stage. Each
+    /// of its documents comes from exactly one of those, such as one invoice for one order. Nothing can check this
+    /// promise in full. The default is false. It is for the developer who knows the data to decide: an AI assistant asks, and
+    /// never sets it by itself.
+    /// </summary>
+    /// <remarks>
+    /// It is only used by <see cref="IProjectionDaemon.RebuildIdentityAsync(string, string?, object, CancellationToken)" />.
+    /// After one document of the earlier stage was rebuilt, this member's document is made again from its own events and
+    /// that one document. If others went into it as well, as with a customer that adds up all of its orders, they would be
+    /// missing from it afterwards. Without the promise the request is refused, and the reason names this member. The member
+    /// needs <see cref="UpstreamStateIsEnough" /> too. A rebuild of the whole composite doesn't look at it, and it isn't part of the projection's
+    /// definition, because it changes no document.
+    /// </remarks>
+    public bool HasOneUpstreamDocument { get; set; }
 
     private readonly List<Type> _documentsRead = new();
     private bool _readsNoOtherMember;

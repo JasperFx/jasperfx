@@ -219,6 +219,12 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         // unreadable events into parks, and drops every slice of a parked identity.
         applyParkedFilter(range);
 
+        // jasperfx#1573: a composite's batch may carry the rebuild of one document
+        if (range.Repair is { } repair)
+        {
+            await repairDocumentsAsync(repair, range, batch, applyMode, cancellation).ConfigureAwait(false);
+        }
+
         var groups = range.Groups.OfType<SliceGroup<TDoc, TId>>().ToArray();
         var identitiesInBatch = _parkingThisBuild ? groups.Sum(x => x.Slices.Count) + _pendingParks.Count : 0;
         foreach (var group in groups)

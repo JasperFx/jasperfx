@@ -53,9 +53,11 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     /// </summary>
     internal async Task<IdentityEventChunk> ReadIdentityChunkAsync(IEventStore<TOperations, TQuerySession> store,
         IEventDatabase database, TQuerySession session, string tenantId, TId id, long after, long ceiling, int limit,
-        bool skipSerializationErrors, bool scan, CancellationToken token)
+        bool skipSerializationErrors, bool scan, CancellationToken token, IdentitySourcePlan? sources = null,
+        EventFilterable? filter = null)
     {
-        var plan = IdentitySources;
+        // A member of a composite has a plan and a filter of its own there
+        var plan = sources ?? IdentitySources;
         limit = Math.Max(limit, 1);
 
         var reads = new List<IdentityEventLoadRequest>();
@@ -64,11 +66,11 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
             => new(source, tenant, identity, after, ceiling, limit)
             {
                 TagType = tagType,
-                EventTypes = identityEventTypes(),
-                IncludeArchivedEvents = IncludeArchivedEvents,
-                StreamType = StreamType,
+                EventTypes = filter == null ? identityEventTypes() : filter.IncludedEventTypes.ToArray(),
+                IncludeArchivedEvents = filter?.IncludeArchivedEvents ?? IncludeArchivedEvents,
+                StreamType = filter == null ? StreamType : filter.StreamType,
                 SkipSerializationErrors = skipSerializationErrors,
-                IncludeTags = IncludeEventTags || tagType != null,
+                IncludeTags = IncludeEventTags || filter is { IncludeEventTags: true } || tagType != null,
                 ProjectionName = Name,
                 ProjectionVersion = Version
             };
