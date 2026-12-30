@@ -211,7 +211,7 @@ A node on a version of the event store from before switchovers, or with the feat
 | After the first switch | The database refuses the old node's writes to this projection, because it can't know which tables are live. Nothing of the refused batch is stored and none of its side effects happen. The shard fails there with an error, and stands still until a node with the feature on runs it |
 | Somebody rebuilds the projection on an old node | Before a switch the live tables are rebuilt, and the switchover is ready again when they have caught up. After a switch the rebuild is refused like any other write |
 
-So get every node onto the same version, with the feature on, before you start. After a switch **don't roll back** to a version without switchovers, and don't turn the feature off: the projection would stand still. That is still so after you went back to the old tables or dropped them.
+So get every node onto the same version, with the feature on, before you start. After a switch **don't roll back** to a version without switchovers, and don't turn the feature off: the projection would stand still. That is still so after you went back to the old tables or dropped them. If you have to, the documentation of your event store says how to take the protection away first.
 
 ## Good to know
 
