@@ -80,6 +80,26 @@ public sealed partial class ProjectionDefinition
             builder.Set(DefinitionKeys.ShardCount, shardCount.ToString(CultureInfo.InvariantCulture));
         }
 
+        if (source is ProjectionBase projection)
+        {
+            // Only when they are there, so nothing changes for the projections that don't make a statement
+            if (projection.Options.SaysWhatItReads)
+            {
+                builder.Set(DefinitionKeys.ReadsDocumentsOf, projection.Options.DocumentsRead.Count == 0
+                    ? "none"
+                    : string.Join(",", projection.Options.DocumentsRead.Select(DefinitionTypeNames.For)
+                        .OrderBy(x => x, StringComparer.Ordinal)));
+            }
+
+            if (projection.Options.UpstreamStateIsEnough) builder.Set(DefinitionKeys.UpstreamStateIsEnough, "true");
+
+            // marten#5247: the version above is the composite's, and what the member says itself would be lost
+            if (projection.OwnVersion is { } own)
+            {
+                builder.Set(DefinitionKeys.MemberVersion, own.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
         // A projection registered through a wrapper (an explicit IProjection in ProjectionWrapper) describes
         // itself when it can. The name, version, lifecycle and filters above stay the wrapper's, which is what
         // was registered.

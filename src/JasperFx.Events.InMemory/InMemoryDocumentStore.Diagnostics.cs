@@ -30,7 +30,7 @@ namespace JasperFx.Events.InMemory;
 public partial class InMemoryDocumentStore : IDocumentStoreDiagnostics, IDocumentStoreDiagnosticsWriter,
     IDocumentStoreUsageSource
 {
-    private readonly ConcurrentDictionary<(Type Root, string Tenant, object Id), RowMetadata> _metadata = new();
+    private readonly InMemoryRows<(Type Root, string Tenant, object Id), RowMetadata> _metadata = new();
 
     /// <summary>Every declared document type — the replay of <c>DocumentComplianceConfig.DocumentTypes</c>.</summary>
     public HashSet<Type> DocumentTypes { get; } = new();

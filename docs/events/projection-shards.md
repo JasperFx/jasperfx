@@ -76,7 +76,7 @@ Until then the new shards don't start. The daemon logs a warning once, and a sta
 
 A layout without progress has written nothing, so a projection that never ran can change its number freely.
 
-[`projections fingerprint --check`](/events/projection-definitions) reports a changed number as `shard.count`, with the answer *Re-fold*.
+[`projections definitions --check`](/events/projection-definitions) reports a changed number as `shard.count`, with the answer *Re-fold*.
 
 ## What else changes
 

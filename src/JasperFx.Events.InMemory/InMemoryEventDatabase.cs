@@ -77,6 +77,15 @@ public sealed class InMemoryEventDatabase : IEventDatabase
         => Task.FromResult(_store.AllProgression());
 
     /// <inheritdoc />
+    public Task<IReadOnlyList<ProjectionPosition>> FetchProjectionPositionsAsync(string projectionName,
+        CancellationToken token = default)
+        => Task.FromResult(_store.PositionsOf(projectionName));
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DeadLetterShardCount>> FetchDeadLetterCountsAsync(CancellationToken token = default)
+        => Task.FromResult(_store.DeadLetterCounts());
+
+    /// <inheritdoc />
     public Task<long> FetchHighestEventSequenceNumber(CancellationToken token)
         => Task.FromResult(_store.HighestEventSequence());
 

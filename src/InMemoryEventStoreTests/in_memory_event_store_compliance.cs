@@ -135,6 +135,13 @@ public class in_memory_composite_rebuild_by_identity_compliance
 public class shard_count_compliance
     : ShardCountCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// jasperfx#1572: the reference store for a projection's copy and the switch to it
+public class projection_copy_storage_compliance
+    : ProjectionCopyStorageCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class projection_switchover_compliance
+    : ProjectionSwitchoverCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 // jasperfx#1215 / #1222: the reference store for the event-range marks, the stored-event rewrite and the backfill
 public class event_range_mark_compliance
     : EventRangeMarkCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;

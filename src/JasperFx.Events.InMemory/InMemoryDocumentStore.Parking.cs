@@ -170,6 +170,16 @@ public partial class InMemoryDocumentStore
         }
     }
 
+    internal IReadOnlyList<DeadLetterShardCount> DeadLetterCounts()
+    {
+        using (EnterReadGate())
+        {
+            return _deadLetters.GroupBy(x => (x.ProjectionName, x.ShardName))
+                .Select(x => new DeadLetterShardCount(x.Key.ProjectionName!, x.Key.ShardName!, x.LongCount()))
+                .ToList();
+        }
+    }
+
     internal IReadOnlyList<DeadLetterEvent> DeadLetters(ShardName shard, string? tenantId)
     {
         using (EnterReadGate())

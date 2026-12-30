@@ -143,7 +143,7 @@ public sealed class ProjectionDefinitionLock
         if (!File.Exists(path))
         {
             throw new FileNotFoundException(
-                $"There is no projection lock file at {Path.GetFullPath(path)}. Write one with: projections fingerprint --write {path}", path);
+                $"There is no projection lock file at {Path.GetFullPath(path)}. Write one with: projections definitions --write {path}", path);
         }
 
         return Parse(File.ReadAllText(path));
@@ -206,7 +206,8 @@ public sealed class ProjectionDefinitionCheck
 
     /// <summary>The most any projection needs.</summary>
     public ProjectionChangeAnswer WorstAnswer =>
-        Results.Count == 0 ? ProjectionChangeAnswer.Nothing : Results.Max(x => x.Comparison.Answer);
+        Results.Select(x => x.Comparison.Answer).DefaultIfEmpty(ProjectionChangeAnswer.Nothing)
+            .MaxBy(ProjectionDefinitionComparison.Rank);
 
     /// <summary>Does the check fail under this rule?</summary>
     public bool Fails(ProjectionCheckFailOn failOn = ProjectionCheckFailOn.Any) => failOn switch
@@ -223,10 +224,12 @@ public sealed class ProjectionDefinitionCheck
     public string Describe()
     {
         var builder = new StringBuilder();
-        var differences = Differences.ToArray();
+        var differences = Differences.Where(x => !x.Comparison.OnlyTheFormatDiffers).ToArray();
+        var earlierFormat = Differences.Where(x => x.Comparison.OnlyTheFormatDiffers).Select(x => x.Comparison.Name).ToArray();
 
         if (differences.Length == 0)
         {
+            if (earlierFormat.Length > 0) builder.Append(Results.Count - earlierFormat.Length).Append(" of ");
             builder.Append(Results.Count).Append(" projection definition(s) match the lock file.\n");
         }
         else
@@ -244,6 +247,24 @@ public sealed class ProjectionDefinitionCheck
             }
 
             builder.Append('\n').Append("Most needed: ").Append(ProjectionDefinitionComparison.Label(WorstAnswer)).Append(".\n");
+        }
+
+        // Once for all of them: an upgrade does this to every projection with code
+        if (earlierFormat.Length > 0)
+        {
+            builder.Append('\n').Append(earlierFormat.Length).Append(" projection definition(s) were recorded by another version of JasperFx.Events, which hashes code differently: ")
+                .Append(string.Join(", ", earlierFormat))
+                .Append(".\nTheir structure is the same. Whether their code changed can't be told, so write the file again from code that is deployed, and compare your changes with that.\n\n");
+        }
+
+        // A difference prints its own notes
+        var recordedEarlier = Results.Where(x => x.Comparison.IsSame &&
+                                                 x.Comparison.Notes.Contains(ProjectionDefinitionComparison.RecordedEarlier))
+            .Select(x => x.Comparison.Name).ToArray();
+        if (recordedEarlier.Length > 0)
+        {
+            builder.Append(string.Join(", ", recordedEarlier)).Append(": ")
+                .Append(ProjectionDefinitionComparison.RecordedEarlier).Append('\n');
         }
 
         builder.Append(ProjectionDefinitionComparison.BlindSpots).Append('\n');

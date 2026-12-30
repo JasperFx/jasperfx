@@ -27,6 +27,13 @@ public class ShardStateTracker: IObservable<ShardState>, IObserver<ShardState>, 
     private ImHashMap<string, ShardState> _states = ImHashMap<string, ShardState>.Empty;
     private long _highWaterMark;
 
+    /// <summary>
+    /// jasperfx#1572: somebody in this process changed a copy in this database, so the daemon has a look at once
+    /// </summary>
+    internal event Action? CopiesChanged;
+
+    internal void MarkCopiesChanged() => CopiesChanged?.Invoke();
+
     public ShardStateTracker(ILogger logger)
     {
         _logger = logger;

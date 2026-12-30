@@ -39,6 +39,17 @@ namespace CommandLineTests
             argFor(x => x.Enum).ToUsageDescription().ShouldBe("red|blue|green");
         }
 
+        [Fact]
+        public void an_earlier_name_works_and_is_not_in_the_usage()
+        {
+            var argument = argFor(x => x.Action);
+            argument.ToUsageDescription().ShouldBe("start|stop");
+
+            var target = new ArgumentTarget();
+            argument.Handle(target, new Queue<string>(["halt"])).ShouldBeTrue();
+            target.Action.ShouldBe(TargetAction.halt);
+        }
+
 
     }
 
@@ -47,8 +58,20 @@ namespace CommandLineTests
         red,blue,green
     }
 
+    public enum TargetAction
+    {
+        start,
+
+        [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+        halt,
+
+        stop
+    }
+
     public class ArgumentTarget
     {
+        public TargetAction Action { get; set; }
+
         public string Name { get; set; }
 
         public TargetEnum Enum{ get; set;}

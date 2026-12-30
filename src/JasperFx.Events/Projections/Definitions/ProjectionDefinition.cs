@@ -98,6 +98,18 @@ public sealed partial class ProjectionDefinition : IEquatable<ProjectionDefiniti
     /// </summary>
     public IReadOnlyList<ProjectionDefinition> Members { get; }
 
+    /// <summary>
+    /// Can the projection do different things under another version with the same code, because its class reads
+    /// <see cref="ProjectionBase.Version" />, for example in <c>if (Version > 1)</c>? Also true when that can't be seen, as
+    /// for a class the source generator didn't hash. For a composite, true when it is for one of its members. Null for a
+    /// definition that was read from a file or a database.
+    /// </summary>
+    /// <remarks>
+    /// Only a fact about the running build. It isn't written with the definition, and it takes no part in comparing two of
+    /// them.
+    /// </remarks>
+    public bool? ReadsVersion { get; internal init; }
+
     /// <summary>Does the definition hold any code component?</summary>
     public bool HasCode => _components.Keys.Any(DefinitionKeys.IsCode);
 
@@ -115,6 +127,45 @@ public sealed partial class ProjectionDefinition : IEquatable<ProjectionDefiniti
                && _components.SequenceEqual(other._components)
                && Members.SequenceEqual(other.Members);
     }
+
+    /// <summary>
+    /// Is <paramref name="other" /> the same definition as far as both of them know? Unlike <see cref="Equals(ProjectionDefinition)" />
+    /// this passes over a component that one of the two doesn't have because it was recorded before that component was
+    /// part of a definition (marten#5247): the event types of a composite and the versions of its members.
+    /// </summary>
+    /// <remarks>
+    /// Such a component is always there in a definition recorded since, whatever its value. So when it's missing nothing
+    /// is known about it, and that is no change to the projection.
+    /// </remarks>
+    public bool IsSameAs(ProjectionDefinition? other)
+    {
+        if (Equals(other)) return true;
+
+        return other is not null
+               && Name == other.Name
+               && Version == other.Version
+               && Scheme == other.Scheme
+               && Code == other.Code
+               && CodeNotes.SequenceEqual(other.CodeNotes, StringComparer.Ordinal)
+               && _components.Keys.Union(other._components.Keys, StringComparer.Ordinal).All(sameComponent)
+               && Members.Count == other.Members.Count
+               && Members.Zip(other.Members).All(x => x.First.IsSameAs(x.Second));
+
+        bool sameComponent(string key)
+        {
+            var here = _components.TryGetValue(key, out var mine);
+            var there = other._components.TryGetValue(key, out var theirs);
+
+            return here && there ? mine == theirs : DefinitionKeys.IsMissingWhenRecordedEarlier(key);
+        }
+    }
+
+    // The same definition at another version, for comparing two versions of a composite. Without the components that
+    // leftOut names, and with other members when there are any given.
+    internal ProjectionDefinition With(uint version, Func<string, bool>? leftOut = null,
+        IReadOnlyList<ProjectionDefinition>? members = null)
+        => new(Name, version, Scheme, Code, CodeNotes, _components.Where(x => leftOut?.Invoke(x.Key) != true),
+            members ?? Members) { ReadsVersion = ReadsVersion };
 
     public override bool Equals(object? obj) => Equals(obj as ProjectionDefinition);
 
@@ -344,10 +395,46 @@ public static class DefinitionKeys
     public const string UpstreamStateIsEnough = "composite.upstreamStateIsEnough";
 
     /// <summary>
+    /// The event types that a composite projection is limited to with <c>IncludeType&lt;T&gt;()</c>, or
+    /// <see cref="EveryEventType" />. Always there for a composite. When it's missing, the definition was recorded before
+    /// 3.44, and nothing is known about it.
+    /// </summary>
+    public const string EventTypeFilter = "filter.eventTypes";
+
+    /// <summary>The value of <see cref="EventTypeFilter" /> for a composite that isn't limited to some event types.</summary>
+    public const string EveryEventType = "all";
+
+    /// <summary>
+    /// The version that a member of a composite was given itself, where the store gives every member the version of the
+    /// composite. Always there for such a member, also when it's 1. When it's missing, the definition was recorded before
+    /// 3.44, or the store leaves members their own version.
+    /// </summary>
+    public const string MemberVersion = "composite.memberVersion";
+
+    // Added after definitions were being recorded (marten#5247). Both are always written, so that a definition without
+    // them can be told from one with the default. A key that joins them has to be written always, too.
+    internal static bool IsMissingWhenRecordedEarlier(string key) => key is EventTypeFilter or MemberVersion;
+
+    // What a change of these needs is nothing: the documents are the same
+    internal static bool SaysNothingAboutDocuments(string key)
+        => key is Lifecycle or IdentityAccess or UpstreamStateIsEnough or ReadsDocumentsOf or MemberVersion;
+
+    /// <summary>
     /// <c>code:{type}:{component}</c> to a hash from the source generator. The component is a handler, such as
-    /// <c>Apply(OrderPlaced)</c>, or <c>class</c> for the rest of the class.
+    /// <c>Apply(OrderPlaced)</c>, <c>options</c> for the options that only decide how the projection runs, or
+    /// <c>class</c> for the rest of the class.
     /// </summary>
     public const string Code = "code:";
+
+    // Code that decides how a projection runs, or what it does beside its documents. A rebuild doesn't run side effects
+    internal static bool IsCodeBesideTheDocuments(string key)
+        => IsCode(key) && CodeComponent(key) is { } component &&
+           (component == ProjectionCodeHashAttribute.OptionsComponent ||
+            component.StartsWith("RaiseSideEffects(", StringComparison.Ordinal));
+
+    // "1:c8469836029b4e9b" where an assembly was built with an earlier source generator than the rest
+    internal static string? SchemeOfHash(string hash)
+        => hash.IndexOf(':') is var colon && colon < 0 ? null : hash[..colon];
 
     /// <summary>Is this the key of a code component?</summary>
     public static bool IsCode(string key) => key.StartsWith(Code, StringComparison.Ordinal);

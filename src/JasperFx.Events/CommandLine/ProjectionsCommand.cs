@@ -37,10 +37,18 @@ public class ProjectionsCommand: JasperFxAsyncCommand<ProjectionInput>
 
         // jasperfx#1575: print, write or check the projection definitions. The host is built and never started,
         // and nothing is asked of a store but its registered projections, so no database is opened. Only --accept
-        // (marten#6006) writes to one.
-        if (input.Action == ProjectionAction.fingerprint)
+        // (marten#6006) writes to one, and only --keep-report without --against (marten#5247) reads one.
+        if (input.Action is ProjectionAction.definitions or ProjectionAction.fingerprint)
         {
             var stores = host.Services.GetServices<IEventStore>().ToArray();
+
+            // marten#5247: only a report. It reads a database when it isn't given a lock file
+            if (input.KeepReportFlag)
+            {
+                return await new CompositeKeepReportController(stores, new CompositeKeepReportView())
+                    .ExecuteAsync(input).ConfigureAwait(false);
+            }
+
             return await new ProjectionFingerprintController(stores, new ProjectionFingerprintView())
                 .ExecuteAsync(input).ConfigureAwait(false);
         }
@@ -63,6 +71,14 @@ public class ProjectionsCommand: JasperFxAsyncCommand<ProjectionInput>
         {
             var stores = host.Services.GetServices<IEventStore>().ToArray();
             return await new ParkedIdentityController(stores, new ParkedIdentityView()).ExecuteAsync(input)
+                .ConfigureAwait(false);
+        }
+
+        // jasperfx#1572: writes requests into the database and waits for the nodes to carry them out. No daemon here.
+        if (input.Action == ProjectionAction.switchover)
+        {
+            var stores = host.Services.GetServices<IEventStore>().ToArray();
+            return await new ProjectionSwitchoverController(stores, new ProjectionSwitchoverView()).ExecuteAsync(input)
                 .ConfigureAwait(false);
         }
 

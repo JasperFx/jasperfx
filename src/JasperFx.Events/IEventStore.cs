@@ -7,6 +7,7 @@ using JasperFx.Events.Daemon.HighWater;
 using JasperFx.Events.Descriptors;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Projections.Composite;
+using JasperFx.Events.Projections.Switchovers;
 using Microsoft.Extensions.Logging;
 using Polly;
 
@@ -90,7 +91,7 @@ public interface IEventStore
     /// <remarks>
     ///     <para>
     ///     It touches no database, and nothing is computed until it is called, so a store that does not track
-    ///     definitions pays nothing. The check that runs in CI (<c>projections fingerprint</c>) is built on it.
+    ///     definitions pays nothing. The check that runs in CI (<c>projections definitions</c>) is built on it.
     ///     </para>
     ///     <para>
     ///     A store built on <see cref="IEventStore{TOperations,TQuerySession}" /> answers from its async shards
@@ -105,10 +106,46 @@ public interface IEventStore
             $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(ProjectionDefinitions)} (jasperfx#1575).");
 
     /// <summary>
+    ///     marten#5247: for every composite projection registered with this store, which of its members could keep their
+    ///     documents under a new version of it, and why the others couldn't. The build is compared with
+    ///     <paramref name="earlier" />, the definitions of a lock file for example, so it can be read before the build is
+    ///     deployed. A composite without an earlier definition has no report.
+    /// </summary>
+    /// <remarks>
+    ///     It only reports, and touches no database: a new version of a composite still rebuilds every member. A store
+    ///     built on <see cref="IEventStore{TOperations,TQuerySession}" /> answers without changing anything. One that keeps
+    ///     the documents of some members anywhere but in tables of its own overrides this, to say so.
+    /// </remarks>
+    /// <param name="earlier">Definitions of this store's projections at earlier versions.</param>
+    /// <exception cref="NotSupportedException">From the default implementation, on a store that implements only this interface.</exception>
+    IReadOnlyList<Projections.Definitions.CompositeKeepReport> CompositeKeepReports(
+        IEnumerable<Projections.Definitions.ProjectionDefinition> earlier)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(CompositeKeepReports)} (marten#5247).");
+
+    /// <summary>
+    ///     marten#5247: the same reports as <see cref="CompositeKeepReports" />, against what each database of the store has
+    ///     recorded for the versions it ran before.
+    /// </summary>
+    /// <param name="databaseIdentifier">
+    ///     One database, as <see cref="IEventDatabase.Identifier" />, or null for every database of the store.
+    /// </param>
+    /// <param name="token">Cancels the reads.</param>
+    /// <remarks>It reads the recorded definitions and writes nothing.</remarks>
+    /// <exception cref="NotSupportedException">
+    ///     From the default implementation, on a store that does not track projection definitions, or has the
+    ///     tracking turned off.
+    /// </exception>
+    Task<IReadOnlyList<Projections.Definitions.CompositeKeepReport>> CompositeKeepReportsAsync(string? databaseIdentifier,
+        CancellationToken token)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not track projection definitions, so there is no earlier definition to compare with. Compare with a lock file instead (marten#5247).");
+
+    /// <summary>
     ///     marten#6006: for a store that tracks projection definitions, take the definition a projection runs
     ///     under now as the one its documents were built under. It ends the "mixed" state that a change without
     ///     a version bump leaves, without a rebuild: the caller says that the documents are right as they are.
-    ///     <c>projections fingerprint --accept</c> calls it.
+    ///     <c>projections definitions --accept</c> calls it.
     /// </summary>
     /// <param name="projectionName">The projection, by its registered name.</param>
     /// <param name="databaseIdentifier">
@@ -348,6 +385,26 @@ public interface IEventStore
     ///     cannot store rollouts; its projection graph refuses such a version at startup.
     /// </summary>
     ProjectionRollouts? ProjectionRollouts => null;
+
+    /// <summary>
+    ///     jasperfx#1572: can this store build a second set of a projection's tables beside the live ones and switch to
+    ///     it? False unless the store implements it and the application turned it on. Then a daemon asks
+    ///     <see cref="ProjectionCopyStorageFor" /> on a timer (<see cref="SwitchoverPolling" />).
+    /// </summary>
+    bool SupportsProjectionSwitchovers => false;
+
+    /// <summary>
+    ///     jasperfx#1572: what the switchovers of one database are stored with. Only with <see cref="SupportsProjectionSwitchovers" />. Applications use
+    ///     <see cref="ProjectionSwitchoversExtensions.ProjectionSwitchovers" />.
+    /// </summary>
+    IProjectionCopyStorage ProjectionCopyStorageFor(IEventDatabase database)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} has no projection switchovers (jasperfx#1572).");
+
+    /// <summary>
+    ///     jasperfx#1572: what a switchover gets when whoever starts it says nothing else.
+    /// </summary>
+    SwitchoverOptions DefaultSwitchoverOptions => new();
 
     /// <summary>
     ///     How far behind every registered projection/subscription cell is, on every database of this store:
@@ -1545,6 +1602,22 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
         => Task.CompletedTask;
 
     /// <summary>
+    ///     jasperfx#1572: the store that the agents of a copy are built with. Whatever a projection reads or writes
+    ///     through it goes to the tables that are not live; everything else is this store's. Its
+    ///     <see cref="ErrorHandlingOptions(ShardExecutionMode)" /> answers
+    ///     <see cref="Daemon.ErrorHandlingOptions.ForCopy" /> of the continuous settings for every mode.
+    /// </summary>
+    /// <remarks>
+    ///     The shards it is asked to run have the copy's name (<see cref="ShardName.IsCopy" />), and
+    ///     <see cref="ShardName.ForLive" /> is the registered one. Their batches are always
+    ///     <see cref="ShardExecutionMode.Rebuild" />, so they raise no side effects. They must not write anything that
+    ///     the live shard shares.
+    /// </remarks>
+    IEventStore<TOperations, TQuerySession> StoreForCopy(IEventDatabase database, ProjectionCopyRecord copy)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} has no projection switchovers (jasperfx#1572).");
+
+    /// <summary>
     ///     jasperfx#1575: satisfies the non-generic <see cref="IEventStore.ProjectionDefinitions" /> from
     ///     <see cref="AllShards" />, which holds every async projection. Inline projections are not in it: a
     ///     store that has them overrides the member from its projection graph.
@@ -1554,6 +1627,19 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
         return Projections.Definitions.ProjectionDefinition.ForAll(AllShards()
             .Select(shard => shard.Factory)
             .OfType<Subscriptions.ISubscriptionSource>());
+    }
+
+    /// <summary>
+    ///     marten#5247: satisfies the non-generic <see cref="IEventStore.CompositeKeepReports" /> from
+    ///     <see cref="AllShards" />. A composite projection is always async, so none is missing there.
+    /// </summary>
+    IReadOnlyList<Projections.Definitions.CompositeKeepReport> IEventStore.CompositeKeepReports(
+        IEnumerable<Projections.Definitions.ProjectionDefinition> earlier)
+    {
+        var store = Subject.ToString();
+        return Projections.Definitions.CompositeKeepReport.ForAll(AllShards().Select(shard => shard.Factory)
+                .OfType<Subscriptions.ISubscriptionSource>(), earlier)
+            .Select(x => x with { Store = store }).ToArray();
     }
 
     /// <summary>
