@@ -182,6 +182,10 @@ public class EventRange
     }
 
     private readonly List<ICanWrapEvent> _updates = new();
+
+    // The identity of the document behind each of the recorded actions, in the same order
+    internal List<object> RecordedIdentities { get; } = new();
+
     public IReadOnlyList<IUpdatedEntity> Updates => _updates.OfType<IUpdatedEntity>().ToList();
 
     public IReadOnlyList<ICanWrapEvent> AllRecordedActions() => _updates;
@@ -191,10 +195,12 @@ public class EventRange
         if (slice.Snapshot != null)
         {
             _updates.Add(new Updated<TDoc>(tenantId, slice.Snapshot, slice.ResultingAction));
+            RecordedIdentities.Add(slice.Id!);
         }
         else if (slice.ResultingAction == ActionType.Delete || slice.ResultingAction == ActionType.HardDelete)
         {
             _updates.Add(new ProjectionDeleted<TDoc, TId>(slice.Id, tenantId));
+            RecordedIdentities.Add(slice.Id!);
         }
         else
         {
@@ -205,4 +211,7 @@ public class EventRange
     }
 
     internal List<ISubscriptionExecution> Upstream { get; set; } = [];
+
+    // On the range of a composite, not on its members' clones
+    internal Composite.CompositeBuild? CompositeBuild { get; set; }
 }

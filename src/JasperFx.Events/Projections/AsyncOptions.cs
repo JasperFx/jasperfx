@@ -92,8 +92,8 @@ public class AsyncOptions
     /// is disabled) so async projection behavior matches re-fetching committed state from the
     /// database on every batch. Set to a positive number to opt into the cache for
     /// cache-friendly/rebuild-heavy workloads; with the cache on, entries are only populated
-    /// after the owning batch commits, so a failed/retried batch cannot double-apply
-    /// (see marten#4730).
+    /// after the owning batch commits, and what a failed build folded is dropped, so a
+    /// failed/retried batch cannot double-apply (see marten#4730 and jasperfx#1579).
     /// Unlike the shard settings, this one is read from each member of a composite projection, not from
     /// the composite.
     /// </summary>
@@ -106,7 +106,9 @@ public class AsyncOptions
     /// rebuild reaches its target ceiling. This guarantees exactly one write per aggregate per flush window,
     /// which is the prerequisite for INSERT-only (binary COPY) rebuild batches. 0 (the default) keeps the
     /// flush-per-page behavior and is a complete no-op. Applies to Individual (non-composite) aggregation
-    /// batches only; composite projections are excluded in v1.
+    /// batches only; composite projections are excluded in v1. A rebuild that skips failing events
+    /// (<c>RebuildErrors.SkipApplyErrors</c>) also writes per page: skipping an event builds its page again, which it
+    /// can't do on top of what is only in memory (jasperfx#1579).
     /// </summary>
     public int RebuildFlushThreshold { get; set; } = 0;
 

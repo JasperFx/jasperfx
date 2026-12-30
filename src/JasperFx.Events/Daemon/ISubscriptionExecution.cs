@@ -39,6 +39,14 @@ public interface ISubscriptionExecution: IAsyncDisposable
     Task CompactCachesAsync() => Task.CompletedTask;
 
     /// <summary>
+    /// The batch this composite member built its last range into was thrown away, and the range is built again. Whatever
+    /// the build left in memory, such as folded aggregates in a cache, was never committed and has to go.
+    /// </summary>
+    internal void AbandonBuild()
+    {
+    }
+
+    /// <summary>
     /// jasperfx#1201: the per-identity rebuilder behind this execution. Only a single-stream aggregation's
     /// execution has one.
     /// </summary>
