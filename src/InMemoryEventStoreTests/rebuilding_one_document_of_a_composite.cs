@@ -86,6 +86,26 @@ public partial class RcReceiptProjection : MultiStreamProjection<RcReceipt, Guid
         => receipt.Due = e.Entity.Cancelled ? 0 : e.Entity.Total - e.Entity.Paid;
 }
 
+/// <summary>Goes with its order, whatever was paid before.</summary>
+public partial class RcAccountProjection : MultiStreamProjection<EoInvoice, Guid>
+{
+    public RcAccountProjection()
+    {
+        Name = "RcAccount";
+        Options.UseSliceIndex(SliceIndexRetention.Full);
+        Options.UpstreamStateIsEnough = true;
+        Options.HasOneUpstreamDocument = true;
+        Identity<Updated<CbOrder>>(x => x.Entity.Id);
+        Identity<ProjectionDeleted<CbOrder, Guid>>(x => x.Identity);
+        Identity<RcPaid>(x => x.Order);
+        DeleteEvent<ProjectionDeleted<CbOrder, Guid>>();
+    }
+
+    public void Apply(Updated<CbOrder> e, EoInvoice account) => account.Total = e.Entity.Total;
+
+    public void Apply(RcPaid e, EoInvoice account) => account.Paid += e.Amount;
+}
+
 /// <summary>A label for each order total, so an order that changes moves to another one.</summary>
 public partial class RcByTotalProjection : MultiStreamProjection<RcByTotal, int>
 {
@@ -324,6 +344,37 @@ public class rebuilding_one_document_of_a_composite : IAsyncLifetime
 
         (await resultOf(ticket)).Action.ShouldBe(ActionType.Delete);
         await theChainOfAsync(theOrder, null, 10, 0, true);
+    }
+
+    // The deletion comes after the payment from before it, and before the one that is in this batch
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, 5)]
+    public async Task a_deletion_takes_what_was_there_before_it(bool paidAfterwards, int? paid)
+    {
+        await useAsync(new InMemoryComposite("Shop").With(new CbOrderProjection()).With(new RcAccountProjection(), 2));
+        await appendAsync(theOrder, new CbOrderCancelled());
+        await processAsync();
+        (await paidAsync()).ShouldBeNull();
+
+        await using (var session = theStore.LightweightSession())
+        {
+            session.Store(new EoInvoice { Id = theOrder, Total = -1, Paid = -1 });
+            await session.SaveChangesAsync(Cancellation);
+        }
+
+        var ticket = await submitAsync(theOrder);
+        if (paidAfterwards) await appendAsync(Guid.NewGuid(), new RcPaid(theOrder, 5));
+        await processAsync();
+        await resultOf(ticket);
+
+        (await paidAsync()).ShouldBe(paid);
+
+        async Task<int?> paidAsync()
+        {
+            await using var query = theStore.QuerySession();
+            return (await query.LoadAsync<EoInvoice>(theOrder, Cancellation))?.Paid;
+        }
     }
 
     [Fact]
