@@ -53,7 +53,7 @@ public class ProjectionFingerprintController
     /// </summary>
     public Task<bool> ExecuteAsync(ProjectionInput input, CancellationToken token = default)
     {
-        return input.AcceptFlag.IsNotEmpty() ? acceptAsync(input, token) : Task.FromResult(Execute(input));
+        return input.AcceptFlag ? acceptAsync(input, token) : Task.FromResult(Execute(input));
     }
 
     private async Task<bool> acceptAsync(ProjectionInput input, CancellationToken token)
@@ -70,14 +70,13 @@ public class ProjectionFingerprintController
             return false;
         }
 
-        // Not empty, or this method is not reached
-        var accepted = input.AcceptFlag!;
-
-        if (input.ProjectionFlag.IsNotEmpty() && !input.ProjectionFlag.EqualsIgnoreCase(accepted))
+        if (input.ProjectionFlag.IsEmpty())
         {
-            _view.WriteError("The projection is named twice, with different names. Name it once, after --accept.");
+            _view.WriteError("Name the projection whose definition to accept.");
             return false;
         }
+
+        var accepted = input.ProjectionFlag!;
 
         IEnumerable<IEventStore> stores = _stores;
         if (_stores.Count > 1 && input.StoreFlag.IsNotEmpty())
@@ -107,7 +106,7 @@ public class ProjectionFingerprintController
 
         if (targets.Count == 0)
         {
-            _view.WriteError($"No projection named '{input.AcceptFlag}' is registered.");
+            _view.WriteError($"No projection named '{accepted}' is registered.");
             return false;
         }
 
@@ -144,7 +143,7 @@ public class ProjectionFingerprintController
     /// </summary>
     public bool Execute(ProjectionInput input)
     {
-        if (input.AcceptFlag.IsNotEmpty())
+        if (input.AcceptFlag)
         {
             _view.WriteError("--accept writes to a database. Run it through ExecuteAsync.");
             return false;
