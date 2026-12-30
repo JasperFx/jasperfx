@@ -51,6 +51,15 @@ public interface IComplianceCompositeBuilder
             $"{GetType().FullName} does not implement Add(ProjectionBase, int), so it cannot add a custom projection to a composite stage.");
 
     /// <summary>
+    /// The composite's own async options (jasperfx#1573), <c>_composite.Options</c>. The default throws so existing
+    /// builders keep compiling; the suite that uses it is gated on
+    /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsRebuildByIdentityOfComposites"/>.
+    /// </summary>
+    Projections.AsyncOptions Options
+        => throw new System.NotSupportedException(
+            $"{GetType().FullName} does not implement Options, so it cannot set the composite's own options.");
+
+    /// <summary>
     /// Turn on <c>CompositeProjection.KeepUnchangedMembers</c> for the composite (jasperfx#684). The default throws so
     /// existing builders keep compiling; the suite that calls it is gated on
     /// <see cref="EventStoreComplianceFixture{TOperations,TQuerySession}.SupportsKeepingUnchangedCompositeMembers"/>.

@@ -231,6 +231,8 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     public override bool SupportsRebuildByIdentityFromSliceIndex => true;
 
+    public override bool SupportsRebuildByIdentityOfComposites => true;
+
     // marten#6005: and for a projection in several shards
     public override bool SupportsShardCount => true;
 
@@ -343,6 +345,8 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
             public void Snapshot<TDoc>(int stageNumber) where TDoc : notnull => throw new NotSupportedException();
 
             public void Add(ProjectionBase projection, int stageNumber) => composite.With(projection, stageNumber);
+
+            public AsyncOptions Options => composite.Options;
 
             public void KeepUnchangedMembers() => composite.KeepUnchangedMembers = true;
         }

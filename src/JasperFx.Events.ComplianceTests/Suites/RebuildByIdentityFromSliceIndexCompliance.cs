@@ -45,7 +45,8 @@ public partial class RebuildIndexedTallyProjection : ComplianceBalanceProjection
 
     public void Apply(TallyPoisoned e, ComplianceBalance tally)
     {
-        TallyPoison.ThrowIfPoisoned(tally.Id);
+        // Not the document's id, which a new document only has once it is stored
+        foreach (var id in e.Tallies) TallyPoison.ThrowIfPoisoned(id);
         tally.Amount++;
     }
 

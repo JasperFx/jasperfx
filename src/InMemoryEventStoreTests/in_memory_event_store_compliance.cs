@@ -127,6 +127,10 @@ public class rebuild_by_identity_from_tag_compliance
 public class in_memory_rebuild_by_identity_from_slice_index_compliance
     : RebuildByIdentityFromSliceIndexCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// jasperfx#1573: and a whole composite, stage by stage
+public class in_memory_composite_rebuild_by_identity_compliance
+    : CompositeRebuildByIdentityCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 // marten#6005: one projection as several shards
 public class shard_count_compliance
     : ShardCountCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;

@@ -84,12 +84,11 @@ public class RebuildStrategyDecisionTests
         decision.Reason.ShouldContain("because of the test");
     }
 
-    // jasperfx#1570: whatever a store says, there is no way yet to go by identity for the last three
+    // jasperfx#1570: whatever a store says, there is no way to go by identity for the last two
     [Theory]
     [InlineData(IdentityAccessClass.SingleStream, true)]
     [InlineData(IdentityAccessClass.Stream, true)]
     [InlineData(IdentityAccessClass.Tag, true)]
-    [InlineData(IdentityAccessClass.SliceIndex, false)]
     [InlineData(IdentityAccessClass.ScanOnly, false)]
     [InlineData(IdentityAccessClass.NotSupported, false)]
     public void tag_values_too_where_the_store_can(IdentityAccessClass @class, bool byIdentity)
@@ -102,6 +101,18 @@ public class RebuildStrategyDecisionTests
         decision.Reason.ShouldContain("because of the test");
     }
 
+    // jasperfx#1571: the rows are only good with the grouping that wrote them, and this one can't say what its grouping is
+    [Fact]
+    public void a_slice_index_of_a_grouping_that_nothing_can_compare()
+    {
+        theStore.SupportsRebuildByIdentityFor(Arg.Any<IdentityAccessClass>()).Returns(true);
+
+        var decision = decide(projectionWith(IdentityAccessClass.SliceIndex));
+
+        decision.FellBack.ShouldBeTrue();
+        decision.Reason.ShouldContain("whether the projection's grouping is still the one that wrote its slice index");
+    }
+
     [Fact]
     public void grouped_by_tag_alone_and_not_by_stream_as_well()
     {
@@ -112,6 +123,31 @@ public class RebuildStrategyDecisionTests
         var decision = decide(new OrderSummaryByTag());
         decision.FellBack.ShouldBeTrue();
         decision.Reason.ShouldContain("by stream as well as by tag");
+    }
+
+    // jasperfx#1571: there are two ways out, and the reason names both
+    [Fact]
+    public void a_plain_identity_rule_is_told_about_tags_and_the_slice_index()
+    {
+        theStore.SupportsRebuildByIdentityFor(Arg.Any<IdentityAccessClass>()).Returns(true);
+
+        var decision = decide(new OrdersByDelegate());
+
+        decision.FellBack.ShouldBeTrue();
+        decision.Reason.ShouldContain("IdentityFromTag<TTag>()");
+        decision.Reason.ShouldContain("UseSliceIndex(SliceIndexRetention.Full)");
+    }
+
+    [Fact]
+    public void a_store_that_does_not_rebuild_from_an_index_does_not_ask_for_a_complete_one()
+    {
+        theStore.SupportsRebuildByIdentityFor(IdentityAccessClass.Tag).Returns(true);
+
+        var decision = decide(new OrdersByDelegate());
+
+        decision.FellBack.ShouldBeTrue();
+        decision.Reason.ShouldContain("IdentityFromTag<TTag>()");
+        decision.Reason.ShouldNotContain("SliceIndexRetention");
     }
 
     // The interface's own answer, for a store that says nothing about it

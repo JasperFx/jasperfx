@@ -1329,6 +1329,15 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsRebuildByIdentityFromSliceIndex => false;
 
     /// <summary>
+    /// True in a store that rebuilds a whole composite projection by identity (jasperfx#1573): it answers true for
+    /// <see cref="IEventStore.SupportsRebuildByIdentityOfComposites" /> and calls <c>EventRange.ReadGuard</c>. Its
+    /// <see cref="IComplianceCompositeBuilder" /> implements <c>Options</c> and <c>Add</c>. Needs
+    /// <see cref="SupportsRebuildByIdentityFromSliceIndex" />. Gates
+    /// <see cref="CompositeRebuildByIdentityCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsRebuildByIdentityOfComposites => false;
+
+    /// <summary>
     /// True in a store that can run one projection as several shards, each with a range of the streams
     /// (<see cref="AsyncOptions.ShardCount" />, marten#6005): its loader reads only the streams of a shard whose key is
     /// a <see cref="SliceRange" />, its projection registry has no <c>ShardCountRefusal</c>, and the teardown of a
