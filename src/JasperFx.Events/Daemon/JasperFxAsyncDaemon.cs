@@ -1493,7 +1493,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // marten#6003: a rebuild writes the slice index again from its floor, so the index starts there
     private async Task markSliceIndexStartAsync(ISubscriptionAgent agent, long floor)
     {
-        if (!_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex)) return;
+        if (agent.Name.IsCopy || !_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex)) return;
 
         if (!_projections.TryFindProjection(agent.Name.Name, out var source)) return;
 

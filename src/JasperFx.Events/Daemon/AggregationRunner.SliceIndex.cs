@@ -46,7 +46,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     // Before the binding and the parked filter take anything out of the page
     private List<SliceIndexEntry>? collectSliceIndex(EventRange range)
     {
-        if (!writesSliceIndex) return null;
+        // jasperfx#1572: a copy of the projection doesn't touch the index, which belongs to the one that is live
+        if (!writesSliceIndex || range.ShardName.IsCopy) return null;
 
         var entries = new List<SliceIndexEntry>();
         foreach (var group in range.Groups.OfType<SliceGroup<TDoc, TId>>())
@@ -92,7 +93,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     // members whose own version is the same.
     private async Task ensureSliceIndexStartAsync(ShardName shard, long position, CancellationToken token)
     {
-        if (_sliceIndexChecked) return;
+        if (_sliceIndexChecked || shard.IsCopy) return;
 
         if (Projection.Scope != AggregationScope.MultiStream || identityProjection == null ||
             !_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex))
@@ -181,7 +182,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         if (options.Retention.Window is not { } window) return;
 
         var shard = _parkingShard;
-        if (shard == null || committed <= 0) return;
+        if (shard == null || shard.IsCopy || committed <= 0) return;
 
         var now = _store.TimeProvider.GetUtcNow();
         if (now - _lastSliceIndexPrune < options.PruneInterval) return;
