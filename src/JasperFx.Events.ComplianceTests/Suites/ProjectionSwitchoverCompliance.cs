@@ -418,6 +418,10 @@ public abstract class ProjectionSwitchoverCompliance<TFixture, TOperations, TQue
         // The plan is the copy's, and never one of the live shard, which would not start then
         var database = await theDatabaseAsync();
         var live = EventStore.RegisteredShardNames().Single(x => x.Name == _name);
+
+        // Every tenant has a shard and a plan of its own there, and this store's events are the default tenant's
+        if (theFixture.TenantPartitionedAxis) live = live.ForTenant(StorageConstants.DefaultTenantId);
+
         (await database.ReadRebuildByIdentityStatusAsync(live, Cancellation)).ShouldBeNull();
         var plan = (await database.ReadRebuildByIdentityStatusAsync(live.ForCopy(), Cancellation)).ShouldNotBeNull();
         plan.State.ShouldBe(RebuildByIdentityState.Completed);
