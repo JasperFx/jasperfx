@@ -181,6 +181,13 @@ public sealed class ProjectionDefinitionComparison
     public string Advice { get; private init; } = string.Empty;
 
     /// <summary>
+    /// When the version differs, everything else compared as if it didn't: what the change would have needed without the
+    /// new version. Null when the version is the same. <see cref="Changes" />, <see cref="Members" /> and
+    /// <see cref="Notes" /> hold what was found here too.
+    /// </summary>
+    public ProjectionDefinitionComparison? BesidesTheVersion { get; private init; }
+
+    /// <summary>
     /// True when the only difference is that the two definitions were recorded with different ways of hashing code, because
     /// JasperFx.Events was upgraded in between. Their structure is the same, and whether the code changed can't be told
     /// (<see cref="ProjectionChangeAnswer.Unknown" />). Record the definition again.
@@ -238,23 +245,29 @@ public sealed class ProjectionDefinitionComparison
 
         if (before.Version != after.Version)
         {
+            // A new version is what was done about a change. What the change was is worth knowing all the same: whether
+            // the version was needed, and which members of a composite are rebuilt without one
+            var besides = compareSameVersion(atVersion(before, before.Version, after.Version), after);
+
             return new ProjectionDefinitionComparison(after.Name, before, after)
             {
                 Status = ProjectionDefinitionStatus.Changed,
                 Answer = ProjectionChangeAnswer.NewVersion,
-                CodeCompared = false,
+                BesidesTheVersion = besides,
+                CodeCompared = besides.CodeCompared,
+                CodeUnknown = besides.CodeUnknown,
                 Changes =
                 [
                     new ComponentChange("version", ComponentChangeKind.Changed, before.Version.ToString(),
-                        after.Version.ToString(), ProjectionChangeAnswer.NewVersion)
+                        after.Version.ToString(), ProjectionChangeAnswer.NewVersion),
+                    ..besides.Changes
                 ],
-                // The members are not compared here: every one of them is rebuilt. Which of them didn't change is worth
-                // knowing all the same (marten#5247)
+                AddedEventTypes = besides.AddedEventTypes,
+                AddedMembers = besides.AddedMembers,
+                Notes = besides.Notes,
+                Members = besides.Members,
                 Advice =
-                    $"New version, already declared: {before.Version} -> {after.Version}. The new version builds its own documents from the start." +
-                    (after.Members.Count > 0
-                        ? " To see which members changed, run 'projections definitions --keep-report --against' with the lock file of the earlier version."
-                        : string.Empty)
+                    $"New version, already declared: {before.Version} -> {after.Version}. The new version builds its own documents from the start."
             };
         }
 
@@ -352,6 +365,11 @@ public sealed class ProjectionDefinitionComparison
         ProjectionDefinitionStatus.Removed => "removed",
         _ => DependsOnStoredEvents ? "Nothing or Re-fold" : Label(Answer)
     };
+
+    // The members of a composite have its version, unless the store leaves them their own
+    private static ProjectionDefinition atVersion(ProjectionDefinition definition, uint from, uint to)
+        => definition.With(to, members: definition.Members
+            .Select(x => x.Version == from ? atVersion(x, from, to) : x).ToArray());
 
     private static ProjectionDefinitionComparison compareSameVersion(ProjectionDefinition before, ProjectionDefinition after)
     {

@@ -115,12 +115,26 @@ public class ProjectionDefinitionComparisonTests
     }
 
     [Fact]
-    public void a_version_bump_is_not_compared_component_by_component()
+    public void a_version_bump_does_not_hide_what_else_changed()
     {
         var comparison = ProjectionDefinitionComparison.Compare(definition(),
-            definition(x => x["document.member:Total"] = "int", version: 2));
+            definition(x => x["code:App.Order:Apply(OrderShipped)"] = "1111111111111111", version: 2));
 
-        comparison.Changes.Single().Key.ShouldBe("version");
+        comparison.Answer.ShouldBe(ProjectionChangeAnswer.NewVersion);
+        comparison.Changes.Select(x => x.Key).ShouldBe(["version", "code:App.Order:Apply(OrderShipped)"]);
+        comparison.CodeCompared.ShouldBeTrue();
+
+        var besides = comparison.BesidesTheVersion.ShouldNotBeNull();
+        besides.Answer.ShouldBe(ProjectionChangeAnswer.Refold);
+        besides.Changes.Single().Key.ShouldBe("code:App.Order:Apply(OrderShipped)");
+    }
+
+    [Fact]
+    public void a_version_bump_with_nothing_else()
+    {
+        var comparison = ProjectionDefinitionComparison.Compare(definition(), definition(version: 2));
+
+        comparison.BesidesTheVersion.ShouldNotBeNull().IsSame.ShouldBeTrue();
     }
 
     [Theory]
@@ -164,6 +178,34 @@ public class ProjectionDefinitionComparisonTests
         comparison.Changes.ShouldBeEmpty();
         comparison.OnlyTheFormatDiffers.ShouldBeFalse();
         comparison.Notes.ShouldContain("The code of App.Order was hashed by another version of the source generator, so it was not compared.");
+    }
+
+    private static ProjectionDefinition compositeOf(uint version, params (string Name, Action<Dictionary<string, string>>? Change)[] members)
+        => new("reporting", version, 0, ProjectionCodeVisibility.Visible, [],
+            new Dictionary<string, string>
+            {
+                ["kind"] = "CompositeProjection",
+                ["composite.stage:1"] = string.Join(",", members.Select(x => x.Name)),
+                [DefinitionKeys.EventTypeFilter] = DefinitionKeys.EveryEventType
+            },
+            members.Select(x =>
+            {
+                var member = definition(x.Change, version);
+                return new ProjectionDefinition(x.Name, version, member.Scheme, member.Code, member.CodeNotes, member.Components);
+            }));
+
+    [Fact]
+    public void a_version_bump_of_a_composite_says_which_members_changed()
+    {
+        var before = compositeOf(1, ("a", null), ("b", null), ("c", null), ("d", null));
+        var after = compositeOf(2, ("a", null), ("b", x => x["code:App.Order:Apply(OrderShipped)"] = "1111111111111111"),
+            ("c", x => x["code:App.OrderProjection:options"] = "1111111111111111"), ("d", null));
+
+        var comparison = ProjectionDefinitionComparison.Compare(before, after);
+
+        comparison.Answer.ShouldBe(ProjectionChangeAnswer.NewVersion);
+        comparison.Changes.Single().Key.ShouldBe("version");
+        comparison.Members.Select(x => $"{x.Name}: {x.Answer}").ShouldBe(["b: Refold", "c: Nothing"]);
     }
 
     // ---- Only added event types and their handlers ----

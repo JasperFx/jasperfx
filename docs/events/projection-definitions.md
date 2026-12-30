@@ -344,6 +344,7 @@ void IProjectionDefinitionSource.DescribeDefinition(ProjectionDefinitionBuilder 
 | `Status` | `Same`, `Changed`, `Added` or `Removed` |
 | `Answer` | `Nothing`, `Unknown`, `BackfillMember`, `Refold` or `NewVersion` |
 | `Changes` | Each component that differs, with its values before and after |
+| `BesidesTheVersion` | When the version differs: the comparison of everything else, as if it didn't. `Changes` and `Members` hold what it found too |
 | `OnlyTheFormatDiffers` | The two were recorded by versions that hash code differently, and their structure is the same |
 | `CodeCompared` | False when a code half is missing or the hashing scheme differs |
 | `DependsOnStoredEvents`, `AddedEventTypes` | The answer is `Refold` only because event types were added. `WithStoredEvents(bool)` settles it once the store knows whether it holds such events |
