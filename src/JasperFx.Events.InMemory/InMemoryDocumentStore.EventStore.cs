@@ -207,11 +207,21 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
         => LightweightSession(tenantId);
 
     /// <inheritdoc />
-    public Task RewindSubscriptionProgressAsync(IEventDatabase database, string subscriptionName,
+    public async Task RewindSubscriptionProgressAsync(IEventDatabase database, string subscriptionName,
         CancellationToken token, long? sequenceFloor)
-        => sequenceFloor is null or 0
-            ? DeleteProjectionProgressAsync(database, subscriptionName, token)
-            : SetProgressionAsync(subscriptionName, sequenceFloor.Value, token);
+    {
+        foreach (var name in withMembers(subscriptionName).ToArray())
+        {
+            if (sequenceFloor is null or 0)
+            {
+                await DeleteProjectionProgressAsync(database, name, token).ConfigureAwait(false);
+            }
+            else
+            {
+                await SetProgressionAsync(name, sequenceFloor.Value, token).ConfigureAwait(false);
+            }
+        }
+    }
 
     /// <inheritdoc />
     public Task RewindAgentProgressAsync(IEventDatabase database, string shardName, CancellationToken token,

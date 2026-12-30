@@ -185,6 +185,8 @@ A member that opens sessions by itself, from a document store it got in its cons
 
 A composite inside a composite, and one with `KeepUnchangedMembers`, can't have a switchover yet.
 
+Every member stores its own progress, at the position of the composite. In a database where the composite was once rewound, or began at a later event, a member's progress can have stayed behind. The switch sets it right and says so (`member-positions-set`). There is nothing to do about it.
+
 ## Building by identity
 
 When the projection is [rebuilt by identity](/events/rebuilding-by-identity) (`Options.RebuildStrategy = RebuildStrategy.ByIdentity`), its copy is built that way too: one document at a time with all of its events, up to where the live projection was when the copy began. After that the copy follows event by event like any other. A crash or a deployment doesn't start it over.
@@ -251,6 +253,10 @@ A store supports this with four things:
 4. Leave rows whose shard name `IsCopy` out of `IEventDatabase.AllProjectionProgress()`, and return them from `FetchProjectionPositionsAsync("Trip~copy")`.
 
 `RemoveProtectionAsync()` and `ProjectionCopySnapshot.IsProtected` are for a store that refuses the writes of nodes that don't know of switchovers. Without that, leave both out.
+
+In a composite, `RewindSubscriptionProgressAsync()` has to move the rows of the members together with the composite's own, unless it has `KeepUnchangedMembers`.
+
+What the store finds out before the commit of a switch and a person should know goes into the record with `ProjectionSwitchRequest.CompletedWith()`.
 
 A batch also has to be refused when its `EventRange.StorageGeneration` is lower than the one stored with the shard. That is what stops a node that missed a switch.
 

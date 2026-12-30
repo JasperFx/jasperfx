@@ -1188,6 +1188,11 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                     "Switched the tables of projection {ProjectionName} in database {DatabaseIdentifier}, {Direction}, with {Count} shards",
                     record.ProjectionName, Database.Identifier, record.Direction, expected.Count);
 
+                if (result.Notices.Count > 0)
+                {
+                    await addNoticesAsync(storage, record, result.Notices, token).ConfigureAwait(false);
+                }
+
                 if (record.Direction == ProjectionCopyDirection.Forward)
                 {
                     await reportRebuiltAsync(record.ProjectionName, null, token).ConfigureAwait(false);
@@ -1204,6 +1209,33 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
             default:
                 return CopyPolling.Switching;
+        }
+    }
+
+    // The store writes what it knew before the commit together with the switch. What it found out after that is added here.
+    private async Task addNoticesAsync(IProjectionCopyStorage storage, ProjectionCopyRecord record,
+        IReadOnlyList<ProjectionCopyProblem> notices, CancellationToken token)
+    {
+        Logger.LogWarning(
+            "The switch of the tables of projection {ProjectionName} in database {DatabaseIdentifier} went through. {Notices}",
+            record.ProjectionName, Database.Identifier, notices.Select(x => x.ToString()).Join("; "));
+
+        try
+        {
+            var current = (await fetchCopiesAsync(token).ConfigureAwait(false)).Find(record.ProjectionName, record.Version);
+            if (current?.LastAttempt is not { } attempt || attempt.SwitchId != record.SwitchId) return;
+
+            var missing = notices.Except(attempt.Notices).ToArray();
+            if (missing.Length == 0) return;
+
+            await storage.TryUpdateAsync(
+                current with { LastAttempt = attempt with { Notices = [..attempt.Notices, ..missing] } }, token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception e) when (!token.IsCancellationRequested)
+        {
+            // The switch is done, and the notices are in the log
+            Logger.LogError(e, "Could not store the notices of the switch of projection {ProjectionName}", record.ProjectionName);
         }
     }
 

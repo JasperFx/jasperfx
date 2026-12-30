@@ -350,6 +350,7 @@ public static class ProjectionCopyCodes
     public const string DefinitionNotVisible = "definition-not-visible";
     public const string NotCaughtUp = "not-caught-up";
     public const string NotSamePosition = "not-same-position";
+    public const string MemberPositionsSet = "member-positions-set";
     public const string ParkedIdentities = "parked-identities";
     public const string TimedOut = "timed-out";
     public const string WaitingForOtherDatabases = "waiting-for-other-databases";

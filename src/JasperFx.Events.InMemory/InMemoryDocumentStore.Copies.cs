@@ -127,6 +127,9 @@ public partial class InMemoryDocumentStore
     /// <summary>For tests: awaited after the switch committed, before the caller hears of it.</summary>
     internal Func<ProjectionSwitchRequest, Task>? AfterProjectionSwitch { get; set; }
 
+    /// <summary>What a switch finds out after its commit, for a test.</summary>
+    internal IReadOnlyList<ProjectionCopyProblem> NoticesAfterProjectionSwitch { get; set; } = [];
+
     // Inside a projection batch's commit. A batch that carries an older generation is from an agent that missed a switch.
     internal void AssertGeneration(ShardName shard, long generation)
     {
@@ -160,6 +163,29 @@ public partial class InMemoryDocumentStore
         => source is CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> composite
             ? composite.AllProjections().Select(x => new ProjectionCopyMember(x.Name, x.Version)).ToArray()
             : [];
+
+    // The rows of a composite's members move with its own, those of a copy too. KeepUnchangedMembers leaves them where
+    // they are.
+    private IEnumerable<string> withMembers(string shardIdentity)
+    {
+        yield return shardIdentity;
+
+        if (!ShardName.TryParse(shardIdentity, out var shard) ||
+            !tryFindVersion(shard!.ForLive().Name, shard.Version, out var source) ||
+            source is not CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> { KeepUnchangedMembers: false })
+        {
+            yield break;
+        }
+
+        foreach (var member in membersOf(source))
+        {
+            var row = memberShard(shard, member);
+            yield return (shard.IsCopy ? row.ForCopy() : row).Identity;
+        }
+    }
+
+    private static ShardName memberShard(ShardName composite, ProjectionCopyMember member)
+        => ShardName.Compose(member.Name, composite.ShardKey, composite.TenantId, member.Version);
 
     // The rows of one projection version, without the fence of its shard count, by the name the live shard has
     private Dictionary<string, (ShardName Name, long Position)> rowsOf(string projectionName, uint version)
@@ -386,6 +412,8 @@ public partial class InMemoryDocumentStore
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
             limit.CancelAfter(request.TimeLimit);
 
+            var notices = new List<ProjectionCopyProblem>();
+            var membersBehind = new Dictionary<string, long>();
             var outcome = ProjectionSwitchOutcome.Refused;
             await store.CommitAtomicallyAsync(async _ =>
             {
@@ -400,7 +428,7 @@ public partial class InMemoryDocumentStore
                     await before(request, false).WaitAsync(limit.Token).ConfigureAwait(false);
                 }
 
-                comparePositions(request, problems);
+                comparePositions(request, problems, notices, membersBehind);
                 findParked(request.Record, problems);
                 if (problems.Count > 0) return;
 
@@ -426,8 +454,13 @@ public partial class InMemoryDocumentStore
                     }
                 }
 
+                foreach (var (identity, position) in membersBehind)
+                {
+                    store._progression[identity] = (position, store.Events.TimeProvider.GetUtcNow());
+                }
+
                 store._isProtected.Value = true;
-                row.Record = ProjectionCopyRecord.FromJson(request.Completed.ToJson()) with
+                row.Record = ProjectionCopyRecord.FromJson(request.CompletedWith(notices).ToJson()) with
                 {
                     Revision = request.Record.Revision + 1
                 };
@@ -439,13 +472,12 @@ public partial class InMemoryDocumentStore
                 await after(request).ConfigureAwait(false);
             }
 
-            return new ProjectionSwitchResult(outcome, problems, []);
+            return new ProjectionSwitchResult(outcome, problems, 
+                outcome == ProjectionSwitchOutcome.Switched ? [..notices, ..store.NoticesAfterProjectionSwitch] : []);
         }
 
-        private static ShardName memberShard(ShardName composite, ProjectionCopyMember member)
-            => ShardName.Compose(member.Name, composite.ShardKey, composite.TenantId, member.Version);
-
-        private void comparePositions(ProjectionSwitchRequest request, List<ProjectionCopyProblem> problems)
+        private void comparePositions(ProjectionSwitchRequest request, List<ProjectionCopyProblem> problems,
+            List<ProjectionCopyProblem> notices, Dictionary<string, long> membersBehind)
         {
             var expected = request.Expected.ToDictionary(x => x.Name.Identity, x => (x.Name, x.Sequence));
             compare(request.Record.ProjectionName, request.Record.Version, null, expected);
@@ -468,6 +500,19 @@ public partial class InMemoryDocumentStore
                     var copyAt = copy.TryGetValue(identity, out var c) ? c.Position : 0;
                     var wantedAt = wanted.TryGetValue(identity, out var w) ? w.Position : 0;
                     if (at == wantedAt && copyAt == wantedAt) continue;
+
+                    // A rewind or a later start that moved only the composite's own row left it there. The live tables
+                    // are retired now, and from here on the row is about those of the copy, which are at this position.
+                    if (member != null && at < wantedAt && copyAt == wantedAt)
+                    {
+                        membersBehind[identity] = wantedAt;
+                        notices.Add(new ProjectionCopyProblem(ProjectionCopyCodes.MemberPositionsSet,
+                            $"The progress of this member was still at {at}. The switch set it to {wantedAt}, where the composite is.")
+                        {
+                            Shard = identity, Tenant = w.Name.TenantId, Member = member
+                        });
+                        continue;
+                    }
 
                     problems.Add(new ProjectionCopyProblem(ProjectionCopyCodes.NotSamePosition,
                         $"The live shard is at {at}, its copy at {copyAt}, and the switch was asked for at {wantedAt}.")

@@ -274,4 +274,79 @@ public class switching_a_composite : switching_to_a_copy
         (await TheStorage.ReadGenerationAsync(shard, default)).ShouldBe(1);
         (await TheStorage.ReadGenerationAsync(new ShardName("Totals", ShardName.All, 1), default)).ShouldBe(1);
     }
+
+    private static readonly ShardName _everything = new("Everything", ShardName.All, 1);
+    private static readonly ShardName _totals = new("Totals", ShardName.All, 1);
+
+    private async Task aReadyCopyWithNothingLeftToDoAsync()
+    {
+        await StartNodeAndMoveAsync(4);
+        await StartCopyAsync();
+        await WaitUntilReadyAsync();
+        await WaitForTheLiveSideAsync();
+        await WaitForAsync(async () => (await StatusAsync()).Shards.Single().Gap == 0, "the copy is there too");
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(0)]
+    public async Task a_members_live_row_that_stayed_behind_is_set_by_the_switch(long behind)
+    {
+        await aReadyCopyWithNothingLeftToDoAsync();
+        var position = theStore.ProgressionFor(_everything.Identity);
+        if (behind == 0) await theStore.DeleteProjectionProgressAsync(TheDatabase, _totals.Identity, default);
+        else await theStore.RewindAgentProgressAsync(TheDatabase, _totals.Identity, default, behind);
+
+        var result = await SwitchAsync();
+
+        result.Succeeded.ShouldBeTrue(string.Join("; ", result.Problems));
+        var notice = result.Notices.Single(x => x.Code == ProjectionCopyCodes.MemberPositionsSet);
+        notice.Member.ShouldBe("Totals");
+        notice.Shard.ShouldBe(_totals.Identity);
+        theStore.ProgressionFor(_totals.Identity).ShouldBe(position);
+
+        // It stays readable
+        (await StatusAsync()).LastAttempt!.Notices.ShouldContain(notice);
+        await MoveAsync(2);
+        await AssertEveryEventCountedOnceAsync();
+        Reported("Totals").ShouldBe(Reported("Trips"));
+
+        // And back, where the rows are about the tables that were live before
+        ShouldHaveSucceeded(await TheCopies.SwitchBackAsync(TheName));
+        await MoveAsync(2);
+        await AssertEveryEventCountedOnceAsync();
+    }
+
+    [Theory]
+    [InlineData(false, 100000)]
+    [InlineData(true, 3)]
+    [InlineData(true, 0)]
+    public async Task a_member_anywhere_else_refuses_the_switch(bool copy, long position)
+    {
+        await aReadyCopyWithNothingLeftToDoAsync();
+        var shard = copy ? _totals.ForCopy() : _totals;
+        if (position == 0) await theStore.DeleteProjectionProgressAsync(TheDatabase, shard.Identity, default);
+        else await theStore.RewindAgentProgressAsync(TheDatabase, shard.Identity, default, position);
+
+        var result = await SwitchAsync();
+
+        result.Succeeded.ShouldBeFalse();
+        result.Problems.ShouldContain(x => x.Code == ProjectionCopyCodes.NotSamePosition && x.Member == "Totals");
+        theStore.ProgressionFor(shard.Identity).ShouldBe(position);
+    }
+
+    [Fact]
+    public async Task what_the_store_finds_out_after_the_commit_is_in_the_record_too()
+    {
+        await aReadyCopyWithNothingLeftToDoAsync();
+        var late = new ProjectionCopyProblem("late", "Only known after the commit") { Count = 2 };
+        theStore.NoticesAfterProjectionSwitch = [late];
+
+        (await SwitchAsync()).Succeeded.ShouldBeTrue();
+
+        await WaitForAsync(async () => (await StatusAsync()).LastAttempt!.Notices.Contains(late), "the notice is in the status");
+        (await RecordAsync())!.State.ShouldBe(ProjectionCopyState.Switched);
+        await MoveAsync(2);
+        await AssertEveryEventCountedOnceAsync();
+    }
 }
