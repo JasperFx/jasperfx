@@ -434,6 +434,12 @@ public class DaemonSettings: IReadOnlyDaemonSettings
     public int? MaxConcurrentRebuildsPerDatabase { get; set; }
 
     /// <summary>
+    /// jasperfx#1572: how often a daemon looks for copies of its projections. Only on a store with
+    /// <see cref="IEventStore.SupportsProjectionCopies" />.
+    /// </summary>
+    public Projections.Copies.ProjectionCopyPolling ProjectionCopyPolling { get; } = new();
+
+    /// <summary>
     /// jasperfx#1321: how a projection that doesn't set <see cref="Projections.AsyncOptions.RebuildStrategy" /> is
     /// rebuilt. The default is <see cref="Projections.RebuildStrategy.BySequence" />. A store answers it from
     /// <see cref="IEventStore.DefaultRebuildStrategy" />.

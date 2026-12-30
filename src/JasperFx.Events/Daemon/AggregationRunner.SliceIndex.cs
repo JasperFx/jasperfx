@@ -46,7 +46,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     // Before the binding and the parked filter take anything out of the page
     private List<SliceIndexEntry>? collectSliceIndex(EventRange range)
     {
-        if (!writesSliceIndex || range.BatchBehavior != BatchBehavior.Individual) return null;
+        // jasperfx#1572: the live shard has written these rows already, and a copy shares them
+        if (!writesSliceIndex || range.BatchBehavior != BatchBehavior.Individual || range.ShardName.IsCopy) return null;
 
         var entries = new List<SliceIndexEntry>();
         foreach (var group in range.Groups.OfType<SliceGroup<TDoc, TId>>())

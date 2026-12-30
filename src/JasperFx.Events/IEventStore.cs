@@ -7,6 +7,7 @@ using JasperFx.Events.Daemon.HighWater;
 using JasperFx.Events.Descriptors;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Projections.Composite;
+using JasperFx.Events.Projections.Copies;
 using Microsoft.Extensions.Logging;
 using Polly;
 
@@ -339,6 +340,26 @@ public interface IEventStore
     ///     cannot store rollouts; its projection graph refuses such a version at startup.
     /// </summary>
     ProjectionRollouts? ProjectionRollouts => null;
+
+    /// <summary>
+    ///     jasperfx#1572: can this store build a second set of a projection's tables beside the live ones and switch to
+    ///     it? False unless the store implements it and the application turned it on. Then a daemon asks
+    ///     <see cref="ProjectionCopyStorageFor" /> on a timer (<see cref="ProjectionCopyPolling" />).
+    /// </summary>
+    bool SupportsProjectionCopies => false;
+
+    /// <summary>
+    ///     jasperfx#1572: the copies of one database. Only with <see cref="SupportsProjectionCopies" />. Applications use
+    ///     <see cref="ProjectionCopiesExtensions.ProjectionCopies" />.
+    /// </summary>
+    IProjectionCopyStorage ProjectionCopyStorageFor(IEventDatabase database)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not build copies of a projection's tables (jasperfx#1572).");
+
+    /// <summary>
+    ///     jasperfx#1572: what a copy gets when whoever starts it says nothing else.
+    /// </summary>
+    ProjectionCopyOptions DefaultProjectionCopyOptions => new();
 
     /// <summary>
     ///     How far behind every registered projection/subscription cell is, on every database of this store:
@@ -1534,6 +1555,22 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     Task AfterProjectionRebuiltAsync(IEventDatabase database, string projectionName, string? tenantId,
         CancellationToken token)
         => Task.CompletedTask;
+
+    /// <summary>
+    ///     jasperfx#1572: the store that the agents of a copy are built with. Whatever a projection reads or writes
+    ///     through it goes to the tables that are not live; everything else is this store's. Its
+    ///     <see cref="ErrorHandlingOptions(ShardExecutionMode)" /> answers
+    ///     <see cref="Daemon.ErrorHandlingOptions.ForCopy" /> of the continuous settings for every mode.
+    /// </summary>
+    /// <remarks>
+    ///     The shards it is asked to run have the copy's name (<see cref="ShardName.IsCopy" />), and
+    ///     <see cref="ShardName.ForLive" /> is the registered one. Their batches are always
+    ///     <see cref="ShardExecutionMode.Rebuild" />, so they raise no side effects. They must not write anything that
+    ///     the live shard shares.
+    /// </remarks>
+    IEventStore<TOperations, TQuerySession> StoreForCopy(IEventDatabase database, ProjectionCopyRecord copy)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not build copies of a projection's tables (jasperfx#1572).");
 
     /// <summary>
     ///     jasperfx#1575: satisfies the non-generic <see cref="IEventStore.ProjectionDefinitions" /> from
