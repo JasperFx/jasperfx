@@ -1,0 +1,618 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using JasperFx;
+using JasperFx.Events;
+using JasperFx.Events.Daemon;
+using JasperFx.Events.InMemory;
+using JasperFx.Events.InMemory.Projections;
+using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
+using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
+using Shouldly;
+
+namespace InMemoryEventStoreTests;
+
+#region a parcel, and what is made from it
+
+public record BdRegistered(string Address);
+
+public record BdScanned(string Depot);
+
+public record BdVoided;
+
+public record BdNoted(Guid Parcel);
+
+public record BdPoisoned;
+
+public class BdParcel
+{
+    public Guid Id { get; set; }
+    public string Address { get; set; } = "";
+}
+
+public partial class BdParcelProjection : SingleStreamProjection<BdParcel, Guid>
+{
+    public BdParcelProjection()
+    {
+        Name = "BdParcel";
+        DeleteEvent<BdVoided>();
+    }
+
+    public static BdParcel Create(BdRegistered e) => new() { Address = e.Address };
+}
+
+/// <summary>The same with a method that decides.</summary>
+public partial class BdParcelByMethodProjection : SingleStreamProjection<BdParcel, Guid>
+{
+    public BdParcelByMethodProjection() => Name = "BdParcel";
+
+    public static BdParcel Create(BdRegistered e) => new() { Address = e.Address };
+
+    public bool ShouldDelete(BdVoided _) => true;
+}
+
+public class BdDetails
+{
+    public Guid Id { get; set; }
+    public string Address { get; set; } = "";
+    public string Depot { get; set; } = "";
+}
+
+/// <summary>Stage 2: events of its own, and goes with its parcel.</summary>
+public partial class BdDetailsProjection : MultiStreamProjection<BdDetails, Guid>
+{
+    public BdDetailsProjection()
+    {
+        Name = "BdDetails";
+        Options.UseSliceIndex(SliceIndexRetention.Full);
+        Options.UpstreamStateIsEnough = true;
+        Options.HasOneUpstreamDocument = true;
+        Identity<IEvent<BdScanned>>(x => x.StreamId);
+        Identity<IEvent<BdPoisoned>>(x => x.StreamId);
+        Identity<Updated<BdParcel>>(x => x.Entity.Id);
+        Identity<ProjectionDeleted<BdParcel, Guid>>(x => x.Identity);
+    }
+
+    public ConcurrentQueue<Guid> Told { get; } = new();
+
+    public override BdDetails? Evolve(BdDetails? snapshot, Guid id, IEvent e)
+    {
+        switch (e.Data)
+        {
+            case BdScanned scanned:
+                snapshot ??= new BdDetails { Id = id };
+                snapshot.Depot = scanned.Depot;
+                break;
+            case Updated<BdParcel> updated:
+                snapshot ??= new BdDetails { Id = id };
+                snapshot.Address = updated.Entity.Address;
+                break;
+            case BdPoisoned:
+                throw new InvalidOperationException("poison");
+            case ProjectionDeleted<BdParcel>:
+                Told.Enqueue(id);
+                return null;
+        }
+
+        return snapshot;
+    }
+}
+
+public class BdNote
+{
+    public Guid Id { get; set; }
+    public int Notes { get; set; }
+}
+
+/// <summary>Stage 3: goes with the details, whether those came from events or only from the parcel.</summary>
+public partial class BdNoteProjection : MultiStreamProjection<BdNote, Guid>
+{
+    public BdNoteProjection()
+    {
+        Name = "BdNote";
+        Options.UseSliceIndex(SliceIndexRetention.Full);
+        Options.UpstreamStateIsEnough = true;
+        Options.HasOneUpstreamDocument = true;
+        Identity<BdNoted>(x => x.Parcel);
+        Identity<ProjectionDeleted<BdDetails, Guid>>(x => x.Identity);
+        DeleteEvent<ProjectionDeleted<BdDetails, Guid>>();
+    }
+
+    public void Apply(BdNoted _, BdNote note) => note.Notes++;
+}
+
+public class BdTombstone
+{
+    public Guid Id { get; set; }
+    public int Deletions { get; set; }
+}
+
+/// <summary>jasperfx#886: counts the deletions, in a document for each deleted parcel.</summary>
+public partial class BdTombstoneProjection : MultiStreamProjection<BdTombstone, Guid>
+{
+    public BdTombstoneProjection()
+    {
+        Name = "BdTombstone";
+        Identity<ProjectionDeleted<BdParcel, Guid>>(x => x.Identity);
+    }
+
+    public void Apply(ProjectionDeleted<BdParcel, Guid> _, BdTombstone tombstone) => tombstone.Deletions++;
+}
+
+public class BdStatus
+{
+    public Guid Id { get; set; }
+    public string State { get; set; } = "";
+}
+
+/// <summary>Keeps a document for a parcel that is gone.</summary>
+public partial class BdStatusProjection : MultiStreamProjection<BdStatus, Guid>
+{
+    public BdStatusProjection()
+    {
+        Name = "BdStatus";
+        Options.UpstreamStateIsEnough = true;
+        Identity<Updated<BdParcel>>(x => x.Entity.Id);
+        Identity<ProjectionDeleted<BdParcel, Guid>>(x => x.Identity);
+    }
+
+    public void Apply(Updated<BdParcel> _, BdStatus status) => status.State = "there";
+    public void Apply(ProjectionDeleted<BdParcel, Guid> _, BdStatus status) => status.State = "gone";
+}
+
+public class BdTotals
+{
+    public string Id { get; set; } = "";
+    public long Version { get; set; }
+    public int Scans { get; set; }
+    public int Deletions { get; set; }
+}
+
+/// <summary>One document for everything.</summary>
+public partial class BdTotalsProjection : MultiStreamProjection<BdTotals, string>
+{
+    public BdTotalsProjection()
+    {
+        Name = "BdTotals";
+        Identity<BdScanned>(_ => "all");
+        Identity<ProjectionDeleted<BdParcel, Guid>>(_ => "all");
+    }
+
+    public void Apply(BdScanned _, BdTotals totals) => totals.Scans++;
+    public void Apply(ProjectionDeleted<BdParcel, Guid> _, BdTotals totals) => totals.Deletions++;
+}
+
+/// <summary>Not an aggregation: it is handed what the stages hand over, one by one.</summary>
+public partial class BdListener : EventProjection
+{
+    public BdListener()
+    {
+        Name = "BdListener";
+        IncludeType<BdRegistered>();
+    }
+
+    public ConcurrentQueue<Type> Heard { get; } = new();
+
+    public override ValueTask ApplyAsync(IInMemoryDocumentSession operations, IEvent e, CancellationToken cancellation)
+    {
+        Heard.Enqueue(e.EventType);
+        return ValueTask.CompletedTask;
+    }
+}
+
+#endregion
+
+/// <summary>
+/// marten#6544: a document of an earlier stage is created and deleted within one page, so it is never stored. The later
+/// stages end up with the same documents as when the deletion comes in a page of its own.
+/// </summary>
+public class documents_that_come_and_go_within_a_page : IAsyncLifetime
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
+    private readonly InMemoryDocumentStore theStore = new();
+    private readonly ISubscriptionAgent theAgent = Substitute.For<ISubscriptionAgent>();
+    private readonly Guid theParcel = Guid.NewGuid();
+    private readonly BdDetailsProjection theDetails = new();
+    private readonly InMemoryComposite theComposite = new("Parcels");
+    private InMemoryEventDatabase theDatabase = null!;
+    private AsyncShard<IInMemoryDocumentSession, IInMemoryQuerySession> theShard = null!;
+    private ISubscriptionExecution? theExecution;
+    private IEventLoader theLoader = null!;
+    private long theCommitted;
+
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        foreach (var type in (Type[])
+                 [typeof(BdRegistered), typeof(BdScanned), typeof(BdVoided), typeof(BdNoted), typeof(BdPoisoned)])
+        {
+            theStore.Events.AddEventType(type);
+        }
+
+        theStore.Projections.Errors.ApplyErrors = ProjectionErrorAction.Skip;
+        theDatabase = (InMemoryEventDatabase)(await theStore.AllDatabases()).Single();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (theExecution != null) await theExecution.DisposeAsync();
+    }
+
+    private void use(params (ProjectionBase Member, int Stage)[] members)
+    {
+        foreach (var (member, stage) in members) theComposite.With(member, stage);
+        theStore.Projections.Add(theComposite, ProjectionLifecycle.Async);
+    }
+
+    private void useParcels(params (ProjectionBase Member, int Stage)[] others)
+        => use([(new BdParcelProjection(), 1), (theDetails, 2), .. others]);
+
+    private async Task appendAsync(params object[] events) => await appendToAsync(theParcel, events);
+
+    private async Task appendToAsync(Guid stream, params object[] events)
+    {
+        await using var session = theStore.LightweightSession();
+        session.Events.Append(stream, events);
+        await session.SaveChangesAsync(Cancellation);
+    }
+
+    // Everything there is as one page of the running shard
+    private async Task pageAsync()
+    {
+        if (theExecution == null)
+        {
+            theShard = theStore.AllShards().Single();
+            theAgent.Name.Returns(theShard.Name);
+            theAgent.Metrics.Returns(Substitute.For<ISubscriptionMetrics>());
+            theExecution = theShard.Factory.BuildExecution(theStore, theDatabase, NullLogger.Instance, theShard.Name);
+            theLoader = theStore.BuildEventLoader(theDatabase, NullLogger.Instance, theShard.Filters, theShard.Options);
+        }
+
+        var page = await theLoader.LoadAsync(new EventRequest
+        {
+            Floor = theCommitted,
+            HighWater = theStore.HighestEventSequence(),
+            BatchSize = 100,
+            Name = theShard.Name,
+            ErrorOptions = new ErrorHandlingOptions(),
+            Metrics = theAgent.Metrics
+        }, Cancellation);
+        await theExecution.ProcessRangeAsync(new EventRange(theAgent, page.Floor, page.Ceiling) { Events = page });
+        (await theDatabase.ProjectionProgressFor(theShard.Name, Cancellation)).ShouldBe(page.Ceiling);
+        theCommitted = page.Ceiling;
+    }
+
+    private async Task pageAsync(params object[] events)
+    {
+        await appendAsync(events);
+        await pageAsync();
+    }
+
+    private async Task<T?> loadAsync<T>(object? id = null) where T : class
+    {
+        await using var query = theStore.QuerySession();
+        return id is string key
+            ? await query.LoadAsync<T>(key, Cancellation)
+            : await query.LoadAsync<T>((Guid)(id ?? theParcel), Cancellation);
+    }
+
+    private async Task nothingShouldBeLeftAsync()
+    {
+        (await loadAsync<BdParcel>()).ShouldBeNull();
+        (await loadAsync<BdDetails>()).ShouldBeNull();
+        (await loadAsync<BdNote>()).ShouldBeNull();
+    }
+
+    public enum Pages
+    {
+        OnePerEvent,
+        DeletedInASecondPage,
+        One,
+        RebuiltBySequence,
+        RebuiltByIdentity
+    }
+
+    public static TheoryData<Pages> AllPages => [.. Enum.GetValues<Pages>()];
+
+    public static TheoryData<Pages, bool> AllPagesAndDeletions
+        => [.. Enum.GetValues<Pages>().SelectMany(x => new (Pages, bool)[] { (x, false), (x, true) })];
+
+    // The same events of one or more parcels, in pages that end somewhere else
+    private async Task runAsync(Pages pages, params object[] events)
+    {
+        if (pages is Pages.OnePerEvent or Pages.DeletedInASecondPage)
+        {
+            foreach (var chunk in pages == Pages.OnePerEvent ? events.Chunk(1) : [events[..^1], events[^1..]])
+            {
+                await pageAsync(chunk);
+            }
+
+            return;
+        }
+
+        if (pages == Pages.One)
+        {
+            await pageAsync(events);
+            return;
+        }
+
+        theComposite.Options.RebuildStrategy = pages == Pages.RebuiltByIdentity
+            ? RebuildStrategy.ByIdentity
+            : RebuildStrategy.BySequence;
+        if (pages == Pages.RebuiltByIdentity)
+        {
+            var decision = RebuildStrategyDecision.For(theComposite.Options, theComposite, theStore);
+            decision.Effective.ShouldBe(RebuildStrategy.ByIdentity, decision.Reason);
+
+            // Where the slice index starts. Without that the rebuild goes by sequence
+            await appendToAsync(Guid.NewGuid(), new BdScanned("Boston"));
+        }
+
+        using var daemon = await theStore.BuildProjectionDaemonAsync();
+        await daemon.StartAllAsync();
+        await theDatabase.WaitForNonStaleProjectionDataAsync(Timeout);
+        await appendAsync(events);
+        await theDatabase.WaitForNonStaleProjectionDataAsync(Timeout);
+        await daemon.StopAllAsync();
+        await daemon.RebuildProjectionAsync("Parcels", Timeout, Cancellation);
+    }
+
+    [Theory]
+    [MemberData(nameof(AllPagesAndDeletions))]
+    public async Task nothing_is_left_wherever_the_pages_end(Pages pages, bool byMethod)
+    {
+        use((byMethod ? new BdParcelByMethodProjection() : new BdParcelProjection(), 1), (theDetails, 2),
+            (new BdNoteProjection(), 3));
+
+        await runAsync(pages, new BdRegistered("Main Street 1"), new BdScanned("Austin"), new BdNoted(theParcel),
+            new BdVoided());
+
+        await nothingShouldBeLeftAsync();
+    }
+
+    // Nothing in the page makes any details, so stage 3 can only infer that there would have been some
+    [Theory]
+    [MemberData(nameof(AllPages))]
+    public async Task the_deletion_goes_on_to_the_stage_after_the_next(Pages pages)
+    {
+        useParcels((new BdNoteProjection(), 3));
+
+        await runAsync(pages, new BdRegistered("Main Street 1"), new BdNoted(theParcel), new BdVoided());
+
+        await nothingShouldBeLeftAsync();
+    }
+
+    [Theory]
+    [MemberData(nameof(AllPages))]
+    public async Task events_after_the_deletion_count(Pages pages)
+    {
+        useParcels();
+
+        await runAsync(pages, new BdRegistered("Main Street 1"), new BdScanned("Austin"), new BdVoided(),
+            new BdScanned("Boston"));
+
+        (await loadAsync<BdParcel>()).ShouldBeNull();
+        var details = (await loadAsync<BdDetails>()).ShouldNotBeNull();
+        (details.Address, details.Depot).ShouldBe(("", "Boston"));
+    }
+
+    [Theory]
+    [MemberData(nameof(AllPages))]
+    public async Task a_document_that_never_was_there_takes_nothing_with_it(Pages pages)
+    {
+        useParcels();
+
+        await runAsync(pages, new BdScanned("Austin"), new BdVoided());
+
+        (await loadAsync<BdDetails>()).ShouldNotBeNull().Depot.ShouldBe("Austin");
+
+        // A rebuild by identity tries the projections on made-up documents first
+        if (pages != Pages.RebuiltByIdentity) theDetails.Told.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task a_document_that_was_stored_before_hears_of_it()
+    {
+        useParcels();
+
+        await pageAsync(new BdScanned("Austin"));
+        (await loadAsync<BdDetails>()).ShouldNotBeNull();
+
+        await pageAsync(new BdRegistered("Main Street 1"), new BdVoided());
+        await nothingShouldBeLeftAsync();
+        theDetails.Told.ShouldBe([theParcel]);
+    }
+
+    [Fact]
+    public async Task there_is_one_deletion_however_often_it_came_and_went()
+    {
+        useParcels((new BdTotalsProjection(), 2));
+
+        await pageAsync(new BdRegistered("1"), new BdScanned("Austin"), new BdVoided(), new BdRegistered("2"),
+            new BdVoided(), new BdRegistered("3"), new BdVoided());
+
+        await nothingShouldBeLeftAsync();
+        theDetails.Told.Distinct().ShouldBe([theParcel]);
+        (await loadAsync<BdTotals>("all")).ShouldNotBeNull().Deletions.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task there_is_none_when_the_document_exists_after_the_page()
+    {
+        useParcels((new BdTotalsProjection(), 2));
+
+        await pageAsync(new BdRegistered("1"), new BdScanned("Austin"), new BdVoided(), new BdRegistered("2"));
+
+        (await loadAsync<BdParcel>()).ShouldNotBeNull();
+        (await loadAsync<BdDetails>()).ShouldNotBeNull().Address.ShouldBe("2");
+        theDetails.Told.ShouldBeEmpty();
+        (await loadAsync<BdTotals>("all")).ShouldNotBeNull().Deletions.ShouldBe(0);
+    }
+
+    // jasperfx#886
+    [Fact]
+    public async Task a_deletion_alone_never_makes_a_document()
+    {
+        useParcels((new BdTombstoneProjection(), 2), (new BdTotalsProjection(), 2));
+
+        await pageAsync(new BdRegistered("Main Street 1"), new BdVoided());
+
+        await nothingShouldBeLeftAsync();
+        (await loadAsync<BdTombstone>()).ShouldBeNull();
+        (await loadAsync<BdTotals>("all")).ShouldBeNull();
+        theDetails.Told.ShouldBeEmpty();
+    }
+
+    // On purpose: history doesn't say where the pages ended, so a rebuild by identity can't tell a parcel that was stored
+    // for a while from one that never was. A member that declares UpstreamStateIsEnough is told of the deletion of both.
+    // Without it, the "gone" of every parcel that did exist would be lost.
+    [Theory]
+    [InlineData(Pages.OnePerEvent, "gone")]
+    [InlineData(Pages.DeletedInASecondPage, "gone")]
+    [InlineData(Pages.One, null)]
+    [InlineData(Pages.RebuiltBySequence, null)]
+    [InlineData(Pages.RebuiltByIdentity, "gone")]
+    public async Task a_rebuild_by_identity_tells_of_every_deletion(Pages pages, string? state)
+    {
+        useParcels((new BdStatusProjection(), 2));
+
+        await runAsync(pages, new BdRegistered("Main Street 1"), new BdVoided());
+
+        (await loadAsync<BdStatus>())?.State.ShouldBe(state);
+        (await loadAsync<BdStatus>() == null).ShouldBe(state == null);
+    }
+
+    [Fact]
+    public async Task the_deletion_of_a_stored_document_makes_one_as_before()
+    {
+        useParcels((new BdTombstoneProjection(), 2));
+
+        await pageAsync(new BdRegistered("Main Street 1"));
+        await pageAsync(new BdVoided());
+
+        (await loadAsync<BdTombstone>()).ShouldNotBeNull().Deletions.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task an_event_projection_hears_of_stored_documents_only(bool stored)
+    {
+        var listener = new BdListener();
+        useParcels((listener, 2));
+
+        await runAsync(stored ? Pages.DeletedInASecondPage : Pages.One, new BdRegistered("Main Street 1"),
+            new BdScanned("Austin"), new BdVoided());
+
+        listener.Heard.Contains(typeof(ProjectionDeleted<BdParcel, Guid>)).ShouldBe(stored);
+    }
+
+    // The known gap: the total can't know that it never saw the parcel
+    [Fact]
+    public async Task a_document_that_takes_many_others_counts_the_deletion()
+    {
+        useParcels((new BdTotalsProjection(), 2));
+
+        await pageAsync(new BdScanned("Austin"));
+        await pageAsync(new BdRegistered("Main Street 1"), new BdVoided());
+
+        var totals = (await loadAsync<BdTotals>("all")).ShouldNotBeNull();
+        (totals.Scans, totals.Deletions).ShouldBe((1, 1));
+    }
+
+    // The deletion stands behind the last event of the document, and has no sequence of its own
+    [Fact]
+    public async Task the_version_is_still_that_of_the_last_event()
+    {
+        useParcels((new BdTotalsProjection(), 2));
+
+        await appendAsync(new BdRegistered("Main Street 1"), new BdScanned("Austin"));
+        var scanned = theStore.HighestEventSequence();
+        await appendAsync(new BdVoided());
+        await pageAsync();
+
+        var totals = (await loadAsync<BdTotals>("all")).ShouldNotBeNull();
+        (totals.Scans, totals.Deletions, totals.Version).ShouldBe((1, 1, scanned));
+    }
+
+    // The first build of the page went with the failure of another document's event
+    [Fact]
+    public async Task a_page_that_is_built_again_hands_it_on_once()
+    {
+        useParcels((new BdTotalsProjection(), 2), (new BdNoteProjection(), 3));
+
+        await appendToAsync(Guid.NewGuid(), new BdScanned("Boston"), new BdPoisoned());
+        await pageAsync(new BdRegistered("Main Street 1"), new BdScanned("Austin"), new BdNoted(theParcel),
+            new BdVoided());
+
+        await theAgent.Received().RecordDeadLetterEventAsync(Arg.Any<DeadLetterEvent>());
+        await nothingShouldBeLeftAsync();
+        var totals = (await loadAsync<BdTotals>("all")).ShouldNotBeNull();
+        (totals.Scans, totals.Deletions).ShouldBe((2, 1));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task a_composite_inside_the_composite_hears_of_it_too(bool together)
+    {
+        use((new BdParcelProjection(), 1), (new InMemoryComposite("Inner").With(theDetails), 2));
+
+        await runAsync(together ? Pages.One : Pages.DeletedInASecondPage, new BdRegistered("Main Street 1"),
+            new BdScanned("Austin"), new BdVoided());
+
+        await nothingShouldBeLeftAsync();
+    }
+
+    private async Task rebuildTheParcelAsync()
+    {
+        theExecution!.TryGetIdentityRebuilder(out var rebuilder).ShouldBeTrue();
+        var ticket = new IdentityRebuildTicket("BdParcel",
+            new IdentityRebuildRequest(StorageConstants.DefaultTenantId, theParcel) { Member = "BdParcel" });
+        var ready = new TaskCompletionSource();
+        rebuilder!.Submit(ticket, theCommitted, () =>
+        {
+            ready.TrySetResult();
+            return Task.CompletedTask;
+        });
+        await Task.WhenAny(ready.Task, ticket.Task).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        await pageAsync();
+        await ticket.Task.WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task rebuilding_the_document_removes_what_was_left(bool inTheSameBatch)
+    {
+        useParcels((new BdNoteProjection(), 3));
+
+        // Where the slice index starts
+        await appendToAsync(Guid.NewGuid(), new BdScanned("Boston"));
+        using (var daemon = await theStore.BuildProjectionDaemonAsync())
+        {
+            await daemon.StartAllAsync();
+            await theDatabase.WaitForNonStaleProjectionDataAsync(Timeout);
+            await daemon.StopAllAsync();
+        }
+
+        theCommitted = theStore.HighestEventSequence();
+        await appendAsync(new BdRegistered("Main Street 1"), new BdScanned("Austin"), new BdNoted(theParcel),
+            new BdVoided());
+        await pageAsync();
+
+        if (inTheSameBatch) await appendAsync(new BdRegistered("Main Street 2"), new BdScanned("Boston"), new BdVoided());
+        await using (var session = theStore.LightweightSession())
+        {
+            session.Store(new BdDetails { Id = theParcel, Depot = "left over" });
+            session.Store(new BdNote { Id = theParcel, Notes = 1 });
+            await session.SaveChangesAsync(Cancellation);
+        }
+
+        await rebuildTheParcelAsync();
+        await nothingShouldBeLeftAsync();
+    }
+}
