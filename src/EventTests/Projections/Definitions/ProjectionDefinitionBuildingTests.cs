@@ -1,7 +1,9 @@
 using JasperFx.Events;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.ContainerScoped;
 using JasperFx.Events.Projections.Definitions;
 using JasperFx.Events.Subscriptions;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Shouldly;
 
@@ -131,6 +133,33 @@ public class ProjectionDefinitionBuildingTests
         definition.Components.Keys.ShouldContain($"code:{Ns}DefAuditProjection:Project(DefOrderPlaced, FakeOperations)");
         definition.Components.Keys.ShouldContain($"code:{Ns}DefAuditProjection:class");
         definition.Code.ShouldBe(ProjectionCodeVisibility.Visible);
+    }
+
+    // marten#6532: resolved from a scope for every page. What it handles, and its code, are the projection's own
+    [Fact]
+    public void an_event_projection_with_scoped_services()
+    {
+        using var services = new ServiceCollection().AddScoped<DefAuditProjection>().BuildServiceProvider();
+        var wrapper = new ScopedProjectionWrapper<DefAuditProjection, FakeOperations, FakeSession>(services);
+        var direct = ProjectionDefinition.For(DefinitionFixtures.Validated(new DefAuditProjection()));
+
+        var definition = ProjectionDefinition.For(wrapper);
+
+        definition.Code.ShouldBe(ProjectionCodeVisibility.Visible);
+        definition.Components.ShouldBe(direct.Components, ignoreOrder: true);
+    }
+
+    [Fact]
+    public void an_explicit_projection_with_scoped_services_still_says_its_code_is_not_visible()
+    {
+        using var services = new ServiceCollection().AddScoped<DefExplicitProjection>().BuildServiceProvider();
+        var wrapper = new ScopedProjectionWrapper<DefExplicitProjection, FakeOperations, FakeSession>(services);
+
+        var definition = ProjectionDefinition.For(wrapper);
+
+        definition.Code.ShouldBe(ProjectionCodeVisibility.NotVisible);
+        definition.CodeNotes.Single().ShouldBe(
+            $"{Ns}DefExplicitProjection is not an aggregation or event projection the source generator hashes");
     }
 
     [Fact]

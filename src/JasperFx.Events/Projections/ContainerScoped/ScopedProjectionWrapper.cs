@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Descriptors;
+using JasperFx.Events.Projections.Definitions;
 using JasperFx.Events.Subscriptions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -19,7 +20,8 @@ public class ScopedProjectionWrapper<TProjection, TOperations, TQuerySession> : 
     IJasperFxProjection<TOperations>,
     IInlineProjection<TOperations>,
     IProjectionSource<TOperations, TQuerySession>,
-    ISubscriptionFactory<TOperations, TQuerySession> where TProjection : IJasperFxProjection<TOperations>
+    ISubscriptionFactory<TOperations, TQuerySession>,
+    IProjectionDefinitionSource where TProjection : IJasperFxProjection<TOperations>
     where TOperations : TQuerySession, IStorageOperations
 {
     private readonly IServiceProvider _serviceProvider;
@@ -127,6 +129,25 @@ public class ScopedProjectionWrapper<TProjection, TOperations, TQuerySession> : 
         {
             Subject = ProjectionType.FullNameInCode()
         };
+    }
+
+    /// <summary>
+    /// marten#6532: the wrapped projection is what knows its handlers and has the code. The name, version, lifecycle and
+    /// filters of the definition are the wrapper's.
+    /// </summary>
+    void IProjectionDefinitionSource.DescribeDefinition(ProjectionDefinitionBuilder builder)
+    {
+        using var scope = _serviceProvider.CreateScope();
+        if (scope.ServiceProvider.GetRequiredService<TProjection>() is IProjectionDefinitionSource described)
+        {
+            described.DescribeDefinition(builder);
+            return;
+        }
+
+        foreach (var eventType in IncludedEventTypes.Distinct()) builder.Handler(eventType, "handled");
+
+        builder.CodeNotVisible(
+            $"{DefinitionTypeNames.For(typeof(TProjection))} is not an aggregation or event projection the source generator hashes");
     }
 
     public Type ProjectionType { get; init; }
