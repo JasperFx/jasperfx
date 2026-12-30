@@ -416,6 +416,32 @@ public class rebuilding_one_document_of_a_composite : IAsyncLifetime
         }
     }
 
+    // Without a payment in between only the order itself brings the account back
+    [Fact]
+    public async Task a_document_that_came_back_only_because_of_an_earlier_one()
+    {
+        await useAsync(new InMemoryComposite("Shop").With(new CbOrderProjection()).With(new RcAccountProjection(), 2)
+            .With(new RcStatementProjection(), 3));
+        await appendAsync(theOrder, new CbOrderCancelled());
+        await processAsync();
+        await appendAsync(theOrder, new CbOrderPlaced("customer1", 300));
+        await processAsync();
+        (await stateAsync()).ShouldBe((300, 0, 300, 0));
+
+        await using (var session = theStore.LightweightSession())
+        {
+            session.Store(new EoInvoice { Id = theOrder, Total = -1, Paid = -1 });
+            session.Store(new RcStatement { Id = theOrder, Total = -1, Payments = -1 });
+            await session.SaveChangesAsync(Cancellation);
+        }
+
+        var ticket = await submitAsync(theOrder);
+        await processAsync();
+        await resultOf(ticket);
+
+        (await stateAsync()).ShouldBe((300, 0, 300, 0));
+    }
+
     // Placed, paid, cancelled, paid, placed again, each in a batch of its own
     [Theory]
     [InlineData(false)]
