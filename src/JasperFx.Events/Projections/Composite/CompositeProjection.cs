@@ -128,7 +128,7 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
     }
 
     /// <summary>
-    /// marten#6544: the shards of the members whose deletions a later stage may take, by identity.
+    /// marten#6544, marten#6550: the shards of the members whose deletions a later stage may take, by identity.
     /// </summary>
     internal IReadOnlySet<string> MembersWhoseDeletionsAreTaken(ShardName parent)
     {
@@ -156,7 +156,10 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
             CompositeProjection<TOperations, TQuerySession> nested => nested.Stages.SelectMany(x => x.Projections)
                 .Any(x => mayTakeDeletions(x, producer)),
             ICompositeMember member => producer == null || member.GroupsByItself || member.TakesDeletionsOf(producer),
-            _ => reader is Aggregation.IAggregateProjection { Scope: AggregationScope.MultiStream }
+            Aggregation.IAggregateProjection aggregation => aggregation.Scope == AggregationScope.MultiStream,
+
+            // marten#6550: an event projection or a custom one. It hears of the deletions of stored documents.
+            _ => true
         };
 
     /// <summary>

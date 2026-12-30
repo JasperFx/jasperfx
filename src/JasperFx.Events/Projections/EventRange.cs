@@ -92,6 +92,7 @@ public class EventRange
             ActiveBatch = ActiveBatch,
             Upstream = Upstream,
             BriefDeletions = BriefDeletions,
+            DeletionPlaces = DeletionPlaces,
             WritesProgression = WritesProgression,
             Repair = Repair
         };
@@ -236,6 +237,13 @@ public class EventRange
     // marten#6544: the documents of this member that came and went, when a later stage takes their deletions
     internal List<Composite.BriefDocument> BriefDocuments { get; } = [];
     internal bool TellsOfBriefDocuments { get; set; }
+
+    // marten#6550: where the event stands that deleted a stored document, for the deletions that earlier stages handed on,
+    // by the id of the event that tells of it. One that isn't in here stays in front of the page.
+    internal IReadOnlyDictionary<Guid, long> DeletionPlaces { get; set; } = new Dictionary<Guid, long>();
+
+    // marten#6550: the same for the documents that this member deleted
+    internal Dictionary<(string TenantId, object Identity), long> DeletedAt { get; } = new();
 
     internal void AddGroup(object group) => _groups.Add(group);
 

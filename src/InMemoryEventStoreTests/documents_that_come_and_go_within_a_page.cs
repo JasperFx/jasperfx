@@ -275,6 +275,28 @@ public partial class BdListener : EventProjection
     }
 }
 
+public class BdDiary
+{
+    public string Id { get; set; } = "";
+    public List<string> Told { get; set; } = [];
+}
+
+/// <summary>What a later stage is told, in its order.</summary>
+public partial class BdDiaryProjection : MultiStreamProjection<BdDiary, string>
+{
+    public BdDiaryProjection()
+    {
+        Name = "BdDiary";
+        Identity<BdScanned>(_ => "all");
+        Identity<Updated<BdParcel>>(_ => "all");
+        Identity<ProjectionDeleted<BdParcel, Guid>>(_ => "all");
+    }
+
+    public void Apply(BdScanned e, BdDiary diary) => diary.Told.Add($"scanned in {e.Depot}");
+    public void Apply(Updated<BdParcel> e, BdDiary diary) => diary.Told.Add($"parcel to {e.Entity.Address}");
+    public void Apply(ProjectionDeleted<BdParcel, Guid> _, BdDiary diary) => diary.Told.Add("parcel gone");
+}
+
 #endregion
 
 /// <summary>
@@ -324,7 +346,9 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
     private void useParcels(params (ProjectionBase Member, int Stage)[] others)
         => use([(new BdParcelProjection(), 1), (theDetails, 2), .. others]);
 
-    private async Task appendAsync(params object[] events) => await appendToAsync(theParcel, events);
+    private Guid? theStream;
+
+    private async Task appendAsync(params object[] events) => await appendToAsync(theStream ?? theParcel, events);
 
     private async Task appendToAsync(Guid stream, params object[] events)
     {
@@ -743,5 +767,167 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
         await rebuildTheParcelAsync();
         await nothingShouldBeLeftAsync();
         (await loadAsync<BdRoute>()).ShouldBeNull();
+    }
+
+    // marten#6550 from here on: the document was stored by an earlier page
+
+    // In front of the stories, which use it
+    private static readonly Guid Parcel = Guid.NewGuid();
+
+    private static readonly Dictionary<string, (object[] Events, string? Address, string? Depot, string? City, int? Notes)>
+        Stories = new()
+        {
+            ["cancelled last"] = ([
+                new BdRegistered("1"), new BdScanned("Austin"), new BdNoted(Parcel), new BdScanned("Boston"), new BdVoided()
+            ], null, null, null, null),
+            ["scanned after it was cancelled"] = ([
+                new BdRegistered("1"), new BdScanned("Austin"), new BdNoted(Parcel), new BdVoided(), new BdScanned("Boston")
+            ], null, "Boston", "Boston, Texas", null),
+            ["noted after it was cancelled"] = ([
+                new BdRegistered("1"), new BdScanned("Austin"), new BdVoided(), new BdScanned("Boston"), new BdNoted(Parcel)
+            ], null, "Boston", "Boston, Texas", 1),
+            ["registered and cancelled twice"] = ([
+                new BdRegistered("1"), new BdScanned("Austin"), new BdVoided(), new BdRegistered("2"), new BdNoted(Parcel),
+                new BdVoided(), new BdScanned("Dallas")
+            ], null, "Dallas", "Dallas, Texas", null)
+        };
+
+    // Every way to cut the story into pages: a bit for each event, set when a page ends behind it
+    public static TheoryData<string, int> EveryCut
+        => [.. Stories.SelectMany(x => Enumerable.Range(0, 1 << (x.Value.Events.Length - 1)).Select(cut => (x.Key, cut)))];
+
+    [Theory]
+    [MemberData(nameof(EveryCut))]
+    public async Task the_documents_are_the_same_wherever_the_pages_end(string story, int cut)
+    {
+        await useRoutesAsync(false, (new BdNoteProjection(), 3));
+
+        var events = Stories[story].Events;
+        for (var i = 0; i < events.Length; i++)
+        {
+            await appendToAsync(Parcel, events[i]);
+            if (i == events.Length - 1 || (cut & (1 << i)) != 0) await pageAsync();
+        }
+
+        var gone = Array.FindLastIndex(events, x => x is BdVoided);
+        await shouldEndAsItDoesAsync(story, gone == events.Length - 1 || (cut & (1 << gone)) != 0);
+    }
+
+    [Theory]
+    [InlineData("cancelled last", Pages.RebuiltByIdentity)]
+    [InlineData("cancelled last", Pages.RebuiltBySequence)]
+    [InlineData("scanned after it was cancelled", Pages.RebuiltByIdentity)]
+    [InlineData("scanned after it was cancelled", Pages.RebuiltBySequence)]
+    [InlineData("noted after it was cancelled", Pages.RebuiltByIdentity)]
+    [InlineData("noted after it was cancelled", Pages.RebuiltBySequence)]
+    [InlineData("registered and cancelled twice", Pages.RebuiltByIdentity)]
+    [InlineData("registered and cancelled twice", Pages.RebuiltBySequence)]
+    public async Task and_the_same_after_a_rebuild(string story, Pages rebuild)
+    {
+        await useRoutesAsync(false, (new BdNoteProjection(), 3));
+        theStream = Parcel;
+
+        await runAsync(rebuild, Stories[story].Events);
+
+        await shouldEndAsItDoesAsync(story, story == "cancelled last" || rebuild == Pages.RebuiltByIdentity);
+    }
+
+    // The one difference that is left: details that go and come back in one page are only updated for the notes behind them,
+    // so notes from before the deletion stay. A rebuild by identity tells of every deletion.
+    private async Task shouldEndAsItDoesAsync(string story, bool theNotesHearOfIt)
+    {
+        var (events, address, depot, city, notes) = Stories[story];
+        if (!theNotesHearOfIt) notes = events.Count(x => x is BdNoted);
+        (await loadAsync<BdParcel>(Parcel))?.Address.ShouldBe(address);
+        (await loadAsync<BdParcel>(Parcel) == null).ShouldBe(address == null);
+        (await loadAsync<BdDetails>(Parcel))?.Address.ShouldBe("");
+        (await loadAsync<BdDetails>(Parcel))?.Depot.ShouldBe(depot);
+        (await loadAsync<BdDetails>(Parcel) == null).ShouldBe(depot == null);
+        (await loadAsync<BdRoute>(Parcel))?.Depot.ShouldBe(depot);
+        (await loadAsync<BdRoute>(Parcel))?.City.ShouldBe(city);
+        (await loadAsync<BdRoute>(Parcel) == null).ShouldBe(depot == null);
+        (await loadAsync<BdNote>(Parcel))?.Notes.ShouldBe(notes ?? -1);
+        (await loadAsync<BdNote>(Parcel) == null).ShouldBe(notes == null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task updates_come_first_and_a_deletion_where_its_event_stands(bool byMethod)
+    {
+        use((byMethod ? new BdParcelByMethodProjection() : new BdParcelProjection(), 1), (new BdDiaryProjection(), 2));
+        await pageAsync(new BdRegistered("Main Street 1"));
+
+        await appendAsync(new BdScanned("Austin"), new BdVoided(), new BdScanned("Boston"));
+        await appendToAsync(Guid.NewGuid(), new BdRegistered("Elm Street 2"));
+        await pageAsync();
+
+        (await loadAsync<BdDiary>("all")).ShouldNotBeNull().Told.ShouldBe([
+            "parcel to Main Street 1", "parcel to Elm Street 2", "scanned in Austin", "parcel gone", "scanned in Boston"
+        ]);
+    }
+
+    // The update stays in front of the page with the final state, so a deletion behind it would take away what exists
+    [Fact]
+    public async Task a_stored_document_that_goes_and_comes_back_in_a_page_is_an_update()
+    {
+        useParcels((new BdDiaryProjection(), 2));
+        await pageAsync(new BdRegistered("Main Street 1"));
+
+        await pageAsync(new BdScanned("Austin"), new BdVoided(), new BdRegistered("Elm Street 2"));
+
+        (await loadAsync<BdDiary>("all")).ShouldNotBeNull().Told.ShouldBe([
+            "parcel to Main Street 1", "parcel to Elm Street 2", "scanned in Austin"
+        ]);
+        (await loadAsync<BdDetails>()).ShouldNotBeNull().Address.ShouldBe("Elm Street 2");
+        theDetails.Told.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task several_documents_deleted_at_different_places()
+    {
+        useParcels((new BdDiaryProjection(), 2));
+        var other = Guid.NewGuid();
+        await appendToAsync(other, new BdRegistered("Elm Street 2"));
+        await pageAsync(new BdRegistered("Main Street 1"));
+
+        await appendAsync(new BdScanned("Austin"));
+        await appendToAsync(other, new BdScanned("Boston"), new BdVoided());
+        await appendAsync(new BdScanned("Dallas"), new BdVoided());
+        await pageAsync();
+
+        (await loadAsync<BdDiary>("all")).ShouldNotBeNull().Told.Skip(2).ShouldBe([
+            "scanned in Austin", "scanned in Boston", "parcel gone", "scanned in Dallas", "parcel gone"
+        ]);
+        await nothingShouldBeLeftAsync();
+        (await loadAsync<BdDetails>(other)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task an_event_projection_hears_of_it_at_the_same_place()
+    {
+        var listener = new BdListener();
+        useParcels((listener, 2));
+        await pageAsync(new BdRegistered("Main Street 1"));
+
+        await pageAsync(new BdScanned("Austin"), new BdVoided(), new BdScanned("Boston"));
+
+        listener.Heard.Where(x => x == typeof(BdScanned) || x == typeof(ProjectionDeleted<BdParcel, Guid>))
+            .ShouldBe([typeof(BdScanned), typeof(ProjectionDeleted<BdParcel, Guid>), typeof(BdScanned)]);
+    }
+
+    [Fact]
+    public async Task a_page_with_the_deletion_of_a_stored_document_that_is_built_again()
+    {
+        useParcels((new BdTotalsProjection(), 2), (new BdNoteProjection(), 3));
+        await pageAsync(new BdRegistered("Main Street 1"), new BdScanned("Austin"), new BdNoted(theParcel));
+
+        await appendToAsync(Guid.NewGuid(), new BdScanned("Boston"), new BdPoisoned());
+        await pageAsync(new BdScanned("Dallas"), new BdNoted(theParcel), new BdVoided());
+
+        await theAgent.Received().RecordDeadLetterEventAsync(Arg.Any<DeadLetterEvent>());
+        await nothingShouldBeLeftAsync();
+        var totals = (await loadAsync<BdTotals>("all")).ShouldNotBeNull();
+        (totals.Scans, totals.Deletions).ShouldBe((3, 1));
     }
 }

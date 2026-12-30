@@ -86,6 +86,7 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
         // This propagates changes from upstream to downstream stages
         var updates = new List<IEvent>();
         var brief = new List<BriefDeletion>();
+        var deletions = new List<(IEvent Event, long Position)>();
         foreach (var (execution, recorded) in results)
         {
             if (recorded == null) continue;
@@ -93,8 +94,19 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
             var actions = recorded.AllRecordedActions();
             for (var i = 0; i < actions.Count; i++)
             {
-                updates.Add(range.CompositeBuild?.ForLaterStages(execution.ShardName, actions[i],
-                    recorded.RecordedIdentities[i]) ?? actions[i].ToEvent());
+                var identity = recorded.RecordedIdentities[i];
+                var @event = range.CompositeBuild?.ForLaterStages(execution.ShardName, actions[i], identity) ??
+                             actions[i].ToEvent();
+
+                if (actions[i] is ProjectionDeleted &&
+                    recorded.DeletedAt.TryGetValue((@event.TenantId, identity), out var position))
+                {
+                    deletions.Add((@event, position));
+                }
+                else
+                {
+                    updates.Add(@event);
+                }
             }
         }
 
@@ -108,6 +120,22 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
         }
 
         range.Events.InsertRange(0, updates);
+
+        // marten#6550: an update carries the final state of its document and goes first. A deletion takes effect where
+        // its event stands, or what came before it would make the later documents again.
+        if (deletions.Count > 0)
+        {
+            var places = range.DeletionPlaces.ToDictionary();
+            foreach (var (@event, position) in deletions.OrderBy(x => x.Position))
+            {
+                var index = range.Events.FindIndex(x => x.Sequence >= position);
+                range.Events.Insert(index < 0 ? range.Events.Count : index, @event);
+                places[@event.Id] = position;
+            }
+
+            range.DeletionPlaces = places;
+        }
+
         if (brief.Count > 0) range.BriefDeletions = [.. range.BriefDeletions, .. brief];
     }
 }

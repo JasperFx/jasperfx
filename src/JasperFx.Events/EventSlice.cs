@@ -380,6 +380,16 @@ public class EventSlice<TDoc, TId>: IComparer<IEvent>, IEventSlice<TDoc>
         _upstreamEventsAtTheEnd++;
     }
 
+    // marten#6550: a grouping puts events without a sequence first
+    internal void PlaceDeletions(IReadOnlyDictionary<Guid, long> places)
+    {
+        var deletions = _events.Where(x => x.Data is ProjectionDeleted && places.ContainsKey(x.Id)).ToArray();
+        if (deletions.Length == 0) return;
+
+        _events.RemoveAll(x => deletions.Contains(x));
+        foreach (var deletion in deletions.OrderBy(x => places[x.Id])) InsertUpstreamEvent(deletion, places[deletion.Id]);
+    }
+
     private int _upstreamEventsAtTheEnd;
 
     // A document's revision and version come from the last event, and a stand-in event has none. What it was inserted

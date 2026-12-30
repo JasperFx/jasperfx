@@ -147,6 +147,15 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
             await range.SliceAsync(Slicer);
         }
 
+        // marten#6550
+        if (range.DeletionPlaces.Count > 0)
+        {
+            foreach (var slice in range.Groups.OfType<SliceGroup<TDoc, TId>>().SelectMany(x => x.Slices))
+            {
+                slice.PlaceDeletions(range.DeletionPlaces);
+            }
+        }
+
         // marten#6544
         await addBriefDeletionsAsync(range, batch, cancellation).ConfigureAwait(false);
 
@@ -254,8 +263,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
             throw new AggregateException(exceptions);
         }
 
-        // marten#6544
-        await findBriefDocumentsAsync(range, groups, batch, cancellation).ConfigureAwait(false);
+        // marten#6544, marten#6550
+        await findDeletionsAsync(range, groups, batch, cancellation).ConfigureAwait(false);
 
         // marten#6003: the parked rows and the slice index ride this batch, so they commit with its progression or not
         // at all
