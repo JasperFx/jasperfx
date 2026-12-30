@@ -175,7 +175,15 @@ public class ProjectionSwitchoverController
             .RemoveProtectionAsync(input.DatabaseFlag.IsEmpty() ? null : input.DatabaseFlag, token).ConfigureAwait(false);
         writeJson(input, JsonSerializer.Serialize(databases.ToArray(), ProjectionCopyJson.Default.ProjectionSwitchoverProtectionArray));
         _view.WriteProtection(databases);
-        return databases.All(x => x.Problems.Count == 0);
+        if (databases.Any(x => x.Problems.Count > 0)) return false;
+
+        // An older node whose daemon takes no lock can't be noticed by the nodes that switch
+        if (databases.Any(x => x.IsProtected == false))
+        {
+            _view.WriteMessage("Before the next switchover, stop every node on an older version, or with switchovers turned off. A switch can't notice all of them.");
+        }
+
+        return true;
     }
 
     private async Task<bool> readStatusAsync(ProjectionInput input, IEventStore[] stores, CancellationToken token)

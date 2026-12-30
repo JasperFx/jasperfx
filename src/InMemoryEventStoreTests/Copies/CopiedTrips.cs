@@ -274,13 +274,18 @@ public abstract class CopiedTrips : IAsyncLifetime
         => await WaitForAsync(() =>
         {
             var highest = theStore.HighestEventSequence();
+
+            // A batch that commits while the positions are read moves its shard to the last event and raises new ones at
+            // the same time, and those are not processed yet
             return Task.FromResult(((IEventStore)theStore).RegisteredShardNames()
-                .All(x => theStore.ProgressionFor(x.Identity) == highest));
-        }, "the live shards are at the last event", () =>
-            $"the last event is {theStore.HighestEventSequence()}, " + string.Join(", ",
+                .All(x => theStore.ProgressionFor(x.Identity) == highest) && theStore.HighestEventSequence() == highest);
+        }, "the live shards are at the last event", whereTheLiveSideIs);
+
+    private string whereTheLiveSideIs()
+        => $"the last event is {theStore.HighestEventSequence()}, " + string.Join(", ",
                 ((IEventStore)theStore).RegisteredShardNames()
                 .Select(x => $"{x.Identity} at {theStore.ProgressionFor(x.Identity)}")
-                .Concat(_nodes.SelectMany(n => n.CurrentAgents()).Select(x => $"{x.Name.Identity} {x.Status}"))));
+                .Concat(_nodes.SelectMany(n => n.CurrentAgents()).Select(x => $"{x.Name.Identity} {x.Status}")));
 
     protected static void ShouldHaveSucceeded(IReadOnlyList<ProjectionSwitchoverResult> results)
         => results.Single().Succeeded.ShouldBeTrue(string.Join("; ", results.Single().Problems));
@@ -347,7 +352,8 @@ public abstract class CopiedTrips : IAsyncLifetime
         {
             var document = await LoadAsync<CopiedTrip>(trip);
             document.ShouldNotBeNull();
-            document.Sequences.ShouldBe(SequencesOf(trip, typeof(TripMoved), typeof(TripNoted), typeof(TripPoisoned)));
+            document.Sequences.ShouldBe(SequencesOf(trip, typeof(TripMoved), typeof(TripNoted), typeof(TripPoisoned)),
+                false, whereTheLiveSideIs());
         }
     }
 
