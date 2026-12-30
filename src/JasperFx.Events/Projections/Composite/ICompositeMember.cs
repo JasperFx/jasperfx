@@ -39,6 +39,15 @@ internal interface ICompositeMember
 
     /// <summary>The grouping rule that takes what the other member hands over, or null when there is none.</summary>
     string? TakesOutputOf(ICompositeMember other);
+
+    /// <summary>What a later stage is handed when a document of this member is deleted.</summary>
+    Type DeletionType { get; }
+
+    /// <summary>Is there a grouping rule that takes this member's documents as they are after a change?</summary>
+    bool TakesDocumentsOf(ICompositeMember other);
+
+    /// <summary>Is there a grouping rule that takes the deletions of the other member's documents?</summary>
+    bool TakesDeletionsOf(ICompositeMember other);
 }
 
 internal interface ICompositeMember<TOperations, TQuerySession> : ICompositeMember
@@ -94,10 +103,18 @@ internal sealed record CompositeMemberContext<TOperations, TQuerySession>(ShardN
     /// <summary>Later stages read its documents.</summary>
     public required bool RecordsOutputs { get; init; }
 
+    /// <summary>Later stages are told of its deletions too.</summary>
+    public required bool RecordsDeletions { get; init; }
+
     /// <summary>
     /// The members of earlier stages that may hand this one something, by the identity of their shard.
     /// </summary>
     public required IReadOnlyDictionary<string, FinishedMember<TOperations, TQuerySession>> Earlier { get; init; }
+
+    /// <summary>
+    /// The deletions that this member is told of, of documents that it is handed as well while they exist.
+    /// </summary>
+    public required IReadOnlySet<Type> DeletionsOfItsDocuments { get; init; }
 
     public required Func<CompositeRebuildView> NewView { get; init; }
 

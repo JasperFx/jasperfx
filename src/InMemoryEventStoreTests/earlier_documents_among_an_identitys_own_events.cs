@@ -14,6 +14,8 @@ namespace InMemoryEventStoreTests;
 
 public record EoPaid(Guid Order, int Amount);
 
+public record EoNoted(Guid Order, int Number);
+
 public class EoInvoice
 {
     public Guid Id { get; set; }
@@ -57,10 +59,12 @@ public partial class EoReminderProjection : MultiStreamProjection<EoReminder, Gu
         Options.UpstreamStateIsEnough = true;
         Identity<ProjectionDeleted<EoInvoice, Guid>>(x => x.Identity);
         Identity<EoPaid>(x => x.Order);
+        Identity<EoNoted>(x => x.Order);
     }
 
     public void Apply(ProjectionDeleted<EoInvoice, Guid> _, EoReminder reminder) => reminder.Told.Add("deleted");
     public void Apply(EoPaid e, EoReminder reminder) => reminder.Told.Add($"paid {e.Amount}");
+    public void Apply(EoNoted e, EoReminder reminder) => reminder.Told.Add($"noted {e.Number}");
 }
 
 public class EoDiary
@@ -110,6 +114,27 @@ public partial class EoDiaryProjection : MultiStreamProjection<EoDiary, string>
     public void Apply(EoPaid e, EoDiary diary) => diary.Told.Add(describe(e));
 }
 
+public class EoLabel
+{
+    public string Id { get; set; } = "";
+    public List<string> Told { get; set; } = [];
+}
+
+/// <summary>An order goes to its customer, and its deletion to a document of the order.</summary>
+public partial class EoLabelProjection : MultiStreamProjection<EoLabel, string>
+{
+    public EoLabelProjection()
+    {
+        Name = "EoLabel";
+        Options.UpstreamStateIsEnough = true;
+        Identity<Updated<CbOrder>>(x => x.Entity.Customer);
+        Identity<ProjectionDeleted<CbOrder, Guid>>(x => x.Identity.ToString());
+    }
+
+    public void Apply(Updated<CbOrder> e, EoLabel label) => label.Told.Add($"order {e.Entity.Total}");
+    public void Apply(ProjectionDeleted<CbOrder, Guid> _, EoLabel label) => label.Told.Add("deleted");
+}
+
 #endregion
 
 /// <summary>
@@ -133,13 +158,13 @@ public class earlier_documents_among_an_identitys_own_events : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         foreach (var type in new[]
-                 { typeof(CbOrderPlaced), typeof(CbOrderChanged), typeof(CbOrderCancelled), typeof(EoPaid) })
+                 { typeof(CbOrderPlaced), typeof(CbOrderChanged), typeof(CbOrderCancelled), typeof(EoPaid), typeof(EoNoted) })
         {
             theStore.Events.AddEventType(type);
         }
 
         var composite = new InMemoryComposite("Shop").With(new CbOrderProjection()).With(new EoInvoiceProjection(), 2)
-            .With(theDiaries, 2).With(new EoReminderProjection(), 3);
+            .With(theDiaries, 2).With(new EoLabelProjection(), 2).With(new EoReminderProjection(), 3);
         composite.Options.RebuildStrategy = RebuildStrategy.ByIdentity;
         theStore.Projections.Add(composite, ProjectionLifecycle.Async);
         var decision = RebuildStrategyDecision.For(composite.Options, composite, theStore);
@@ -167,8 +192,11 @@ public class earlier_documents_among_an_identitys_own_events : IAsyncLifetime
         await theDatabase.WaitForNonStaleProjectionDataAsync(Timeout);
     }
 
-    private Task placeAsync(Guid order, int total) => tellAsync(order, new CbOrderPlaced("customer1", total));
+    private Task placeAsync(Guid order, int total, string customer = "customer1")
+        => tellAsync(order, new CbOrderPlaced(customer, total));
+
     private Task cancelAsync(Guid order) => tellAsync(order, new CbOrderCancelled());
+    private Task noteAsync(Guid order, int number) => tellAsync(Guid.NewGuid(), new EoNoted(order, number));
     private Task payAsync(Guid order, int amount) => tellAsync(Guid.NewGuid(), new EoPaid(order, amount));
 
     private Task rebuildAsync() => theDaemon.RebuildProjectionAsync("Shop", Timeout, Cancellation);
@@ -322,5 +350,144 @@ public class earlier_documents_among_an_identitys_own_events : IAsyncLifetime
         await rebuildAsync();
 
         (await remindersAsync(theOrder)).ShouldBe(["paid 1", "paid 2", "deleted"]);
+    }
+
+    // The invoice of the first order went with it, so only what was paid since then counts
+    [Fact]
+    public async Task a_document_that_is_deleted_and_created_again()
+    {
+        await placeAsync(theOrder, 100);
+        await payAsync(theOrder, 10);
+        await cancelAsync(theOrder);
+        await payAsync(theOrder, 5);
+        await placeAsync(theOrder, 300);
+        var running = (await invoiceAsync(theOrder)).ShouldNotBeNull();
+        (running.Total, running.Paid).ShouldBe((300, 5));
+
+        await rebuildAsync();
+
+        var rebuilt = (await invoiceAsync(theOrder)).ShouldNotBeNull();
+        (rebuilt.Total, rebuilt.Paid).ShouldBe((300, 5));
+        (await diaryAsync()).Told.ShouldBe(["paid 10", "deleted", "paid 5", "order 300"]);
+    }
+
+    [Fact]
+    public async Task a_document_that_is_deleted_twice_and_exists()
+    {
+        await placeAsync(theOrder, 100);
+        await payAsync(theOrder, 10);
+        await cancelAsync(theOrder);
+        await payAsync(theOrder, 20);
+        await placeAsync(theOrder, 200);
+        await payAsync(theOrder, 40);
+        await cancelAsync(theOrder);
+        await payAsync(theOrder, 5);
+        await placeAsync(theOrder, 300);
+        await payAsync(theOrder, 1);
+        var running = await invoiceAsync(theOrder);
+        (running!.Value.Total, running.Value.Paid).ShouldBe((300, 6));
+
+        await rebuildAsync();
+
+        (await invoiceAsync(theOrder)).ShouldBe(running);
+
+        // Of the last deletion only
+        (await diaryAsync()).Told.ShouldBe(["paid 10", "paid 20", "paid 40", "deleted", "paid 5", "order 300", "paid 1"]);
+    }
+
+    [Fact]
+    public async Task a_document_that_comes_back_and_is_deleted_again()
+    {
+        await placeAsync(theOrder, 100);
+        await payAsync(theOrder, 10);
+        await cancelAsync(theOrder);
+        await placeAsync(theOrder, 200);
+        await payAsync(theOrder, 20);
+        await cancelAsync(theOrder);
+        await payAsync(theOrder, 5);
+        var running = await invoiceAsync(theOrder);
+        (running!.Value.Total, running.Value.Paid).ShouldBe((0, 5));
+
+        await rebuildAsync();
+
+        (await invoiceAsync(theOrder)).ShouldBe(running);
+        (await diaryAsync()).Told.ShouldBe(["paid 10", "paid 20", "deleted", "paid 5"]);
+    }
+
+    // Order, invoice, reminder: the invoice goes with the order and is there again with the next payment
+    [Fact]
+    public async Task a_stage_in_between_passes_the_deletion_on()
+    {
+        await placeAsync(theOrder, 100);
+        await payAsync(theOrder, 10);
+        await cancelAsync(theOrder);
+        await placeAsync(theOrder, 200);
+        await payAsync(theOrder, 5);
+        (await remindersAsync(theOrder)).ShouldBe(["paid 10", "deleted", "paid 5"]);
+
+        await rebuildAsync();
+
+        (await remindersAsync(theOrder)).ShouldBe(["paid 10", "deleted", "paid 5"]);
+    }
+
+    // The invoice has no events of its own, and what the order was before its deletion is gone
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task a_stage_in_between_that_only_has_earlier_documents_passes_it_on_too(bool createdAgain)
+    {
+        await placeAsync(theOrder, 100);
+        await noteAsync(theOrder, 1);
+        await cancelAsync(theOrder);
+        await noteAsync(theOrder, 2);
+        if (createdAgain) await placeAsync(theOrder, 200);
+        await noteAsync(theOrder, 3);
+        (await remindersAsync(theOrder)).ShouldBe(["noted 1", "deleted", "noted 2", "noted 3"]);
+
+        await rebuildAsync();
+
+        (await remindersAsync(theOrder)).ShouldBe(["noted 1", "deleted", "noted 2", "noted 3"]);
+        (await invoiceAsync(theOrder))?.Total.ShouldBe(200);
+        (await invoiceAsync(theOrder) != null).ShouldBe(createdAgain);
+    }
+
+    [Fact]
+    public async Task the_deletion_goes_where_the_grouping_sends_it()
+    {
+        await placeAsync(theOrder, 100);
+        await cancelAsync(theOrder);
+        await placeAsync(theOrder, 200, "customer2");
+
+        await rebuildAsync();
+
+        (await labelAsync(theOrder.ToString())).ShouldBe(["deleted"]);
+        (await labelAsync("customer2")).ShouldBe(["order 200"]);
+
+        async Task<string[]> labelAsync(string id)
+        {
+            await using var query = theStore.QuerySession();
+            return (await query.LoadAsync<EoLabel>(id, Cancellation)).ShouldNotBeNull().Told.ToArray();
+        }
+    }
+
+    [Fact]
+    public async Task a_store_that_can_not_keep_the_deletion_stops_instead_of_writing_a_wrong_document()
+    {
+        await placeAsync(theOrder, 100);
+        await payAsync(theOrder, 10);
+        await cancelAsync(theOrder);
+        await placeAsync(theOrder, 300);
+        await payAsync(theOrder, 5);
+
+        theStore.KeepsDeletedBefore = false;
+        var failure = await Should.ThrowAsync<Exception>(rebuildAsync);
+        failure.ToString().ShouldContain("was deleted at sequence 3 and exists again since sequence 4");
+        failure.ToString().ShouldContain(theOrder.ToString());
+        failure.ToString().ShouldContain("RebuildStrategy.BySequence");
+        theStore.ProgressionFor("Shop:All").ShouldBe(0);
+
+        theStore.KeepsDeletedBefore = true;
+        await rebuildAsync();
+        (await invoiceAsync(theOrder))!.Value.Paid.ShouldBe(5);
     }
 }

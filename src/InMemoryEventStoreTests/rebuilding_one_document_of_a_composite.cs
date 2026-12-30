@@ -106,6 +106,45 @@ public partial class RcAccountProjection : MultiStreamProjection<EoInvoice, Guid
     public void Apply(RcPaid e, EoInvoice account) => account.Paid += e.Amount;
 }
 
+public class RcStatement
+{
+    public Guid Id { get; set; }
+    public int Total { get; set; }
+    public int Payments { get; set; }
+}
+
+/// <summary>Stage 3: starts over when the account goes.</summary>
+public partial class RcStatementProjection : MultiStreamProjection<RcStatement, Guid>
+{
+    public RcStatementProjection()
+    {
+        Name = "RcStatement";
+        Options.UseSliceIndex(SliceIndexRetention.Full);
+        Options.UpstreamStateIsEnough = true;
+        Options.HasOneUpstreamDocument = true;
+        Identity<Updated<EoInvoice>>(x => x.Entity.Id);
+        Identity<ProjectionDeleted<EoInvoice, Guid>>(x => x.Identity);
+        Identity<RcPaid>(x => x.Order);
+    }
+
+    public ConcurrentQueue<string[]> SideEffects { get; } = new();
+
+    public void Apply(Updated<EoInvoice> e, RcStatement statement) => statement.Total = e.Entity.Total;
+    public void Apply(RcPaid _, RcStatement statement) => statement.Payments++;
+
+    public void Apply(ProjectionDeleted<EoInvoice, Guid> _, RcStatement statement)
+    {
+        statement.Total = 0;
+        statement.Payments = 0;
+    }
+
+    public override ValueTask RaiseSideEffects(IInMemoryDocumentSession operations, IEventSlice<RcStatement> slice)
+    {
+        SideEffects.Enqueue(slice.Events().Select(x => x.EventType.Name).ToArray());
+        return ValueTask.CompletedTask;
+    }
+}
+
 /// <summary>A label for each order total, so an order that changes moves to another one.</summary>
 public partial class RcByTotalProjection : MultiStreamProjection<RcByTotal, int>
 {
@@ -375,6 +414,77 @@ public class rebuilding_one_document_of_a_composite : IAsyncLifetime
             await using var query = theStore.QuerySession();
             return (await query.LoadAsync<EoInvoice>(theOrder, Cancellation))?.Paid;
         }
+    }
+
+    // Placed, paid, cancelled, paid, placed again, each in a batch of its own
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task a_deletion_before_the_document_came_back_is_passed_on_through_every_stage(bool paidInTheBatch)
+    {
+        var statements = new RcStatementProjection();
+        await useAsync(new InMemoryComposite("Shop").With(new CbOrderProjection()).With(new RcAccountProjection(), 2)
+            .With(statements, 3));
+        await appendAsync(theOrder, new CbOrderCancelled());
+        await processAsync();
+        await appendAsync(Guid.NewGuid(), new RcPaid(theOrder, 20));
+        await processAsync();
+        await appendAsync(theOrder, new CbOrderPlaced("customer1", 300));
+        await processAsync();
+        (await stateAsync()).ShouldBe((300, 20, 300, 1));
+
+        await using (var session = theStore.LightweightSession())
+        {
+            session.Store(new EoInvoice { Id = theOrder, Total = -1, Paid = -1 });
+            session.Store(new RcStatement { Id = theOrder, Total = -1, Payments = -1 });
+            await session.SaveChangesAsync(Cancellation);
+        }
+
+        statements.SideEffects.Clear();
+        var ticket = await submitAsync(theOrder);
+        if (paidInTheBatch) await appendAsync(Guid.NewGuid(), new RcPaid(theOrder, 5));
+        await processAsync();
+        await resultOf(ticket);
+
+        (await stateAsync()).ShouldBe(paidInTheBatch ? (300, 25, 300, 2) : (300, 20, 300, 1));
+
+        // The old deletion is no news
+        if (paidInTheBatch)
+        {
+            statements.SideEffects.ShouldHaveSingleItem().Order()
+                .ShouldBe([nameof(RcPaid), typeof(Updated<EoInvoice>).Name]);
+        }
+        else
+        {
+            statements.SideEffects.ShouldBeEmpty();
+        }
+    }
+
+    // All of it in the batch that rebuilds the order. It comes out as a rebuild of the whole composite has it.
+    [Fact]
+    public async Task a_document_that_goes_and_comes_back_in_the_batch_itself()
+    {
+        await useAsync(new InMemoryComposite("Shop").With(new CbOrderProjection()).With(new RcAccountProjection(), 2)
+            .With(new RcStatementProjection(), 3));
+
+        var ticket = await submitAsync(theOrder);
+        await appendAsync(theOrder, new CbOrderCancelled());
+        await appendAsync(Guid.NewGuid(), new RcPaid(theOrder, 20));
+        await appendAsync(theOrder, new CbOrderPlaced("customer1", 300));
+        await processAsync();
+        await resultOf(ticket);
+
+        (await stateAsync()).ShouldBe((300, 20, 300, 1));
+    }
+
+    private async Task<(int, int, int, int)?> stateAsync()
+    {
+        await using var query = theStore.QuerySession();
+        var account = await query.LoadAsync<EoInvoice>(theOrder, Cancellation);
+        var statement = await query.LoadAsync<RcStatement>(theOrder, Cancellation);
+        return account == null || statement == null
+            ? null
+            : (account.Total, account.Paid, statement.Total, statement.Payments);
     }
 
     [Fact]

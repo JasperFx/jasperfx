@@ -108,9 +108,30 @@ public partial class CompositeProjection<TOperations, TQuerySession>
             }
         }
 
+        var deletionsTaken = new HashSet<string>();
+        var deletionsOfItsDocuments = new Dictionary<string, IReadOnlySet<Type>>();
+        foreach (var (_, name, member, _) in changed)
+        {
+            if (!takesFrom.TryGetValue(shards[name].Identity, out var producer)) continue;
+
+            var from = changed.Single(x => shards[x.Name].Identity == producer.Identity).Member;
+            if (member.TakesDeletionsOf(from)) deletionsTaken.Add(producer.Identity);
+            if (member.TakesDocumentsOf(from))
+            {
+                deletionsOfItsDocuments[shards[name].Identity] = new HashSet<Type> { from.DeletionType };
+            }
+        }
+
+        // The events of the batch are read once more, whoever they belong to
+        if (deletionsTaken.Count > 0 && !store.SupportsIdentityEventSource(IdentityEventSource.Scan))
+        {
+            return $"The event store can't read a range of events ({nameof(IdentityEventSource)}.{nameof(IdentityEventSource.Scan)}), which it takes to find out when a document was deleted.";
+        }
+
         plan = new CompositeRepairPlan(shards[memberName], takesFrom,
             changed.Where(x => x.Member.SourcesInComposite.Plan is { SliceIndex: true })
-                .Select(x => (shards[x.Name], (IHasIdentitySources)x.Member)).ToArray(), this);
+                .Select(x => (shards[x.Name], (IHasIdentitySources)x.Member)).ToArray(), this, deletionsTaken,
+            deletionsOfItsDocuments);
         return null;
     }
 

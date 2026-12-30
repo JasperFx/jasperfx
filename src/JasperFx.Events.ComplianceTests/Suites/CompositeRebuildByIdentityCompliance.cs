@@ -424,7 +424,8 @@ public abstract class CompositeRebuildByIdentityCompliance<TFixture, TOperations
         var daemon = await StartDaemonAsync();
         var gone = Guid.NewGuid();
         var paidLater = Guid.NewGuid();
-        foreach (var order in new[] { gone, paidLater })
+        var back = Guid.NewGuid();
+        foreach (var order in new[] { gone, paidLater, back })
         {
             await oneAsync(order, new RebuiltOrderPlaced("customer0", 100));
             await oneAsync(Guid.NewGuid(), new RebuiltOrderPaid(order, 10));
@@ -432,6 +433,10 @@ public abstract class CompositeRebuildByIdentityCompliance<TFixture, TOperations
         }
 
         await oneAsync(Guid.NewGuid(), new RebuiltOrderPaid(paidLater, 5));
+
+        // An order that exists was deleted all the same
+        await oneAsync(back, new RebuiltOrderPlaced("customer0", 200));
+        await oneAsync(Guid.NewGuid(), new RebuiltOrderPaid(back, 7));
         await rightAsync();
 
         await daemon.RebuildProjectionAsync(CompositeName, _timeout, Cancellation);
@@ -449,6 +454,8 @@ public abstract class CompositeRebuildByIdentityCompliance<TFixture, TOperations
         {
             (await loadAsync<ComplianceBalance>(gone)).ShouldBeNull();
             (await loadAsync<ComplianceBalance>(paidLater)).ShouldNotBeNull().Amount.ShouldBe(5);
+            (await loadAsync<ComplianceWatchtower>(back)).ShouldNotBeNull().OrderTotal.ShouldBe(200);
+            (await loadAsync<ComplianceBalance>(back)).ShouldNotBeNull().Amount.ShouldBe(7);
         }
     }
 

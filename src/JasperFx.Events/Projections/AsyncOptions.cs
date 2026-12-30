@@ -134,8 +134,9 @@ public class AsyncOptions
     /// from the documents it is given or adds them up, and removes its own data when one of them goes away. It is wrong
     /// for one that counts the changes, keeps a history of them, or keeps what it was told about a document after that
     /// document is gone, such as a customer that keeps an order's total after the order was deleted: in a rebuild by
-    /// identity that total was never there. It is also wrong for one that reads documents of its own stage
-    /// or a later one, whether in <c>EnrichEventsAsync()</c>, in a handler or in a custom grouping. Without the statement a
+    /// identity that total was never there. Of a document that was deleted more than once, or that exists again, only the
+    /// last deletion is known, so it is wrong as well for one that counts deletions or keeps something across one. It is
+    /// also wrong for one that reads documents of its own stage or a later one, whether in <c>EnrichEventsAsync()</c>, in a handler or in a custom grouping. Without the statement a
     /// composite with such a member is rebuilt by sequence, and the reason names the member. It is part of the
     /// projection's definition (jasperfx#1575).
     /// </remarks>

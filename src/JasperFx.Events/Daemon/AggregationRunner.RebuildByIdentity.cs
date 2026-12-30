@@ -198,6 +198,9 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             // jasperfx#1573: with the documents, so a later stage is told of each exactly once
             if (CompositeMember is { RecordsOutputs: true })
             {
+                await findOutputsAsync(source, plan, batch, identities, cancellation).ConfigureAwait(false);
+                CompositeMember.RefusedReads.ThrowIfAny();
+
                 var outputs = identities.Where(x => x.Output != null).Select(x => x.Output!).ToArray();
                 if (outputs.Length > 0) source.EnlistOutputs(batch, plan, outputs);
             }
@@ -255,12 +258,6 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         {
             if (identity.Result is not { } result) continue;
 
-            if (CompositeMember is { RecordsOutputs: true })
-            {
-                identity.Output = await outputOfAsync(CompositeMember.Shard, identity, result, operations, storage, cancellation)
-                    .ConfigureAwait(false);
-            }
-
             writeRebuilt(result, identity.Id, tenantId, storage);
         }
     }
@@ -272,7 +269,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     private async Task addInputEventsAsync(IProjectionBatch<TOperations, TQuerySession> batch, PageIdentity[] identities,
         CompositeRebuildView? view, CancellationToken cancellation)
     {
-        var outputs = identities.SelectMany(x => x.Inputs).Select(x => x.Output).Distinct().ToArray();
+        var outputs = identities.SelectMany(x => x.Inputs).SelectMany(x => x.Output.Told()).Distinct().ToArray();
         if (outputs.Length == 0) return;
 
         var events = new Dictionary<RebuildOutput, IEvent>();
@@ -290,12 +287,13 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             if (identity.Inputs.Count == 0) continue;
 
             // Later stages come first within a batch
-            var inputs = identity.Inputs.Select(x => x.Output).Distinct()
+            var inputs = identity.Inputs.SelectMany(x => x.Output.Told()).Distinct()
                 .OrderBy(x => x.Position)
                 .ThenByDescending(x => CompositeMember!.Earlier[x.Member.Identity].Stage)
                 .ThenBy(x => x.Member.Identity, StringComparer.Ordinal)
                 .ThenBy(x => x.TenantId, StringComparer.Ordinal)
                 .ThenBy(x => x.Identity, StringComparer.Ordinal)
+                .ThenByDescending(x => x.Deleted)
                 .ToArray();
 
             identity.AddInputs(inputs.Select(x => (x.Position, events[x])).ToArray());
@@ -319,36 +317,140 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         return merged;
     }
 
-    private async Task<RebuildOutput?> outputOfAsync(ShardName member, PageIdentity identity, RefoldResult result,
-        TOperations operations,
-        IProjectionStorage<TDoc, TId> storage, CancellationToken cancellation)
+    // What the later stages are told of the page's documents
+    private async Task findOutputsAsync(IRebuildByIdentitySource source, RebuildByIdentityPlan plan,
+        IProjectionBatch<TOperations, TQuerySession> batch, PageIdentity[] identities, CancellationToken cancellation)
     {
-        RebuildOutput output(long position, bool deleted) => new(member, identity.Ticket.TenantId,
-            identity.Ticket.Identity, position, deleted);
-
-        // A document that only came from other documents is where the first of those is
-        long positionOf(Func<IEnumerable<long>, long> pick) => pick(identity.Candidates.Select(x => x.Sequence)
-            .Concat(identity.Inputs.Select(x => x.Output.Position)));
-
-        switch (result.Action)
+        var member = CompositeMember!;
+        var unknown = new List<PageIdentity>();
+        foreach (var identity in identities)
         {
-            case ActionType.Store:
-            case ActionType.UnDeleteAndStore:
-            case ActionType.StoreThenSoftDelete:
-                return output(positionOf(x => x.Min()), false);
+            if (identity.Result is not { } result) continue;
 
-            case ActionType.Delete:
-            case ActionType.HardDelete:
-                // Folded from a compacted snapshot, so it existed
-                if (identity.Slice!.Snapshot != null) return output(positionOf(x => x.Max()), true);
-
-                var deleted = await identityProjection!.FindDeletionAsync(operations, identity.Id, storage,
-                    withPositions(identity), cancellation).ConfigureAwait(false);
-                return deleted is { } position ? output(position, true) : null;
-
-            default:
-                return null;
+            if (member.RecordsDeletions && (existsAfter(result) ? mayHaveBeenDeleted(identity) : wasDeletedBy(result)))
+            {
+                unknown.Add(identity);
+            }
+            else if (existsAfter(result))
+            {
+                identity.Output = outputOf(member.Shard, identity, positionsOf(identity).Min(), false);
+            }
         }
+
+        if (unknown.Count == 0) return;
+
+        var lives = await findLivesAsync(source, plan, batch, unknown, cancellation).ConfigureAwait(false);
+        foreach (var (identity, life) in lives)
+        {
+            identity.Output = outputOf(member.Shard, identity, life);
+            if (identity.Output?.DeletedBefore != null && !source.KeepsDeletedBefore)
+            {
+                throw new InvalidOperationException(
+                    $"{typeof(TDoc).FullNameInCode()} '{identity.Ticket.Identity}' (tenant '{identity.Ticket.TenantId}') was deleted at sequence {identity.Output.DeletedBefore} and exists again since sequence {identity.Output.Position}. A later stage of the composite takes the deletions of '{member.Shard.Identity}', and {source.GetType().FullNameInCode()} can't keep both for it, so its documents would be wrong. Rebuild the composite by sequence: set its {nameof(AsyncOptions)}.{nameof(AsyncOptions.RebuildStrategy)} to {nameof(RebuildStrategy)}.{nameof(RebuildStrategy.BySequence)}.");
+            }
+        }
+    }
+
+    private static RebuildOutput? outputOf(ShardName member, PageIdentity identity,
+        JasperFxAggregationProjectionBase<TDoc, TId, TOperations, TQuerySession>.DocumentLife life)
+    {
+        if (!existsAfter(identity.Result!))
+        {
+            var at = life.DeletedAt ?? (life.ExistsSince == null ? null : positionsOf(identity).Max());
+            return at is { } position ? outputOf(member, identity, position, true) : null;
+        }
+
+        return life.DeletedAt is { } deletedAt
+            ? outputOf(member, identity, life.ExistsSince ?? deletedAt, false) with { DeletedBefore = deletedAt }
+            : outputOf(member, identity, positionsOf(identity).Min(), false);
+    }
+
+    private static RebuildOutput outputOf(ShardName member, PageIdentity identity, long position, bool deleted)
+        => new(member, identity.Ticket.TenantId, identity.Ticket.Identity, position, deleted);
+
+    private static bool existsAfter(RefoldResult result)
+        => result.Action is ActionType.Store or ActionType.UnDeleteAndStore or ActionType.StoreThenSoftDelete;
+
+    private static bool wasDeletedBy(RefoldResult result)
+        => result.Action is ActionType.Delete or ActionType.HardDelete;
+
+    // Created, deleted and created again are three events, unless an earlier document says that it was deleted
+    private static bool mayHaveBeenDeleted(PageIdentity identity)
+        => positionsOf(identity).Count() > 2 ||
+           identity.Inputs.Any(x => x.Output.Deleted || x.Output.DeletedBefore != null);
+
+    // A document that only came from other documents is where those are
+    private static IEnumerable<long> positionsOf(PageIdentity identity)
+        => identity.Candidates.Select(x => x.Sequence)
+            .Concat(identity.Inputs.SelectMany(x => x.Output.Told()).Select(x => x.Position))
+            .Distinct();
+
+    // Folding changes what an event or an earlier document carries as soon as the projection takes over a list of it, and
+    // the page's documents are not written yet. So this works on events and documents of its own, which are loaded and
+    // enriched a second time.
+    private async Task<IReadOnlyList<(PageIdentity Identity,
+        JasperFxAggregationProjectionBase<TDoc, TId, TOperations, TQuerySession>.DocumentLife Life)>> findLivesAsync(
+        IRebuildByIdentitySource source, RebuildByIdentityPlan plan,
+        IProjectionBatch<TOperations, TQuerySession> batch, IReadOnlyList<PageIdentity> identities,
+        CancellationToken cancellation)
+    {
+        var events = new Dictionary<RebuildIdentityTicket, IReadOnlyList<IEvent>>();
+        if (plan.Request.ReadsStoredEvents)
+        {
+            // A source may answer for only the first ones
+            while (events.Count < identities.Count)
+            {
+                var loaded = await source.LoadEventsAsync(plan, identities.Skip(events.Count).Select(x => x.Ticket).ToArray(),
+                    cancellation).ConfigureAwait(false);
+                if (loaded.Count == 0)
+                {
+                    throw new InvalidOperationException(
+                        $"{source.GetType().FullNameInCode()} returned no events for the rebuild by identity of '{plan.Shard.Identity}' when they were loaded a second time.");
+                }
+
+                foreach (var own in loaded) events.Add(own.Ticket, own.Events);
+            }
+        }
+
+        var copies = identities.Select(x => (Identity: x, Copy: new PageIdentity(x.Ticket, x.Id,
+            events.GetValueOrDefault(x.Ticket, [])
+                .Where(e => x.Result!.Skipped.All(skipped => skipped.Event.Sequence != e.Sequence)).ToList())
+        {
+            Inputs = x.Inputs
+        })).ToArray();
+
+        var operations = batch.SessionForTenant(plan.TenantId);
+        var storage = await operations.FetchProjectionStorageAsync<TDoc, TId>(plan.TenantId, cancellation)
+            .ConfigureAwait(false);
+        var group = new SliceGroup<TDoc, TId>(plan.TenantId)
+        {
+            Operations = operations, RebuildView = CompositeMember!.NewView()
+        };
+        await addInputEventsAsync(batch, copies.Select(x => x.Copy).ToArray(), group.RebuildView, cancellation)
+            .ConfigureAwait(false);
+
+        foreach (var (_, copy) in copies)
+        {
+            copy.Slice = await sliceIdentityAsync(operations, copy, copy.AllCandidates).ConfigureAwait(false);
+            if (copy.Slice != null) group.Slices.Fill(copy.Id, copy.Slice);
+        }
+
+        await Projection.EnrichEventsAsync(group, operations, cancellation).ConfigureAwait(false);
+
+        var lives = new List<(PageIdentity,
+            JasperFxAggregationProjectionBase<TDoc, TId, TOperations, TQuerySession>.DocumentLife)>();
+        foreach (var (identity, copy) in copies)
+        {
+            if (copy.Slice == null) continue;
+
+            // A compacted stream begins with the document it had then
+            copy.Slice.FastForwardForCompacting();
+            lives.Add((identity, await identityProjection!.FindLifeAsync(operations, copy.Id, storage,
+                copy.Slice.Snapshot, positionsOf(copy).Min(), withPositions(copy),
+                CompositeMember!.DeletionsOfItsDocuments, cancellation).ConfigureAwait(false)));
+        }
+
+        return lives;
     }
 
     // The slice's events with where each of them stands: a stored event at its sequence, and a document of an earlier

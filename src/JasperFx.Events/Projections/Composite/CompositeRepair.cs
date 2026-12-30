@@ -12,11 +12,17 @@ namespace JasperFx.Events.Projections.Composite;
 /// </param>
 /// <param name="SliceIndexes">The members among all of these that find their events in a slice index</param>
 /// <param name="Filter">The composite's own filter: a member is given all of the composite's events</param>
+/// <param name="DeletionsTaken">The members among all of these whose deletions a later one of them takes</param>
+/// <param name="DeletionsOfItsDocuments">
+/// By the identity of a later member's shard: the deletions that it is told of, of documents that it is handed as well
+/// </param>
 internal sealed record CompositeRepairPlan(
     ShardName Member,
     IReadOnlyDictionary<string, ShardName> TakesFrom,
     IReadOnlyList<(ShardName Shard, IHasIdentitySources Member)> SliceIndexes,
-    EventFilterable Filter);
+    EventFilterable Filter,
+    IReadOnlySet<string> DeletionsTaken,
+    IReadOnlyDictionary<string, IReadOnlySet<Type>> DeletionsOfItsDocuments);
 
 /// <summary>
 /// jasperfx#1573: the rebuild of one document in one attempt at building a batch, and what it did to the stages so far.
@@ -30,6 +36,17 @@ internal sealed class CompositeRepair(CompositeRepairPlan plan, IdentityRebuildR
 
     /// <summary>What happened to the document that was asked for.</summary>
     public ActionType Action { get; set; } = ActionType.Nothing;
+
+    /// <summary>
+    /// Every document is folded a second time then, over copies, to find its last deletion. The copy goes on to the
+    /// documents of later stages, which are folded twice themselves.
+    /// </summary>
+    public bool FindsDeletions => plan.DeletionsTaken.Count > 0;
+
+    public bool TakesDeletionsOf(ShardName member) => plan.DeletionsTaken.Contains(member.Identity);
+
+    public IReadOnlySet<Type> DeletionsOfItsDocuments(ShardName member)
+        => plan.DeletionsOfItsDocuments.GetValueOrDefault(member.Identity) ?? new HashSet<Type>();
 
     public bool IsFor(ShardName member) => member.Identity == plan.Member.Identity;
 
@@ -59,17 +76,23 @@ internal sealed class CompositeRepair(CompositeRepairPlan plan, IdentityRebuildR
 /// <param name="TenantId"></param>
 /// <param name="Identity"></param>
 /// <param name="Before">The stored document from before, or null when there was none</param>
-/// <param name="Output">The document as a rebuild by identity records it, or null when its events never made one</param>
-/// <param name="After">The document or its deletion, as the event that a later stage is handed</param>
+/// <param name="Told">What a later stage is handed now, in this order. Empty when the document's events never made one</param>
 /// <param name="ChangedInThisBatch">Events of this very batch went into it, so later stages would have heard of it</param>
 internal sealed record RepairedDocument(
     ShardName Member,
     string TenantId,
     string Identity,
     IEvent? Before,
-    RebuildOutput? Output,
-    IEvent? After,
+    IReadOnlyList<ToldOutput> Told,
     bool ChangedInThisBatch);
+
+/// <summary>jasperfx#1573: the document or its deletion, as a rebuild by identity would record it.</summary>
+/// <param name="Output"></param>
+/// <param name="Event">What the later stage folds</param>
+/// <param name="Copy">
+/// The same with nothing in it that the other one has as well, to find deletions with. Null when nobody needs them.
+/// </param>
+internal sealed record ToldOutput(RebuildOutput Output, IEvent Event, IEvent? Copy);
 
 /// <summary>
 /// jasperfx#1573: a document can't be rebuilt inside the batch. Some of it may be in the batch by now, so the composite
