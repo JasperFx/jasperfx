@@ -168,6 +168,7 @@ public partial class BdRouteProjection : MultiStreamProjection<BdRoute, Guid>
     {
         _byHand = byHand;
         Name = "BdRoute";
+        Options.ReadsNoOtherMember();
         Options.UseSliceIndex(SliceIndexRetention.Full);
         Options.UpstreamStateIsEnough = true;
         Options.HasOneUpstreamDocument = true;
@@ -458,9 +459,9 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
         await nothingShouldBeLeftAsync();
     }
 
-    private async Task useRoutesAsync(bool byHand)
+    private async Task useRoutesAsync(bool byHand, params (ProjectionBase Member, int Stage)[] others)
     {
-        useParcels((new BdRouteProjection(byHand), 2));
+        useParcels([(new BdRouteProjection(byHand), 2), .. others]);
         await using var session = theStore.LightweightSession();
         foreach (var depot in (string[])["Austin", "Boston", "Dallas"])
         {
@@ -714,7 +715,7 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
     [InlineData(true)]
     public async Task rebuilding_the_document_removes_what_was_left(bool inTheSameBatch)
     {
-        await useRoutesAsync(false);
+        await useRoutesAsync(false, (new BdNoteProjection(), 3));
 
         // Where the slice index starts
         await appendToAsync(Guid.NewGuid(), new BdScanned("Boston"));
@@ -735,6 +736,7 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
         {
             session.Store(new BdDetails { Id = theParcel, Depot = "left over" });
             session.Store(new BdRoute { Id = theParcel, Depot = "left over" });
+            session.Store(new BdNote { Id = theParcel, Notes = 1 });
             await session.SaveChangesAsync(Cancellation);
         }
 
