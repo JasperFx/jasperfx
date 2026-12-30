@@ -237,6 +237,7 @@ internal class ProjectionSwitchoverView : IProjectionSwitchoverView
             if (status.State == ProjectionCopyState.Building) write("Not ready", status.NotReady, "yellow");
             write("Notice", status.Notices, "yellow");
             if (status.LastAttempt is { Switched: false } attempt) write("The last attempt gave up", attempt.Problems, "red");
+            if (status.LastAttempt is { Switched: true } done) write("Notice of the switch", done.Notices, "yellow");
 
             if (status.Shards.Count > 0)
             {

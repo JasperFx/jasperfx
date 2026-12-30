@@ -79,7 +79,7 @@ public partial class CopiedWatchtowerProjection : ComplianceWatchtowerProjection
 /// out. A store needs its own tests for a node that dies inside the switch's transaction, because that needs a hook into it.
 /// </para>
 /// <para>
-/// The message facts need <c>SupportsMessageOutbox</c>, the composite one <c>SupportsAddingProjectionsToComposites</c>, the
+/// The message facts need <c>SupportsMessageOutbox</c>, the composite ones <c>SupportsAddingProjectionsToComposites</c>, the
 /// one with several shards <c>SupportsShardCount</c>, and the one with parked identities <c>SupportsParkedIdentities</c>,
 /// and the one built by identity <c>SupportsRebuildByIdentity</c>.
 /// Without them the rest still runs. Run the suite on the tenant-partitioned axis too if the store has it.
@@ -417,7 +417,7 @@ public abstract class ProjectionSwitchoverCompliance<TFixture, TOperations, TQue
 
         // The plan is the copy's, and never one of the live shard, which would not start then
         var database = await theDatabaseAsync();
-        var live = EventStore.RegisteredShardNames().Single(x => x.Name == _name);
+        var live = theLiveShard();
         (await database.ReadRebuildByIdentityStatusAsync(live, Cancellation)).ShouldBeNull();
         var plan = (await database.ReadRebuildByIdentityStatusAsync(live.ForCopy(), Cancellation)).ShouldNotBeNull();
         plan.State.ShouldBe(RebuildByIdentityState.Completed);
@@ -429,6 +429,83 @@ public abstract class ProjectionSwitchoverCompliance<TFixture, TOperations, TQue
         await startCopyAsync(ProjectionSwitchMode.WhenReady);
         await waitUntilSwitchedAsync();
         await tickAsync();
+        await everyEventCountsOnceAsync("new");
+    }
+
+    // Where events are partitioned by tenant every tenant has a shard of its own, and the events here are the default
+    // tenant's
+    private ShardName theLiveShard()
+    {
+        var live = EventStore.RegisteredShardNames().Single(x => x.Name == _name);
+        return theFixture.TenantPartitionedAxis ? live.ForTenant(StorageConstants.DefaultTenantId) : live;
+    }
+
+    private static ShardName memberOf(ShardName composite, ProjectionCopyMember member)
+    {
+        var row = ShardName.Compose(member.Name, composite.ShardKey, composite.TenantId, member.Version);
+        return composite.IsCopy ? row.ForCopy() : row;
+    }
+
+    [Fact]
+    public async Task the_members_of_a_composite_are_rewound_with_it()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsAddingProjectionsToComposites,
+            "This event store's fixture does not add projections to a composite");
+        await useAsync(_silentComposite, _loudComposite, CompositeName);
+        var node = await startNodeAsync();
+        await aStreamForEachAsync(3);
+        await everyEventCountsOnceAsync("old");
+        _nodes.Remove(node);
+        await stopAsync(node);
+
+        // Without a node nothing moves the rows of the copy either
+        await startCopyAsync();
+        var members = (await recordAsync())!.Members;
+        members.Count.ShouldBe(2);
+
+        var database = await theDatabaseAsync();
+        foreach (var shard in new[] { theLiveShard(), theLiveShard().ForCopy() })
+        {
+            await Store.RewindSubscriptionProgressAsync(database, shard.Identity, Cancellation, 5);
+
+            (await database.ProjectionProgressFor(shard, Cancellation)).ShouldBe(5);
+            foreach (var member in members)
+            {
+                (await database.ProjectionProgressFor(memberOf(shard, member), Cancellation))
+                    .ShouldBe(5, memberOf(shard, member).Identity);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task a_members_live_row_that_stayed_behind_is_set_by_the_switch()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsAddingProjectionsToComposites,
+            "This event store's fixture does not add projections to a composite");
+        await useAsync(_silentComposite, _loudComposite, CompositeName);
+        await startNodeAsync();
+        await aStreamForEachAsync(3);
+        await everyEventCountsOnceAsync("old");
+        await startCopyAsync();
+        await waitUntilReadyAsync();
+
+        // The next batch could move it, so there must be none left
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        var database = await theDatabaseAsync();
+        var live = theLiveShard();
+        var member = (await recordAsync())!.Members[0];
+        await Store.RewindAgentProgressAsync(database, memberOf(live, member).Identity, Cancellation, 1);
+
+        var results = await Copies.SwitchAsync(_name, token: Cancellation);
+
+        shouldHaveSucceeded(results);
+        results.Single().Notices.ShouldContain(x => x.Code == ProjectionCopyCodes.MemberPositionsSet && x.Member == member.Name);
+        (await database.ProjectionProgressFor(memberOf(live, member), Cancellation))
+            .ShouldBe(await database.ProjectionProgressFor(live, Cancellation));
+
+        await tickAsync(2);
         await everyEventCountsOnceAsync("new");
     }
 

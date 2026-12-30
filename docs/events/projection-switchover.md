@@ -183,7 +183,12 @@ A composite projection is copied and switched as a whole, with the tables of all
 
 A member that opens sessions by itself, from a document store it got in its constructor, would read the live tables while the copy is built. Use the session that the projection is given. The store refuses a switchover where it can see this (`own-sessions`), and it can't see what hides behind a factory or a service of your own.
 
-A composite inside a composite, and one with `KeepUnchangedMembers`, can't have a switchover yet.
+Two kinds are refused (`unsupported-projection`):
+
+- **A composite inside a composite.** Rebuild the outer one the normal way, or add the projections of the inner one directly to the outer one, which takes one normal rebuild.
+- **A composite with `KeepUnchangedMembers`,** because a switchover builds the documents of every member. Turn the option off for this deployment, start the switchover, and turn it on again after the switch. To switch back later, turn it off again first. In a composite with more than one stage the option has no effect, so there is nothing to turn off.
+
+Every member stores its own progress, at the position of the composite. In a database where the composite was once rewound, or began at a later event, a member's progress can have stayed behind. The switch sets it right and says so (`member-positions-set`). There is nothing to do about it.
 
 ## Building by identity
 
@@ -251,6 +256,10 @@ A store supports this with four things:
 4. Leave rows whose shard name `IsCopy` out of `IEventDatabase.AllProjectionProgress()`, and return them from `FetchProjectionPositionsAsync("Trip~copy")`.
 
 `RemoveProtectionAsync()` and `ProjectionCopySnapshot.IsProtected` are for a store that refuses the writes of nodes that don't know of switchovers. Without that, leave both out.
+
+In a composite, `RewindSubscriptionProgressAsync()` has to move the rows of the members together with the composite's own, unless `KeepUnchangedMembers` applies.
+
+What the store finds out before the commit of a switch and a person should know goes into the record with `ProjectionSwitchRequest.CompletedWith()`.
 
 A batch also has to be refused when its `EventRange.StorageGeneration` is lower than the one stored with the shard. That is what stops a node that missed a switch.
 

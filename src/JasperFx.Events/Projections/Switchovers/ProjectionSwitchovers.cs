@@ -646,7 +646,7 @@ public sealed class ProjectionSwitchovers
                 $"'{target.Name}' is not an asynchronous projection with documents of its own."),
             { } definition when definition.Members.FirstOrDefault(x => x.Members.Count > 0) is { } nested =>
                 new ProjectionCopyProblem(ProjectionCopyCodes.UnsupportedProjection,
-                    $"'{nested.Name}' is a composite projection inside the composite '{target.Name}'. That can't have a switchover.")
+                    $"'{nested.Name}' is a composite projection inside the composite '{target.Name}', which a switchover doesn't support. Rebuild '{target.Name}' the normal way, or add the projections of '{nested.Name}' directly to '{target.Name}', which takes one normal rebuild.")
                 {
                     Member = nested.Name
                 },

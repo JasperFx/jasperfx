@@ -48,7 +48,18 @@ public sealed record ProjectionSwitchRequest(
     ProjectionCopyRecord Record,
     ProjectionCopyRecord Completed,
     IReadOnlyList<ProjectionPosition> Expected,
-    TimeSpan TimeLimit);
+    TimeSpan TimeLimit)
+{
+    /// <summary>
+    ///     <see cref="Completed" /> with what the store found out before the commit and a person should know. Written in
+    ///     the switch's transaction, it is there for whoever waits for the switch. What a store finds out after the commit
+    ///     it only returns in <see cref="ProjectionSwitchResult.Notices" />, and the daemon adds it to the record.
+    /// </summary>
+    public ProjectionCopyRecord CompletedWith(IReadOnlyList<ProjectionCopyProblem> notices)
+        => notices.Count == 0 || Completed.LastAttempt is not { } attempt
+            ? Completed
+            : Completed with { LastAttempt = attempt with { Notices = [..attempt.Notices, ..notices] } };
+}
 
 public enum ProjectionSwitchOutcome
 {
@@ -135,6 +146,12 @@ public interface IProjectionCopyStorage
     ///     <see cref="ProjectionSwitchOutcome.Switched" />, and any exception, means that nothing changed, except for a
     ///     connection that broke during the commit.
     /// </summary>
+    /// <remarks>
+    ///     A composite's members have rows of their own, and the store compares them with the position of the composite.
+    ///     Those of the copy have to be exactly there, and a live one may not be ahead. A live one that is missing or
+    ///     behind stayed there when only the composite's row was moved once. The switch sets it to the position of the
+    ///     composite, with a <see cref="ProjectionCopyCodes.MemberPositionsSet" /> notice.
+    /// </remarks>
     Task<ProjectionSwitchResult> SwitchAsync(ProjectionSwitchRequest request, CancellationToken token);
 
     /// <summary>
