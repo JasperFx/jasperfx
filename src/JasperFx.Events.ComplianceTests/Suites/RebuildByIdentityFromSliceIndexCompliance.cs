@@ -345,6 +345,97 @@ public abstract class RebuildByIdentityFromSliceIndexCompliance<TFixture, TOpera
         (await amountAsync(tally)).ShouldBe(100);
     }
 
+    // As if the index had been turned on at this sequence
+    private async Task turnedOnAtAsync(string projectionName, long sequence)
+    {
+        var database = await theDatabaseAsync();
+        await database.PruneSliceIndexAsync(new SliceIndexPruneRequest
+        {
+            ProjectionName = projectionName, DeleteThrough = sequence, OlderThan = DateTimeOffset.UtcNow.AddDays(1)
+        }, Cancellation);
+        await database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(projectionName, 1), null, sequence, Cancellation);
+    }
+
+    private async Task<long?> indexStartAsync(string projectionName = Tally)
+        => await (await theDatabaseAsync()).FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(projectionName, 1), null,
+            Cancellation);
+
+    [Fact]
+    public async Task the_index_is_filled_for_old_events_while_the_projection_runs()
+    {
+        SkipUnlessSupported();
+
+        var one = Guid.NewGuid();
+        var two = Guid.NewGuid();
+        await appendAsync(new TallyTicked([one]));
+        await appendAsync(new TallyTicked([]));
+        var last = await appendAsync(new TallyTicked([one, two]));
+        await appendAsync(new TallyTicked([two]));
+        var daemon = await aCaughtUpDaemonAsync();
+        await turnedOnAtAsync(Tally, last);
+
+        // An event that goes to nobody has no row, and isn't counted
+        (await daemon.FillSliceIndexAsync(Tally, null, Cancellation)).ShouldBe(2);
+        (await indexStartAsync()).ShouldBe(0);
+        (await daemon.FillSliceIndexAsync(Tally, null, Cancellation)).ShouldBe(0);
+
+        await appendAsync(new TallyTicked([one]));
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        (await amountAsync(one)).ShouldBe(3);
+
+        RebuildIndexedTallyProjection.Step = 10;
+        await daemon.RebuildProjectionAsync(Tally, _timeout, Cancellation);
+        await itWentByIdentityAsync(2);
+        (await amountAsync(one)).ShouldBe(30);
+        (await amountAsync(two)).ShouldBe(20);
+    }
+
+    [Fact]
+    public async Task an_index_of_another_grouping_is_not_filled()
+    {
+        SkipUnlessSupported();
+
+        var first = await appendAsync(new TallyTicked([Guid.NewGuid()]));
+        var daemon = await aCaughtUpDaemonAsync();
+        await turnedOnAtAsync(Tally, first);
+        await (await theDatabaseAsync()).SetEventRangeMarkAsync(SliceIndexMarks.GroupingKeyFor(Tally, 1), null, 4711,
+            Cancellation);
+
+        (await Should.ThrowAsync<SliceIndexFillRefusedException>(() =>
+            daemon.FillSliceIndexAsync(Tally, null, Cancellation))).Reason.ShouldContain("another grouping");
+        (await indexStartAsync()).ShouldBe(first);
+    }
+
+    [Fact]
+    public async Task an_index_that_forgets_is_not_filled()
+    {
+        SkipUnlessSupported();
+        await reconfigureAsync(configure("compliance_rebuild_by_index_short",
+            () => new RebuildIndexedTallyProjection(SliceIndexRetention.ForParking(TimeSpan.FromDays(7)))));
+
+        await appendAsync(new TallyTicked([Guid.NewGuid()]));
+        var daemon = await aCaughtUpDaemonAsync();
+
+        (await Should.ThrowAsync<SliceIndexFillRefusedException>(() =>
+            daemon.FillSliceIndexAsync(Tally, null, Cancellation))).Reason.ShouldContain("SliceIndexRetention.Full");
+    }
+
+    // The card belongs to somebody else today
+    [Fact]
+    public async Task the_index_of_a_custom_grouping_is_not_filled()
+    {
+        SkipUnlessSupported();
+        await reconfigureAsync(configure("compliance_rebuild_by_index_loyalty",
+            () => new RebuildIndexedLoyaltyProjection(false)));
+
+        var (daemon, _, _) = await aCardThatChangedHandsAsync();
+        await turnedOnAtAsync(Loyalty, 1);
+
+        (await Should.ThrowAsync<SliceIndexFillRefusedException>(() =>
+            daemon.FillSliceIndexAsync(Loyalty, null, Cancellation))).Reason.ShouldContain("custom grouping");
+        (await indexStartAsync(Loyalty)).ShouldBe(1);
+    }
+
     [Fact]
     public async Task an_index_another_grouping_wrote_is_not_trusted()
     {

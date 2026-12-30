@@ -52,6 +52,12 @@ internal interface ICompositeMember<TOperations, TQuerySession> : ICompositeMemb
 internal interface ICompositeMemberRebuild<TOperations, TQuerySession>
     where TOperations : TQuerySession, IStorageOperations
 {
+    /// <summary>
+    /// jasperfx#1571: write the slice index rows of the events up to a sequence that have none.
+    /// </summary>
+    Task<long> FillSliceIndexAsync(ISubscriptionAgent agent, ShardName shard, EventFilterable filter,
+        long ceiling, ErrorHandlingOptions errors, Func<Task> beforeWriting, CancellationToken token);
+
     /// <summary>The documents behind outputs of this member, as the events a later stage is handed.</summary>
     Task<IReadOnlyList<IEvent>> OutputEventsAsync(TOperations operations, string tenantId,
         IReadOnlyList<RebuildOutput> outputs, CompositeRebuildView? view, CancellationToken token);

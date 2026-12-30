@@ -174,7 +174,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
 
     private async Task<long?> sliceIndexStartAsync(ShardName shard, CancellationToken token)
     {
-        if (_sliceIndexStart.HasValue) return _sliceIndexStart;
+        // One that starts later may have been filled since (jasperfx#1571)
+        if (_sliceIndexStart is 0) return 0;
 
         return _sliceIndexStart = await _database
             .FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, token)
@@ -222,7 +223,10 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 OlderThan = now - window
             }, token).ConfigureAwait(false);
 
-            if (deleted is { } through && through > (_sliceIndexStart ?? 0))
+            // Read again, because another process may have filled the index since (jasperfx#1571)
+            if (deleted is { } through && through > (await _database
+                    .FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, token)
+                    .ConfigureAwait(false) ?? 0))
             {
                 await _database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, through, token)
                     .ConfigureAwait(false);
@@ -247,7 +251,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     // the shard had gone past it. A rebuild by sequence applies all of those, so this one has to know about them. An
     // event the grouping gives to nobody never has a row, and is grouped again each time.
     internal async Task<long> FillSliceIndexAsync(ISubscriptionAgent agent, ShardName shard, EventFilterable filter,
-        long ceiling, ErrorHandlingOptions errors, CancellationToken token)
+        long ceiling, ErrorHandlingOptions errors, CancellationToken token, Func<Task>? beforeWriting = null)
     {
         var limit = Math.Max(Projection.Options.BatchSize, 1);
         var filled = 0L;
@@ -289,6 +293,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             var entries = collectSliceIndex(range);
             if (entries is not { Count: > 0 }) continue;
 
+            if (beforeWriting != null) await beforeWriting().ConfigureAwait(false);
             writeSliceIndex(batch, shard, entries);
             await batch.ExecuteAsync(token).ConfigureAwait(false);
 

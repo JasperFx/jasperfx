@@ -396,6 +396,23 @@ public interface IProjectionDaemon: IDisposable
         => throw new NotSupportedException($"{GetType().FullName} does not support per-identity projection rebuilds.");
 
     /// <summary>
+    /// jasperfx#1571: write the rows of a projection's slice index for the events from before the index was turned on, so
+    /// the projection can be rebuilt by identity without one more rebuild by sequence. Only the grouping runs, no document
+    /// is touched, and the projection keeps running. A call that was interrupted carries on where it stopped.
+    /// </summary>
+    /// <remarks>
+    /// It throws <see cref="SliceIndexFillRefusedException" /> when the rows couldn't be trusted: the index doesn't keep
+    /// everything (<see cref="Projections.SliceIndexRetention.Full" />), was never started or was interrupted, was written
+    /// by another grouping, or the projection has a custom grouping, which would give today's answer for old events.
+    /// </remarks>
+    /// <param name="projectionName">The projection. For a composite, all of its members with a slice index.</param>
+    /// <param name="tenantId">One tenant under tenant-partitioned events, or null for every shard</param>
+    /// <param name="token"></param>
+    /// <returns>How many events got rows. 0 when the index already was complete.</returns>
+    Task<long> FillSliceIndexAsync(string projectionName, string? tenantId, CancellationToken token)
+        => throw new NotSupportedException($"{GetType().FullName} does not fill slice indexes.");
+
+    /// <summary>
     /// marten#6003: the identities of a projection that are parked in this daemon's database, oldest first, with the
     /// error that parked each one.
     /// </summary>

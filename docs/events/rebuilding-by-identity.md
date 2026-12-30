@@ -50,7 +50,7 @@ A rule like `Identity<OrderPlaced>(x => x.CustomerId)` says which document an ev
 | Use it for | A new projection, or an identity that is worth tagging anyway, for example because a consistency boundary uses it | A projection that already exists |
 | What changes | The projection groups with `IdentityFromTag<TTag>()`, and the events are tagged when they are appended | One line, `Options.UseSliceIndex(SliceIndexRetention.Full)`. The grouping stays as it is |
 | What it costs | A tag for each event, which every projection over the same tag shares | A row for each event and document, for each projection |
-| Events you already have | Need their tags added first. An event without a tag belongs to no document | Are recorded by the first rebuild, which goes by sequence |
+| Events you already have | Need their tags added first. An event without a tag belongs to no document | Are recorded by `FillSliceIndexAsync()` while the projection runs, or by the first rebuild, which goes by sequence |
 
 With neither of them the projection is rebuilt by sequence. That always works, and for a small projection it is good enough.
 
@@ -65,6 +65,14 @@ With neither of them the projection is rebuilt by sequence. That always works, a
 - The projection groups across tenants and only one tenant's shard is rebuilt.
 
 So the first rebuild after you turn the index on is one by sequence.
+
+To avoid that one, fill the index for the events from before it was turned on. The projection keeps running, no document is touched, and a call that was interrupted carries on where it stopped:
+
+```cs
+await daemon.FillSliceIndexAsync("Trip", tenantId: null, token);
+```
+
+It reads all old events of the projection once and runs only the grouping. It throws a `SliceIndexFillRefusedException` with the reason when the rows couldn't be trusted, above all for a projection with a custom grouping, because that would give today's answer for old events.
 
 What the daemon can't see: events that were rewritten in place, changed upcasters, and a grouping helper in another class whose code changed. Rebuild by sequence after such a change.
 
