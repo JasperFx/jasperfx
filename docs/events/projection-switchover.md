@@ -151,7 +151,8 @@ A copy that isn't ready, and a switch that is refused, say why. Each reason has 
 
 | Code | What to do |
 |---|---|
-| `behind`, `not-reported`, `copy-not-running` | Usually wait. If it stays, look at the reported problem and at the nodes. A copy that failed only a moment ago can still look ready, and the switch is given up then |
+| `behind` | Usually wait. After five minutes the message says how far behind the copy was then, and whether it is catching up. If it isn't, and the live shard is far behind the last event itself, there is no time to spare for the copy: wait for a quieter time, or run the projection on a node with more room |
+| `not-reported`, `copy-not-running` | Usually wait. If it stays, look at the reported problem and at the nodes. A copy that failed only a moment ago can still look ready, and the switch is given up then |
 | `parked-identities` | [Parked identities](/events/parked-identities) have to be replayed or discarded first. Their events have had no side effects yet, and the copy has them already. The copy is ready again by itself after the last one |
 | `definition-differs` | A node runs other code than the one the copy was started with. Finish the deployment. If you changed the code since then, abandon the switchover and start a new one |
 | `skipped-events` | The copy skipped events that failed. Only `WhenReady` waits for you here. Look at the dead letters under the name `Trip~copy`, and switch by hand if they don't matter |
