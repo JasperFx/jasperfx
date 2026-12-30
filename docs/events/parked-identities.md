@@ -190,7 +190,7 @@ Any successful per-identity rebuild of a parked identity unparks it too, whoever
 
 ## Rebuilding one identity
 
-Parking is built on per-identity rebuilds, which you can also ask for directly when one document is wrong and you don't want to rebuild the whole projection. Since 3.6.0, `RebuildIdentityAsync` rebuilds one identity of a single-stream projection inside the shard that's already running it. The rebuild is bound to the next batch the shard builds: that batch re-folds the identity over its stream up to the batch's ceiling, through the projection's own write path with side effects suppressed, and commits it with the shard's progression. There's no window where the shard is held, and an idle shard runs the request on an empty batch.
+Parking is built on per-identity rebuilds, which you can also ask for directly when one document is wrong and you don't want to rebuild the whole projection. Since 3.6.0, `RebuildIdentityAsync` rebuilds one identity of a single-stream projection inside the shard that's already running it. The rebuild is bound to the next batch the shard builds: that batch re-folds the identity over its stream up to the batch's ceiling, through the projection's own write path, and commits it with the shard's progression. Side effects aren't repeated for the events the shard had already processed. Events that arrive in that same batch have theirs, once (until 3.44.0 they were lost). There's no window where the shard is held, and an idle shard runs the request on an empty batch.
 
 ```cs
 var result = await daemon.RebuildIdentityAsync("Trip", tenantId: null, tripId, token);

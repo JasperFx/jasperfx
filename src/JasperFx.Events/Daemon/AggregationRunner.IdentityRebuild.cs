@@ -258,10 +258,10 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             var parkedRow = tryFindParked(tenantId, id);
             var skipFailing = entries.Any(x => x.Ticket.Request.SkipFailingEvents);
 
-            // Side effects for the events of a parked identity above its resume point, which never ran them: once,
-            // in this batch, and not inside the blue/green gate's warm-up
-            var firesSideEffects = parkedRow != null && mode == ShardExecutionMode.Continuous &&
-                                   !range.Agent.SideEffectsSuppressed;
+            // Side effects for the events that never ran them: those of this page, and for a parked identity all above
+            // its resume point. Once, in this batch, and not inside the blue/green gate's warm-up
+            var firesSideEffects = mode == ShardExecutionMode.Continuous && !range.Agent.SideEffectsSuppressed;
+            var silentThrough = parkedRow?.ResumeAfter ?? range.SequenceFloor;
 
             // marten#6003: a multi-stream identity takes its slice of this page from the page's own grouping, where
             // the slice index rows of the page are not committed yet
@@ -287,7 +287,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 refold = entries[0].Multi
                     ? await refoldIdentityAsync(entries[0], operations, storage, range.SequenceFloor, pageEvents!,
                         parkedRow, skipFailing, cancellation).ConfigureAwait(false)
-                    : await refoldAsync(entries[0], operations, storage, ceiling, parkedRow?.ResumeAfter,
+                    : await refoldAsync(entries[0], operations, storage, ceiling, silentThrough,
                         skipFailing, cancellation).ConfigureAwait(false);
 
                 if (firesSideEffects && refold.SideEffectSlice is { } raising)
@@ -425,7 +425,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     }
 
     private async Task<RefoldResult> refoldAsync(PendingRebuild entry, TOperations operations,
-        IProjectionStorage<TDoc, TId> storage, long ceiling, long? silentThrough, bool skipFailing,
+        IProjectionStorage<TDoc, TId> storage, long ceiling, long silentThrough, bool skipFailing,
         CancellationToken cancellation)
     {
         TDoc? snapshot = default;
@@ -437,7 +437,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         // marten#6003: a pre-fold that went past a parked identity's resume point (it was parked after the request
         // was taken) would fold silently what owes side effects, so it is not used
         if (!skipFailing && entry.Prefold is { } prefold && prefold.Position <= ceiling &&
-            (silentThrough == null || prefold.Position <= silentThrough))
+            prefold.Position <= silentThrough)
         {
             snapshot = prefold.Snapshot;
             lastPrefolded = prefold.LastEvent;
@@ -482,20 +482,20 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         }
     }
 
-    // marten#6003: for a parked identity, fold the events up to its resume point silently and the rest in a slice of
-    // their own, whose side effects the bound batch fires. Everything else folds in one go, with none.
+    // marten#6003: fold the events that had their side effects silently, and the rest in a slice of their own, whose side
+    // effects the bound batch fires.
     private async Task<RefoldResult> foldSplitAsync(PendingRebuild entry, TDoc? snapshot, IEvent? lastPrefolded,
-        bool foldedAnything, IReadOnlyList<IEvent> events, long? silentThrough, TOperations operations,
+        bool foldedAnything, IReadOnlyList<IEvent> events, long silentThrough, TOperations operations,
         IProjectionStorage<TDoc, TId> storage, CancellationToken cancellation)
     {
-        if (silentThrough is not { } mark || events.All(x => x.Sequence <= mark))
+        if (events.All(x => x.Sequence <= silentThrough))
         {
             return await foldAsync(entry.TenantId, entry.Id, snapshot, lastPrefolded, foldedAnything, events,
                 operations, storage, cancellation).ConfigureAwait(false);
         }
 
-        var head = events.Where(x => x.Sequence <= mark).ToList();
-        var tail = events.Where(x => x.Sequence > mark).ToList();
+        var head = events.Where(x => x.Sequence <= silentThrough).ToList();
+        var tail = events.Where(x => x.Sequence > silentThrough).ToList();
 
         var headArchived = false;
         if (head.Count > 0)

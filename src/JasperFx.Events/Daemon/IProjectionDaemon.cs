@@ -357,8 +357,8 @@ public interface IProjectionDaemon: IDisposable
     /// jasperfx#1201: rebuild one identity of a single-stream projection inside the shard that runs it on this
     /// daemon, without stopping the shard. The rebuild is bound to the next batch the shard builds, which re-folds
     /// the identity from nothing over its stream up to the batch's ceiling, through the projection's own write path
-    /// and with side effects suppressed, and commits it with the shard's progression. The task completes when that
-    /// batch commits.
+    /// and commits it with the shard's progression. The events that the shard had processed before have no side effects
+    /// again, and those that arrive in this batch have theirs. The task completes when that batch commits.
     /// </summary>
     /// <param name="projectionName">The projection's name</param>
     /// <param name="tenantId">The tenant the identity belongs to, or null for the default tenant</param>

@@ -14,8 +14,8 @@ namespace JasperFx.Events.Daemon;
 //
 // Two folds:
 // - from nothing (RebuildIdentityAsync, and a scan): every event of X up to C, pre-folded off the loop up to the
-//   committed position when there are many. A parked identity is folded silently up to its resume point and with side
-//   effects after it, as a single-stream one is.
+//   committed position when there are many. Silently up to F, or up to the resume point of a parked identity, and with
+//   side effects after it, as a single-stream one is.
 // - the resume fold (a replay or discard of a parked identity): X's stored document holds exactly X's events up to the
 //   resume point, so the fold starts from it and folds the events after it, all of which owe their side effects.
 public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
@@ -127,7 +127,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         bool skipFailing, CancellationToken cancellation)
     {
         long after;
-        long? silentThrough;
+        var silentThrough = parked?.ResumeAfter ?? floor;
 
         // jasperfx#1321: an identity that a rebuild by identity parked was never folded by it. Whatever document it has
         // is the one from before the rebuild, or none at all, and its resume point is the rebuild's ceiling. A resume
@@ -143,7 +143,6 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             // The stored document is exactly the identity's events up to the resume point. Read again for every
             // attempt, because a fold that failed may have changed the instance it was given.
             after = parked.ResumeAfter;
-            silentThrough = null;
             start = async () =>
             {
                 var stored = await storage.LoadManyAsync([entry.Id], cancellation).ConfigureAwait(false);
@@ -156,13 +155,11 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                  (parked == null || prefold.Position <= parked.ResumeAfter))
         {
             after = prefold.Position;
-            silentThrough = parked?.ResumeAfter;
             start = () => Task.FromResult((prefold.Snapshot, prefold.LastEvent, true));
         }
         else
         {
             after = 0;
-            silentThrough = parked?.ResumeAfter;
             start = () => Task.FromResult((default(TDoc), (IEvent?)null, false));
         }
 
