@@ -128,6 +128,38 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
     }
 
     /// <summary>
+    /// marten#6544: the shards of the members whose deletions a later stage may take, by identity.
+    /// </summary>
+    internal IReadOnlySet<string> MembersWhoseDeletionsAreTaken(ShardName parent)
+    {
+        var taken = new HashSet<string>();
+        var stages = Stages.ToArray();
+        for (var i = 0; i < stages.Length; i++)
+        {
+            var later = stages.Skip(i + 1).SelectMany(x => x.Projections).ToArray();
+            foreach (var projection in stages[i].Projections)
+            {
+                if (later.Any(x => mayTakeDeletions(x, projection as ICompositeMember)))
+                {
+                    taken.Add(stages[i].MemberShardName(projection, parent).Identity);
+                }
+            }
+        }
+
+        return taken;
+    }
+
+    // Yes, when in doubt: that costs a second look at a few documents, and the reader's own grouping decides anyway
+    private static bool mayTakeDeletions(IProjectionSource<TOperations, TQuerySession> reader, ICompositeMember? producer)
+        => reader switch
+        {
+            CompositeProjection<TOperations, TQuerySession> nested => nested.Stages.SelectMany(x => x.Projections)
+                .Any(x => mayTakeDeletions(x, producer)),
+            ICompositeMember member => producer == null || member.GroupsByItself || member.TakesDeletionsOf(producer),
+            _ => reader is Aggregation.IAggregateProjection { Scope: AggregationScope.MultiStream }
+        };
+
+    /// <summary>
     /// The members that aren't composites themselves, a nested composite's included, with the shard name each runs under.
     /// </summary>
     internal IReadOnlyList<(ShardName Name, IProjectionSource<TOperations, TQuerySession> Member)> ConstituentMembers(

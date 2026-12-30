@@ -173,6 +173,12 @@ public partial class CbSpendingProjection : MultiStreamProjection<CbSpending, st
 <sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/InMemoryEventStoreTests/rebuilding_a_composite_by_identity.cs#L179-L196' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_upstream_state_is_not_enough' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
+### Documents that came and went within one page
+
+A running composite tells a later stage of every deletion of a stored document. A document that was created and deleted within one page was never stored, so there the deletion only goes to later documents that are stored already or have other events in that page, and it never makes a document by itself.
+
+A rebuild by identity can't make that difference, because history doesn't say where the pages ended. A member that declares `UpstreamStateIsEnough` is told of every deleted document. Take a status document per order that says "there" or "gone": an order that was placed and cancelled within one page has no status while the composite runs, or after a rebuild by sequence. After a rebuild by identity its status is "gone", as for every other cancelled order. The other way round, the "gone" of all orders that did exist for a while would be lost.
+
 An AI assistant has to ask the developer about this promise and must never set it by itself.
 
 It is also wrong for a projection that

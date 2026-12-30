@@ -135,6 +135,13 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 continue;
             }
 
+            // marten#6544: a deletion alone doesn't make a document that isn't there, here as in every batch
+            if (deletionsOnly(identity) && !before.ContainsKey(identity.Id))
+            {
+                identity.Result = new RefoldResult(ActionType.Nothing, default, null, false);
+                continue;
+            }
+
             identity.Result = withStoredVersion(await foldSliceAsync(identity.Slice, null, false, operations, storage,
                 cancellation).ConfigureAwait(false));
         }
@@ -155,7 +162,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
 
             before.TryGetValue(x.Id, out var old);
             var result = identity.Result!;
-            var ofThisBatch = eventsOfThisBatch(range, x, identity);
+            var ofThisBatch = old == null && deletionsOnly(identity) ? [] : eventsOfThisBatch(range, x, identity);
             if (ofThisBatch.Count > 0 && applyMode == ShardExecutionMode.Continuous)
             {
                 // They never ran their side effects, and no other batch will. The history before them did.
@@ -176,6 +183,9 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 ofThisBatch.Count > 0));
         }
     }
+
+    private static bool deletionsOnly(PageIdentity identity)
+        => identity.Candidates.Count == 0 && identity.Inputs.Count > 0 && identity.Inputs.All(x => x.Output.Deleted);
 
     private async Task sliceAndEnrichAsync(IEnumerable<PageIdentity> identities, SliceGroup<TDoc, TId> group,
         TOperations operations, CancellationToken cancellation)

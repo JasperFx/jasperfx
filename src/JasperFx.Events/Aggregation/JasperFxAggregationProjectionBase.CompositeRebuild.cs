@@ -135,9 +135,17 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     //
     // A document of an earlier stage that was deleted had been handed over before, in a state that nobody knows any more.
     // So a document that this projection makes from it existed as well, although nothing here created it.
-    internal async Task<DocumentLife> FindLifeAsync(TQuerySession session, TId id,
+    internal Task<DocumentLife> FindLifeAsync(TQuerySession session, TId id,
         IIdentitySetter<TDoc, TId> identitySetter, TDoc? snapshot, long position,
         IEnumerable<(IEvent Event, long Position)> events, IReadOnlySet<Type> deletionsOfItsDocuments,
+        CancellationToken token)
+        => FindLifeAsync(this, session, id, identitySetter, snapshot, position, events,
+            x => deletionsOfItsDocuments.Contains(x.EventType), token);
+
+    internal static async Task<DocumentLife> FindLifeAsync(
+        IAggregationProjection<TDoc, TId, TOperations, TQuerySession> projection, TQuerySession session, TId id,
+        IIdentitySetter<TDoc, TId> identitySetter, TDoc? snapshot, long position,
+        IEnumerable<(IEvent Event, long Position)> events, Func<IEvent, bool> deletesItsDocument,
         CancellationToken token)
     {
         var life = new DocumentLife(snapshot == null ? null : position, null);
@@ -150,14 +158,14 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
             foreach (var (@event, _) in page)
             {
                 ActionType action;
-                if (DeleteEvents.Contains(@event.EventType))
+                if (projection.MatchesAnyDeleteType([@event]))
                 {
                     action = ActionType.Delete;
                 }
                 else
                 {
-                    (snapshot, action) = await DetermineActionAsync(session, snapshot, id, identitySetter, [@event],
-                        token).ConfigureAwait(false);
+                    (snapshot, action) = await projection.DetermineActionAsync(session, snapshot, id, identitySetter,
+                        [@event], token).ConfigureAwait(false);
                 }
 
                 if (action is ActionType.Delete or ActionType.HardDelete) snapshot = default;
@@ -165,7 +173,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
 
             if (snapshot == null)
             {
-                if (life.ExistsSince != null || page.Any(x => deletionsOfItsDocuments.Contains(x.Event.EventType)))
+                if (life.ExistsSince != null || page.Any(x => deletesItsDocument(x.Event)))
                 {
                     life = new DocumentLife(null, at);
                 }

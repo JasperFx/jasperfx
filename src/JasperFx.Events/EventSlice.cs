@@ -366,6 +366,32 @@ public class EventSlice<TDoc, TId>: IComparer<IEvent>, IEventSlice<TDoc>
         _events.AddRange(events);
     }
 
+    // marten#6544: in front of the event at its position, the place it would have in a page of that event alone
+    internal void InsertUpstreamEvent(IEvent e, long position)
+    {
+        var index = _events.FindIndex(x => x.Sequence >= position);
+        if (index >= 0)
+        {
+            _events.Insert(index, e);
+            return;
+        }
+
+        _events.Add(e);
+        _upstreamEventsAtTheEnd++;
+    }
+
+    private int _upstreamEventsAtTheEnd;
+
+    // A document's revision and version come from the last event, and a stand-in event has none. What it was inserted
+    // behind goes last here.
+    internal IReadOnlyList<IEvent> EventsForMetadata()
+    {
+        if (_upstreamEventsAtTheEnd == 0) return _events;
+
+        var last = _events.FindLastIndex(x => x.Sequence > 0);
+        return last < 0 ? _events : [.. _events[..last], .. _events[(last + 1)..], _events[last]];
+    }
+
     /// <summary>
     ///     Iterate through just the event data
     /// </summary>

@@ -91,6 +91,7 @@ public class EventRange
             BatchBehavior = BatchBehavior,
             ActiveBatch = ActiveBatch,
             Upstream = Upstream,
+            BriefDeletions = BriefDeletions,
             WritesProgression = WritesProgression,
             Repair = Repair
         };
@@ -228,6 +229,15 @@ public class EventRange
     }
 
     internal List<ISubscriptionExecution> Upstream { get; set; } = [];
+
+    // marten#6544: the deletions of documents that came and went within this page, of the stages before
+    internal IReadOnlyList<Composite.BriefDeletion> BriefDeletions { get; set; } = [];
+
+    // marten#6544: the documents of this member that came and went, when a later stage takes their deletions
+    internal List<Composite.BriefDocument> BriefDocuments { get; } = [];
+    internal bool TellsOfBriefDocuments { get; set; }
+
+    internal void AddGroup(object group) => _groups.Add(group);
 
     // On the range of a composite, not on its members' clones
     internal Composite.CompositeBuild? CompositeBuild { get; set; }

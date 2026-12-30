@@ -147,6 +147,9 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
             await range.SliceAsync(Slicer);
         }
 
+        // marten#6544
+        await addBriefDeletionsAsync(range, batch, cancellation).ConfigureAwait(false);
+
         // Kept for AbandonBuild, whatever leaves the grouping below
         _lastBuild = range.Groups.OfType<SliceGroup<TDoc, TId>>()
             .Select(x => (x.TenantId, (IReadOnlyList<TId>)x.Slices.Select(slice => slice.Id).ToArray())).ToArray();
@@ -250,6 +253,9 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         {
             throw new AggregateException(exceptions);
         }
+
+        // marten#6544
+        await findBriefDocumentsAsync(range, groups, batch, cancellation).ConfigureAwait(false);
 
         // marten#6003: the parked rows and the slice index ride this batch, so they commit with its progression or not
         // at all
@@ -575,7 +581,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
             return;
         }
 
-        (var lastEvent, snapshot) = Projection.TryApplyMetadata(slice.Events(), snapshot, slice.Id, storage);
+        (var lastEvent, snapshot) = Projection.TryApplyMetadata(slice.EventsForMetadata(), snapshot, slice.Id, storage);
 
         // jasperfx#1214: a slice that ends with its Compacted<T> marker (a stream compacted with nothing appended
         // since) has no event left after the fast-forward. The marker is still the slice's last event, so a store

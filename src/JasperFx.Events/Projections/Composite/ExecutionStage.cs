@@ -44,6 +44,11 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
                     cloned.Events = range.CompositeBuild.EventsFor(execution.ShardName, cloned.Events);
                 }
 
+                // marten#6544
+                cloned.TellsOfBriefDocuments = range.CompositeBuild?.TakesDeletionsOf(execution.ShardName) ?? false;
+                cloned.BriefDeletions = range.BriefDeletions.Where(x =>
+                    x.Position > keptTo && range.CompositeBuild?.Skips(execution.ShardName, x.Event) != true).ToArray();
+
                 // #4751 guard: a composite member MUST record its progress and accumulate its read-model
                 // writes into the SAME ProjectionBatch as the parent composite, so that the member's
                 // progression and its writes commit atomically together with the composite shard's own
@@ -80,6 +85,7 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
 
         // This propagates changes from upstream to downstream stages
         var updates = new List<IEvent>();
+        var brief = new List<BriefDeletion>();
         foreach (var (execution, recorded) in results)
         {
             if (recorded == null) continue;
@@ -92,6 +98,16 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
             }
         }
 
+        foreach (var (execution, recorded) in results)
+        {
+            if (recorded == null) continue;
+
+            brief.AddRange(recorded.BriefDocuments.Select(x => new BriefDeletion(
+                range.CompositeBuild?.ForLaterStages(execution.ShardName, x.Deletion, x.Identity) ??
+                x.Deletion.ToEvent(), x.Position, x.Document)));
+        }
+
         range.Events.InsertRange(0, updates);
+        if (brief.Count > 0) range.BriefDeletions = [.. range.BriefDeletions, .. brief];
     }
 }

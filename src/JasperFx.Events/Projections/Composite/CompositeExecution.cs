@@ -37,6 +37,8 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
     /// </summary>
     internal bool KeepsUnchangedMembers { get; init; }
 
+    private IReadOnlySet<string>? _deletionsTaken;
+
     // The position each kept member skips to, read from the members' own progression rows before the first range.
     // Null until then, and always null when members are not kept.
     private Dictionary<ISubscriptionExecution, long>? _keptThrough;
@@ -178,7 +180,7 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
     protected override async Task<IProjectionBatch> buildBatchWithNoSkippingAsync(EventRange range, CancellationToken cancellationToken)
     {
         // The store's resilience pipeline builds a range again too
-        range.CompositeBuild ??= new CompositeBuild(_inners);
+        range.CompositeBuild ??= new CompositeBuild(_inners, _deletionsTaken ??= _composite?.MembersWhoseDeletionsAreTaken(_shardName));
         range.CompositeBuild.StartAttempt(range);
 
         IProjectionBatch<TOperations, TQuerySession>? batch = null;
