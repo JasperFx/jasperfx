@@ -226,15 +226,31 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             JasperFxAggregationProjectionBase<TDoc, TId, TOperations, TQuerySession>.DocumentLife>();
         foreach (var (page, copy) in copies)
         {
-            if (copy.Slice == null) continue;
+            copy.Slice?.FastForwardForCompacting();
+            if (copy.Slice == null || copy.Slice.Events().Count != page.Slice!.Events().Count)
+            {
+                throw new InvalidOperationException(
+                    $"'{copy.Ticket.Identity}' of projection '{Projection.Name}' got other events when they were grouped a second time, so nothing can say when it was deleted. Rebuild the composite instead.");
+            }
 
-            copy.Slice.FastForwardForCompacting();
-            lives[page] = await identityProjection!.FindLifeAsync(operations, copy.Id, storage, copy.Slice.Snapshot,
+            var life = await identityProjection!.FindLifeAsync(operations, copy.Id, storage, copy.Slice.Snapshot,
                 positionsOf(copy).Min(), withPositions(copy), repair.DeletionsOfItsDocuments(range.ShardName),
                 cancellation).ConfigureAwait(false);
+            lives[page] = life with { Document = withMetadata(life.Document, copy, storage) };
         }
 
         return lives;
+    }
+
+    // The next stage may group by any member of the document. A fold doesn't set its identity, its version or what the
+    // projection takes from the metadata of the events.
+    private TDoc? withMetadata(TDoc? document, PageIdentity identity, IProjectionStorage<TDoc, TId> storage)
+    {
+        if (document == null) return default;
+
+        var (last, complete) = Projection.TryApplyMetadata(identity.Slice!.Events(), document, identity.Id, storage);
+        return withStoredVersion(new RefoldResult(ActionType.Store, complete, last, false) { Slice = identity.Slice })
+            .Snapshot;
     }
 
     // By sequence. A slice index has no committed rows for them yet, so they are looked up among all events of the batch.

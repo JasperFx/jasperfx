@@ -127,7 +127,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     /// <param name="DeletedAt">Where it was deleted last, or null when it never was</param>
     internal readonly record struct DocumentLife(long? ExistsSince, long? DeletedAt)
     {
-        /// <summary>What the walk ended with. Not for storing: it has no version and no metadata.</summary>
+        /// <summary>What the walk ended with. It has no identity, no version and no metadata yet.</summary>
         public TDoc? Document { get; init; }
     }
 
