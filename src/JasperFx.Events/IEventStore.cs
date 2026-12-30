@@ -106,6 +106,42 @@ public interface IEventStore
             $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(ProjectionDefinitions)} (jasperfx#1575).");
 
     /// <summary>
+    ///     marten#5247: for every composite projection registered with this store, which of its members could keep their
+    ///     documents under a new version of it, and why the others couldn't. The build is compared with
+    ///     <paramref name="earlier" />, the definitions of a lock file for example, so it can be read before the build is
+    ///     deployed. A composite without an earlier definition has no report.
+    /// </summary>
+    /// <remarks>
+    ///     It only reports, and touches no database: a new version of a composite still rebuilds every member. A store
+    ///     built on <see cref="IEventStore{TOperations,TQuerySession}" /> answers without changing anything. One that keeps
+    ///     the documents of some members anywhere but in tables of its own overrides this, to say so.
+    /// </remarks>
+    /// <param name="earlier">Definitions of this store's projections at earlier versions.</param>
+    /// <exception cref="NotSupportedException">From the default implementation, on a store that implements only this interface.</exception>
+    IReadOnlyList<Projections.Definitions.CompositeKeepReport> CompositeKeepReports(
+        IEnumerable<Projections.Definitions.ProjectionDefinition> earlier)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(CompositeKeepReports)} (marten#5247).");
+
+    /// <summary>
+    ///     marten#5247: the same reports as <see cref="CompositeKeepReports" />, against what each database of the store has
+    ///     recorded for the versions it ran before.
+    /// </summary>
+    /// <param name="databaseIdentifier">
+    ///     One database, as <see cref="IEventDatabase.Identifier" />, or null for every database of the store.
+    /// </param>
+    /// <param name="token">Cancels the reads.</param>
+    /// <remarks>It reads the recorded definitions and writes nothing.</remarks>
+    /// <exception cref="NotSupportedException">
+    ///     From the default implementation, on a store that does not track projection definitions, or has the
+    ///     tracking turned off.
+    /// </exception>
+    Task<IReadOnlyList<Projections.Definitions.CompositeKeepReport>> CompositeKeepReportsAsync(string? databaseIdentifier,
+        CancellationToken token)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not track projection definitions, so there is no earlier definition to compare with. Compare with a lock file instead (marten#5247).");
+
+    /// <summary>
     ///     marten#6006: for a store that tracks projection definitions, take the definition a projection runs
     ///     under now as the one its documents were built under. It ends the "mixed" state that a change without
     ///     a version bump leaves, without a rebuild: the caller says that the documents are right as they are.
@@ -1591,6 +1627,19 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
         return Projections.Definitions.ProjectionDefinition.ForAll(AllShards()
             .Select(shard => shard.Factory)
             .OfType<Subscriptions.ISubscriptionSource>());
+    }
+
+    /// <summary>
+    ///     marten#5247: satisfies the non-generic <see cref="IEventStore.CompositeKeepReports" /> from
+    ///     <see cref="AllShards" />. A composite projection is always async, so none is missing there.
+    /// </summary>
+    IReadOnlyList<Projections.Definitions.CompositeKeepReport> IEventStore.CompositeKeepReports(
+        IEnumerable<Projections.Definitions.ProjectionDefinition> earlier)
+    {
+        var store = Subject.ToString();
+        return Projections.Definitions.CompositeKeepReport.ForAll(AllShards().Select(shard => shard.Factory)
+                .OfType<Subscriptions.ISubscriptionSource>(), earlier)
+            .Select(x => x with { Store = store }).ToArray();
     }
 
     /// <summary>

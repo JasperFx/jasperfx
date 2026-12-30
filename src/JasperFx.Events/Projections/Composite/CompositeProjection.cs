@@ -8,10 +8,14 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace JasperFx.Events.Projections.Composite;
 
-public partial class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, IJasperFxProjection<TOperations>, IProjectionSource<TOperations, TQuerySession>, ISubscriptionFactory<TOperations, TQuerySession>, IHasIdentityAccess, IHasProjectionMembers, Definitions.IProjectionDefinitionSource where TOperations : TQuerySession, IStorageOperations
+public partial class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, IJasperFxProjection<TOperations>, IProjectionSource<TOperations, TQuerySession>, ISubscriptionFactory<TOperations, TQuerySession>, IHasIdentityAccess, IHasProjectionMembers, Definitions.IProjectionDefinitionSource, Definitions.ICompositeWithMembers where TOperations : TQuerySession, IStorageOperations
 {
     IEnumerable<(string Name, AsyncOptions Options)> IHasProjectionMembers.MemberOptions()
         => AllChildren().Select(x => (x.Name, x.Options));
+
+    IEnumerable<(int Stage, ISubscriptionSource Source, AsyncOptions Options)> Definitions.ICompositeWithMembers.
+        MembersByStage()
+        => Stages.SelectMany(stage => stage.Projections.Select(x => (stage.Order, (ISubscriptionSource)x, x.Options)));
 
     /// <summary>
     /// marten#6003: a composite projection does not park in this version. A parked upstream document would feed stale
