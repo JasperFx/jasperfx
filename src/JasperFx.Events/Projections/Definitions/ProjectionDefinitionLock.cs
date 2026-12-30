@@ -206,7 +206,8 @@ public sealed class ProjectionDefinitionCheck
 
     /// <summary>The most any projection needs.</summary>
     public ProjectionChangeAnswer WorstAnswer =>
-        Results.Count == 0 ? ProjectionChangeAnswer.Nothing : Results.Max(x => x.Comparison.Answer);
+        Results.Select(x => x.Comparison.Answer).DefaultIfEmpty(ProjectionChangeAnswer.Nothing)
+            .MaxBy(ProjectionDefinitionComparison.Rank);
 
     /// <summary>Does the check fail under this rule?</summary>
     public bool Fails(ProjectionCheckFailOn failOn = ProjectionCheckFailOn.Any) => failOn switch

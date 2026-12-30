@@ -7,6 +7,16 @@ namespace JasperFx.Events.Projections.Definitions;
 /// </summary>
 public enum ProjectionChangeAnswer
 {
+    /// <summary>
+    /// The comparison can't tell. Nothing that it could compare needs a rebuild, and something it couldn't compare may
+    /// have changed, such as the code of a projection class that was renamed. Whoever made the change has to decide.
+    /// </summary>
+    /// <remarks>
+    /// Below <see cref="Nothing" /> as a number, so that code which asks for <c>&gt;= Refold</c> doesn't take it for a
+    /// need. Among several answers it counts for more than <see cref="Nothing" /> and less than the others.
+    /// </remarks>
+    Unknown = -1,
+
     /// <summary>The stored documents are as this definition would build them. No rebuild.</summary>
     Nothing = 0,
 
@@ -166,6 +176,18 @@ public sealed class ProjectionDefinitionComparison
     /// <summary>One sentence or two: the answer, why, and how far to trust it.</summary>
     public string Advice { get; private init; } = string.Empty;
 
+    // Code that may have changed and could not be compared. No code on either side is not that: nothing is known to
+    // differ, and Notes says that nobody looked.
+    internal bool CodeUnknown { get; private init; }
+
+    // From least to most, for picking one answer out of several
+    internal static int Rank(ProjectionChangeAnswer answer) => answer switch
+    {
+        ProjectionChangeAnswer.Nothing => 0,
+        ProjectionChangeAnswer.Unknown => 1,
+        _ => (int)answer + 1
+    };
+
     /// <summary>What was not compared, and why.</summary>
     public IReadOnlyList<string> Notes { get; private init; } = [];
 
@@ -232,6 +254,8 @@ public sealed class ProjectionDefinitionComparison
         if (!DependsOnStoredEvents) return this;
 
         var types = string.Join(", ", AddedEventTypes);
+        var unknown = CodeUnknown || Changes.Any(x => x.Needs == ProjectionChangeAnswer.Unknown) ||
+                      Members.Any(x => x.Answer == ProjectionChangeAnswer.Unknown);
 
         return new ProjectionDefinitionComparison(Name, Before, After)
         {
@@ -242,19 +266,25 @@ public sealed class ProjectionDefinitionComparison
             AddedMembers = AddedMembers,
             Notes = Notes,
             Members = Members,
+            CodeUnknown = CodeUnknown,
             DependsOnStoredEvents = false,
-            Answer = anyEventsOfTheAddedTypes ? ProjectionChangeAnswer.Refold : ProjectionChangeAnswer.Nothing,
+            Answer = anyEventsOfTheAddedTypes ? ProjectionChangeAnswer.Refold
+                : unknown ? ProjectionChangeAnswer.Unknown
+                : ProjectionChangeAnswer.Nothing,
             Advice = anyEventsOfTheAddedTypes
                 ? $"Re-fold: the projection now handles {types}, and the store holds events of those types that the documents never saw."
-                : $"Nothing: the projection now handles {types}, and the store holds no events of those types."
+                : unknown
+                    ? $"Unknown: the store holds no events of the added types ({types}), but something else could not be told. See the notes."
+                    : $"Nothing: the projection now handles {types}, and the store holds no events of those types."
         };
     }
 
     /// <summary>
-    /// The answer as a short label: <c>Nothing</c>, <c>Backfill a member</c>, <c>Re-fold</c>, <c>New version</c>.
+    /// The answer as a short label: <c>Unknown</c>, <c>Nothing</c>, <c>Backfill a member</c>, <c>Re-fold</c>, <c>New version</c>.
     /// </summary>
     public static string Label(ProjectionChangeAnswer answer) => answer switch
     {
+        ProjectionChangeAnswer.Unknown => "Unknown",
         ProjectionChangeAnswer.Nothing => "Nothing",
         ProjectionChangeAnswer.BackfillMember => "Backfill a member",
         ProjectionChangeAnswer.Refold => "Re-fold",
@@ -308,6 +338,21 @@ public sealed class ProjectionDefinitionComparison
 
     private static ProjectionDefinitionComparison compareSameVersion(ProjectionDefinition before, ProjectionDefinition after)
     {
+        // marten#6532: an earlier version could not see into this projection, and recorded only that it is there.
+        // Everything would read as added, the document too, and that is not a change to the projection
+        if (holdsNothing(before) && !holdsNothing(after) && before.Components.GetValueOrDefault(DefinitionKeys.Kind) ==
+            after.Components.GetValueOrDefault(DefinitionKeys.Kind))
+        {
+            return new ProjectionDefinitionComparison(after.Name, before, after)
+            {
+                Status = ProjectionDefinitionStatus.Changed,
+                Answer = ProjectionChangeAnswer.Unknown,
+                CodeUnknown = true,
+                Advice =
+                    "Unknown: the earlier definition holds nothing about this projection, because the version that recorded it could not see it. If the projection was not changed in this build, nothing is needed. Record the definition again."
+            };
+        }
+
         var notes = new List<string>();
         var codeCompared = canCompareCode(before, after, notes);
 
@@ -315,6 +360,15 @@ public sealed class ProjectionDefinitionComparison
         // components are not "removed" or "added": they are not comparable.
         var ownersBefore = codeOwners(before);
         var ownersAfter = codeOwners(after);
+
+        var ownersOnOneSide = new HashSet<string>(ownersBefore, StringComparer.Ordinal);
+        ownersOnOneSide.SymmetricExceptWith(ownersAfter);
+
+        // Not when a class that is visible had nothing to hash before
+        var codeUnknown = codeCompared
+            ? ownersOnOneSide.Count > 0 && before.HasCode && after.HasCode
+            : (before.HasCode || after.HasCode) && (before.HasCode || before.Code != ProjectionCodeVisibility.Visible) &&
+              (after.HasCode || after.Code != ProjectionCodeVisibility.Visible);
 
         if (codeCompared)
         {
@@ -379,12 +433,15 @@ public sealed class ProjectionDefinitionComparison
             return new ProjectionDefinitionComparison(after.Name, before, after)
             {
                 Status = ProjectionDefinitionStatus.Changed,
-                Answer = ProjectionChangeAnswer.Nothing,
+                Answer = ProjectionChangeAnswer.Unknown,
+                CodeUnknown = true,
                 CodeCompared = codeCompared,
                 Notes = notes,
                 Advice = before.Scheme != after.Scheme && before.HasCode && after.HasCode
                     ? "Unknown for the code: the hashing scheme changed, so the hashes cannot be compared. The structure is the same. Record the definition again."
-                    : "The structure is the same. Whether the code changed is unknown, because part of it could not be compared. Record the definition again."
+                    : codeCompared && ownersOnOneSide.Count > 0
+                        ? "Unknown: the structure is the same. Whether the code changed can't be told, because a class was renamed, moved, added or removed. If only its name changed, nothing is needed. Record the definition again."
+                        : "Unknown: the structure is the same. Whether the code changed is unknown, because part of it could not be compared. Record the definition again."
             };
         }
 
@@ -405,13 +462,23 @@ public sealed class ProjectionDefinitionComparison
             ? (ProjectionChangeAnswer.Nothing, false, "Nothing for the projection itself: only its members differ, in ways that change no stored document.")
             : decide(changes, addedMembers, addedEventTypes.ToArray(), codeCompared);
 
+        if (answer == ProjectionChangeAnswer.Nothing && codeUnknown)
+        {
+            answer = ProjectionChangeAnswer.Unknown;
+            advice = changes.Count == 0
+                ? "Unknown: part of the code could not be compared, so it may have changed."
+                : $"Unknown: {list(changes)} changed, which changes no stored document. But part of the code could not be compared, so it may have changed too.";
+        }
+
         foreach (var member in members)
         {
-            if (member.Answer > answer)
+            if (Rank(member.Answer) > Rank(answer))
             {
                 answer = member.Answer;
                 dependsOnEvents = member.DependsOnStoredEvents;
-                advice = $"Member {member.Name} needs the most: {Label(member.Answer)}. A composite has one version for all of its members.";
+                advice = answer == ProjectionChangeAnswer.Unknown
+                    ? $"Unknown: whether member {member.Name} changed can't be told."
+                    : $"Member {member.Name} needs the most: {Label(member.Answer)}. A composite has one version for all of its members.";
             }
         }
 
@@ -421,6 +488,7 @@ public sealed class ProjectionDefinitionComparison
             Answer = answer,
             Changes = changes,
             CodeCompared = codeCompared,
+            CodeUnknown = codeUnknown,
             DependsOnStoredEvents = dependsOnEvents,
             AddedEventTypes = addedEventTypes,
             AddedMembers = addedMembers,
@@ -428,6 +496,16 @@ public sealed class ProjectionDefinitionComparison
             Notes = notes,
             Members = members
         };
+    }
+
+    // The kind, the lifecycle, and what the registration says by itself. No document, no handlers and no code
+    private static bool holdsNothing(ProjectionDefinition definition)
+    {
+        return !definition.HasCode && definition.Code != ProjectionCodeVisibility.Visible && definition.Members.Count == 0
+               && !definition.Components.ContainsKey(DefinitionKeys.Document)
+               && !definition.Components.ContainsKey(DefinitionKeys.Events)
+               && definition.Components.All(x =>
+                   !x.Key.StartsWith(DefinitionKeys.Event, StringComparison.Ordinal) || x.Value == "handled");
     }
 
     private static bool canCompareCode(ProjectionDefinition before, ProjectionDefinition after, List<string> notes)

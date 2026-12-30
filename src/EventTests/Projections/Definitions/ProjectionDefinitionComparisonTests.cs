@@ -360,7 +360,7 @@ public class ProjectionDefinitionComparisonTests
         // Not a silent pass: the definitions differ, and the comparison says it could not look
         comparison.Status.ShouldBe(ProjectionDefinitionStatus.Changed);
         comparison.IsSame.ShouldBeFalse();
-        comparison.Answer.ShouldBe(ProjectionChangeAnswer.Nothing);
+        comparison.Answer.ShouldBe(ProjectionChangeAnswer.Unknown);
         comparison.CodeCompared.ShouldBeFalse();
         comparison.Changes.ShouldBeEmpty();
         comparison.Notes.Single().ShouldStartWith("Code not compared: the definition now has no code hashes.");
@@ -402,7 +402,7 @@ public class ProjectionDefinitionComparisonTests
                 foreach (var key in x.Keys.Where(DefinitionKeys.IsCode).ToArray()) x[key] = "0000000000000000";
             }, scheme: 2));
 
-        comparison.Answer.ShouldBe(ProjectionChangeAnswer.Nothing);
+        comparison.Answer.ShouldBe(ProjectionChangeAnswer.Unknown);
         comparison.Changes.ShouldBeEmpty();
         comparison.CodeCompared.ShouldBeFalse();
         comparison.Status.ShouldBe(ProjectionDefinitionStatus.Changed);
@@ -423,6 +423,85 @@ public class ProjectionDefinitionComparisonTests
         comparison.Changes.Single().Key.ShouldBe("code:App.Order:class");
         comparison.Notes.ShouldContain("The code of App.OrderProjection is in one definition and not in the other, so it was not compared.");
         comparison.Notes.ShouldContain(x => x.StartsWith("Code partly compared:"));
+    }
+
+    private static void renameTheClass(Dictionary<string, string> x)
+    {
+        x.Remove("code:App.OrderProjection:class");
+        x["code:App.OrdersProjection:class"] = "eeeeeeeeeeeeeeee";
+    }
+
+    [Fact]
+    public void a_renamed_projection_class_is_unknown()
+    {
+        var comparison = compare(renameTheClass);
+
+        comparison.IsSame.ShouldBeFalse();
+        comparison.Answer.ShouldBe(ProjectionChangeAnswer.Unknown);
+        comparison.Changes.ShouldBeEmpty();
+        comparison.Advice.ShouldContain("If only its name changed, nothing is needed");
+        comparison.Notes.Count.ShouldBe(2);
+        comparison.Describe().ShouldStartWith("orders (version 1): Unknown");
+    }
+
+    [Fact]
+    public void a_renamed_class_does_not_hide_a_known_change_and_a_harmless_one_does_not_hide_the_rename()
+    {
+        compare(x =>
+        {
+            renameTheClass(x);
+            x.Remove("document.member:Total");
+        }).Answer.ShouldBe(ProjectionChangeAnswer.Refold);
+
+        compare(x =>
+        {
+            renameTheClass(x);
+            x["identity.access"] = "SliceIndex";
+        }).Answer.ShouldBe(ProjectionChangeAnswer.Unknown);
+
+        var added = compare(x =>
+        {
+            renameTheClass(x);
+            x["event:App.OrderNoted"] = "Apply";
+        });
+        added.WithStoredEvents(true).Answer.ShouldBe(ProjectionChangeAnswer.Refold);
+        added.WithStoredEvents(false).Answer.ShouldBe(ProjectionChangeAnswer.Unknown);
+    }
+
+    // marten#6532: what was recorded for a member of a composite that is registered with services
+    [Fact]
+    public void an_earlier_definition_that_holds_nothing_is_unknown_and_not_a_change()
+    {
+        var before = new ProjectionDefinition("orders", 1, 0, ProjectionCodeVisibility.NotVisible,
+            ["App.OrderProjection is not an aggregation or event projection the source generator hashes"],
+            new Dictionary<string, string> { ["kind"] = "MultiStreamProjection", ["lifecycle"] = "Async" });
+
+        var comparison = ProjectionDefinitionComparison.Compare(before, definition());
+
+        comparison.IsSame.ShouldBeFalse();
+        comparison.Answer.ShouldBe(ProjectionChangeAnswer.Unknown);
+        comparison.Changes.ShouldBeEmpty();
+        comparison.Advice.ShouldContain("holds nothing about this projection");
+
+        // Another kind of projection is a change that can be seen
+        ProjectionDefinitionComparison.Compare(before, definition(x => x["kind"] = "SingleStreamProjection")).Answer
+            .ShouldBe(ProjectionChangeAnswer.NewVersion);
+    }
+
+    [Fact]
+    public void a_composite_is_unknown_when_a_member_is_and_nothing_else_needs_more()
+    {
+        ProjectionDefinition composite(params ProjectionDefinition[] members) => new("reporting", 1, 0,
+            ProjectionCodeVisibility.Visible, [],
+            new Dictionary<string, string> { ["kind"] = "CompositeProjection" }, members);
+
+        ProjectionDefinition other(string total) => new("totals", 1, 0, ProjectionCodeVisibility.Visible, [],
+            new Dictionary<string, string> { ["kind"] = "MultiStreamProjection", ["document.member:Total"] = total });
+
+        ProjectionDefinitionComparison.Compare(composite(definition(), other("int")),
+            composite(definition(renameTheClass), other("int"))).Answer.ShouldBe(ProjectionChangeAnswer.Unknown);
+        ProjectionDefinitionComparison.Compare(composite(definition(), other("int")),
+            composite(definition(renameTheClass), other("long"))).Answer.ShouldBe(ProjectionChangeAnswer.NewVersion);
     }
 
     // ---- New and removed projections ----

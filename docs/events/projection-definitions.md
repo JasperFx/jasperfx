@@ -7,6 +7,7 @@ A projection's *definition* is what JasperFx knows about a projection without ru
 | Answer | Meaning |
 |---|---|
 | Nothing | The stored documents are as the new code would build them |
+| Unknown | Nothing that could be compared needs a rebuild, but something couldn't be compared, such as the code of a class that was renamed |
 | Backfill a member | Only members were added to the document |
 | Re-fold | A handler, a mapping or a member that the documents still carry changed. Build the documents again from their events |
 | New version | The structure changed in a way that affects every document |
@@ -163,6 +164,7 @@ To write the file again, run the test once with the environment variable `JASPER
 The answers are a worst case, and they aren't equally reliable.
 
 - **Nothing** is reliable for what a definition holds. See [what it does not see](#what-it-does-not-see).
+- **Unknown** means you have to decide. A projection class was renamed or moved, its code was hashed in only one of the two builds, or the earlier definition holds nothing about the projection. If only a name changed, nothing is needed. It fails a check by default, and not with `--fail-on Refold` or `--fail-on NewVersion`.
 - **New version** is exact for structural changes: the type of a document member, the identity type, an identity rule, a handler that was removed, the document type, the stream type filter. Every document is affected. Whether you bump the version or rebuild in place is your choice.
 - **Re-fold** for a changed handler body can't tell a refactor from a change in behaviour. It also fires on a rename. The text says "re-fold if behaviour changed".
 - **Re-fold** for a removed or renamed document member is exact: the stored documents still carry the old member. Old JSON still reads.
@@ -223,7 +225,7 @@ void IProjectionDefinitionSource.DescribeDefinition(ProjectionDefinitionBuilder 
 | Member | Meaning |
 |---|---|
 | `Status` | `Same`, `Changed`, `Added` or `Removed` |
-| `Answer` | `Nothing`, `BackfillMember`, `Refold` or `NewVersion` |
+| `Answer` | `Nothing`, `Unknown`, `BackfillMember`, `Refold` or `NewVersion` |
 | `Changes` | Each component that differs, with its values before and after |
 | `CodeCompared` | False when a code half is missing or the hashing scheme differs |
 | `DependsOnStoredEvents`, `AddedEventTypes` | The answer is `Refold` only because event types were added. `WithStoredEvents(bool)` settles it once the store knows whether it holds such events |
