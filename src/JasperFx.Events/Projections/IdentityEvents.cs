@@ -102,8 +102,8 @@ public sealed class IdentityEventLoadRequest
     public Type? TagType { get; init; }
 
     /// <summary>
-    /// For <see cref="IdentityEventSource.MissingFromSliceIndex" />: only events of streams of this aggregate type, for a
-    /// projection with <c>FilterIncomingEventsOnStreamType()</c>.
+    /// Only events of streams of this aggregate type, for a projection with <c>FilterIncomingEventsOnStreamType()</c>.
+    /// Null means every stream. Apply it the way the store's event loader does, whatever the source.
     /// </summary>
     public Type? StreamType { get; init; }
 

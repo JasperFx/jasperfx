@@ -66,6 +66,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
                 TagType = tagType,
                 EventTypes = identityEventTypes(),
                 IncludeArchivedEvents = IncludeArchivedEvents,
+                StreamType = StreamType,
                 SkipSerializationErrors = skipSerializationErrors,
                 IncludeTags = IncludeEventTags || tagType != null,
                 ProjectionName = Name,
