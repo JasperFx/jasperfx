@@ -377,6 +377,8 @@ public abstract class ProjectionSwitchoverCompliance<TFixture, TOperations, TQue
     {
         SkipUnlessSupported();
         Assert.SkipUnless(theFixture.SupportsShardCount, "This event store does not run a projection as several shards");
+        Assert.SkipWhen(theFixture.TenantPartitionedAxis,
+            "With events partitioned by tenant every tenant has a shard of its own, and ShardCount is refused");
         await useAsync(_silentShards, _loudShards, CopiedWatchtowerProjection.ProjectionName);
         await beforeDuringAndAfterAsync();
     }
