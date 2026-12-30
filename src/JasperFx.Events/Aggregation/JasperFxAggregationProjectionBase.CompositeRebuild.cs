@@ -34,6 +34,13 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     string? ICompositeMember.TakesOutputOf(ICompositeMember other)
         => other.OutputTypes.Select(describeOutputUse).FirstOrDefault(x => x != null);
 
+    Type ICompositeMember.DeletionType => typeof(ProjectionDeleted<TDoc, TId>);
+
+    bool ICompositeMember.TakesDocumentsOf(ICompositeMember other)
+        => other.OutputTypes.Any(x => x != other.DeletionType && describeOutputUse(x) != null);
+
+    bool ICompositeMember.TakesDeletionsOf(ICompositeMember other) => describeOutputUse(other.DeletionType) != null;
+
     bool ICompositeMember.GroupsByItself => describeCustomGrouping() != null;
 
     string? ICompositeMember.CanLoadDocuments()
@@ -113,32 +120,58 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
 
     internal void SetVersion(TDoc aggregate, IEvent @event) => _versioning.TrySetVersion(aggregate, @event);
 
-    // jasperfx#1573: where a document came to be and went, one event at a time as a running shard with pages of one
-    // event would have it. Null when the events never made a document: then no stage was ever told of it.
-    internal async Task<long?> FindDeletionAsync(TQuerySession session, TId id, IIdentitySetter<TDoc, TId> identitySetter,
-        IEnumerable<(IEvent Event, long Position)> events, CancellationToken token)
+    /// <summary>
+    /// jasperfx#1573: where a document came to be and went, as a running shard with pages of one event would have it.
+    /// </summary>
+    /// <param name="ExistsSince">Null when it doesn't exist after the last event</param>
+    /// <param name="DeletedAt">Where it was deleted last, or null when it never was</param>
+    internal readonly record struct DocumentLife(long? ExistsSince, long? DeletedAt);
+
+    // The snapshot and the data of the events are changed by this, so nothing else may use them.
+    //
+    // A document of an earlier stage that was deleted had been handed over before, in a state that nobody knows any more.
+    // So a document that this projection makes from it existed as well, although nothing here created it.
+    internal async Task<DocumentLife> FindLifeAsync(TQuerySession session, TId id,
+        IIdentitySetter<TDoc, TId> identitySetter, TDoc? snapshot, long position,
+        IEnumerable<(IEvent Event, long Position)> events, IReadOnlySet<Type> deletionsOfItsDocuments,
+        CancellationToken token)
     {
-        TDoc? snapshot = default;
-        long? deletedAt = null;
-        foreach (var (@event, position) in events)
+        var life = new DocumentLife(snapshot == null ? null : position, null);
+
+        // One event may stand for several here: those that a fan-out made of it, and the documents of earlier stages that
+        // it changed. All of them were in one page, and a document that went and came back within a page never went.
+        foreach (var page in events.GroupBy(x => x.Position))
         {
-            var existed = snapshot != null;
-
-            ActionType action;
-            if (DeleteEvents.Contains(@event.EventType))
+            var at = page.Key;
+            foreach (var (@event, _) in page)
             {
-                action = ActionType.Delete;
-            }
-            else
-            {
-                (snapshot, action) = await DetermineActionAsync(session, snapshot, id, identitySetter, [@event], token)
-                    .ConfigureAwait(false);
+                ActionType action;
+                if (DeleteEvents.Contains(@event.EventType))
+                {
+                    action = ActionType.Delete;
+                }
+                else
+                {
+                    (snapshot, action) = await DetermineActionAsync(session, snapshot, id, identitySetter, [@event],
+                        token).ConfigureAwait(false);
+                }
+
+                if (action is ActionType.Delete or ActionType.HardDelete) snapshot = default;
             }
 
-            if (action is ActionType.Delete or ActionType.HardDelete) snapshot = default;
-            if (existed && snapshot == null) deletedAt = position;
+            if (snapshot == null)
+            {
+                if (life.ExistsSince != null || page.Any(x => deletionsOfItsDocuments.Contains(x.Event.EventType)))
+                {
+                    life = new DocumentLife(null, at);
+                }
+            }
+            else if (life.ExistsSince == null)
+            {
+                life = life with { ExistsSince = at };
+            }
         }
 
-        return deletedAt;
+        return life;
     }
 }

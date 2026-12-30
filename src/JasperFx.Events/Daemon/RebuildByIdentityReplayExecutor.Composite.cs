@@ -159,18 +159,23 @@ internal partial class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, T
                 foreach (var tenant in outputs.GroupBy(x => x.TenantId))
                 {
                     var operations = batch.SessionForTenant(tenant.Key);
-                    var own = tenant.ToArray();
+                    var own = tenant.SelectMany(x => x.Told()).ToArray();
                     var events = await producer.Member.OutputEventsAsync(operations, tenant.Key, own, null, token)
                         .ConfigureAwait(false);
-                    var inputs = await this.As<ICompositeMemberRebuild<TOperations, TQuerySession>>()
+                    var told = await this.As<ICompositeMemberRebuild<TOperations, TQuerySession>>()
                         .GroupOutputsAsync(operations, own.Select((x, i) => (x, events[i])).ToArray())
                         .ConfigureAwait(false);
+
+                    // A deletion may go to another document than the one that exists again
+                    var inputs = told.GroupBy(x => (x.TenantId, x.Identity, From: (x.Output.TenantId, x.Output.Identity)))
+                        .Select(x => x.First() with { Output = RebuildOutput.Together(x.Select(i => i.Output)) })
+                        .ToArray();
                     member.RefusedReads.ThrowIfAny();
 
-                    if (inputs.Count == 0) continue;
+                    if (inputs.Length == 0) continue;
 
                     await source.AddInputsAsync(member.Shard, inputs, token).ConfigureAwait(false);
-                    count += inputs.Count;
+                    count += inputs.Length;
                 }
             }
         }

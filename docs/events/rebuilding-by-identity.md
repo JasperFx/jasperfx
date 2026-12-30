@@ -116,10 +116,13 @@ Without `RebuildStrategy.ByIdentity` on the composite none of the three does any
 
 ### When finished documents are enough
 
-`UpstreamStateIsEnough` promises two things about the documents of earlier stages:
+`UpstreamStateIsEnough` promises three things about the documents of earlier stages:
 
 1. It is enough to see each of them once, in its final state.
 2. For a deleted one it is enough to know that it was deleted. What it said before is gone.
+3. Its last deletion is enough. A document that was deleted and created again is handed over as deleted first and then in its final state, and one that was deleted several times is deleted once, at the last time.
+
+So a projection that counts deletions, or that keeps something across one, must not declare it.
 
 Neither JasperFx nor your event store can check this promise. If it is wrong, the rebuild finishes and the documents are wrong. The default is `false`. The composite is then rebuilt by sequence, which is always right, so leave it off when you aren't sure.
 
@@ -315,8 +318,12 @@ It is the same source and not a second one: the plans, the queues, the completio
 
 A store that rebuilds composites answers true for `IEventStore.SupportsRebuildByIdentityOfComposites`. The default is false, and every composite is rebuilt by sequence. It needs two more tables, or their equivalent:
 
-- **Outputs**, one row per document a member wrote: tenant, identity, position and whether it was deleted. `EnlistOutputs()` adds them in the transaction of the page. An identity that is written again replaces its row.
+- **Outputs**, one row per document a member wrote: tenant, identity, position, whether it was deleted, and `DeletedBefore`. `EnlistOutputs()` adds them in the transaction of the page. An identity that is written again replaces its row.
 - **Inputs**, one row per document of a later stage and output that goes to it. `AddInputsAsync()` adds them before the later stage is queued, and a row that is there already stays.
+
+`DeletedBefore` is set for a document that exists again after it was deleted, when a later stage takes deletions. A store that keeps it on both tables answers true for `IRebuildByIdentitySource.KeepsDeletedBefore`. The default is false, and then a rebuild stops with an error at such a document, because the later stage would be wrong. If your tables existed before that column, make its value in the old rows different from "never deleted", and refuse to read those: a rebuild that began without the column has to start again.
+
+To find the deletions, the daemon calls `LoadEventsAsync()` a second time for some identities of a page.
 
 `RebuildByIdentityRequest` has three members for this. `QueuedEventTypes` are the event types that put an identity in the queue when they are fewer than `EventTypes`. `QueuesInputs` asks to queue the identities of the shard's inputs as well. `ReadsStoredEvents` is false for a member that has inputs only.
 

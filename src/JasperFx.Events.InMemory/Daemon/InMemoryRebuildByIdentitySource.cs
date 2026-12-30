@@ -93,6 +93,8 @@ internal sealed class InMemoryRebuildByIdentitySource(InMemoryDocumentStore stor
             };
         }, token);
 
+    public bool KeepsDeletedBefore => store.KeepsDeletedBefore;
+
     public void EnlistOutputs(IProjectionBatch batch, RebuildByIdentityPlan plan, IReadOnlyList<RebuildOutput> outputs)
         => ((InMemoryProjectionBatch)batch).WriteRebuildOutputs(plan, outputs);
 
