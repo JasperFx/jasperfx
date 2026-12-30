@@ -167,7 +167,10 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
         if (stage == null)
         {
             stage = new ProjectionStage<TOperations, TQuerySession>(stageNumber);
-            Stages.Add(stage);
+
+            // The stages run in the order of this list, whatever order they were asked for in
+            var next = Stages.FindIndex(x => x.Order > stageNumber);
+            Stages.Insert(next < 0 ? Stages.Count : next, stage);
         }
 
         return stage;
