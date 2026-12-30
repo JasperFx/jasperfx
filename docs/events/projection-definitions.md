@@ -317,8 +317,34 @@ These projections get their structure and the marker `"code": "not visible"`, wi
 The definition of an event projection doesn't hold the documents it writes yet. Subscriptions have no definition, because they write no documents. Live aggregations have none either, because nothing is stored.
 
 ::: warning
-The check is as good as the habit around it. Every refactor of a handler trips the code hash. If a team learns to write the lock file again without reading the report, the check is worth nothing.
+The check is as good as the habit around it. Every refactor of a handler trips the code hash. If a team learns to write the lock file again without reading the report, the check is worth nothing. So let CI publish the report where a reviewer reads it, and don't make it fail the build: run `--check` in a step that may fail, or with `--fail-on NewVersion`. For an event store that can record definitions at runtime, start with the mode that warns.
 :::
+
+## A replay test for what no hash can see <Badge type="tip" text="3.44" />
+
+A hash says that code changed. It can't say whether the documents did, and it is blind to helpers, services and data. A test that replays recorded events says exactly that:
+
+1. Record a few real streams, with everything personal removed, and check them in. Take the ones with the unusual events: cancelled, corrected, merged.
+2. In the test, append them to an empty store, run the projections, and load every document they built.
+3. Compare **whole documents** as JSON with a file that is checked in, not a few properties of them. A change you didn't think of is the one you are looking for.
+
+```cs
+[Theory]
+[InlineData("cancelled-order")]
+[InlineData("merged-customers")]
+public async Task the_documents_are_the_same(string recording)
+{
+    // Your own helpers: append the recorded streams, run the daemon until it has caught up,
+    // and write every document as indented JSON in the order of their ids
+    await theStore.AppendRecordedStreams($"recordings/{recording}.events.json");
+    await theStore.RunProjectionsToTheEnd();
+    var documents = await theStore.AllDocumentsAsJson();
+
+    documents.ShouldBe(await File.ReadAllTextAsync($"recordings/{recording}.documents.json"));
+}
+```
+
+When the test fails, the diff of the two files shows what the change does to a document. When it is intended, write the file again and give the projection a new version. When the definition reports a change and this test still passes, the change was probably a refactor, as far as the recorded streams go.
 
 ## For an event store
 
