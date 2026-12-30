@@ -27,18 +27,163 @@ It needs an event store that supports it (`IEventStore.SupportsRebuildByIdentity
 
 This version rebuilds by identity when all of this is true:
 
-- The event store can list the projection's identities. There are two ways:
+- The event store can list the projection's identities. There are three ways:
   - **Every identity is a stream**: a single-stream projection, or a multi-stream projection that groups with `IdentityFromStream<T>()` only.
   - **Every identity is a tag value**: a multi-stream projection that groups with `IdentityFromTag<TTag>()` only. The event store has to support it (`IEventStore.SupportsRebuildByIdentityFor(IdentityAccessClass.Tag)`), which it says apart from its support for streams.
-- The projection isn't a composite, or a member of one.
+  - **The projection keeps a complete [slice index](#from-a-slice-index)**, for any other grouping. This is a capability of the event store as well (`IdentityAccessClass.SliceIndex`).
+- A [composite projection](#composite-projections) is rebuilt as a whole. All of its members have to meet these conditions, and some have to declare something.
 - Its lifecycle is `Async`. An `Inline` projection is written together with the events. It has no shard that could be stopped while the rebuild runs, and none that applies the events after the rebuild's ceiling.
 - It starts at the first event, without `SubscribeFromSequence()` or a similar setting.
 - It isn't resolved from the application's container for each batch.
 - It has one shard. A projection with a [`ShardCount`](/events/projection-shards) is rebuilt by sequence, all of its shards at the same time.
 
-A projection that groups by tag *and* by stream is rebuilt by sequence in this version. So is one with a slice index, a custom grouping, or plain `Identity<T>()` rules.
+A projection that groups by tag *and* by stream is rebuilt by sequence in this version. So is one with a custom grouping or plain `Identity<T>()` rules that has no slice index.
 
 Any other projection is rebuilt by sequence too. The daemon logs the reason, and publishes it on `ShardState.RebuildStrategy`. That includes a composite one of whose members sets `RebuildStrategy` on its own options: the reason names the member.
+
+### Tags or a slice index?
+
+A rule like `Identity<OrderPlaced>(x => x.CustomerId)` says which document an event belongs to. It doesn't say which events belong to a document, and nothing translates it into a query. There are two ways to make those events findable:
+
+| | Event tags | Slice index |
+| --- | --- | --- |
+| Use it for | A new projection, or an identity that is worth tagging anyway, for example because a consistency boundary uses it | A projection that already exists |
+| What changes | The projection groups with `IdentityFromTag<TTag>()`, and the events are tagged when they are appended | One line, `Options.UseSliceIndex(SliceIndexRetention.Full)`. The grouping stays as it is |
+| What it costs | A tag for each event, which every projection over the same tag shares | A row for each event and document, for each projection |
+| Events you already have | Need their tags added first. An event without a tag belongs to no document | Are recorded by the first rebuild, which goes by sequence |
+
+With neither of them the projection is rebuilt by sequence. That always works, and for a small projection it is good enough.
+
+### From a slice index
+
+`Options.UseSliceIndex(SliceIndexRetention.Full)` records for every event which identities it went to, whatever the grouping rules are. A rebuild by identity reads them back from there. It goes by sequence, and writes the index again on the way, when the index can't be trusted to be complete:
+
+- Its retention is anything but `Full`.
+- It was turned on when the projection already had events, or the projection ran without it for a while.
+- The grouping code changed since the index was written, or can't be compared because the grouping is outside the projection's own class.
+- It was asked to run a custom grouping again, with `RerunCustomGroupingOnReplay()`.
+- The projection groups across tenants and only one tenant's shard is rebuilt.
+
+So the first rebuild after you turn the index on is one by sequence.
+
+What the daemon can't see: events that were rewritten in place, changed upcasters, and a grouping helper in another class whose code changed. Rebuild by sequence after such a change.
+
+## Composite projections
+
+<Badge type="tip" text="3.44" />
+
+A composite is rebuilt by identity one stage after the other: every document of the first stage, then every document of the second, and so on. Set the strategy on the composite, not on its members:
+
+```cs
+composite.Options.RebuildStrategy = RebuildStrategy.ByIdentity;
+```
+
+This order has a consequence. In a running composite a later stage sees every state an earlier document goes through. In a rebuild by identity it sees each document once, finished, and for a document that no longer exists only that it was deleted. The library can't tell whether that is enough, so the members have to declare it. There are three declarations, all on the member's `Options`:
+
+| Declaration | Says | Needed for |
+| ----------- | ---- | ---------- |
+| `ReadsDocumentsOf<T>()` | It loads or queries documents of `T`, which another member writes. | A member that is given a session, for each such type |
+| `ReadsNoOtherMember()` | Whatever it loads, no member of this composite writes it, itself included. | A member that is given a session and reads none of the others |
+| `UpstreamStateIsEnough = true` | Seeing each document of an earlier stage once, in its final state, is enough. For a deleted document it is enough to know that it was deleted. | A member that takes or reads documents of an earlier stage |
+
+A member is "given a session" when it overrides `EnrichEventsAsync()`, `EvolveAsync()` or `DetermineActionAsync()`, has a handler with a session parameter, has a custom grouping or slicer, or takes services in its constructor. A member that only has `Identity<Updated<T>>()` rules needs no `ReadsDocumentsOf<T>()`: the rule says it.
+
+Declare it where the projection is registered. The definition of a projection includes a hash of its class, so a new line in the constructor is a change to the projection's code, and a line in the registration isn't:
+
+```cs
+composite.Add(projection, stageNumber: 2);
+projection.Options.ReadsDocumentsOf<Customer>().UpstreamStateIsEnough = true;
+```
+
+When the projection is new or changes anyway, the constructor is fine too.
+
+Without `RebuildStrategy.ByIdentity` on the composite none of the three does anything.
+
+### When finished documents are enough
+
+`UpstreamStateIsEnough` promises two things about the documents of earlier stages:
+
+1. It is enough to see each of them once, in its final state.
+2. For a deleted one it is enough to know that it was deleted. What it said before is gone.
+
+Neither JasperFx nor your event store can check this promise. If it is wrong, the rebuild finishes and the documents are wrong. The default is `false`. The composite is then rebuilt by sequence, which is always right, so leave it off when you aren't sure.
+
+This projection may set it. When an order goes away, its shipping label goes away too:
+
+<!-- snippet: sample_upstream_state_is_enough -->
+<a id='snippet-sample_upstream_state_is_enough'></a>
+```cs
+/// <summary>May set it: when an order goes away, its label goes away too.</summary>
+public partial class CbShippingLabelProjection : MultiStreamProjection<CbShippingLabel, Guid>
+{
+    public CbShippingLabelProjection()
+    {
+        Name = "CbShippingLabel";
+        Options.UpstreamStateIsEnough = true;
+
+        Identity<Updated<CbOrder>>(x => x.Entity.Id);
+        Identity<ProjectionDeleted<CbOrder, Guid>>(x => x.Identity);
+        DeleteEvent<ProjectionDeleted<CbOrder, Guid>>();
+    }
+
+    public void Apply(Updated<CbOrder> e, CbShippingLabel label) => label.Customer = e.Entity.Customer;
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/InMemoryEventStoreTests/rebuilding_a_composite_by_identity.cs#L150-L168' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_upstream_state_is_enough' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+This one must not. The customer keeps the total of every order, also of one that was deleted later. In a rebuild by identity the deleted order is only known as deleted, so its total was never there:
+
+<!-- snippet: sample_upstream_state_is_not_enough -->
+<a id='snippet-sample_upstream_state_is_not_enough'></a>
+```cs
+/// <summary>
+/// Must not set it: the customer keeps the total of an order that was deleted. Rebuilt by identity, that order is only
+/// known as deleted, and its total was never there.
+/// </summary>
+public partial class CbSpendingProjection : MultiStreamProjection<CbSpending, string>
+{
+    public CbSpendingProjection()
+    {
+        Name = "CbSpending";
+        Identity<Updated<CbOrder>>(x => x.Entity.Customer);
+    }
+
+    public void Apply(Updated<CbOrder> e, CbSpending spending) => spending.Orders[e.Entity.Id] = e.Entity.Total;
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/InMemoryEventStoreTests/rebuilding_a_composite_by_identity.cs#L176-L193' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_upstream_state_is_not_enough' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+It is also wrong for a projection that
+
+- counts changes, or keeps a history of them,
+- keeps what a document said after it moved to another group,
+- reads documents of its own stage or a later one.
+
+### When a composite goes by sequence
+
+Always with a reason that names the member, before anything is removed:
+
+- A member isn't an aggregation, or is resolved from the application's container, or is a composite itself.
+- A member can't be rebuilt by identity on its own, for a reason in [Which projections](#which-projections).
+- Two members write the same document type.
+- A member is given a session and declares nothing.
+- A member declares that it reads documents of its own type, of its own stage or of a later stage.
+- A member uses documents of an earlier stage and doesn't declare `UpstreamStateIsEnough`.
+- `KeepUnchangedMembers()` is on.
+
+### When a declaration is wrong
+
+While the rebuild runs, the sessions of the daemon check every document type that is loaded or queried through them. A member that reads documents of its own or a later stage stops the rebuild with an error that names both. The composite then doesn't start until you resume, repeat or abandon the rebuild. This is a safety net and not a replacement for the declarations. It can't see raw SQL, a session the projection opens itself, or a wrong `UpstreamStateIsEnough`.
+
+### Progress, resuming and errors
+
+Every member has a plan and a queue of its own, and `ReadRebuildByIdentityStatusAsync()` answers for a member's shard. The composite's own name has no plan, so it returns null for that. `ShardState.RebuildProgress` is published for the composite, over the members so far.
+
+The progress of the members and of the composite moves to the ceiling together, in one transaction after the last stage. Until then the composite doesn't start. `ResumeRebuildAsync()` and `AbandonRebuildAsync()` take the composite's name.
+
+Members of a composite don't park. A failing event stops the rebuild, or is skipped if the rebuild error options say so.
 
 ## What happens
 
@@ -120,7 +265,7 @@ Each running rebuild counts against `MaxConcurrentRebuildsPerDatabase`, by ident
 
 ## Limits in this version
 
-- **Which projections.** Identities that are streams, or tag values where the event store supports it, `Async` lifecycle, no composite, from the first event. See [Which projections](#which-projections). Everything else is rebuilt by sequence.
+- **Which projections.** Identities that are streams, or tag values where the event store supports it or a complete slice index, `Async` lifecycle, from the first event. See [Which projections](#which-projections). Everything else is rebuilt by sequence.
 - **Resume and abandon are per shard.** Under conjoined tenancy they act on the plans of all tenants at once. One tenant of such a shard can't be resumed or abandoned by itself. With tenant-partitioned events a tenant has its own shard, and you pass its id.
 - **Conjoined tenants finish together.** A tenant whose queue is empty stays `Rebuilding` until the last tenant is done, because the shard has one progress for all of them. Read `Remaining == 0` on a tenant's plan as "finished, waiting for the others".
 - **Seeding has no timeout.** The idle timeout starts when the queue is ready. Filling the queue is one large read of the events, and one that is cut short starts again from the beginning. Pass a cancellation token to `RebuildProjectionAsync()` if you need a way to stop it.
@@ -147,6 +292,17 @@ It is the same source and not a second one: the plans, the queues, the completio
 - Load the events that carry the value in the plan's tenant, with *all* their tags. `IncludeEventTags` is always set. The projection groups the loaded events by their tags, and an event without them belongs to nobody. An event with several values is returned for each of them that is on the page.
 
 `RebuildByIdentityFromTagCompliance` checks it, behind the fixture flag `SupportsRebuildByIdentityFromTags`.
+
+### Composites
+
+A store that rebuilds composites answers true for `IEventStore.SupportsRebuildByIdentityOfComposites`. The default is false, and every composite is rebuilt by sequence. It needs two more tables, or their equivalent:
+
+- **Outputs**, one row per document a member wrote: tenant, identity, position and whether it was deleted. `EnlistOutputs()` adds them in the transaction of the page. An identity that is written again replaces its row.
+- **Inputs**, one row per document of a later stage and output that goes to it. `AddInputsAsync()` adds them before the later stage is queued, and a row that is there already stays.
+
+`RebuildByIdentityRequest` has three members for this. `QueuedEventTypes` are the event types that put an identity in the queue when they are fewer than `EventTypes`. `QueuesInputs` asks to queue the identities of the shard's inputs as well. `ReadsStoredEvents` is false for a member that has inputs only.
+
+`CompleteCompositeAsync()` finishes all members and the composite in one transaction. A batch started for an `EventRange` with a `ReadGuard` has to call it with the document type before every load and query of its sessions.
 
 ### Pages and batches
 
