@@ -143,7 +143,7 @@ public sealed class ProjectionDefinitionLock
         if (!File.Exists(path))
         {
             throw new FileNotFoundException(
-                $"There is no projection lock file at {Path.GetFullPath(path)}. Write one with: projections fingerprint --write {path}", path);
+                $"There is no projection lock file at {Path.GetFullPath(path)}. Write one with: projections definitions --write {path}", path);
         }
 
         return Parse(File.ReadAllText(path));

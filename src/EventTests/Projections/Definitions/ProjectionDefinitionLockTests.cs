@@ -144,7 +144,7 @@ public class ProjectionDefinitionLockTests
     {
         var ex = Should.Throw<FileNotFoundException>(() => ProjectionDefinitionLock.ReadFrom("nowhere/projections.lock.json"));
 
-        ex.Message.ShouldContain("projections fingerprint --write nowhere/projections.lock.json");
+        ex.Message.ShouldContain("projections definitions --write nowhere/projections.lock.json");
     }
 
     [Theory]

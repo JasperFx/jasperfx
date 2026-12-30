@@ -11,7 +11,7 @@ A projection's *definition* is what JasperFx knows about a projection without ru
 | Re-fold | A handler, a mapping or a member that the documents still carry changed. Build the documents again from their events |
 | New version | The structure changed in a way that affects every document |
 
-The `projections fingerprint` command writes the definitions of every projection in your application to a file that you check in, and compares a build with that file. It runs in CI, and it needs no database.
+The `projections definitions` command writes the definitions of every projection in your application to a file that you check in, and compares a build with that file. It runs in CI, and it needs no database. The command's earlier name, `projections fingerprint`, still works.
 
 ## What is in a definition
 
@@ -42,19 +42,19 @@ Nothing reads a method body at runtime. The hashes are written into your assembl
 Print the definition of every projection:
 
 ```bash
-dotnet run -- projections fingerprint
+dotnet run -- projections definitions
 ```
 
 Write them to a lock file, and check the file in:
 
 ```bash
-dotnet run -- projections fingerprint --write projections.lock.json
+dotnet run -- projections definitions --write projections.lock.json
 ```
 
 Compare the build with the lock file. The command exits with a non-zero code when they differ:
 
 ```bash
-dotnet run -- projections fingerprint --check projections.lock.json
+dotnet run -- projections definitions --check projections.lock.json
 ```
 
 The output names each projection that changed, the components that changed, and the answer:
@@ -92,7 +92,7 @@ The command builds your application's host and never starts it. It asks each eve
 An event store can also record definitions in its database, and report at startup when a projection changed without a version bump. Its documents are then a mix of two definitions, until the projection is rebuilt. When you know the documents are right as they are, for example after a refactor, accept the definition instead:
 
 ```bash
-dotnet run -- projections fingerprint --accept CustomerTotals
+dotnet run -- projections definitions --accept CustomerTotals
 ```
 
 This is the one mode that writes to a database. It asks before it changes anything, unless you pass `--yes`. `--database` names one database, and without it every database of the store is meant. A store that doesn't track definitions answers that it doesn't.
@@ -249,7 +249,7 @@ Task BeforeShardStartAsync(IEventDatabase database, ShardName name, ShardExecuti
 Task AfterProjectionRebuiltAsync(IEventDatabase database, string projectionName, string? tenantId,
     CancellationToken token);
 
-// On IEventStore. What `projections fingerprint --accept` calls. Throws NotSupportedException by default.
+// On IEventStore. What `projections definitions --accept` calls. Throws NotSupportedException by default.
 Task AcceptProjectionDefinitionAsync(string projectionName, string? databaseIdentifier,
     CancellationToken token);
 ```

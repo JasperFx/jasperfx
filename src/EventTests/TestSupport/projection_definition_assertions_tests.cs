@@ -10,7 +10,7 @@ using Shouldly;
 
 namespace EventTests.TestSupport;
 
-// jasperfx#1575: the check of `projections fingerprint --check`, from a unit test
+// jasperfx#1575: the check of `projections definitions --check`, from a unit test
 public class projection_definition_assertions_tests : IDisposable
 {
     private readonly string theDirectory = Path.Combine(Path.GetTempPath(), "jfx-lock-test-" + Guid.NewGuid().ToString("N"));

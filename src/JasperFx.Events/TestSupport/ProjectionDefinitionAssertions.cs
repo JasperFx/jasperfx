@@ -6,7 +6,7 @@ namespace JasperFx.Events.TestSupport;
 
 /// <summary>
 /// Thrown by <see cref="ProjectionDefinitionAssertions" /> when a build's projection definitions differ from the
-/// lock file. The message is the report <c>projections fingerprint --check</c> prints.
+/// lock file. The message is the report <c>projections definitions --check</c> prints.
 /// </summary>
 public class ProjectionDefinitionMismatchException : Exception
 {
@@ -20,7 +20,7 @@ public class ProjectionDefinitionMismatchException : Exception
 }
 
 /// <summary>
-/// The check of <c>projections fingerprint --check</c> from a unit test (jasperfx#1575): compare the projection
+/// The check of <c>projections definitions --check</c> from a unit test (jasperfx#1575): compare the projection
 /// definitions of an event store with a lock file that is checked in, and fail the test when they differ. It
 /// needs the store built and nothing more: no database.
 /// </summary>

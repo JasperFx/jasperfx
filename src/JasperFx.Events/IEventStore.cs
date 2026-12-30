@@ -91,7 +91,7 @@ public interface IEventStore
     /// <remarks>
     ///     <para>
     ///     It touches no database, and nothing is computed until it is called, so a store that does not track
-    ///     definitions pays nothing. The check that runs in CI (<c>projections fingerprint</c>) is built on it.
+    ///     definitions pays nothing. The check that runs in CI (<c>projections definitions</c>) is built on it.
     ///     </para>
     ///     <para>
     ///     A store built on <see cref="IEventStore{TOperations,TQuerySession}" /> answers from its async shards
@@ -109,7 +109,7 @@ public interface IEventStore
     ///     marten#6006: for a store that tracks projection definitions, take the definition a projection runs
     ///     under now as the one its documents were built under. It ends the "mixed" state that a change without
     ///     a version bump leaves, without a rebuild: the caller says that the documents are right as they are.
-    ///     <c>projections fingerprint --accept</c> calls it.
+    ///     <c>projections definitions --accept</c> calls it.
     /// </summary>
     /// <param name="projectionName">The projection, by its registered name.</param>
     /// <param name="databaseIdentifier">

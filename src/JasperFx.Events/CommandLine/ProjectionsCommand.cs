@@ -38,7 +38,7 @@ public class ProjectionsCommand: JasperFxAsyncCommand<ProjectionInput>
         // jasperfx#1575: print, write or check the projection definitions. The host is built and never started,
         // and nothing is asked of a store but its registered projections, so no database is opened. Only --accept
         // (marten#6006) writes to one.
-        if (input.Action == ProjectionAction.fingerprint)
+        if (input.Action is ProjectionAction.definitions or ProjectionAction.fingerprint)
         {
             var stores = host.Services.GetServices<IEventStore>().ToArray();
             return await new ProjectionFingerprintController(stores, new ProjectionFingerprintView())

@@ -32,9 +32,10 @@ public enum ProjectionAction
     rollouts,
 
     /// <summary>
-    /// Print every projection's definition, write them to a lock file, or check the build against one
-    /// (jasperfx#1575). No database is opened
+    /// The earlier name of <see cref="definitions" />, which does the same. Build scripts use it, so it
+    /// stays, but the help doesn't show it
     /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     fingerprint,
 
     /// <summary>
@@ -45,7 +46,13 @@ public enum ProjectionAction
     /// <summary>
     /// Build a projection's tables a second time beside the live ones and switch over to them (jasperfx#1572)
     /// </summary>
-    switchover
+    switchover,
+
+    /// <summary>
+    /// Print every projection's definition, write them to a lock file, or check the build against one
+    /// (jasperfx#1575). No database is opened
+    /// </summary>
+    definitions
 }
 
 public class ProjectionInput: NetCoreInput
@@ -120,7 +127,7 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("wait", longAliasOnly: true)]
     public int? WaitFlag { get; set; }
 
-    [Description("With the floor or parked action, fingerprint --accept, or switchover --abandon and --drop-old: don't ask for confirmation before changing anything")]
+    [Description("With the floor or parked action, definitions --accept, or switchover --abandon and --drop-old: don't ask for confirmation before changing anything")]
     [FlagAlias("yes", longAliasOnly: true)]
     public bool YesFlag { get; set; }
 
@@ -128,21 +135,21 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("version", longAliasOnly: true)]
     public uint? VersionFlag { get; set; }
 
-    // jasperfx#1575: the fingerprint action's modes. Long-only, for the same reason as the floor action's.
+    // jasperfx#1575: the definitions action's modes. Long-only, for the same reason as the floor action's.
 
-    [Description("With the fingerprint action: write the definition of every projection to this lock file")]
+    [Description("With the definitions action: write the definition of every projection to this lock file")]
     [FlagAlias("write", longAliasOnly: true)]
     public string? WriteFlag { get; set; }
 
-    [Description("With the fingerprint action: compare the build with this lock file, and fail when they differ")]
+    [Description("With the definitions action: compare the build with this lock file, and fail when they differ")]
     [FlagAlias("check", longAliasOnly: true)]
     public string? CheckFlag { get; set; }
 
-    [Description("With the fingerprint action and --check: what fails the check. Any (the default) is any difference, Refold only a change that needs a re-fold or a new version, NewVersion only one that needs a new version")]
+    [Description("With the definitions action and --check: what fails the check. Any (the default) is any difference, Refold only a change that needs a re-fold or a new version, NewVersion only one that needs a new version")]
     [FlagAlias("fail-on", longAliasOnly: true)]
     public JasperFx.Events.Projections.Definitions.ProjectionCheckFailOn FailOnFlag { get; set; }
 
-    [Description("With the fingerprint action, for one named projection: on an event store that tracks projection definitions, take the definition it runs under now as the one its documents were built under. The one fingerprint mode that needs a database. Use --database for one database, and --yes to skip the confirmation. With the switchover action: take the definition in this build as the one every node has to have during the switchover")]
+    [Description("With the definitions action, for one named projection: on an event store that tracks projection definitions, take the definition it runs under now as the one its documents were built under. The one mode of this action that needs a database. Use --database for one database, and --yes to skip the confirmation. With the switchover action: take the definition in this build as the one every node has to have during the switchover")]
     [FlagAlias("accept", longAliasOnly: true)]
     public bool AcceptFlag { get; set; }
 
