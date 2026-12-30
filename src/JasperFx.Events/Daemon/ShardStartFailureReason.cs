@@ -106,5 +106,12 @@ public enum ShardStartFailureReason
     ///     transient: give the projection a new version, rebuild it, or set the shard count back. Unlike
     ///     <see cref="DefinitionChanged" /> it can't be accepted.
     /// </summary>
-    ShardCountChanged
+    ShardCountChanged,
+
+    /// <summary>
+    ///     The projection's tables are being switched right now (jasperfx#1572), on this node or on another one. The
+    ///     shard starts by itself when that is done or given up, which takes a few seconds and has a time limit
+    ///     (<see cref="Projections.Copies.ProjectionCopyOptions.CatchUpTimeout" />). Not a failure.
+    /// </summary>
+    Switching
 }

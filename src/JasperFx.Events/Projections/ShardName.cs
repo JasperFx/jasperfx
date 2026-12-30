@@ -235,6 +235,33 @@ public class ShardName
         return new ShardName(Name, ShardKey, Version, tenantId) { Database = Database };
     }
 
+    /// <summary>
+    ///     Ends the <see cref="Name" /> of a shard of a projection's second set of tables (jasperfx#1572): the ones that
+    ///     are not live, whether they are being built beside the live ones or were retired by a switch.
+    /// </summary>
+    public const string CopySuffix = "~copy";
+
+    /// <summary>
+    ///     Is this a shard of the tables that are not live? See <see cref="CopySuffix" />.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsCopy => Name.EndsWith(CopySuffix, StringComparison.Ordinal);
+
+    /// <summary>
+    ///     The shard of the tables that are not live that belongs to this live shard: <c>Trip:All:t1</c> gives
+    ///     <c>Trip~copy:All:t1</c>.
+    /// </summary>
+    public ShardName ForCopy()
+        => IsCopy ? this : new ShardName(Name + CopySuffix, ShardKey, Version, TenantId) { Database = Database };
+
+    /// <summary>
+    ///     The live shard that this shard of a copy belongs to. A live shard gives itself.
+    /// </summary>
+    public ShardName ForLive()
+        => IsCopy
+            ? new ShardName(Name[..^CopySuffix.Length], ShardKey, Version, TenantId) { Database = Database }
+            : this;
+
     // Uri is immutable, so every shard can share the default rather than parsing its own.
     private static readonly Uri DefaultDatabase = new("database://default");
 
