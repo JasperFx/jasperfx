@@ -209,8 +209,24 @@ public class a_copy_that_is_not_switched : CopiedTrips
 
         await WaitUntilReadyAsync();
         (await RecordAsync())!.CopyId.ShouldBe(copy);
-        (await SwitchAsync()).Succeeded.ShouldBeTrue();
+        await switchWhenTheCopyRunsAgainAsync();
         await AssertEveryEventCountedOnceAsync();
+    }
+
+    // The copy failed at the same event. Its node notices that at its next look, and a switch that comes before it is
+    // given up because the copy doesn't run. The live shard goes on, and the copy is started again.
+    private async Task switchWhenTheCopyRunsAgainAsync()
+    {
+        var result = await SwitchAsync();
+        if (!result.Succeeded)
+        {
+            result.Problems.Select(x => x.Code).ShouldBe([ProjectionCopyCodes.CopyNotRunning]);
+            await WaitForAsync(async () => (await StatusAsync()).Shards.Single().Gap == 0, "the copy is past the event");
+            await WaitUntilReadyAsync();
+            result = await SwitchAsync();
+        }
+
+        result.Succeeded.ShouldBeTrue(string.Join("; ", result.Problems));
     }
 
     [Fact]
@@ -228,7 +244,7 @@ public class a_copy_that_is_not_switched : CopiedTrips
 
         await WaitUntilReadyAsync();
         (await LoadAsync<CopiedTrip>(trip))!.Sequences.ShouldNotContain(SequencesOf(trip, typeof(TripPoisoned)).Single());
-        (await SwitchAsync()).Succeeded.ShouldBeTrue();
+        await switchWhenTheCopyRunsAgainAsync();
 
         // The copy did not skip it, so now the document has it
         await AssertEveryEventCountedOnceAsync();
