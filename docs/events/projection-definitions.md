@@ -69,12 +69,14 @@ The output names each projection that changed, the components that changed, and 
 CustomerTotals (version 1): Re-fold
   changed  code:CustomerTotalsProjection:Apply(OrderPlaced, CustomerTotals): c8469836029b4e9b -> 014fa13a65d899b2
   Re-fold if behaviour changed: code:CustomerTotalsProjection:Apply(OrderPlaced, CustomerTotals) changed and the structure is the same. The check cannot tell a refactor from a change in behaviour, and a rename trips it too.
+  Recommendation: A new version or a rebuild, unless the change gives the same documents for the same events.
 
 Order (version 1): Backfill a member
   changed  code:Order:Apply(OrderShipped): 79f1b9ab1359ff93 -> 3e45884a2b204122
   changed  code:Order:class: 28bae2f5a77435d5 -> 640f00b6d6047300
   added    document.member:ShippedCount = int
   Backfill a member: ShippedCount added, nothing removed. Changed with it: code:Order:Apply(OrderShipped), code:Order:class. This is advice: the check cannot tell whether the changed handlers only set the new member. Backfilling a member without a version bump is not available yet (marten#5632): re-fold the projection or bump its version.
+  Recommendation: A new version or a rebuild.
 
 Most needed: Re-fold.
 ```
@@ -87,6 +89,14 @@ Under each projection, a line that begins with `Recommendation:` says what to do
 
 It never knows more than the definition does. "As far as the definition shows" means that a change in [one of these places](#what-it-does-not-see) would make it wrong.
 
+By default any difference fails the check, also one that needs nothing, because the lock file no longer describes the build. `--fail-on` relaxes that:
+
+| Option | Fails when |
+|---|---|
+| `--fail-on Any` | Anything differs. The default |
+| `--fail-on Refold` | A change needs a re-fold or a new version |
+| `--fail-on NewVersion` | A change needs a new version |
+
 ### Changes that need nothing
 
 Two kinds of code are reported when they change, and need nothing by themselves:
@@ -95,14 +105,6 @@ Two kinds of code are reported when they change, and need nothing by themselves:
 - **Options that only decide how a projection runs**, when the constructor sets them to a constant: `BatchSize`, `MaximumHopperSize`, `CacheLimitPerTenant`, `RebuildFlushThreshold`, `RebuildByIdentityPageSize`, `GateSideEffectsBehindPriorVersion`, `UpstreamStateIsEnough`, and the calls of `ReadsDocumentsOf<T>()` and `ReadsNoOtherMember()`.
 
 Any other statement in a constructor counts as a change to the class, and the answer is *Re-fold*. That includes options that could change what is stored, such as `EnableDocumentTrackingByIdentity`, `TeardownDataOnRebuild` or the place a projection starts from. It also includes a runtime option inside an `if`, or one that is set to the result of a method.
-
-By default any difference fails the check, also one that needs nothing, because the lock file no longer describes the build. `--fail-on` relaxes that:
-
-| Option | Fails when |
-|---|---|
-| `--fail-on Any` | Anything differs. The default |
-| `--fail-on Refold` | A change needs a re-fold or a new version |
-| `--fail-on NewVersion` | A change needs a new version |
 
 ### No database
 
