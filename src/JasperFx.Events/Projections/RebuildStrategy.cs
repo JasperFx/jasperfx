@@ -29,6 +29,12 @@ internal interface IHasIdentitySources
     /// jasperfx#1571: a hash of everything that decides which identities an event goes to, or why there is none.
     /// </summary>
     bool TryGetGroupingCode(out long hash, out string reason);
+
+    /// <summary>
+    /// jasperfx#1571: can the grouping depend on the projection's version? Two versions with the same hash may then group
+    /// differently. True unless the source generator saw that the code never reads the version.
+    /// </summary>
+    bool GroupingMayReadVersion { get; }
 }
 
 /// <summary>
@@ -262,6 +268,12 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
             return decision with { FromSliceIndex = true, CarriedOver = [..decision.CarriedOver, shard] };
         }
 
+        if (carryOver != null)
+        {
+            return fallBack(
+                $"The slice index of the version before can't be taken along: {carryOver.Reason} This rebuild writes the new version's index from the first event, so the next one can go by identity.");
+        }
+
         var start = await database.FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, token)
             .ConfigureAwait(false);
 
@@ -289,10 +301,7 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
         return decision with { FromSliceIndex = true };
 
         RebuildStrategyDecision fallBack(string reason)
-            => new(decision.Requested, RebuildStrategy.BySequence,
-                carryOver == null
-                    ? reason
-                    : $"{reason} The index of the version before could not be taken along: {carryOver.Reason}");
+            => new(decision.Requested, RebuildStrategy.BySequence, reason);
     }
 }
 

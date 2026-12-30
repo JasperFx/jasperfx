@@ -23,6 +23,14 @@ public sealed class InMemoryEventDatabase : IEventDatabase
     internal InMemoryEventDatabase(InMemoryDocumentStore store)
     {
         _store = store;
+        _marks = new();
+    }
+
+    // The same database as another deployment of the application has it
+    internal InMemoryEventDatabase(InMemoryDocumentStore store, InMemoryEventDatabase same)
+    {
+        _store = store;
+        _marks = same._marks;
     }
 
     /// <inheritdoc />
@@ -144,7 +152,7 @@ public sealed class InMemoryEventDatabase : IEventDatabase
 
     // jasperfx#1215 / #1222: event-range marks, keyed by a string and the tenant. Like the floors, they outlive Clear()
     // and rebuild teardown.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Key, string Tenant), long> _marks = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Key, string Tenant), long> _marks;
 
     private static (string, string) markKey(string key, string? tenantId)
     {

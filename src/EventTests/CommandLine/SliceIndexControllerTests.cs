@@ -96,6 +96,14 @@ public class SliceIndexControllerTests
         theView.Errors.ShouldHaveSingleItem().ShouldContain("custom grouping");
     }
 
+    [Theory]
+    [InlineData(null, false, "hasn't run with it yet")]
+    [InlineData(3u, true, "takes the index of version 3 along")]
+    [InlineData(3u, false, "CarryOverFromPreviousVersion()")]
+    public void a_new_version_says_what_it_could_take_along(uint? previous, bool carriesOver, string expected)
+        => SliceIndexController.Describe(new SliceIndexStatus(new ShardName("Trip"), SliceIndexState.NotStarted, null,
+            SliceIndexRetention.Full) { PreviousVersion = previous, CarriesOver = carriesOver }).ShouldContain(expected);
+
     private class RecordingView : ISliceIndexView
     {
         public List<SliceIndexRow> Rows { get; } = [];

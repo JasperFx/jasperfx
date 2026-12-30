@@ -102,7 +102,8 @@ public sealed class SliceIndexOptions
     /// </para>
     /// <para>
     /// Nothing is copied when the old index isn't complete, or when anything that decides who gets an event is different
-    /// in the new version. The rebuild then goes by sequence and says why. A grouping helper in a class of its own can't
+    /// in the new version, or when the projection class reads its own version. The rebuild then goes by sequence and says
+    /// why. A grouping helper in a class of its own can't
     /// be seen: don't turn this on for a version that changed one.
     /// </para>
     /// </remarks>

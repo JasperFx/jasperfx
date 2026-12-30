@@ -86,10 +86,29 @@ public partial class InMemoryDocumentStore
             TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
     }
 
+    /// <summary>
+    /// For tests: another deployment of the application on the same data, with projections and daemons of its own.
+    /// </summary>
+    internal InMemoryDocumentStore ForAnotherDeployment()
+    {
+        var other = new InMemoryDocumentStore(this, new HashSet<Type>(), false) { _projections = null };
+        other._database = new InMemoryEventDatabase(other, Database);
+        return other;
+    }
+
+    /// <summary>For tests: at most this many rows in one copy, an event's rows excepted.</summary>
+    internal int RowsPerSliceIndexCopy { get; set; } = int.MaxValue;
+
+    /// <summary>For tests: what happens before each copy.</summary>
+    internal Func<SliceIndexCopyRequest, Task>? BeforeSliceIndexCopy { get; set; }
+
     // jasperfx#1571: everything under the gate, so the grouping mark belongs to the rows that are read
     internal async Task<long?> CopySliceIndexAsync(SliceIndexCopyRequest request, Func<long?> grouping,
         CancellationToken token)
     {
+        if (BeforeSliceIndexCopy != null) await BeforeSliceIndexCopy(request).ConfigureAwait(false);
+
+        var limit = Math.Max(Math.Min(request.Limit, RowsPerSliceIndexCopy), 1);
         long? through = null;
         await CommitAtomicallyAsync(_ =>
         {
@@ -104,7 +123,7 @@ public partial class InMemoryDocumentStore
                 .Where(x => x.Sequence > request.AfterSequence && x.Sequence <= request.Ceiling)
                 .OrderBy(x => x.Sequence).ToList();
 
-            through = rows.Count > request.Limit ? rows[Math.Max(request.Limit, 1) - 1].Sequence : request.Ceiling;
+            through = rows.Count > limit ? rows[limit - 1].Sequence : request.Ceiling;
 
             var key = (request.ProjectionName, request.ToVersion);
             if (!_sliceIndex.TryGetValue(key, out var to)) _sliceIndex[key] = to = [];

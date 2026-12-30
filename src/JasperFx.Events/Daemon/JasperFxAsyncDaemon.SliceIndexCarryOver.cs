@@ -99,6 +99,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             return (null, $"nothing can tell whether the grouping is the same: {unseen}.");
         }
 
+        // Two versions are never the same version, so the same hash says nothing then
+        if (projection.GroupingMayReadVersion)
+        {
+            return (null,
+                "the projection class reads its own version, or nothing can tell that it doesn't, so its grouping may differ between versions.");
+        }
+
         var versions = (await Database.FetchProjectionPositionsAsync(shard.Name, token).ConfigureAwait(false))
             .Where(x => !x.Name.IsCopy && x.Name.Version < shard.Version && x.Name.TenantId == shard.TenantId)
             .Select(x => x.Name.Version).Distinct().OrderDescending().ToArray();

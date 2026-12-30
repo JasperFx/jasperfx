@@ -23,6 +23,10 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     bool IHasIdentitySources.TryGetGroupingCode(out long hash, out string reason)
         => TryGetGroupingCode(out hash, out reason);
 
+    bool IHasIdentitySources.GroupingMayReadVersion => GroupingMayReadVersion;
+
+    internal virtual bool GroupingMayReadVersion => true;
+
     /// <summary>
     /// jasperfx#1571: a hash of everything that decides which identities an event goes to, or why there is none. A slice
     /// index is only as good as a new grouping while the hash is the same.

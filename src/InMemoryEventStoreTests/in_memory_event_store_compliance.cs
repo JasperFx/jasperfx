@@ -221,7 +221,8 @@ public class single_tag_projection_compliance
 
 // jasperfx#1472: the new event suites a prototyping store can run. Not StreamIdentityGuardCompliance (it compacts,
 // which this store does not do), EventTypeMappingCompliance (a "new build" is a new store, and this one keeps its
-// events in the store instance, so they would be gone) or ProjectionValidationCompliance (this store never runs the
+// events in the store instance, so they would be gone; SliceIndexCarryOverCompliance is one more of that kind, and
+// a_new_version_takes_the_slice_index_along covers it here) or ProjectionValidationCompliance (this store never runs the
 // projection graph's validation, so it refuses nothing at build time).
 public class event_append_compliance
     : EventAppendCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
