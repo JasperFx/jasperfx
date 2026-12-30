@@ -33,7 +33,55 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         // jasperfx#1573: what the documents of earlier stages hand to this one. In their place among the candidates once
         // the page has loaded them.
         public IReadOnlyList<RebuildInput> Inputs { get; init; } = [];
-        public IReadOnlyList<IEvent> AllCandidates { get; set; } = candidates;
+        public IReadOnlyList<IEvent> AllCandidates { get; private set; } = candidates;
+
+        private readonly Dictionary<Guid, (int Rank, long Position)> _places = new();
+
+        // In the order in which the later stage is told of them
+        public void AddInputs(IReadOnlyList<(long Position, IEvent Event)> inputs)
+        {
+            for (var i = 0; i < inputs.Count; i++) _places[inputs[i].Event.Id] = (i, inputs[i].Position);
+            AllCandidates = withInputs(Candidates, inputs);
+        }
+
+        /// <summary>
+        /// Where an earlier document stands. What a fan-out makes of one has its id, and its place.
+        /// </summary>
+        public bool TryFindPlace(IEvent @event, out (int Rank, long Position) place)
+        {
+            place = default;
+            return @event.Sequence == 0 && _places.TryGetValue(@event.Id, out place);
+        }
+
+        /// <summary>
+        /// Grouping sorts by sequence, and the documents of earlier stages have none, so it puts all of them ahead of the
+        /// stored events: a deletion would no longer take what came before it. This puts them back.
+        /// </summary>
+        public EventSlice<TDoc, TId> InPlace(EventSlice<TDoc, TId> slice)
+        {
+            if (_places.Count == 0) return slice;
+
+            var stored = new List<IEvent>();
+            var inputs = new List<(int Rank, long Position, IEvent Event)>();
+
+            // An event that a grouping made up itself stays behind the one it follows, or in front of everything
+            var place = (Rank: -1, Position: 0L);
+            foreach (var @event in slice.Events())
+            {
+                if (@event.Sequence > 0)
+                {
+                    stored.Add(@event);
+                    continue;
+                }
+
+                if (TryFindPlace(@event, out var known)) place = known;
+                inputs.Add((place.Rank, place.Position, @event));
+            }
+
+            // Stable, and a grouping may have gone through them by its rules
+            return new EventSlice<TDoc, TId>(slice.Id, slice.TenantId,
+                withInputs(stored, inputs.OrderBy(x => x.Rank).Select(x => (x.Position, x.Event)).ToArray()));
+        }
 
         // Where the document came to be, or was deleted, for the stages after this one
         public RebuildOutput? Output { get; set; }
@@ -183,7 +231,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         {
             if (identity.AllCandidates.Count == 0) continue;
 
-            identity.Slice = await sliceIdentityAsync(operations, tenantId, identity.Id, identity.AllCandidates)
+            identity.Slice = await sliceIdentityAsync(operations, identity, identity.AllCandidates)
                 .ConfigureAwait(false);
             if (identity.Slice == null) continue;
 
@@ -250,21 +298,25 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 .ThenBy(x => x.Identity, StringComparer.Ordinal)
                 .ToArray();
 
-            var merged = new List<IEvent>(identity.Candidates.Count + inputs.Length);
-            var next = 0;
-            foreach (var @event in identity.Candidates)
-            {
-                while (next < inputs.Length && inputs[next].Position <= @event.Sequence)
-                {
-                    merged.Add(events[inputs[next++]]);
-                }
-
-                merged.Add(@event);
-            }
-
-            while (next < inputs.Length) merged.Add(events[inputs[next++]]);
-            identity.AllCandidates = merged;
+            identity.AddInputs(inputs.Select(x => (x.Position, events[x])).ToArray());
         }
+    }
+
+    // Each in front of the stored event at its position
+    private static List<IEvent> withInputs(IReadOnlyList<IEvent> stored,
+        IReadOnlyList<(long Position, IEvent Event)> inputs)
+    {
+        var merged = new List<IEvent>(stored.Count + inputs.Count);
+        var next = 0;
+        foreach (var @event in stored)
+        {
+            while (next < inputs.Count && inputs[next].Position <= @event.Sequence) merged.Add(inputs[next++].Event);
+
+            merged.Add(@event);
+        }
+
+        while (next < inputs.Count) merged.Add(inputs[next++].Event);
+        return merged;
     }
 
     private async Task<RebuildOutput?> outputOfAsync(PageIdentity identity, RefoldResult result, TOperations operations,
@@ -299,7 +351,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     }
 
     // The slice's events with where each of them stands: a stored event at its sequence, and a document of an earlier
-    // stage at the stored event after it
+    // stage where it was made or deleted. What a grouping made up itself is at the event after it.
     private static IEnumerable<(IEvent Event, long Position)> withPositions(PageIdentity identity)
     {
         var events = identity.Slice!.Events();
@@ -308,6 +360,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         for (var i = events.Count - 1; i >= 0; i--)
         {
             if (events[i].Sequence > 0) next = events[i].Sequence;
+            else if (identity.TryFindPlace(events[i], out var place)) next = place.Position;
             positions[i] = next;
         }
 
@@ -317,10 +370,26 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     // By the projection's own grouping, which is right for streams, for tags and for a slice index over plain rules:
     // they give an identity the same events every time. "As recorded" is for a slice index over a custom grouping,
     // where the index is the grouping (jasperfx#1571).
-    private ValueTask<EventSlice<TDoc, TId>?> sliceIdentityAsync(TOperations operations, string tenantId, TId id,
+    private async ValueTask<EventSlice<TDoc, TId>?> sliceIdentityAsync(TOperations operations, PageIdentity identity,
         IReadOnlyList<IEvent> candidates)
-        => identityProjection!.SliceForIdentityAsync(operations, tenantId, id, candidates,
-            identitySources is { SliceIndex: true, AsRecorded: true });
+    {
+        var slice = await identityProjection!.SliceForIdentityAsync(operations, identity.Ticket.TenantId, identity.Id,
+            candidates, identitySources is { SliceIndex: true, AsRecorded: true }).ConfigureAwait(false);
+        return slice == null ? null : identity.InPlace(slice);
+    }
+
+    // The fold takes the version from the last event. When that is a document of an earlier stage, which has no
+    // sequence, it is the last stored event that says how far this document is.
+    private RefoldResult withStoredVersion(RefoldResult result)
+    {
+        if (result.Snapshot == null || result.LastEvent is not { Sequence: 0 }) return result;
+
+        var stored = result.Slice?.Events().LastOrDefault(x => x.Sequence > 0);
+        if (stored == null) return result;
+
+        identityProjection!.SetVersion(result.Snapshot, stored);
+        return result with { LastEvent = stored };
+    }
 
     private async Task foldPageIdentityAsync(PageIdentity identity, TOperations operations,
         IProjectionStorage<TDoc, TId> storage, ErrorHandlingOptions errors, CancellationToken cancellation)
@@ -340,14 +409,13 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 {
                     // Start over without the events that fail: the failed fold may have changed the aggregate
                     var rest = identity.AllCandidates.Where(e => skipped.All(x => x.Event.Sequence != e.Sequence)).ToList();
-                    var slice = await sliceIdentityAsync(operations, identity.Ticket.TenantId, identity.Id, rest)
-                        .ConfigureAwait(false);
+                    var slice = await sliceIdentityAsync(operations, identity, rest).ConfigureAwait(false);
 
                     result = await foldAsync(identity.Ticket.TenantId, identity.Id, default, null, false,
                         slice?.Events() ?? [], operations, storage, cancellation).ConfigureAwait(false);
                 }
 
-                identity.Result = result with { Skipped = skipped };
+                identity.Result = withStoredVersion(result) with { Skipped = skipped };
                 return;
             }
             catch (ApplyEventException e) when (errors.SkipApplyErrors && e.Event.Sequence > 0 &&

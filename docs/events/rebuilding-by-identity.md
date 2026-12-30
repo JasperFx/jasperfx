@@ -93,7 +93,7 @@ A composite is rebuilt by identity one stage after the other: every document of 
 composite.Options.RebuildStrategy = RebuildStrategy.ByIdentity;
 ```
 
-This order has a consequence. In a running composite a later stage sees every state an earlier document goes through. In a rebuild by identity it sees each document once, finished, and for a document that no longer exists only that it was deleted. The library can't tell whether that is enough, so the members have to declare it. There are three declarations, all on the member's `Options`:
+This order has a consequence. In a running composite a later stage sees every state an earlier document goes through. In a rebuild by identity it sees each document once, finished, and for a document that no longer exists only that it was deleted. If the stage has events of its own, the document comes before them at the position of its first event, and a deletion at the position of the event that caused it. The library can't tell whether that is enough, so the members have to declare it. There are three declarations, all on the member's `Options`:
 
 | Declaration | Says | Needed for |
 | ----------- | ---- | ---------- |
