@@ -79,7 +79,7 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
     IProjectionBatch<IInMemoryDocumentSession, IInMemoryQuerySession>
 {
     private readonly InMemoryDocumentStore _store;
-    private readonly List<(ShardName Shard, long Floor, long Ceiling)> _progress = new();
+    private readonly List<(ShardName Shard, long Floor, long Ceiling, long Generation)> _progress = new();
 
     // marten#6003: applied in the commit, with the documents and the progression
     private readonly List<ParkedIdentity> _parks = new();
@@ -96,7 +96,7 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
         _store = store;
     }
 
-    protected override IMessageOutbox Outbox { get; } = new NoOutbox();
+    protected override IMessageOutbox Outbox => _store.MessageOutbox ?? NoOutbox.Instance;
 
     protected override InMemoryDocumentSession OpenSessionForTenant(string tenantId)
         => _store.ProjectionBatchSession(tenantId);
@@ -111,7 +111,7 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
 
         lock (_progress)
         {
-            _progress.Add((range.ShardName, range.SequenceFloor, range.SequenceCeiling));
+            _progress.Add((range.ShardName, range.SequenceFloor, range.SequenceCeiling, range.StorageGeneration));
         }
 
         return ValueTask.CompletedTask;
@@ -148,8 +148,10 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
         return _store.CommitAtomicallyAsync(async set =>
         {
             // First, so a shard that moved underneath this batch fails it before anything is written
-            foreach (var (shard, floor, ceiling) in _progress)
+            foreach (var (shard, floor, ceiling, generation) in _progress)
             {
+                // jasperfx#1572
+                _store.AssertGeneration(shard, generation);
                 _store.AdvanceProgression(shard, floor, ceiling, set);
             }
 
@@ -197,6 +199,8 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
 
     private sealed class NoOutbox : IMessageOutbox
     {
+        public static readonly NoOutbox Instance = new();
+
         public ValueTask<IMessageBatch> CreateBatch(IDocumentSessionOperations session)
             => throw InMemoryEventRegistry.NotSupported("Publishing messages from async projections");
     }

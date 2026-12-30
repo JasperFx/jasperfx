@@ -28,8 +28,25 @@ public partial class InMemoryDocumentStore
     {
         using (EnterReadGate())
         {
+            // jasperfx#1572: the rows of a copy, or of retired documents, are nobody's to wait for
             return _progression
+                .Where(x => !ShardName.TryParse(x.Key, out var name) || !name!.IsCopy)
                 .Select(x => new ShardState(x.Key, x.Value.Sequence) { LastUpdated = x.Value.LastUpdated })
+                .ToList();
+        }
+    }
+
+    // jasperfx#1572: by the name of the projection, or of its copy
+    internal IReadOnlyList<ProjectionPosition> PositionsOf(string projectionName)
+    {
+        using (EnterReadGate())
+        {
+            return _progression
+                .Select(x => ShardName.TryParse(x.Key, out var name) &&
+                             name!.Name.Equals(projectionName, StringComparison.OrdinalIgnoreCase)
+                    ? new ProjectionPosition(name, x.Value.Sequence)
+                    : null)
+                .OfType<ProjectionPosition>()
                 .ToList();
         }
     }
