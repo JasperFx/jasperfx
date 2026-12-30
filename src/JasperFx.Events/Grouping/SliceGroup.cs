@@ -555,7 +555,9 @@ public class SliceGroup<TDoc, TId> : IEventGrouping<TId> where TId : notnull
                     var id = identitySource(eventSlice, @event);
                     if (cache.TryFind(id, out var entity))
                     {
+                        eventSlice.EnrichedEvent = @event;
                         application(eventSlice, @event, entity);
+                        eventSlice.EnrichedEvent = null;
                     }
                 }
             }
@@ -633,7 +635,9 @@ public class SliceGroup<TDoc, TId> : IEventGrouping<TId> where TId : notnull
                     {
                         if (cache.TryFind(id, out var entity))
                         {
+                            eventSlice.EnrichedEvent = @event;
                             application(eventSlice, @event, entity);
+                            eventSlice.EnrichedEvent = null;
                         }
                     }
                 }
@@ -708,7 +712,9 @@ public class SliceGroup<TDoc, TId> : IEventGrouping<TId> where TId : notnull
                     var id = identitySource(eventSlice, @event);
                     if (cache.TryFind(id, out var entity))
                     {
+                        eventSlice.EnrichedEvent = @event;
                         application(eventSlice, @event, entity);
+                        eventSlice.EnrichedEvent = null;
                     }
                 }
             }

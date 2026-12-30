@@ -149,6 +149,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
         CancellationToken token)
     {
         var life = new DocumentLife(snapshot == null ? null : position, null);
+        var went = false;
 
         // One event may stand for several here: those that a fan-out made of it, and the documents of earlier stages that
         // it changed. All of them were in one page, and a document that went and came back within a page never went.
@@ -157,6 +158,13 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
             var at = page.Key;
             foreach (var (@event, _) in page)
             {
+                // An enrichment puts its references behind the events. The document they were for is gone.
+                if (went && snapshot == null && @event.Data is ISyntheticEvent and not IUpdatedEntity and not ProjectionDeleted)
+                {
+                    continue;
+                }
+
+                var existed = snapshot != null;
                 ActionType action;
                 if (projection.MatchesAnyDeleteType([@event]))
                 {
@@ -169,6 +177,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
                 }
 
                 if (action is ActionType.Delete or ActionType.HardDelete) snapshot = default;
+                went = snapshot == null && (went || existed);
             }
 
             if (snapshot == null)
