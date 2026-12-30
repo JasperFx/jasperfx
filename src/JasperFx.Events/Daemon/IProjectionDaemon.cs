@@ -409,8 +409,20 @@ public interface IProjectionDaemon: IDisposable
     /// <param name="tenantId">One tenant under tenant-partitioned events, or null for every shard</param>
     /// <param name="token"></param>
     /// <returns>How many events got rows. 0 when the index already was complete.</returns>
+    /// <seealso cref="ReadSliceIndexStatusAsync" />
     Task<long> FillSliceIndexAsync(string projectionName, string? tenantId, CancellationToken token)
         => throw new NotSupportedException($"{GetType().FullName} does not fill slice indexes.");
+
+    /// <summary>
+    /// jasperfx#1571: what the slice indexes of a projection, or of a composite's members, are good for. Only reads.
+    /// Empty for a projection without one.
+    /// </summary>
+    /// <param name="projectionName">The projection's name</param>
+    /// <param name="tenantId">One tenant under tenant-partitioned events, or null for every shard</param>
+    /// <param name="token"></param>
+    Task<IReadOnlyList<SliceIndexStatus>> ReadSliceIndexStatusAsync(string projectionName, string? tenantId,
+        CancellationToken token)
+        => throw new NotSupportedException($"{GetType().FullName} has no slice indexes.");
 
     /// <summary>
     /// marten#6003: the identities of a projection that are parked in this daemon's database, oldest first, with the

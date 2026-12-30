@@ -35,7 +35,12 @@ public enum ProjectionAction
     /// Print every projection's definition, write them to a lock file, or check the build against one
     /// (jasperfx#1575). No database is opened
     /// </summary>
-    fingerprint
+    fingerprint,
+
+    /// <summary>
+    /// slice-index: show what a projection's slice index is good for, or fill it for old events (jasperfx#1571)
+    /// </summary>
+    slice_index
 }
 
 public class ProjectionInput: NetCoreInput
@@ -135,6 +140,10 @@ public class ProjectionInput: NetCoreInput
     [Description("With the fingerprint action: on an event store that tracks projection definitions, take the definition this projection runs under now as the one its documents were built under. The one fingerprint mode that needs a database. Use --database for one database, and --yes to skip the confirmation")]
     [FlagAlias("accept", longAliasOnly: true)]
     public string? AcceptFlag { get; set; }
+
+    [Description("With the slice-index action: write the rows of the events from before the index was turned on. The projection keeps running, and no document is touched")]
+    [FlagAlias("fill", longAliasOnly: true)]
+    public bool FillFlag { get; set; }
 
     [Description("Maximum number of projections to rebuild concurrently within a single database. Caps the per-database rebuild fan-out for one-off operational rebuilds. Default is unbounded.")]
     [FlagAlias("max-concurrent", longAliasOnly: true)]

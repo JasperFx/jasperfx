@@ -72,6 +72,13 @@ To avoid that one, fill the index for the events from before it was turned on. T
 await daemon.FillSliceIndexAsync("Trip", tenantId: null, token);
 ```
 
+Or from the command line, where the first form only shows what the index is good for:
+
+```bash
+dotnet run -- projections slice-index Trip
+dotnet run -- projections slice-index Trip --fill
+```
+
 It reads all old events of the projection once and runs only the grouping. It throws a `SliceIndexFillRefusedException` with the reason when the rows couldn't be trusted, above all for a projection with a custom grouping, because that would give today's answer for old events.
 
 What the daemon can't see: events that were rewritten in place, changed upcasters, and a grouping helper in another class whose code changed. Rebuild by sequence after such a change.

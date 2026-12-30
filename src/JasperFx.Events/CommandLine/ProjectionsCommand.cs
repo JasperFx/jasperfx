@@ -74,6 +74,14 @@ public class ProjectionsCommand: JasperFxAsyncCommand<ProjectionInput>
                 .ConfigureAwait(false);
         }
 
+        // jasperfx#1571: show a slice index, or fill it for old events. The daemon it uses never starts a shard.
+        if (input.Action == ProjectionAction.slice_index)
+        {
+            var stores = host.Services.GetServices<IEventStore>().ToArray();
+            return await new SliceIndexController(stores, new SliceIndexView()).ExecuteAsync(input)
+                .ConfigureAwait(false);
+        }
+
         var controller = new ProjectionController(new ProjectionHost(host), new ConsoleView());
 
         return await controller.Execute(input).ConfigureAwait(false);

@@ -25,12 +25,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         using var claim = claimRebuild(source.Name, tenantId);
         await Database.EnsureStorageExistsAsync(typeof(IEvent), token).ConfigureAwait(false);
 
-        var tenants = new List<string?> { tenantId };
-        if (tenantId == null && _tenantHighWater != null && Database is ICrossTenantRebuildSource crossTenantSource)
-        {
-            tenants.AddRange(await crossTenantSource.FindRebuildTenantsAsync(source.Name, token).ConfigureAwait(false));
-        }
-
+        var tenants = await tenantsWithAnIndexAsync(source, tenantId, token).ConfigureAwait(false);
         var filled = 0L;
         var found = false;
         SliceIndexFillRefusedException? notStarted = null;
@@ -68,6 +63,71 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
 
         return filled;
+    }
+
+    public async Task<IReadOnlyList<SliceIndexStatus>> ReadSliceIndexStatusAsync(string projectionName,
+        string? tenantId, CancellationToken token)
+    {
+        var source = findProjectionForRebuild(projectionName);
+        if (!_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex)) return [];
+
+        await Database.EnsureStorageExistsAsync(typeof(IEvent), token).ConfigureAwait(false);
+
+        var statuses = new List<SliceIndexStatus>();
+        var tenants = await tenantsWithAnIndexAsync(source, tenantId, token).ConfigureAwait(false);
+        foreach (var shard in source.Shards())
+        {
+            foreach (var tenant in tenants)
+            {
+                var parent = tenant == null ? shard.Name : shard.Name.ForTenant(tenant);
+                foreach (var (name, projection) in indexedProjectionsOf(source, parent))
+                {
+                    statuses.Add(await readSliceIndexStatusAsync(name, projection, token).ConfigureAwait(false));
+                }
+            }
+        }
+
+        // Under tenant-partitioned events the store-global shard may never have run
+        return tenants.Count > 1 && statuses.Any(x => x.Shard.TenantId != null)
+            ? statuses.Where(x => x.Shard.TenantId != null || x.State != SliceIndexState.NotStarted).ToList()
+            : statuses;
+    }
+
+    private async Task<SliceIndexStatus> readSliceIndexStatusAsync(ShardName name,
+        ICompositeMember<TOperations, TQuerySession> projection, CancellationToken token)
+    {
+        var retention = ((IProjectionSource<TOperations, TQuerySession>)projection).Options.SliceIndex!.Retention;
+        var start = await Database.FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(name), name.TenantId, token)
+            .ConfigureAwait(false);
+        if (start == null) return new SliceIndexStatus(name, SliceIndexState.NotStarted, null, retention);
+        if (start == SliceIndexMarks.Interrupted)
+        {
+            return new SliceIndexStatus(name, SliceIndexState.Interrupted, null, retention);
+        }
+
+        var writtenBy = await Database
+            .FetchEventRangeMarkAsync(SliceIndexMarks.GroupingKeyFor(name), name.TenantId, token)
+            .ConfigureAwait(false);
+        if (!((IHasIdentitySources)projection).TryGetGroupingCode(out var hash, out _) || writtenBy != hash)
+        {
+            return new SliceIndexStatus(name, SliceIndexState.OtherGrouping, null, retention);
+        }
+
+        return start > 0
+            ? new SliceIndexStatus(name, SliceIndexState.Partial, start, retention)
+            : new SliceIndexStatus(name, SliceIndexState.Complete, null, retention);
+    }
+
+    private async Task<IReadOnlyList<string?>> tenantsWithAnIndexAsync(
+        IProjectionSource<TOperations, TQuerySession> source, string? tenantId, CancellationToken token)
+    {
+        var tenants = new List<string?> { tenantId };
+        if (tenantId == null && _tenantHighWater != null && Database is ICrossTenantRebuildSource crossTenantSource)
+        {
+            tenants.AddRange(await crossTenantSource.FindRebuildTenantsAsync(source.Name, token).ConfigureAwait(false));
+        }
+
+        return tenants;
     }
 
     private static IEnumerable<(ShardName Name, ICompositeMember<TOperations, TQuerySession> Projection)>
