@@ -166,7 +166,7 @@ public partial class InMemoryDocumentStore
 
             // marten#6003: a rebuild re-folds every identity, so nothing stays parked, and it writes the slice index
             // again from its start
-            removeParkedRowsFor(projectionName);
+            removeParkedRowsFor(projectionName, version);
             if (!keepSliceIndex) removeSliceIndexFor(projectionName, version);
 
             foreach (var member in members)

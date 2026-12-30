@@ -140,10 +140,13 @@ public partial class InMemoryDocumentStore
             return Task.CompletedTask;
         }, new InMemoryChangeSet(), token);
 
-    // A rebuild re-folds every identity, so it clears the projection's parked rows, every version of them
-    private void removeParkedRowsFor(string projectionName)
+    // A rebuild re-folds every identity, so it clears the parked rows of the projection. Not those of another version,
+    // which may run beside this one: it would lose the events it holds back. Versions 0 and 1 are the same version.
+    private void removeParkedRowsFor(string projectionName, uint? version)
     {
-        foreach (var key in _parked.Keys.Where(x => x.ProjectionName == projectionName).ToArray())
+        foreach (var key in _parked.Keys.Where(x => x.ProjectionName == projectionName &&
+                                                    (version == null || Math.Max(1, x.ProjectionVersion) ==
+                                                        Math.Max(1, version.Value))).ToArray())
         {
             _parked.Remove(key);
         }
