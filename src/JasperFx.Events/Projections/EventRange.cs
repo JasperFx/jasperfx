@@ -62,6 +62,13 @@ public class EventRange
     public bool WritesProgression { get; init; } = true;
 
     /// <summary>
+    /// jasperfx#1573: set while a composite is rebuilt by identity, for a page of a member that may only read documents
+    /// that are finished. A store calls it with the type of every document that the sessions of the batch built for this
+    /// range load or query, before they do. It throws when the documents of that type aren't there yet.
+    /// </summary>
+    public Action<Type>? ReadGuard { get; init; }
+
+    /// <summary>
     /// jasperfx#1572: the storage generation the shard's agent read when it started, 0 for a store without projection
     /// copies and for a shard of a copy. A store with <see cref="IEventStore.SupportsProjectionCopies" /> commits the
     /// batch built for this range only when the shard's progression is still at <see cref="SequenceFloor" /> AND its

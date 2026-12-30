@@ -167,6 +167,13 @@ public interface IEventStore
         => SupportsRebuildByIdentity && access is IdentityAccessClass.SingleStream or IdentityAccessClass.Stream;
 
     /// <summary>
+    ///     jasperfx#1573: can this store rebuild a whole composite projection by identity? Its
+    ///     <see cref="RebuildByIdentitySourceFor" /> then implements the composite part of
+    ///     <see cref="Daemon.IRebuildByIdentitySource" />. False by default, which rebuilds every composite by sequence.
+    /// </summary>
+    bool SupportsRebuildByIdentityOfComposites => false;
+
+    /// <summary>
     ///     jasperfx#1321: the strategy of a projection that sets none. A store that supports rebuilding by identity
     ///     returns its <see cref="Daemon.DaemonSettings.DefaultRebuildStrategy" />.
     /// </summary>
