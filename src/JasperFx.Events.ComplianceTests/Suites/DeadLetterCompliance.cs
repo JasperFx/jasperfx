@@ -34,6 +34,44 @@ public partial class ComplianceReactor
         => throw new InvalidOperationException($"Reactor fault: {e.Reason}");
 }
 
+/// <summary>
+/// jasperfx#1579: counts what it applied, and raises one event for every page of a stream it folded, so an event that
+/// was applied twice or a side effect that happened twice shows as a wrong number.
+/// </summary>
+/// <remarks>
+/// Built on the <c>ComplianceWatchtowerProjectionBase</c> alias every consumer already declares, over the events of
+/// <see cref="IdentityRebuildCounterProjection" />.
+/// </remarks>
+public partial class SkippingCounterProjection : ComplianceWatchtowerProjectionBase
+{
+    public const string ProjectionName = "SkippingCounter";
+
+    public SkippingCounterProjection()
+    {
+        Name = ProjectionName;
+    }
+
+    public void Apply(IEvent<CounterTicked> @event, ComplianceWatchtower tower)
+    {
+        tower.Ticks++;
+        tower.TickSequences.Add(@event.Sequence);
+    }
+
+    public void Apply(CounterPoisoned _, ComplianceWatchtower tower)
+        => throw new InvalidOperationException("This event cannot be applied.");
+
+    public override ValueTask RaiseSideEffects(ComplianceOperations operations,
+        IEventSlice<ComplianceWatchtower> slice)
+    {
+        if (slice.Snapshot != null && slice.Events().Any(x => x.Data is CounterTicked))
+        {
+            slice.AppendEvent(new CounterNoted("ticked"));
+        }
+
+        return new ValueTask();
+    }
+}
+
 #endregion
 
 /// <summary>
@@ -243,6 +281,156 @@ public abstract class DeadLetterCompliance<TFixture, TOperations, TQuerySession>
 
         healthy.ShouldNotBeNull();
         healthy.Output.ShouldBe(42);
+    }
+
+    private static void configureCounter(ComplianceStoreConfig config, string schemaName)
+    {
+        config.SchemaName = schemaName;
+        config.AddEventType<CounterTicked>();
+        config.AddEventType<CounterPoisoned>();
+        config.AddEventType<CounterNoted>();
+    }
+
+    private static SkippingCounterProjection counter(int cacheLimit)
+    {
+        var projection = new SkippingCounterProjection();
+        projection.Options.CacheLimitPerTenant = cacheLimit;
+        return projection;
+    }
+
+    private static readonly Action<ComplianceStoreConfig> _cachedConfiguration = config =>
+    {
+        configureCounter(config, "compliance_dead_letters_cached");
+        config.AddProjection(counter(1000), ProjectionLifecycle.Async);
+    };
+
+    private static readonly Action<ComplianceStoreConfig> _cachedMemberConfiguration = config =>
+    {
+        configureCounter(config, "compliance_dead_letters_member");
+        config.AddCompositeProjection("SkippingComposite", composite => composite.Add(counter(1000), 1));
+    };
+
+    private static readonly Action<ComplianceStoreConfig> _uncachedMemberConfiguration = config =>
+    {
+        configureCounter(config, "compliance_dead_letters_uncached");
+        config.AddCompositeProjection("SkippingComposite", composite => composite.Add(counter(0), 1));
+    };
+
+    /// <summary>
+    /// jasperfx#1579: skipping a failing event builds its page again. The other streams of that page must come out of it
+    /// with every event applied once and every side effect raised once, whatever the build that failed left behind in the
+    /// projection's aggregate cache or in the batch.
+    /// </summary>
+    [Fact]
+    public async Task skipping_an_event_applies_the_other_events_of_its_page_once()
+    {
+        SkipUnlessDaemonIsSupported();
+        await theOtherStreamsAreAppliedOnceAsync(_cachedConfiguration);
+    }
+
+    /// <summary>
+    /// The same for a member of a composite, which fills its cache while it builds, and whose batch is every member's.
+    /// </summary>
+    [Fact]
+    public async Task skipping_an_event_in_a_composite_member_applies_the_other_events_of_its_page_once()
+    {
+        SkipUnlessDaemonIsSupported();
+        skipUnlessCompositesTakeProjections();
+        await theOtherStreamsAreAppliedOnceAsync(_cachedMemberConfiguration);
+    }
+
+    /// <summary>
+    /// The same for a member that keeps no cache: its documents are loaded again, but the batch is still shared.
+    /// </summary>
+    [Fact]
+    public async Task skipping_an_event_in_a_composite_member_without_a_cache_applies_the_other_events_once()
+    {
+        SkipUnlessDaemonIsSupported();
+        skipUnlessCompositesTakeProjections();
+        await theOtherStreamsAreAppliedOnceAsync(_uncachedMemberConfiguration);
+    }
+
+    private void skipUnlessCompositesTakeProjections()
+    {
+        Assert.SkipUnless(theFixture.SupportsAddingProjectionsToComposites,
+            "This event store's compliance composite builder does not implement Add(ProjectionBase, int)");
+    }
+
+    private async Task theOtherStreamsAreAppliedOnceAsync(Action<ComplianceStoreConfig> configuration)
+    {
+        await theFixture.ConfigureAsync(configuration);
+        await theFixture.CleanEventDataAsync();
+        skipApplyErrors();
+
+        var streams = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid()).ToArray();
+        await using (var session = OpenSession())
+        {
+            foreach (var stream in streams)
+            {
+                EventsFor(session).StartStream<ComplianceWatchtower>(stream, new CounterTicked());
+            }
+
+            await SaveChangesAsync(session);
+        }
+
+        // A composite that starts with events already there replays them with its side effects off. The page that fails
+        // comes after that, with a document for every stream and side effects on.
+        await StartDaemonAsync();
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        var notedBefore = await notedAsync(streams);
+
+        await using (var session = OpenSession())
+        {
+            EventsFor(session).Append(streams[0], new CounterPoisoned());
+            EventsFor(session).Append(streams[1], new CounterTicked());
+            EventsFor(session).Append(streams[2], new CounterTicked());
+            await SaveChangesAsync(session);
+        }
+
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+
+        (await ticksAsync(streams)).ShouldBe([1, 2, 2]);
+        var noted = await notedAsync(streams);
+        noted.Zip(notedBefore, (after, before) => after - before).ShouldBe([0, 1, 1]);
+
+        // And the next page doesn't go on from what the failed build left
+        await using (var session = OpenSession())
+        {
+            foreach (var stream in streams) EventsFor(session).Append(stream, new CounterTicked());
+            await SaveChangesAsync(session);
+        }
+
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        (await ticksAsync(streams)).ShouldBe([2, 3, 3]);
+    }
+
+    private async Task<int[]> ticksAsync(Guid[] streams)
+    {
+        await using var query = OpenSession();
+
+        var ticks = new int[streams.Length];
+        for (var i = 0; i < streams.Length; i++)
+        {
+            var tower = await LoadDocumentAsync<ComplianceWatchtower>(query, streams[i]);
+            ticks[i] = tower.ShouldNotBeNull().Ticks;
+            tower.TickSequences.Distinct().Count().ShouldBe(ticks[i]);
+        }
+
+        return ticks;
+    }
+
+    private async Task<int[]> notedAsync(Guid[] streams)
+    {
+        await using var query = OpenSession();
+
+        var noted = new int[streams.Length];
+        for (var i = 0; i < streams.Length; i++)
+        {
+            var events = await EventsFor(query).FetchStreamAsync(streams[i], token: Cancellation);
+            noted[i] = events.Count(x => x.Data is CounterNoted);
+        }
+
+        return noted;
     }
 
     [Fact]
