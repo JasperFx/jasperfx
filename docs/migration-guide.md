@@ -16,6 +16,7 @@ Changing a projection gets cheaper ([jasperfx#1569](https://github.com/JasperFx/
 
 * **`StartAgentAsync(string)` throws a `ShardStartException` for a shard that is refused**, with the reason `RebuildIncomplete`, `DefinitionChanged` or `ShardCountChanged`. The `ShardName` overload already did. Given a bare projection name, it starts the other shards first.
 * **`ShardStartFailureReason` has three new values:** `RebuildIncomplete`, `DefinitionChanged` and `ShardCountChanged`. None of them is transient: trying again doesn't help until somebody finishes the rebuild, accepts the change or rebuilds. Handle them if you switch on the reason.
+* **Skipping a failing event no longer applies the other events of its page twice** ([#1579](https://github.com/JasperFx/jasperfx/issues/1579)). This only concerns a projection that skips failing events (`ApplyErrors = Skip`). Documents could be wrong with an aggregate cache (`CacheLimitPerTenant` above 0) or with `RebuildFlushThreshold` in a rebuild, and a member of a composite could raise its side effects twice with or without a cache. A composite now builds the whole page again without the event, and a rebuild that skips failing events ignores `RebuildFlushThreshold`. Documents that are wrong already stay wrong until you rebuild the projection.
 
 ### For event stores
 
