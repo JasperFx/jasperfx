@@ -107,7 +107,7 @@ public class OrderSummaryProjection : JasperFxSingleStreamProjectionBase<OrderSu
     {
         generated.ShouldNotBeNull();
 
-        return Regex.Matches(generated, "ProjectionCodeHash\\(\"([^\"]+)\", \"([^\"]+)\", \"([0-9a-f]{16})\"(?:, Scheme = 2)?\\)")
+        return Regex.Matches(generated, "ProjectionCodeHash\\(\"([^\"]+)\", \"([^\"]+)\", \"([0-9a-f]{16})\"(?:, Scheme = 2)?(?:, ReadsVersion = true)?\\)")
             .ToDictionary(m => m.Groups[1].Value + "|" + m.Groups[2].Value, m => m.Groups[3].Value);
     }
 
@@ -371,6 +371,9 @@ public class Order : Tracked { public bool Open => !Done; }
     [InlineData("this.Options.CacheLimitPerTenant = 100;", "this.Options.CacheLimitPerTenant = 200;")]
     [InlineData("Options.ReadsNoOtherMember();", "Options.ReadsDocumentsOf<OrderSummary>().ReadsDocumentsOf<OrderPlaced>();")]
     [InlineData("Options.GateSideEffectsBehindPriorVersion = false;", "")]
+    [InlineData("Options.UseSliceIndex();", "")]
+    [InlineData("Options.UseSliceIndex();", "Options.UseSliceIndex().KeepEverything();")]
+    [InlineData("Options.UseSliceIndex(SliceIndexRetention.Full);", "Options.UseSliceIndex(SliceIndexRetention.ForParking(TimeSpan.FromDays(30)));")]
     public void options_that_only_decide_how_a_projection_runs_are_apart_from_the_class(string before, string after)
     {
         var first = parse(hashesFor(withConstructor("Name = \"orders\"; " + before)));
@@ -385,6 +388,9 @@ public class Order : Tracked { public bool Open => !Done; }
     [InlineData("Options.EnableDocumentTrackingByIdentity = true;")]
     [InlineData("Options.TeardownDataOnRebuild = false;")]
     [InlineData("Options.SubscribeFromPresent();")]
+    [InlineData("Options.UseSliceIndex().RerunCustomGroupingOnReplay();")]
+    [InlineData("Options.UseSliceIndex().PruneInterval = TimeSpan.FromHours(2);")]
+    [InlineData("Options.UseSliceIndex(SliceIndexRetention.ForParking(TimeSpan.FromDays(Sizes.Next())));")]
     [InlineData("Options.BatchSize = Sizes.Next();")]
     [InlineData("if (DateTime.Now.Year > 2000) Options.BatchSize = 100;")]
     [InlineData("var Other = new AsyncOptions(); Other.BatchSize = 100;")]
@@ -495,6 +501,19 @@ public class Order : Tracked { public bool Open => !Done; }
         second["App.OrderSummaryProjection|class"].ShouldNotBe(first["App.OrderSummaryProjection|class"]);
     }
 
+    // With the version set where the projection is registered, or by its composite, no hash can show the difference
+    [Theory]
+    [InlineData("Name = \"orders\";", false)]
+    [InlineData("Version = 2;", false)]
+    [InlineData("if (Version > 1) Name = \"next\";", true)]
+    public void the_class_says_whether_it_reads_its_version(string statement, bool reads)
+    {
+        var lines = hashesFor(withConstructor(statement))!.Split('\n').Where(x => x.Contains("ReadsVersion")).ToArray();
+
+        lines.Length.ShouldBe(reads ? 1 : 0);
+        if (reads) lines[0].ShouldStartWith("[assembly: global::JasperFx.Events.Projections.Definitions.ProjectionCodeHash(\"App.OrderSummaryProjection\", \"class\"");
+    }
+
     // Something else with that name
     [Fact]
     public void the_version_of_an_event_is_not_the_version_of_the_projection()
@@ -537,6 +556,10 @@ public class OrderSummaryProjection : Versioned
         var reading = WithBaseClass.Replace("IsLater() => false", "IsLater() => Version > 4");
         parse(hashesFor(reading.Replace(before, after)))["App.OrderSummaryProjection|class"]
             .ShouldNotBe(parse(hashesFor(reading))["App.OrderSummaryProjection|class"]);
+
+        // It says so, for the base class and for the projection
+        hashesFor(reading)!.Split('\n').Count(x => x.EndsWith(", ReadsVersion = true)]")).ShouldBe(2);
+        hashesFor(WithBaseClass)!.ShouldNotContain("ReadsVersion");
 
         // The projection itself reads it
         reading = WithBaseClass.Replace("Name = IsLater()", "Name = Version > 4");

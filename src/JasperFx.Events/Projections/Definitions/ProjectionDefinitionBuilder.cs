@@ -48,6 +48,9 @@ public sealed class ProjectionDefinitionBuilder
     private readonly Dictionary<string, int> _codeSchemes = new(StringComparer.Ordinal);
     private int _scheme;
 
+    // Until the class of the projection was looked at, it can't be told
+    private bool? _readsVersion;
+
     internal ProjectionDefinitionBuilder(string name, uint version)
     {
         Name = name;
@@ -195,8 +198,12 @@ public sealed class ProjectionDefinitionBuilder
     /// </summary>
     public ProjectionDefinitionBuilder CodeOfProjection(Type projectionType)
     {
+        _readsVersion ??= false;
+
         for (var type = projectionType; type != null && type != typeof(object) && !ProjectionDefinition.IsFrameworkAssembly(type.Assembly); type = type.BaseType)
         {
+            if (ProjectionCodeHashes.ClassOf(type) is not { Scheme: >= 2, ReadsVersion: false }) _readsVersion = true;
+
             if (!readCode(type))
             {
                 CodeNotVisible(
@@ -281,7 +288,10 @@ public sealed class ProjectionDefinitionBuilder
                 ? ProjectionCodeVisibility.Partial
                 : ProjectionCodeVisibility.NotVisible;
 
-        return new ProjectionDefinition(Name, Version, hasCode ? _scheme : 0, visibility, _codeNotes, _components, _members);
+        return new ProjectionDefinition(Name, Version, hasCode ? _scheme : 0, visibility, _codeNotes, _components, _members)
+        {
+            ReadsVersion = _members.Count > 0 ? _members.Any(x => x.ReadsVersion != false) : _readsVersion ?? true
+        };
     }
 
     private bool readCode(Type type)
@@ -475,6 +485,12 @@ public static partial class DefinitionTypeNames
 internal static class ProjectionCodeHashes
 {
     private static readonly ConcurrentDictionary<Assembly, Dictionary<string, List<ProjectionCodeHashAttribute>>> _byAssembly = new();
+
+    /// <summary>The one for the rest of the class, or null when the source generator didn't see the type.</summary>
+    public static ProjectionCodeHashAttribute? ClassOf(Type type)
+    {
+        return For(type).FirstOrDefault(x => x.Component == ProjectionCodeHashAttribute.ClassComponent);
+    }
 
     public static IReadOnlyList<ProjectionCodeHashAttribute> For(Type type)
     {

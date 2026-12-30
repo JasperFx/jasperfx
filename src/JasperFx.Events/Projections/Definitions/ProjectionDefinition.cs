@@ -98,6 +98,18 @@ public sealed partial class ProjectionDefinition : IEquatable<ProjectionDefiniti
     /// </summary>
     public IReadOnlyList<ProjectionDefinition> Members { get; }
 
+    /// <summary>
+    /// Can the projection do different things under another version with the same code, because its class reads
+    /// <see cref="ProjectionBase.Version" />, for example in <c>if (Version > 1)</c>? Also true when that can't be seen, as
+    /// for a class the source generator didn't hash. For a composite, true when it is for one of its members. Null for a
+    /// definition that was read from a file or a database.
+    /// </summary>
+    /// <remarks>
+    /// Only a fact about the running build. It isn't written with the definition, and it takes no part in comparing two of
+    /// them.
+    /// </remarks>
+    public bool? ReadsVersion { get; internal init; }
+
     /// <summary>Does the definition hold any code component?</summary>
     public bool HasCode => _components.Keys.Any(DefinitionKeys.IsCode);
 
@@ -153,7 +165,7 @@ public sealed partial class ProjectionDefinition : IEquatable<ProjectionDefiniti
     internal ProjectionDefinition With(uint version, Func<string, bool>? leftOut = null,
         IReadOnlyList<ProjectionDefinition>? members = null)
         => new(Name, version, Scheme, Code, CodeNotes, _components.Where(x => leftOut?.Invoke(x.Key) != true),
-            members ?? Members);
+            members ?? Members) { ReadsVersion = ReadsVersion };
 
     public override bool Equals(object? obj) => Equals(obj as ProjectionDefinition);
 

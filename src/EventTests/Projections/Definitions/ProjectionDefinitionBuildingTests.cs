@@ -162,6 +162,40 @@ public class ProjectionDefinitionBuildingTests
             $"{Ns}DefExplicitProjection is not an aggregation or event projection the source generator hashes");
     }
 
+    // Whoever keeps something from an earlier version by the hashes has to ask this too
+    [Fact]
+    public void says_whether_the_projection_reads_its_version()
+    {
+        ProjectionDefinition.For(DefinitionFixtures.Validated(new DefAuditProjection())).ReadsVersion.ShouldBe(false);
+        ProjectionDefinition.For(DefinitionFixtures.Validated(new DefVersionedAuditProjection())).ReadsVersion.ShouldBe(true);
+
+        // No class of its own, so nothing can read it
+        ProjectionDefinition.For(DefinitionFixtures.SelfAggregating()).ReadsVersion.ShouldBe(false);
+
+        // It can't be seen
+        ProjectionDefinition.For(new ProjectionWrapper<FakeOperations, FakeSession>(new DefExplicitProjection(), ProjectionLifecycle.Async))
+            .ReadsVersion.ShouldBe(true);
+
+        var composite = DefinitionFixtures.Composite();
+        ProjectionDefinition.For(composite).ReadsVersion.ShouldBe(false);
+        composite.StageFor(1).Add(DefinitionFixtures.Validated(new DefVersionedAuditProjection()));
+        ProjectionDefinition.For(composite).ReadsVersion.ShouldBe(true);
+    }
+
+    [Fact]
+    public void whether_it_reads_its_version_is_not_part_of_the_definition()
+    {
+        var definition = ProjectionDefinition.For(DefinitionFixtures.Validated(new DefVersionedAuditProjection()));
+
+        definition.ToJson().ShouldNotContain("readsVersion", Case.Insensitive);
+
+        var recorded = new ProjectionDefinition(definition.Name, definition.Version, definition.Scheme, definition.Code,
+            definition.CodeNotes, definition.Components);
+        recorded.ReadsVersion.ShouldBeNull();
+        recorded.ShouldBe(definition);
+        ProjectionDefinitionComparison.Compare(recorded, definition).Status.ShouldBe(ProjectionDefinitionStatus.Same);
+    }
+
     [Fact]
     public void filters_are_recorded_only_when_they_are_set()
     {

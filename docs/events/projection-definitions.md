@@ -104,9 +104,9 @@ By default any difference fails the check, also one that needs nothing, because 
 Two kinds of code are reported when they change, and need nothing by themselves:
 
 - **`RaiseSideEffects`.** A rebuild runs no side effects, so it couldn't repeat them.
-- **Options that only decide how a projection runs**, when the constructor sets them to a constant: `BatchSize`, `MaximumHopperSize`, `CacheLimitPerTenant`, `RebuildFlushThreshold`, `RebuildByIdentityPageSize`, `GateSideEffectsBehindPriorVersion`, `UpstreamStateIsEnough`, `HasOneUpstreamDocument`, and the calls of `ReadsDocumentsOf<T>()` and `ReadsNoOtherMember()`.
+- **Options that only decide how a projection runs**, when the constructor sets them to a constant: `BatchSize`, `MaximumHopperSize`, `CacheLimitPerTenant`, `RebuildFlushThreshold`, `RebuildByIdentityPageSize`, `GateSideEffectsBehindPriorVersion`, `UpstreamStateIsEnough`, `HasOneUpstreamDocument`, and the calls of `ReadsDocumentsOf<T>()` and `ReadsNoOtherMember()`. Also `UseSliceIndex()`, without an argument, with `SliceIndexRetention.Full` or with `SliceIndexRetention.ForParking(TimeSpan.FromDays(30))`, and `KeepEverything()` and `CarryOverFromPreviousVersion()` after it.
 
-Any other statement in a constructor counts as a change to the class, and the answer is *Re-fold*. That includes options that could change what is stored, such as `EnableDocumentTrackingByIdentity`, `TeardownDataOnRebuild` or the place a projection starts from. It also includes a runtime option inside an `if`, or one that is set to the result of a method.
+Any other statement in a constructor counts as a change to the class, and the answer is *Re-fold*. That includes options that could change what is stored, such as `EnableDocumentTrackingByIdentity`, `TeardownDataOnRebuild`, `RerunCustomGroupingOnReplay()` or the place a projection starts from. It also includes a runtime option inside an `if`, or one that is set to the result of a method.
 
 ### No database
 

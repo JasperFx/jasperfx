@@ -68,7 +68,11 @@ internal static class ProjectionCodeHashAnalyzer
     // The same for its methods: statements about what the projection reads. Each is a component of its own as well
     private static readonly HashSet<string> RuntimeCalls = new(StringComparer.Ordinal)
     {
-        "ReadsDocumentsOf", "ReadsNoOtherMember"
+        "ReadsDocumentsOf", "ReadsNoOtherMember",
+
+        // jasperfx#1571: keeping a slice index, and for how long. RerunCustomGroupingOnReplay() isn't here, because a
+        // replay can then give an identity other events
+        "UseSliceIndex", "KeepEverything", "CarryOverFromPreviousVersion"
     };
 
     // Mirrors ProjectionDefinitions.IsFrameworkAssembly in JasperFx.Events: assemblies whose projection base classes
@@ -233,7 +237,7 @@ internal static class ProjectionCodeHashAnalyzer
         components.Add(new KeyValuePair<string, string>(ClassComponent, Hash(rest)));
         components.Sort((x, y) => string.CompareOrdinal(x.Key, y.Key));
 
-        return new ProjectionCodeHashInfo(MetadataFullName(type), components, documents);
+        return new ProjectionCodeHashInfo(MetadataFullName(type), components, documents, apart is { ReadsVersion: true });
     }
 
     /// <summary>
@@ -284,8 +288,8 @@ internal static class ProjectionCodeHashAnalyzer
     /// </summary>
     private static ApartFromTheClass FindApart(INamedTypeSymbol type, Compilation compilation, CancellationToken ct)
     {
-        var apart = new ApartFromTheClass();
         var readsVersion = ReadsItsVersion(type, compilation, ct);
+        var apart = new ApartFromTheClass(readsVersion);
         if (readsVersion)
         {
             // Then the version decides something, such as which identities an event has. What is set in this class stays
@@ -382,15 +386,33 @@ internal static class ProjectionCodeHashAnalyzer
 
         // Options.ReadsDocumentsOf<A>().ReadsDocumentsOf<B>()
         var current = expression;
-        while (current is InvocationExpressionSyntax
-               {
-                   ArgumentList.Arguments.Count: 0, Expression: MemberAccessExpressionSyntax call
-               } && RuntimeCalls.Contains(call.Name.Identifier.ValueText))
+        while (current is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax call } invocation
+               && RuntimeCalls.Contains(call.Name.Identifier.ValueText)
+               && invocation.ArgumentList.Arguments.All(x => IsRetention(x.Expression, model, ct)))
         {
             current = call.Expression;
         }
 
         return current != expression && IsOptions(current, model, ct);
+    }
+
+    /// <summary>
+    /// <c>SliceIndexRetention.Full</c>, or <c>SliceIndexRetention.ForParking(TimeSpan.FromDays(30))</c> with constants.
+    /// </summary>
+    private static bool IsRetention(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        if (expression is InvocationExpressionSyntax forParking)
+        {
+            var arguments = forParking.ArgumentList.Arguments;
+            if (arguments.Count != 1 || arguments[0].Expression is not InvocationExpressionSyntax window) return false;
+            if (model.GetSymbolInfo(window, ct).Symbol is not IMethodSymbol { ContainingType: { Name: "TimeSpan" } span }) return false;
+            if (span.ContainingNamespace?.ToDisplayString() != "System") return false;
+            if (!window.ArgumentList.Arguments.All(x => model.GetConstantValue(x.Expression, ct).HasValue)) return false;
+        }
+
+        return model.GetSymbolInfo(expression, ct).Symbol is IPropertySymbol { Name: "Full" } or IMethodSymbol { Name: "ForParking" }
+               && model.GetTypeInfo(expression, ct).Type is { Name: "SliceIndexRetention" } type
+               && type.ContainingNamespace?.ToDisplayString() == "JasperFx.Events.Projections";
     }
 
     /// <summary><c>Version = 2</c>, with a constant.</summary>
@@ -478,8 +500,11 @@ internal static class ProjectionCodeHashAnalyzer
         public SemanticModel Model { get; } = model;
     }
 
-    private sealed class ApartFromTheClass
+    private sealed class ApartFromTheClass(bool readsVersion)
     {
+        /// <summary>A fact that is emitted beside the hashes and is in none of them.</summary>
+        public bool ReadsVersion { get; } = readsVersion;
+
         /// <summary>What isn't hashed with the class.</summary>
         public List<SyntaxNode> Nodes { get; } = new();
 
@@ -536,7 +561,9 @@ internal static class ProjectionCodeHashAnalyzer
                 AppendLiteral(builder, component.Key);
                 builder.Append(", ");
                 AppendLiteral(builder, component.Value);
-                builder.Append(", Scheme = ").Append(Scheme).Append(")]\n");
+                builder.Append(", Scheme = ").Append(Scheme);
+                if (info.ReadsVersion && component.Key == ClassComponent) builder.Append(", ReadsVersion = true");
+                builder.Append(")]\n");
             }
         }
 
@@ -737,14 +764,18 @@ internal static class ProjectionCodeHashAnalyzer
 internal sealed class ProjectionCodeHashInfo : IEquatable<ProjectionCodeHashInfo>
 {
     public ProjectionCodeHashInfo(string typeName, List<KeyValuePair<string, string>> components,
-        List<ProjectionCodeHashInfo>? documents = null)
+        List<ProjectionCodeHashInfo>? documents = null, bool readsVersion = false)
     {
+        ReadsVersion = readsVersion;
         TypeName = typeName;
         Components = components;
         Documents = documents ?? new List<ProjectionCodeHashInfo>();
     }
 
     public string TypeName { get; }
+
+    /// <summary>Does the projection class do anything with its version, or could it?</summary>
+    public bool ReadsVersion { get; }
 
     /// <summary>Component name to hash, in ordinal order of the name.</summary>
     public List<KeyValuePair<string, string>> Components { get; }
@@ -755,7 +786,7 @@ internal sealed class ProjectionCodeHashInfo : IEquatable<ProjectionCodeHashInfo
     public bool Equals(ProjectionCodeHashInfo? other)
     {
         if (other is null) return false;
-        if (TypeName != other.TypeName || Components.Count != other.Components.Count) return false;
+        if (TypeName != other.TypeName || ReadsVersion != other.ReadsVersion || Components.Count != other.Components.Count) return false;
         if (!Documents.SequenceEqual(other.Documents)) return false;
 
         for (var i = 0; i < Components.Count; i++)

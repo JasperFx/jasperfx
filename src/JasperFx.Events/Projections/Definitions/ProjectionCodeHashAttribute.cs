@@ -69,4 +69,11 @@ public sealed class ProjectionCodeHashAttribute : Attribute
     /// reads it.
     /// </summary>
     public int Scheme { get; set; } = 1;
+
+    /// <summary>
+    /// On the <see cref="ClassComponent" /> of a projection class: the class or a base class of it does something with its
+    /// version other than setting it, or has a base class in another project where that can't be seen. No part of the
+    /// hash. See <see cref="ProjectionDefinition.ReadsVersion" />.
+    /// </summary>
+    public bool ReadsVersion { get; set; }
 }
