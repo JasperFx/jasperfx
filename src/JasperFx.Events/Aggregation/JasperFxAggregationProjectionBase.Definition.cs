@@ -30,6 +30,17 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
 
         describeIdentityRules(builder);
 
+        // Only when they are there, so nothing changes for the projections that don't make a statement
+        if (Options.SaysWhatItReads)
+        {
+            builder.Set(DefinitionKeys.ReadsDocumentsOf, Options.DocumentsRead.Count == 0
+                ? "none"
+                : string.Join(",", Options.DocumentsRead.Select(DefinitionTypeNames.For)
+                    .OrderBy(x => x, StringComparer.Ordinal)));
+        }
+
+        if (Options.UpstreamStateIsEnough) builder.Set(DefinitionKeys.UpstreamStateIsEnough, "true");
+
         builder.CodeOfProjection(GetType());
         builder.CodeOfAggregate(typeof(TDoc));
     }

@@ -119,6 +119,79 @@ public class AsyncOptions
     public RebuildStrategy? RebuildStrategy { get; set; }
 
     /// <summary>
+    /// jasperfx#1573: a promise about a member of a composite projection that uses the documents of earlier stages. It
+    /// is enough for this projection to see each of those documents once, in its final state
+    /// (<see cref="Updated{T}" />), and for one that was deleted it is enough to know that it was deleted
+    /// (<see cref="ProjectionDeleted{TDoc,TId}" />). Nothing can check this promise. The default is false, which means
+    /// that the composite is rebuilt by sequence, and that is always right.
+    /// </summary>
+    /// <remarks>
+    /// A rebuild of the composite by identity finishes one stage before it begins the next, so a later stage never sees
+    /// how an earlier document got to where it is, nor what a deleted one said. That is fine for a projection that copies
+    /// from the documents it is given or adds them up, and removes its own data when one of them goes away. It is wrong
+    /// for one that counts the changes, keeps a history of them, or keeps what it was told about a document after that
+    /// document is gone, such as a customer that keeps an order's total after the order was deleted: in a rebuild by
+    /// identity that total was never there. It is also wrong for one that reads documents of its own stage
+    /// or a later one, whether in <c>EnrichEventsAsync()</c>, in a handler or in a custom grouping. Without the statement a
+    /// composite with such a member is rebuilt by sequence, and the reason names the member. It is part of the
+    /// projection's definition (jasperfx#1575).
+    /// </remarks>
+    public bool UpstreamStateIsEnough { get; set; }
+
+    private readonly List<Type> _documentsRead = new();
+    private bool _readsNoOtherMember;
+
+    /// <summary>
+    /// jasperfx#1573, marten#5247: a statement about a member of a composite projection. It reads the documents of type
+    /// <typeparamref name="T" />, which another member writes, however it does that: <c>EnrichWith&lt;T&gt;()</c>, a load
+    /// or a query in <c>EnrichEventsAsync()</c>, in a handler, in a custom grouping, or in a helper that one of them
+    /// calls. Say it once for each type. A type that a grouping rule names, such as in
+    /// <c>Identity&lt;Updated&lt;T&gt;&gt;()</c>, is known without it.
+    /// </summary>
+    /// <remarks>
+    /// The library can't see what a projection does with a session it is given. A member that is given one and says
+    /// neither this nor <see cref="ReadsNoOtherMember" /> could read any other member, so its composite is rebuilt by
+    /// sequence, and the reason names the member. Part of the projection's definition (jasperfx#1575).
+    /// </remarks>
+    public AsyncOptions ReadsDocumentsOf<T>()
+    {
+        if (_readsNoOtherMember)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(ReadsDocumentsOf)}<{typeof(T).Name}>() contradicts {nameof(ReadsNoOtherMember)}(), which was called before.");
+        }
+
+        if (!_documentsRead.Contains(typeof(T))) _documentsRead.Add(typeof(T));
+        return this;
+    }
+
+    /// <summary>
+    /// jasperfx#1573, marten#5247: a statement about a member of a composite projection that is given a session, for its
+    /// enrichment or a custom grouping. Whatever it reads with it, no member of the composite writes, itself included.
+    /// See <see cref="ReadsDocumentsOf{T}" />.
+    /// </summary>
+    public AsyncOptions ReadsNoOtherMember()
+    {
+        if (_documentsRead.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(ReadsNoOtherMember)}() contradicts {nameof(ReadsDocumentsOf)}<{_documentsRead[0].Name}>(), which was called before.");
+        }
+
+        _readsNoOtherMember = true;
+        return this;
+    }
+
+    /// <summary>The document types of <see cref="ReadsDocumentsOf{T}" />.</summary>
+    public IReadOnlyList<Type> DocumentsRead => _documentsRead;
+
+    /// <summary>
+    /// Did the projection say what it reads of other members, with <see cref="ReadsDocumentsOf{T}" /> or
+    /// <see cref="ReadsNoOtherMember" />?
+    /// </summary>
+    public bool SaysWhatItReads => _readsNoOtherMember || _documentsRead.Count > 0;
+
+    /// <summary>
     /// jasperfx#1321: how many identities a <see cref="Projections.RebuildStrategy.ByIdentity" /> rebuild loads, folds
     /// and commits together. The default is 100.
     /// </summary>
