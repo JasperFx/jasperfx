@@ -8,8 +8,10 @@ public sealed record ProjectionCopySnapshot(
     IReadOnlyList<ProjectionCopyRecord> Records,
     IReadOnlyList<ProjectionCopyShard> Shards)
 {
+    /// <summary>The record of a projection version. Versions 0, which a composite has by default, and 1 are the same.</summary>
     public ProjectionCopyRecord? Find(string projectionName, uint version)
-        => Records.FirstOrDefault(x => x.ProjectionName == projectionName && x.Version == version);
+        => Records.FirstOrDefault(x => x.ProjectionName == projectionName &&
+                                       ProjectionCopyRecord.IsSameVersion(x.Version, version));
 }
 
 /// <summary>

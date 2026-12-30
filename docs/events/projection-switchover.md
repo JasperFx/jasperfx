@@ -81,13 +81,18 @@ Use it when no person has to look at the result first, for example in a test env
 
 ## Side effects
 
-Every event has its side effects exactly once. That goes for messages, for events a projection raises in `RaiseSideEffects()`, and for async listeners.
+A switchover neither repeats a side effect nor leaves one out. Side effects are everything a projection does beside its own documents: messages it publishes, events it raises and other documents it stores in `RaiseSideEffects()`, and async listeners of the store.
 
 - **While the copy is built and follows**, only the live projection has side effects. The copy has none.
 - **During the switch** both stand still at the same position. Everything up to there has had its side effects.
 - **After the switch** the projection goes on with the next event, and has side effects again.
 - **When a switch is refused** or fails, the live projection goes on from where it stopped. Nothing is skipped or repeated.
+- **When a node crashes**, at any point of this, the next node goes on from the stored position. A switch that had not been committed didn't happen.
 - **Going back** works the same way. The old tables catch up without side effects.
+
+The switch is safe because of the position. The live projection moves it in the same transaction as the documents and the events it raises, and the switch only happens when the copy is at exactly that position. So the first event after the switch is always the first one that hasn't had its side effects. Messages are as reliable as the outbox they go through, as without a switchover.
+
+Events that the projection raised are ordinary events in the stream. The copy applies them like any other, and doesn't raise them again.
 
 ::: warning
 A side effect that is new in the new code is never raised for history. The copy applies the old events without side effects, and the live projection has them only for events that it processes with the new code. If the past needs them too, raise them yourself.
@@ -194,6 +199,19 @@ The copy has what the projection makes of the events, and nothing else:
 - **Documents that it deleted itself** come back. The store compares the ids of both sets of documents once when the copy is ready, and reports the difference (`documents-only-in-copy`). `CompareDocumentsAsync()` does it at any time.
 
 If the application writes to a projection's documents directly, don't use a switchover for it.
+
+## Nodes on an older version
+
+A node on a version of the event store from before switchovers, or with the feature turned off, doesn't know that there is one. It can't damage anything, but it can hold things up:
+
+| When | What happens |
+|---|---|
+| The copy is built | The old node goes on as before, side effects included. A shard that runs there has no copy, so the switchover isn't ready and says `not-reported` with the name of the shard |
+| A shard moves to the old node during a switch | The switch is refused, or runs out of time, and the projection goes on |
+| After the first switch | The database refuses the old node's writes to this projection, because it can't know which tables are live. Nothing of the refused batch is stored and none of its side effects happen. The shard fails there with an error, and stands still until a node with the feature on runs it |
+| Somebody rebuilds the projection on an old node | Before a switch the live tables are rebuilt, and the switchover is ready again when they have caught up. After a switch the rebuild is refused like any other write |
+
+So get every node onto the same version, with the feature on, before you start. After a switch **don't roll back** to a version without switchovers, and don't turn the feature off: the projection would stand still. That is still so after you went back to the old tables or dropped them.
 
 ## Good to know
 

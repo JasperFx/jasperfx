@@ -35,9 +35,9 @@ public partial class InMemoryDocumentStore
     {
     }
 
-    private InMemoryDocumentStore(InMemoryDocumentStore live, IReadOnlySet<Type> ownRoots)
+    private InMemoryDocumentStore(InMemoryDocumentStore live, IReadOnlySet<Type> ownRoots, bool isCopy = true)
     {
-        _isCopy = true;
+        _isCopy = isCopy;
 
         _documents = new(live._documents, x => ownRoots.Contains(x.Type));
         _metadata = new(live._metadata, x => ownRoots.Contains(x.Root));
@@ -114,6 +114,13 @@ public partial class InMemoryDocumentStore
     /// </summary>
     internal Func<ProjectionSwitchRequest, bool, Task>? DuringProjectionSwitch { get; set; }
 
+    /// <summary>
+    /// For tests: the same data, for a process on a version that knows nothing of switchovers. It doesn't read their
+    /// record, and its batches carry no generation.
+    /// </summary>
+    internal InMemoryDocumentStore ForOlderVersion()
+        => new(this, new HashSet<Type>(), false) { MessageOutbox = MessageOutbox };
+
     /// <summary>For tests: awaited after the switch committed, before the caller hears of it.</summary>
     internal Func<ProjectionSwitchRequest, Task>? AfterProjectionSwitch { get; set; }
 
@@ -135,10 +142,13 @@ public partial class InMemoryDocumentStore
         return names.Max(x => _generations.GetValueOrDefault(x.Identity));
     }
 
+    // A composite has version 0 by default, and its rows are read back with version 1
+    private static bool isSameVersion(uint one, uint other) => Math.Max(1, one) == Math.Max(1, other);
+
     private bool tryFindVersion(string name, uint version,
         out IProjectionSource<IInMemoryDocumentSession, IInMemoryQuerySession>? source)
     {
-        source = Projections.All.FirstOrDefault(x => x.Name == name && x.Version == version);
+        source = Projections.All.FirstOrDefault(x => x.Name == name && isSameVersion(x.Version, version));
         return source != null;
     }
 
@@ -154,7 +164,7 @@ public partial class InMemoryDocumentStore
         var rows = new Dictionary<string, (ShardName, long)>();
         foreach (var (key, row) in _progression)
         {
-            if (!ShardName.TryParse(key, out var name) || name!.Name != projectionName || name.Version != version) continue;
+            if (!ShardName.TryParse(key, out var name) || name!.Name != projectionName || !isSameVersion(name.Version, version)) continue;
             if (row.Sequence == 0 || ShardLayout.IsFence(row.Sequence)) continue;
             rows[name.ForLive().Identity] = (name.ForLive(), row.Sequence);
         }
@@ -169,7 +179,7 @@ public partial class InMemoryDocumentStore
             var copy = member.Name + ShardName.CopySuffix;
             foreach (var key in _progression.Keys
                          .Where(x => ShardName.TryParse(x, out var name) && name!.Name == copy &&
-                                     name.Version == member.Version).ToArray())
+                                     isSameVersion(name.Version, member.Version)).ToArray())
             {
                 _progression.Remove(key);
             }
@@ -178,7 +188,7 @@ public partial class InMemoryDocumentStore
 
             // Of a copy that was built by identity. One that is left would tell the next copy that identities are done.
             foreach (var key in _rebuildPlans.Keys.Where(x => ShardName.TryParse(x, out var name) && name!.Name == copy &&
-                                                              name.Version == member.Version).ToArray())
+                                                              isSameVersion(name.Version, member.Version)).ToArray())
             {
                 _rebuildPlans.Remove(key);
             }
@@ -466,10 +476,9 @@ public partial class InMemoryDocumentStore
 
         private void findParked(ProjectionCopyRecord record, List<ProjectionCopyProblem> problems)
         {
-            var names = record.Members.Select(x => (x.Name, x.Version))
-                .Append((record.ProjectionName, record.Version)).ToHashSet();
+            var names = record.Members.Append(new ProjectionCopyMember(record.ProjectionName, record.Version)).ToArray();
             foreach (var parked in store._parked.Values
-                         .Where(x => names.Contains((x.ProjectionName, x.ProjectionVersion)))
+                         .Where(x => names.Any(n => n.Name == x.ProjectionName && isSameVersion(n.Version, x.ProjectionVersion)))
                          .GroupBy(x => ShardName.Compose(x.ProjectionName, x.ShardKey, version: x.ProjectionVersion).Identity))
             {
                 problems.Add(new ProjectionCopyProblem(ProjectionCopyCodes.ParkedIdentities,

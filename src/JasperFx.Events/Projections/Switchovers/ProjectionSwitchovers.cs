@@ -538,7 +538,7 @@ public sealed class ProjectionSwitchovers
         ArgumentException.ThrowIfNullOrEmpty(projectionName);
 
         var registered = _store.RegisteredShardNames(includeCompositeMembers: false)
-            .Where(x => x.Name.EqualsIgnoreCase(projectionName) && (version == null || x.Version == version))
+            .Where(x => x.Name.EqualsIgnoreCase(projectionName) && (version == null || ProjectionCopyRecord.IsSameVersion(x.Version, version.Value)))
             .Select(x => (x.Name, x.Version)).Distinct().ToArray();
 
         if (registered.Length == 0 && mayBeUnregistered) return new Target(projectionName, version ?? 1, null);

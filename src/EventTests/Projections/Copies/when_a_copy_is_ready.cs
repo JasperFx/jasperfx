@@ -164,6 +164,24 @@ public class when_a_copy_is_ready
     }
 
     [Fact]
+    public async Task a_composite_without_a_version_of_its_own()
+    {
+        // It has version 0. Its rows are read back by name, which gives them version 1.
+        theRecord = theRecord with { Version = 0 };
+        theLiveRows.Clear();
+        theCopyRows.Clear();
+        theReports.Clear();
+        ShardName.TryParse(new ShardName("Orders", ShardName.All, 0, "red").Identity, out var name).ShouldBeTrue();
+        theLiveRows.Add(new ProjectionPosition(name!, 100));
+
+        (await reasonsAsync()).ShouldBe(["red: not-reported"]);
+        (await ProjectionCopyReadiness.ReadExpectedAsync(theDatabase, theRecord, Token)).Positions.Single().Sequence.ShouldBe(100);
+        theRecord.IsFor(name!).ShouldBeTrue();
+        theSnapshot.Find("Orders", 1).ShouldBe(theRecord);
+        theSnapshot.Find("Orders", 2).ShouldBeNull();
+    }
+
+    [Fact]
     public async Task a_live_shard_that_was_set_back()
     {
         theCopyRows[0] = theCopyRows[0] with { Sequence = 101 };

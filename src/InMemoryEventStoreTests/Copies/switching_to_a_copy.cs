@@ -239,7 +239,7 @@ public class switching_a_composite : switching_to_a_copy
 
     protected override void Configure(InMemoryProjectionGraph projections)
     {
-        var composite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Everything") { Version = 1 };
+        var composite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Everything");
         theProjection.Lifecycle = ProjectionLifecycle.Async;
         composite.StageFor(1).Add(theProjection);
         composite.StageFor(2).Add(new CopiedTotalProjection { Lifecycle = ProjectionLifecycle.Async });

@@ -261,9 +261,9 @@ internal static class ProjectionCopyReadiness
     public static async Task<IReadOnlyList<ParkedShardCount>> ParkedCountsAsync(IEventDatabase database,
         ProjectionCopyRecord record, CancellationToken token)
     {
-        var members = record.WithMembers().Select(x => (x.Name, x.Version)).ToHashSet();
+        var members = record.WithMembers().Select(x => (x.Name, ProjectionCopyRecord.RowVersion(x.Version))).ToHashSet();
         return (await database.FetchParkedCountsAsync(null, token).ConfigureAwait(false))
-            .Where(x => members.Contains((x.ProjectionName, x.ProjectionVersion))).ToArray();
+            .Where(x => members.Contains((x.ProjectionName, ProjectionCopyRecord.RowVersion(x.ProjectionVersion)))).ToArray();
     }
 
     public static ProjectionCopyProblem Parked(ShardName shard, int count)
@@ -283,7 +283,8 @@ internal static class ProjectionCopyReadiness
     /// <summary>The live rows that have to be switched: those with progress, without the fence of a split projection.</summary>
     public static IEnumerable<ProjectionPosition> LivePositions(ProjectionCopyRecord record,
         IEnumerable<ProjectionPosition> positions)
-        => positions.Where(x => x.Sequence > 0 && !ShardLayout.IsFence(x.Sequence) && x.Name.Version == record.Version &&
+        => positions.Where(x => x.Sequence > 0 && !ShardLayout.IsFence(x.Sequence) &&
+                                ProjectionCopyRecord.IsSameVersion(x.Name.Version, record.Version) &&
                                 x.Name.Name == record.ProjectionName);
 
     public static IReadOnlyList<ProjectionCopyProblem> NotReady(ProjectionCopyRecord record,
@@ -351,7 +352,7 @@ internal static class ProjectionCopyReadiness
             if (shard.CopyPosition > shard.LivePosition)
             {
                 add(ProjectionCopyCodes.NotSamePosition,
-                    $"The copy is at {shard.CopyPosition}, ahead of the live shard at {shard.LivePosition}, so the live shard was set back. Abandon the switchover.");
+                    $"The copy is at {shard.CopyPosition}, ahead of the live shard at {shard.LivePosition}, so the live shard was set back, for example by a rebuild on a node that doesn't know of the switchover. It is ready again when the live shard has caught up.");
             }
         }
 

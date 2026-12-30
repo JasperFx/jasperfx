@@ -366,7 +366,7 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
         public void AddCompositeProjection(string name, Action<IComplianceCompositeBuilder> configure)
         {
-            var composite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>(name) { Version = 1 };
+            var composite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>(name);
             configure(new CompositeBuilder(composite));
             store.Projections.Add(composite, ProjectionLifecycle.Async);
         }

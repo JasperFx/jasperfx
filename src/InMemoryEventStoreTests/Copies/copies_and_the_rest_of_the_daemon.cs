@@ -207,7 +207,7 @@ public class members_of_a_composite : CopiedTrips
             typeof(Guid), typeof(IInMemoryDocumentSession), typeof(IInMemoryQuerySession));
         withServices.Lifecycle = ProjectionLifecycle.Async;
 
-        var composite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Everything") { Version = 1 };
+        var composite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Everything");
         composite.Options.BatchSize = 5;
         theProjection.Lifecycle = ProjectionLifecycle.Async;
         composite.StageFor(1).Add(theProjection);
@@ -257,7 +257,7 @@ public class composites_that_have_no_copy : CopiedTrips
 
     protected override void Configure(InMemoryProjectionGraph projections)
     {
-        theComposite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Everything") { Version = 1 };
+        theComposite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Everything");
         theProjection.Lifecycle = ProjectionLifecycle.Async;
         theComposite.StageFor(1).Add(theProjection);
         projections.Add(theComposite, ProjectionLifecycle.Async);
@@ -279,7 +279,7 @@ public class composites_that_have_no_copy : CopiedTrips
     [Fact]
     public async Task one_inside_another()
     {
-        var inner = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Inner") { Version = 1 };
+        var inner = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Inner");
         inner.StageFor(1).Add(new CopiedTotalProjection { Lifecycle = ProjectionLifecycle.Async });
         theComposite.StageFor(2).Add(inner);
 
@@ -351,7 +351,7 @@ public class a_copy_of_a_composite_that_skips_an_event : CopiedTrips
         theProjection.Options.CacheLimitPerTenant = 100;
         theProjection.Lifecycle = ProjectionLifecycle.Async;
 
-        var composite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Everything") { Version = 1 };
+        var composite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Everything");
         composite.Options.BatchSize = 12;
         composite.StageFor(1).Add(theProjection);
         composite.StageFor(2).Add(new CopiedTotalProjection { Lifecycle = ProjectionLifecycle.Async });

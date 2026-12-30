@@ -185,7 +185,15 @@ public sealed record ProjectionCopyRecord
         => JsonSerializer.Deserialize(json, ProjectionCopyJson.Default.ProjectionCopyRecord)
            ?? throw new FormatException("This is not the record of a projection's copy.");
 
-    internal bool IsFor(ShardName shard) => shard.Version == Version && shard.ForLive().Name == ProjectionName;
+    internal bool IsFor(ShardName shard) => IsSameVersion(shard.Version, Version) && shard.ForLive().Name == ProjectionName;
+
+    /// <summary>
+    ///     A composite has version 0 as long as nobody gives it another. The names of its rows don't show that, so they are
+    ///     read back with version 1.
+    /// </summary>
+    internal static bool IsSameVersion(uint one, uint other) => RowVersion(one) == RowVersion(other);
+
+    internal static uint RowVersion(uint version) => Math.Max(1, version);
 
     /// <summary>The names and versions that have progression rows: the projection, and a composite's members.</summary>
     internal IEnumerable<ProjectionCopyMember> WithMembers()
@@ -242,6 +250,7 @@ public sealed record ProjectionCopyShard
     /// <summary>The switch this report belongs to, while there is one.</summary>
     public Guid? SwitchId { get; init; }
 
+    [JsonConverter(typeof(ProjectionCopyStageConverter))]
     public ProjectionCopyStage Stage { get; init; }
 
     /// <summary>The last committed position of the live shard.</summary>
@@ -357,3 +366,20 @@ public static class ProjectionCopyCodes
 [JsonSerializable(typeof(ProjectionSwitchoverStatus[]))]
 [JsonSerializable(typeof(ProjectionSwitchoverResult[]))]
 internal sealed partial class ProjectionCopyJson : JsonSerializerContext;
+
+/// <summary>
+///     During a rolling deployment a node reads the reports of nodes on a later version. A stage it doesn't know counts as
+///     <see cref="ProjectionCopyStage.Waiting" />, so the copy isn't ready. Failing to read it would keep every live shard
+///     of this node from starting, because each start reads the reports.
+/// </summary>
+internal sealed class ProjectionCopyStageConverter : JsonConverter<ProjectionCopyStage>
+{
+    public override ProjectionCopyStage Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        => reader.TokenType == JsonTokenType.String && Enum.TryParse<ProjectionCopyStage>(reader.GetString(), out var stage) &&
+           Enum.IsDefined(stage)
+            ? stage
+            : ProjectionCopyStage.Waiting;
+
+    public override void Write(Utf8JsonWriter writer, ProjectionCopyStage value, JsonSerializerOptions options)
+        => writer.WriteStringValue(value.ToString());
+}
