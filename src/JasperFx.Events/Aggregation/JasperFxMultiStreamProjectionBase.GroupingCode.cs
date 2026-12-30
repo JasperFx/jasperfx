@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using JasperFx.Core.Reflection;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Projections.Definitions;
 
@@ -27,7 +28,16 @@ public abstract partial class JasperFxMultiStreamProjectionBase<TDoc, TId, TOper
 
     private (bool, long, string) computeGroupingCode()
     {
+        var definition = DescribeGrouping();
+        return definition.Code == ProjectionCodeVisibility.Visible
+            ? (true, GroupingCode.HashOf(definition), string.Empty)
+            : (false, 0, string.Join("; ", definition.CodeNotes));
+    }
+
+    internal ProjectionDefinition DescribeGrouping()
+    {
         var builder = new ProjectionDefinitionBuilder(Name, Version);
+        builder.Set(DefinitionKeys.Identity, GroupingCode.IdentityOf(typeof(TId)));
         describeIdentityRules(builder);
         builder.CodeOfProjection(GetType());
 
@@ -42,23 +52,35 @@ public abstract partial class JasperFxMultiStreamProjectionBase<TDoc, TId, TOper
         if (StreamType != null) builder.Set(DefinitionKeys.StreamTypeFilter, DefinitionTypeNames.For(StreamType));
         if (IncludeArchivedEvents) builder.Set(DefinitionKeys.IncludeArchived, "true");
 
-        var definition = builder.Build();
-        if (definition.Code != ProjectionCodeVisibility.Visible)
-        {
-            return (false, 0, string.Join("; ", definition.CodeNotes));
-        }
-
-        return (true, GroupingCode.HashOf(definition), string.Empty);
+        return builder.Build();
     }
 }
 
 internal static class GroupingCode
 {
+    /// <summary>An identity's type, and the type of the value in a strong-typed id, which is what an index holds.</summary>
+    public static string IdentityOf(Type type)
+    {
+        var name = DefinitionTypeNames.For(type);
+        return StrongTypedIdResolver.TryResolve(type, out var info, StrongTypedIdStyle.AnyType)
+            ? $"{name} of {DefinitionTypeNames.For(info.SimpleType)}"
+            : name;
+    }
+
     /// <summary>
     /// A positive hash of what decides who gets an event. Not the handlers: what they do with an event has nothing to do
     /// with that.
     /// </summary>
     public static long HashOf(ProjectionDefinition definition)
+    {
+        var hash = BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(Encoding.UTF8.GetBytes(TextOf(definition)))) &
+                   long.MaxValue;
+
+        // 0 marks an index whose rows are not known to come from one grouping
+        return Math.Max(hash, 1);
+    }
+
+    public static string TextOf(ProjectionDefinition definition)
     {
         var text = new StringBuilder();
         text.Append(definition.Scheme);
@@ -69,10 +91,6 @@ internal static class GroupingCode
             text.Append('\n').Append(key).Append('=').Append(value);
         }
 
-        var hash = BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString()))) &
-                   long.MaxValue;
-
-        // 0 marks an index whose rows are not known to come from one grouping
-        return Math.Max(hash, 1);
+        return text.ToString();
     }
 }
