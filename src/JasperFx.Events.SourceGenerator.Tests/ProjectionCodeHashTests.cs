@@ -272,6 +272,47 @@ line two"";
             .ShouldBe(before["App.OrderSummaryProjection|Apply(OrderShipped, OrderSummary)"]);
     }
 
+    // jasperfx#1571: a slice index holds what the grouping answered, so its rows are only good for the same grouping
+    private const string Grouper = Events + @"
+public class OrderGrouper : IJasperFxAggregateGrouper<Guid, IQuery>
+{
+    public Task Group(IQuery session, IReadOnlyList<IEvent> events, IEventGrouping<Guid> grouping)
+    {
+        grouping.AddEvents<OrderPlaced>(e => e.OrderId, events);
+        return Task.CompletedTask;
+    }
+}
+";
+
+    private static readonly string GrouperInScope = Grouper.Replace("using JasperFx.Events.Projections;",
+        "using JasperFx.Events.Projections;\nusing JasperFx.Events.Grouping;");
+
+    [Fact]
+    public void a_custom_grouping_is_hashed_as_a_class()
+    {
+        var before = parse(hashesFor(GrouperInScope));
+        before.Keys.ShouldBe(["App.OrderGrouper|class"]);
+
+        parse(hashesFor(GrouperInScope.Replace("e => e.OrderId, events", "e => Guid.Empty, events")))
+            ["App.OrderGrouper|class"].ShouldNotBe(before["App.OrderGrouper|class"]);
+    }
+
+    [Fact]
+    public void enriching_and_side_effects_are_told_apart_from_the_class_that_groups()
+    {
+        string withHooks(string enrich, string raise) => ProjectionClass.Replace("    public void Apply(OrderShipped e, OrderSummary summary)",
+            $"    public override Task EnrichEventsAsync(SliceGroup<OrderSummary, Guid> group, IQuery query, System.Threading.CancellationToken token) {{ {enrich} }}\n" +
+            $"    public override ValueTask RaiseSideEffects(IOps operations, IEventSlice<OrderSummary> slice) {{ {raise} }}\n" +
+            "    public void Apply(OrderShipped e, OrderSummary summary)");
+
+        var before = parse(hashesFor(withHooks("return Task.CompletedTask;", "return default;")));
+        var after = parse(hashesFor(withHooks("return Task.FromResult(1);", "return new ValueTask();")));
+
+        after["App.OrderSummaryProjection|class"].ShouldBe(before["App.OrderSummaryProjection|class"]);
+        after.Where(x => before[x.Key] != x.Value).Select(x => x.Key.Split('|', '(')[1])
+            .OrderBy(x => x, StringComparer.Ordinal).ShouldBe(["EnrichEventsAsync", "RaiseSideEffects"]);
+    }
+
     [Fact]
     public void a_new_member_of_a_self_aggregating_type_changes_the_class()
     {

@@ -135,6 +135,15 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 }, token).ConfigureAwait(false);
             }
 
+            // After an interruption the rows from before it are still there, so the index only counts as written by
+            // today's grouping if those were too
+            if (position > 0 && start != null &&
+                await _database.FetchEventRangeMarkAsync(groupingKey, shard.TenantId, token).ConfigureAwait(false) !=
+                grouping)
+            {
+                grouping = 0;
+            }
+
             await _database.SetEventRangeMarkAsync(groupingKey, shard.TenantId, grouping, token).ConfigureAwait(false);
 
             start = Math.Max(position, 0);

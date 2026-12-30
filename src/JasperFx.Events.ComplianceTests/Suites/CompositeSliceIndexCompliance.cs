@@ -85,17 +85,12 @@ public abstract class CompositeSliceIndexCompliance<TFixture, TOperations, TQuer
     }
 
     private async Task<long[]> indexedAsync(string member, Guid tally)
-        => (await Store.LoadEventsForIdentityAsync(await theDatabaseAsync(), new IdentityEventLoadRequest
+        => (await Store.LoadEventsForIdentityAsync(await theDatabaseAsync(), new IdentityEventLoadRequest(
+            IdentityEventSource.SliceIndex, StorageConstants.DefaultTenantId, tally, 0, long.MaxValue, 1000)
         {
-            Source = IdentityEventSource.SliceIndex,
             ProjectionName = member,
             ProjectionVersion = 1,
-            TenantId = StorageConstants.DefaultTenantId,
-            Identity = tally,
-            IdentityValue = tally,
-            EventTypes = [typeof(TallyTicked)],
-            Ceiling = long.MaxValue,
-            Limit = 1000
+            EventTypes = [typeof(TallyTicked)]
         }, Cancellation)).Select(x => x.Sequence).ToArray();
 
     private async Task<long?> startAsync(string member) => await (await theDatabaseAsync())

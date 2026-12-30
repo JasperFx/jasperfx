@@ -204,6 +204,13 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
     internal static async Task<RebuildStrategyDecision> AgainstSliceIndexAsync(RebuildStrategyDecision decision,
         IHasIdentitySources projection, ShardName shard, IEventDatabase database, CancellationToken token)
     {
+        // Its rows are in the default tenant, together with those of every other tenant
+        if (shard.TenantId != null && projection.IdentitySources is { AcrossTenants: true })
+        {
+            return fallBack(
+                "The projection groups across tenants, so the slice index can't tell which rows belong to one tenant's rebuild.");
+        }
+
         var start = await database.FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, token)
             .ConfigureAwait(false);
 
