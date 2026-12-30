@@ -28,6 +28,8 @@ public partial class CompositeProjection<TOperations, TQuerySession> : IRebuiltW
             return $"With {nameof(KeepUnchangedMembers)} some members stay as they are, and a rebuild by identity rebuilds all of them.";
         }
 
+        if (whyStagesDontAllowIt() is { } order) return order;
+
         var members = new List<(int Stage, string Name, ICompositeMember Member, AsyncOptions Options)>();
         foreach (var stage in stagesInOrder())
         {
@@ -113,6 +115,13 @@ public partial class CompositeProjection<TOperations, TQuerySession> : IRebuiltW
             ? null
             : $"Its member '{name}' {readsEarlier}. In a rebuild by identity it sees each of those documents once and finished, not every state it went through. If that is enough for it, say so with {nameof(AsyncOptions.UpstreamStateIsEnough)} on the member's options.";
     }
+
+    // What is an earlier stage, here and in everything that follows, is the number of the stage. This makes sure that the
+    // number says when it runs.
+    private string? whyStagesDontAllowIt()
+        => StagesRunOutOfOrder() is { } stages
+            ? $"Its stages run in the order they were registered in ({string.Join(", ", stages)}), which isn't the order of their numbers. Register them in the order of their numbers, and then rebuild the composite if the documents of a member depend on the order."
+            : null;
 
     // The order the composite runs them in
     private IEnumerable<ProjectionStage<TOperations, TQuerySession>> stagesInOrder()

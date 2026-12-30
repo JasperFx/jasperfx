@@ -71,6 +71,9 @@ public abstract class CompositeSliceIndexCompliance<TFixture, TOperations, TQuer
 
     private IEventStore<TOperations, TQuerySession> Store => (IEventStore<TOperations, TQuerySession>)EventStore;
 
+    // A store may give every member the version of its composite
+    private uint versionOf(string member) => EventStore.RegisteredShardNames(true).First(x => x.Name == member).Version;
+
     private async Task<IEventDatabase> theDatabaseAsync() => (await EventStore.AllDatabases()).First();
 
     private async Task<long> tickAsync(params Guid[] tallies)
@@ -89,12 +92,12 @@ public abstract class CompositeSliceIndexCompliance<TFixture, TOperations, TQuer
             IdentityEventSource.SliceIndex, StorageConstants.DefaultTenantId, tally, 0, long.MaxValue, 1000)
         {
             ProjectionName = member,
-            ProjectionVersion = 1,
+            ProjectionVersion = versionOf(member),
             EventTypes = [typeof(TallyTicked)]
         }, Cancellation)).Select(x => x.Sequence).ToArray();
 
     private async Task<long?> startAsync(string member) => await (await theDatabaseAsync())
-        .FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(member, 1), null, Cancellation);
+        .FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(member, versionOf(member)), null, Cancellation);
 
     private async Task bothMembersHaveAsync(Guid tally, params long[] sequences)
     {
@@ -137,7 +140,7 @@ public abstract class CompositeSliceIndexCompliance<TFixture, TOperations, TQuer
         var database = await theDatabaseAsync();
         foreach (var name in new[] { TallyName, FollowerName })
         {
-            await database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(name, 1), null, first, Cancellation);
+            await database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(name, versionOf(name)), null, first, Cancellation);
         }
 
         await StopDaemonAsync();
@@ -194,7 +197,7 @@ public abstract class CompositeSliceIndexCompliance<TFixture, TOperations, TQuer
         }
 
         // What an earlier run left, about an index that began later
-        await database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(TallyName, 1), null, first, Cancellation);
+        await database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(TallyName, versionOf(TallyName)), null, first, Cancellation);
 
         var second = await tickAsync(tally);
         await StartDaemonAsync();

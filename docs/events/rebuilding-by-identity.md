@@ -186,7 +186,8 @@ Always with a reason that names the member, before anything is removed:
 - A member is given a session and declares nothing.
 - A member declares that it reads documents of its own type, of its own stage or of a later stage.
 - A member uses documents of an earlier stage and doesn't declare `UpstreamStateIsEnough`.
-- `KeepUnchangedMembers()` is on.
+- `KeepUnchangedMembers` is on.
+- The stages were registered in another order than that of their numbers, such as stage 3 before stage 2. They run in the order of registration, and the daemon logs a warning.
 
 ### When a declaration is wrong
 
