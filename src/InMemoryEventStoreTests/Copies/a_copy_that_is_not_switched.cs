@@ -6,6 +6,7 @@ using JasperFx.Events.InMemory;
 using JasperFx.Events.InMemory.Projections;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Projections.Switchovers;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Shouldly;
 
 namespace InMemoryEventStoreTests.Copies;
@@ -248,6 +249,28 @@ public class a_copy_that_is_not_switched : CopiedTrips
 
         // The copy did not skip it, so now the document has it
         await AssertEveryEventCountedOnceAsync();
+    }
+
+    [Fact]
+    public async Task the_health_checks_see_only_the_live_side()
+    {
+        await aReadyCopyAsync();
+        theProjection.Poisoned[theTrips[0]] = true;
+        await AppendAsync(theTrips[0], new TripPoisoned());
+        await WaitForAsync(async () => (await StatusAsync()).NotReady.Any(x => x.Code == ProjectionCopyCodes.ParkedIdentities),
+            "the parked identity is in the status");
+
+        // The copy failed at the same event, or is about to
+        var parked = await new ParkedIdentityHealthCheck(
+                _ => ValueTask.FromResult<IReadOnlyList<IEventDatabase>>([TheDatabase]),
+                _ => ValueTask.FromResult<IReadOnlyList<IProjectionDaemon>>([Nodes.Single()]))
+            .CheckHealthAsync(new HealthCheckContext());
+        parked.Status.ShouldBe(HealthStatus.Degraded);
+        parked.Description!.ShouldStartWith("1 projection identity is parked");
+        parked.Description!.ShouldNotContain("~copy");
+
+        (await HighWaterMarkHealthCheck.ObserveFromProgressionAsync(TheDatabase, default))
+            .Single().ShardName.ShouldBe(ShardState.HighWaterMark);
     }
 
     [Fact]
