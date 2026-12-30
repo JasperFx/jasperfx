@@ -176,7 +176,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     public ErrorHandlingOptions ErrorOptions { get; private set; } = new();
 
     /// <inheritdoc />
-    public long StorageGeneration { get; private set; }
+    public long StorageGeneration { get; internal set; }
 
     public async Task ReportCriticalFailureAsync(Exception ex, long lastProcessed)
     {

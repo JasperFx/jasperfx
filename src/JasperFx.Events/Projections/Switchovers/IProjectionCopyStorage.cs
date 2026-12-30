@@ -1,4 +1,4 @@
-namespace JasperFx.Events.Projections.Copies;
+namespace JasperFx.Events.Projections.Switchovers;
 
 /// <summary>
 ///     Every record and report of one database, and the time by that database's clock.
@@ -88,7 +88,7 @@ public interface IProjectionCopyStorage
     ///     still in the copy, and come back with a switch: <see cref="ProjectionCopyCodes.DocumentsOnlyInCopy" />, with
     ///     <see cref="ProjectionCopyProblem.NeedsPerson" />. Returns notices only. It can take minutes, so it is never
     ///     called while live shards are held, and it is cancelled after
-    ///     <see cref="ProjectionCopyOptions.CompareDocumentsTimeout" />.
+    ///     <see cref="SwitchoverOptions.CompareDocumentsTimeout" />.
     /// </summary>
     Task<ProjectionCopyCheck> CompareDocumentsAsync(ProjectionCopyRecord record, CancellationToken token)
         => Task.FromResult(ProjectionCopyCheck.Clean);

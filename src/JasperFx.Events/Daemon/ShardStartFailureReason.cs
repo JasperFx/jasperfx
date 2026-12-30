@@ -111,7 +111,7 @@ public enum ShardStartFailureReason
     /// <summary>
     ///     The projection's tables are being switched right now (jasperfx#1572), on this node or on another one. The
     ///     shard starts by itself when that is done or given up, which takes a few seconds and has a time limit
-    ///     (<see cref="Projections.Copies.ProjectionCopyOptions.CatchUpTimeout" />). Not a failure.
+    ///     (<see cref="Projections.Switchovers.SwitchoverOptions.CatchUpTimeout" />). Not a failure.
     /// </summary>
     Switching
 }

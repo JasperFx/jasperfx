@@ -1,13 +1,13 @@
-namespace JasperFx.Events.Projections.Copies;
+namespace JasperFx.Events.Projections.Switchovers;
 
 /// <summary>
-///     How a copy of a projection's tables is built and switched to (jasperfx#1572).
+///     How a projection switches over to a new copy of its tables (jasperfx#1572).
 /// </summary>
-public sealed class ProjectionCopyOptions
+public sealed class SwitchoverOptions
 {
     public const long DefaultMaxGap = 1000;
     public static readonly TimeSpan DefaultCatchUpTimeout = TimeSpan.FromSeconds(30);
-    public static readonly TimeSpan DefaultSwitchTimeout = TimeSpan.FromSeconds(45);
+    public static readonly TimeSpan DefaultSwitchTimeout = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan DefaultCompareDocumentsAge = TimeSpan.FromHours(1);
     public static readonly TimeSpan DefaultCompareDocumentsTimeout = TimeSpan.FromMinutes(10);
 
@@ -18,7 +18,8 @@ public sealed class ProjectionCopyOptions
     public ProjectionSwitchMode SwitchMode { get; set; } = ProjectionSwitchMode.Held;
 
     /// <summary>
-    ///     The most events a shard of the copy may be behind its live shard when a switch begins. Default 1,000.
+    ///     The most events a shard of the copy may be behind its live shard when a switch begins. Counts events, not
+    ///     time. Default 1,000.
     /// </summary>
     public long MaxGap { get; set; } = DefaultMaxGap;
 
@@ -29,8 +30,9 @@ public sealed class ProjectionCopyOptions
     public TimeSpan CatchUpTimeout { get; set; } = DefaultCatchUpTimeout;
 
     /// <summary>
-    ///     How long the store's own part of the switch may take after that, with everything it waits for. Default 45
-    ///     seconds.
+    ///     How long the store's own part of the switch may take after that, with everything it waits for. Default 60
+    ///     seconds: a store waits for older snapshots for at most half of it, and for locks until three quarters of it
+    ///     are gone. A switch that finds neither doesn't wait.
     /// </summary>
     public TimeSpan SwitchTimeout { get; set; } = DefaultSwitchTimeout;
 
@@ -44,6 +46,14 @@ public sealed class ProjectionCopyOptions
     ///     How long one comparison may take. One that isn't done in time is a notice and stops nothing. Default 10 minutes.
     /// </summary>
     public TimeSpan CompareDocumentsTimeout { get; set; } = DefaultCompareDocumentsTimeout;
+
+    // A store may hand out its own instance as the default
+    internal SwitchoverOptions With(ProjectionSwitchMode mode)
+    {
+        var options = (SwitchoverOptions)MemberwiseClone();
+        options.SwitchMode = mode;
+        return options;
+    }
 
     internal void AssertValid()
     {
@@ -67,12 +77,12 @@ public sealed class ProjectionCopyOptions
 }
 
 /// <summary>
-///     How often a daemon looks for copies (jasperfx#1572). Only on a store with
-///     <see cref="IEventStore.SupportsProjectionCopies" />.
+///     How often a daemon looks for switchovers (jasperfx#1572). Only on a store with
+///     <see cref="IEventStore.SupportsProjectionSwitchovers" />.
 /// </summary>
-public sealed class ProjectionCopyPolling
+public sealed class SwitchoverPolling
 {
-    /// <summary>While the database has no copy that is being built, switched or removed. Default 30 seconds.</summary>
+    /// <summary>While the database has no switchover under way. Default 30 seconds.</summary>
     public TimeSpan Idle { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>While it has one. Default 2 seconds.</summary>

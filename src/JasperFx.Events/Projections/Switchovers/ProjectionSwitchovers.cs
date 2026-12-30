@@ -2,15 +2,15 @@ using JasperFx.Core;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections.Definitions;
 
-namespace JasperFx.Events.Projections.Copies;
+namespace JasperFx.Events.Projections.Switchovers;
 
-public static class ProjectionCopiesExtensions
+public static class ProjectionSwitchoversExtensions
 {
     /// <summary>
     ///     jasperfx#1572: build a second set of a projection's tables beside the live ones, and switch to it.
     /// </summary>
     /// <exception cref="NotSupportedException">The store can't, or it is not turned on.</exception>
-    public static ProjectionCopies ProjectionCopies(this IEventStore store) => new(store);
+    public static ProjectionSwitchovers ProjectionSwitchovers(this IEventStore store) => new(store);
 }
 
 /// <summary>
@@ -22,7 +22,7 @@ public static class ProjectionCopiesExtensions
 ///     Every method takes the <see cref="IEventDatabase.Identifier" /> of a database. Without one it works on every
 ///     database of the store, one after the other, and answers with one result for each.
 /// </remarks>
-public sealed class ProjectionCopies
+public sealed class ProjectionSwitchovers
 {
     private static readonly TimeSpan PollingInterval = TimeSpan.FromMilliseconds(250);
 
@@ -31,12 +31,12 @@ public sealed class ProjectionCopies
 
     private readonly IEventStore _store;
 
-    internal ProjectionCopies(IEventStore store)
+    internal ProjectionSwitchovers(IEventStore store)
     {
-        if (!store.SupportsProjectionCopies)
+        if (!store.SupportsProjectionSwitchovers)
         {
             throw new NotSupportedException(
-                $"The event store {store.Subject} does not build copies of a projection's tables, or that is not turned on (jasperfx#1572).");
+                $"The event store {store.Subject} has no projection switchovers, or they are not turned on (jasperfx#1572).");
         }
 
         _store = store;
@@ -46,11 +46,11 @@ public sealed class ProjectionCopies
     ///     Start building a copy. The nodes that run the projection fill it from the first event, without side effects,
     ///     and it follows the live tables until the switch. Deploy the projection's new code to every node first.
     /// </summary>
-    public Task<IReadOnlyList<ProjectionCopyResult>> StartAsync(string projectionName,
-        ProjectionCopyOptions? options = null, uint? version = null, string? databaseIdentifier = null,
+    public Task<IReadOnlyList<ProjectionSwitchoverResult>> StartAsync(string projectionName,
+        SwitchoverOptions? options = null, uint? version = null, string? databaseIdentifier = null,
         CancellationToken token = default)
     {
-        options ??= _store.DefaultProjectionCopyOptions;
+        options ??= _store.DefaultSwitchoverOptions;
         options.AssertValid();
         var target = findProjection(projectionName, version);
 
@@ -86,10 +86,10 @@ public sealed class ProjectionCopies
     /// <summary>
     ///     Where every copy is, or those of one projection. Reads the database, and changes nothing.
     /// </summary>
-    public async Task<IReadOnlyList<ProjectionCopyStatus>> ReadStatusAsync(string? projectionName = null,
+    public async Task<IReadOnlyList<ProjectionSwitchoverStatus>> ReadStatusAsync(string? projectionName = null,
         string? databaseIdentifier = null, CancellationToken token = default)
     {
-        var statuses = new List<ProjectionCopyStatus>();
+        var statuses = new List<ProjectionSwitchoverStatus>();
         foreach (var database in await databasesAsync(databaseIdentifier).ConfigureAwait(false))
         {
             var snapshot = await _store.ProjectionCopyStorageFor(database).FetchAsync(token).ConfigureAwait(false);
@@ -109,7 +109,7 @@ public sealed class ProjectionCopies
     ///     takes, let the copy catch up to exactly where they stopped, and exchange the tables. When anything is not
     ///     right the live shards go on as if nothing had happened, and the result has every reason.
     /// </summary>
-    public Task<IReadOnlyList<ProjectionCopyResult>> SwitchAsync(string projectionName, uint? version = null,
+    public Task<IReadOnlyList<ProjectionSwitchoverResult>> SwitchAsync(string projectionName, uint? version = null,
         string? databaseIdentifier = null, CancellationToken token = default)
     {
         var target = findProjection(projectionName, version);
@@ -120,7 +120,7 @@ public sealed class ProjectionCopies
     /// <summary>
     ///     Who starts the switch from now on.
     /// </summary>
-    public Task<IReadOnlyList<ProjectionCopyResult>> SetSwitchModeAsync(string projectionName,
+    public Task<IReadOnlyList<ProjectionSwitchoverResult>> SetSwitchModeAsync(string projectionName,
         ProjectionSwitchMode mode, uint? version = null, string? databaseIdentifier = null,
         CancellationToken token = default)
         => changeAsync(projectionName, version, databaseIdentifier,
@@ -133,13 +133,15 @@ public sealed class ProjectionCopies
     ///     without side effects, and then the nodes switch by themselves. Waits for that, which can take long when the
     ///     switch was long ago. The nodes go on when the wait is cancelled.
     /// </summary>
-    public Task<IReadOnlyList<ProjectionCopyResult>> SwitchBackAsync(string projectionName, uint? version = null,
+    public Task<IReadOnlyList<ProjectionSwitchoverResult>> SwitchBackAsync(string projectionName, uint? version = null,
         string? databaseIdentifier = null, CancellationToken token = default)
     {
         var target = findProjection(projectionName, version);
         return forEachDatabaseAsync(target, databaseIdentifier, async (database, storage) =>
         {
             var notices = new List<ProjectionCopyProblem>(target.Notices);
+            var skippedBefore = await ProjectionCopyReadiness.CountSkippedByCopyAsync(database,
+                target.WithMembers().Select(x => x.Name), token).ConfigureAwait(false);
             var begun = await updateAsync(target, storage, (record, snapshot, _) =>
             {
                 if (isGoingBack(record)) return record with { SwitchMode = ProjectionSwitchMode.WhenReady };
@@ -148,7 +150,7 @@ public sealed class ProjectionCopies
                     return null;
                 }
 
-                if (describeDifference(record.RetiredDefinition, target.Definition) is { } difference)
+                if (DescribeDifference(record.RetiredDefinition, target.Definition) is { } difference)
                 {
                     notices.Add(new ProjectionCopyProblem(ProjectionCopyCodes.DefinitionDiffers,
                         $"The code that runs now is not the code that wrote the retired tables last. {difference}"));
@@ -163,11 +165,14 @@ public sealed class ProjectionCopies
                     StartedBy = Caller,
                     ReadySince = null,
                     LastAttempt = null,
+                    LastComparison = null,
+                    SkippedBefore = skippedBefore,
                     Definition = target.Definition?.ToJson()
                 };
             }, token).ConfigureAwait(false);
 
             if (!begun.Succeeded) return begun;
+            database.Tracker.MarkCopiesChanged();
 
             while (true)
             {
@@ -186,6 +191,18 @@ public sealed class ProjectionCopies
                     return new Outcome(false, attempt.Problems, [..notices, ..attempt.Notices]);
                 }
 
+                if (record is { State: ProjectionCopyState.Building, ReadySince: not null, LastComparison: not null } &&
+                    await ProjectionCopyReadiness.FindForPersonAsync(database, record, token).ConfigureAwait(false) is
+                        { Count: > 0 } forPerson)
+                {
+                    return new Outcome(false, forPerson,
+                    [
+                        ..notices,
+                        new ProjectionCopyProblem(ProjectionCopyCodes.NeedsPerson,
+                            $"The old tables of '{target.Name}' have caught up. Look at the reasons, and then either switch with {nameof(SwitchAsync)}() or `projections switchover {target.Name} --switch`, or give up going back with {nameof(AbandonAsync)}() or `projections switchover {target.Name} --abandon`.")
+                    ]);
+                }
+
                 await Task.Delay(PollingInterval, token).ConfigureAwait(false);
             }
         }, token);
@@ -195,7 +212,7 @@ public sealed class ProjectionCopies
     ///     Give up a copy and drop its tables. The live tables and shards are not touched. While the retired tables catch
     ///     up to go back, this stops that instead and keeps them.
     /// </summary>
-    public Task<IReadOnlyList<ProjectionCopyResult>> AbandonAsync(string projectionName, uint? version = null,
+    public Task<IReadOnlyList<ProjectionSwitchoverResult>> AbandonAsync(string projectionName, uint? version = null,
         string? databaseIdentifier = null, CancellationToken token = default)
         => removeAsync(projectionName, version, databaseIdentifier, record => record switch
         {
@@ -210,7 +227,7 @@ public sealed class ProjectionCopies
     /// <summary>
     ///     Drop the tables that a switch left behind. There is no going back after this.
     /// </summary>
-    public Task<IReadOnlyList<ProjectionCopyResult>> DropRetiredAsync(string projectionName, uint? version = null,
+    public Task<IReadOnlyList<ProjectionSwitchoverResult>> DropRetiredAsync(string projectionName, uint? version = null,
         string? databaseIdentifier = null, CancellationToken token = default)
         => removeAsync(projectionName, version, databaseIdentifier,
             record => record.State == ProjectionCopyState.Switched
@@ -222,7 +239,7 @@ public sealed class ProjectionCopies
     ///     changes the definition and not the documents, while a copy waits. It is the caller's word that both make the
     ///     same documents.
     /// </summary>
-    public Task<IReadOnlyList<ProjectionCopyResult>> AcceptDefinitionAsync(string projectionName, uint? version = null,
+    public Task<IReadOnlyList<ProjectionSwitchoverResult>> AcceptDefinitionAsync(string projectionName, uint? version = null,
         string? databaseIdentifier = null, CancellationToken token = default)
     {
         var target = findProjection(projectionName, version);
@@ -239,7 +256,7 @@ public sealed class ProjectionCopies
 
             return otherMembers
                 ? failed(new ProjectionCopyProblem(ProjectionCopyCodes.DefinitionDiffers,
-                    $"The members of '{target.Name}' or their versions are not those the copy was started with, so it doesn't have their tables. Abandon the copy and start a new one."))
+                    $"The members of '{target.Name}' or their versions are not those the copy was started with, so its copy doesn't have their tables. Abandon the switchover and start a new one."))
                 : outcome;
         }, token);
     }
@@ -248,7 +265,7 @@ public sealed class ProjectionCopies
     ///     Compare the ids of the copy's documents with the live ones now, and keep the result with the copy. A node does
     ///     this by itself once, when the copy becomes ready. It reads the whole tables.
     /// </summary>
-    public Task<IReadOnlyList<ProjectionCopyResult>> CompareDocumentsAsync(string projectionName, uint? version = null,
+    public Task<IReadOnlyList<ProjectionSwitchoverResult>> CompareDocumentsAsync(string projectionName, uint? version = null,
         string? databaseIdentifier = null, CancellationToken token = default)
     {
         var target = findProjection(projectionName, version);
@@ -325,8 +342,22 @@ public sealed class ProjectionCopies
         if (!status.Ready) return new Outcome(false, status.NotReady, status.Notices);
 
         var check = await storage.CheckAsync(target.Name, target.Version, token).ConfigureAwait(false);
-        ProjectionCopyProblem[] notices = [..status.Notices, ..check.Notices];
+        ProjectionCopyProblem[] notices = [..target.Notices, ..status.Notices, ..check.Notices];
         if (!check.Ok) return new Outcome(false, check.Problems, notices);
+
+        if (record.NeedsComparison(snapshot.Now))
+        {
+            // It can take minutes, so everything above is looked at again after it
+            await CompareAsync(storage, record, token).ConfigureAwait(false);
+            snapshot = await storage.FetchAsync(token).ConfigureAwait(false);
+            if (snapshot.Find(target.Name, target.Version) is not { LastComparison: { } } compared ||
+                compared.NeedsComparison(snapshot.Now))
+            {
+                return failed(wrongState(snapshot.Find(target.Name, target.Version) ?? record));
+            }
+
+            return await switchAsync(target, database, storage, token).ConfigureAwait(false);
+        }
 
         var switching = record.Begin(snapshot.Now, Caller);
         if (!await storage.TryUpdateAsync(switching, token).ConfigureAwait(false))
@@ -340,6 +371,8 @@ public sealed class ProjectionCopies
 
             return await switchAsync(target, database, storage, token).ConfigureAwait(false);
         }
+
+        database.Tracker.MarkCopiesChanged();
 
         while (true)
         {
@@ -367,17 +400,18 @@ public sealed class ProjectionCopies
         }
     }
 
-    private Task<IReadOnlyList<ProjectionCopyResult>> removeAsync(string projectionName, uint? version,
+    private Task<IReadOnlyList<ProjectionSwitchoverResult>> removeAsync(string projectionName, uint? version,
         string? databaseIdentifier, Func<ProjectionCopyRecord, ProjectionCopyRecord?> change, CancellationToken token)
     {
         var target = findProjection(projectionName, version, mayBeUnregistered: true);
-        return forEachDatabaseAsync(target, databaseIdentifier, async (_, storage) =>
+        return forEachDatabaseAsync(target, databaseIdentifier, async (database, storage) =>
         {
             // Removing already: a former call was interrupted, and this one finishes it
             var changed = await updateAsync(target, storage,
                     (record, _, _) => record.State == ProjectionCopyState.Removing ? record : change(record), token)
                 .ConfigureAwait(false);
             if (!changed.Succeeded) return changed;
+            database.Tracker.MarkCopiesChanged();
 
             while (true)
             {
@@ -385,7 +419,8 @@ public sealed class ProjectionCopies
                 var record = snapshot.Find(target.Name, target.Version);
                 if (record is not { State: ProjectionCopyState.Removing }) return new Outcome(true, [], []);
 
-                if (ProjectionSwitch.CanRemove(record, snapshot))
+                // The nodes do it once they have stopped their agents. This is for when no node is there.
+                if (!snapshot.Shards.Any(x => x.IsFor(record) && x.IsValidAt(snapshot.Now)))
                 {
                     await storage.RemoveAsync(record, token).ConfigureAwait(false);
                 }
@@ -397,7 +432,7 @@ public sealed class ProjectionCopies
         }, token);
     }
 
-    private Task<IReadOnlyList<ProjectionCopyResult>> changeAsync(string projectionName, uint? version,
+    private Task<IReadOnlyList<ProjectionSwitchoverResult>> changeAsync(string projectionName, uint? version,
         string? databaseIdentifier,
         Func<ProjectionCopyRecord, ProjectionCopySnapshot, Target, ProjectionCopyRecord?> change,
         CancellationToken token)
@@ -427,26 +462,19 @@ public sealed class ProjectionCopies
         }
     }
 
-    private async Task<ProjectionCopyStatus> readStatusAsync(IEventDatabase database, ProjectionCopySnapshot snapshot,
+    private async Task<ProjectionSwitchoverStatus> readStatusAsync(IEventDatabase database, ProjectionCopySnapshot snapshot,
         ProjectionCopyRecord record, CancellationToken token)
     {
-        var live = await database.FetchProjectionPositionsAsync(record.ProjectionName, token).ConfigureAwait(false);
-        var copy = await database.FetchProjectionPositionsAsync(record.ProjectionName + ShardName.CopySuffix, token)
+        var shards = await ProjectionCopyReadiness.ReadShardsAsync(database, record, snapshot, token)
             .ConfigureAwait(false);
-
-        var shards = await ProjectionCopyReadiness.WithCountsAsync(database, record,
-            ProjectionCopyReadiness.Shards(record, snapshot, live, copy), token).ConfigureAwait(false);
         var notReady = ProjectionCopyReadiness.NotReady(record, shards);
+        var notices = await ProjectionCopyReadiness.FindNoticesAsync(database, record, token).ConfigureAwait(false);
 
-        var notices = shards.Where(x => x.SkippedByCopy > 0).Select(x =>
-            new ProjectionCopyProblem(ProjectionCopyCodes.SkippedEvents,
-                    $"The copy skipped {x.SkippedByCopy} events of this shard, and the live side {x.SkippedByLive}.")
-                { Shard = x.Shard, Tenant = x.Tenant, Count = x.SkippedByCopy }).ToList();
-
-        return new ProjectionCopyStatus
+        return new ProjectionSwitchoverStatus
         {
             ProjectionName = record.ProjectionName,
             Version = record.Version,
+            Store = _store.Subject,
             Database = database.Identifier,
             State = record.State,
             Direction = record.Direction,
@@ -460,24 +488,27 @@ public sealed class ProjectionCopies
             StartedBy = record.StartedBy,
             SwitchedAt = record.SwitchedAt,
             LastAttempt = record.LastAttempt,
+            LastComparison = record.LastComparison,
             Shards = shards
         };
     }
 
-    private async Task<IReadOnlyList<ProjectionCopyResult>> forEachDatabaseAsync(Target target,
+    private async Task<IReadOnlyList<ProjectionSwitchoverResult>> forEachDatabaseAsync(Target target,
         string? databaseIdentifier, Func<IEventDatabase, IProjectionCopyStorage, Task<Outcome>> action,
         CancellationToken token)
     {
-        var results = new List<ProjectionCopyResult>();
+        var results = new List<ProjectionSwitchoverResult>();
         foreach (var database in await databasesAsync(databaseIdentifier).ConfigureAwait(false))
         {
             token.ThrowIfCancellationRequested();
 
             var storage = _store.ProjectionCopyStorageFor(database);
             var outcome = await action(database, storage).ConfigureAwait(false);
+            database.Tracker.MarkCopiesChanged();
             var after = (await storage.FetchAsync(token).ConfigureAwait(false)).Find(target.Name, target.Version);
-            results.Add(new ProjectionCopyResult
+            results.Add(new ProjectionSwitchoverResult
             {
+                Store = _store.Subject,
                 Database = database.Identifier,
                 ProjectionName = target.Name,
                 Succeeded = outcome.Succeeded,
@@ -525,10 +556,10 @@ public sealed class ProjectionCopies
         }
 
         var (name, only) = registered[0];
-        return new Target(name, only, definitionOf(_store, name, only));
+        return new Target(name, only, DefinitionOf(_store, name, only));
     }
 
-    internal static ProjectionDefinition? definitionOf(IEventStore store, string name, uint version)
+    internal static ProjectionDefinition? DefinitionOf(IEventStore store, string name, uint version)
     {
         try
         {
@@ -541,7 +572,7 @@ public sealed class ProjectionCopies
     }
 
     /// <summary>What differs, for a person, or null when both are the same as far as can be seen.</summary>
-    internal static string? describeDifference(string? recorded, ProjectionDefinition? running)
+    internal static string? DescribeDifference(string? recorded, ProjectionDefinition? running)
     {
         if (recorded == null || running == null) return null;
 
@@ -560,7 +591,7 @@ public sealed class ProjectionCopies
                 $"'{target.Name}' is not an asynchronous projection with documents of its own."),
             { } definition when definition.Members.FirstOrDefault(x => x.Members.Count > 0) is { } nested =>
                 new ProjectionCopyProblem(ProjectionCopyCodes.UnsupportedProjection,
-                    $"'{nested.Name}' is a composite projection inside the composite '{target.Name}'. That can't have a copy.")
+                    $"'{nested.Name}' is a composite projection inside the composite '{target.Name}'. That can't have a switchover.")
                 {
                     Member = nested.Name
                 },
@@ -571,11 +602,11 @@ public sealed class ProjectionCopies
         => record is { State: ProjectionCopyState.Building, Direction: ProjectionCopyDirection.Back };
 
     private static ProjectionCopyProblem noCopy(Target target)
-        => new(ProjectionCopyCodes.NoCopy, $"There is no copy of '{target.Name}'.");
+        => new(ProjectionCopyCodes.NoCopy, $"There is no switchover of '{target.Name}'.");
 
     private static ProjectionCopyProblem wrongState(ProjectionCopyRecord record)
         => new(ProjectionCopyCodes.WrongState,
-            $"That is not possible while the copy of '{record.ProjectionName}' is {record.State}, {record.Direction}.");
+            $"That is not possible while the switchover of '{record.ProjectionName}' is {record.State}, {record.Direction}.");
 
     private static Outcome failed(params ProjectionCopyProblem[] problems) => new(false, problems, []);
 
@@ -588,6 +619,9 @@ public sealed class ProjectionCopies
     {
         public IReadOnlyList<ProjectionCopyMember> Members { get; } =
             Definition?.Members.Select(x => new ProjectionCopyMember(x.Name, x.Version)).ToArray() ?? [];
+
+        public IEnumerable<ProjectionCopyMember> WithMembers()
+            => Members.Prepend(new ProjectionCopyMember(Name, Version));
 
         public IReadOnlyList<ProjectionCopyProblem> Notices
             => Definition == null

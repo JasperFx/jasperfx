@@ -1,6 +1,6 @@
 using JasperFx.Events.Daemon;
 
-namespace JasperFx.Events.Projections.Copies;
+namespace JasperFx.Events.Projections.Switchovers;
 
 /// <summary>
 ///     One live shard, with its tenant, and the shard of the copy that belongs to it.
@@ -46,13 +46,17 @@ public sealed record ProjectionCopyShardStatus
 }
 
 /// <summary>
-///     The copy of one projection version in one database (jasperfx#1572), read from the database, so any process gets
+///     The switchover of one projection version in one database (jasperfx#1572), read from the database, so any process gets
 ///     the same answer.
 /// </summary>
-public sealed record ProjectionCopyStatus
+public sealed record ProjectionSwitchoverStatus
 {
     public required string ProjectionName { get; init; }
     public required uint Version { get; init; }
+
+    /// <summary>The <see cref="IEventStore.Subject" /> of the event store.</summary>
+    public Uri? Store { get; init; }
+
     public required string Database { get; init; }
     public required ProjectionCopyState State { get; init; }
     public required ProjectionCopyDirection Direction { get; init; }
@@ -76,14 +80,21 @@ public sealed record ProjectionCopyStatus
     public string? StartedBy { get; init; }
     public DateTimeOffset? SwitchedAt { get; init; }
     public ProjectionSwitchAttempt? LastAttempt { get; init; }
+
+    /// <summary>How the documents of the copy differed from the live ones, the last time they were compared.</summary>
+    public ProjectionCopyComparison? LastComparison { get; init; }
+
     public IReadOnlyList<ProjectionCopyShardStatus> Shards { get; init; } = [];
 }
 
 /// <summary>
-///     What one call of <see cref="ProjectionCopies" /> did in one database.
+///     What one call of <see cref="ProjectionSwitchovers" /> did in one database.
 /// </summary>
-public sealed record ProjectionCopyResult
+public sealed record ProjectionSwitchoverResult
 {
+    /// <summary>The <see cref="IEventStore.Subject" /> of the event store.</summary>
+    public Uri? Store { get; init; }
+
     public required string Database { get; init; }
     public required string ProjectionName { get; init; }
 
@@ -95,12 +106,12 @@ public sealed record ProjectionCopyResult
 
     public IReadOnlyList<ProjectionCopyProblem> Notices { get; init; } = [];
 
-    /// <summary>The state afterwards, or null when there is no copy any more.</summary>
+    /// <summary>The state afterwards, or null when there is no switchover any more.</summary>
     public ProjectionCopyState? State { get; init; }
 }
 
 /// <summary>
-///     Is a copy ready for the switch? The daemons and <see cref="ProjectionCopies" /> ask the same question here.
+///     Is a copy ready for the switch? The daemons and <see cref="ProjectionSwitchovers" /> ask the same question here.
 /// </summary>
 internal static class ProjectionCopyReadiness
 {
@@ -140,38 +151,122 @@ internal static class ProjectionCopyReadiness
         return statuses;
     }
 
-    /// <summary>The parked identities and skipped events of each shard, as the database has them now.</summary>
-    public static async Task<IReadOnlyList<ProjectionCopyShardStatus>> WithCountsAsync(IEventDatabase database,
-        ProjectionCopyRecord record, IReadOnlyList<ProjectionCopyShardStatus> shards, CancellationToken token)
+    /// <summary>
+    ///     Everything there is to know about the shards of a copy: the live progression rows, those of the copy, the
+    ///     reports of the nodes, and what is parked and skipped now.
+    /// </summary>
+    public static async Task<IReadOnlyList<ProjectionCopyShardStatus>> ReadShardsAsync(IEventDatabase database,
+        ProjectionCopyRecord record, ProjectionCopySnapshot snapshot, CancellationToken token)
     {
+        // The copy first: the live side only moves on, so it is never behind the copy in what this reads
+        var copy = await database.FetchProjectionPositionsAsync(record.ProjectionName + ShardName.CopySuffix, token)
+            .ConfigureAwait(false);
+        var live = await database.FetchProjectionPositionsAsync(record.ProjectionName, token).ConfigureAwait(false);
+        var isRegistered = await registeredTenantsAsync(database, record, token).ConfigureAwait(false);
         var parked = await ParkedCountsAsync(database, record, token).ConfigureAwait(false);
         var skipped = await database.FetchDeadLetterCountsAsync(token).ConfigureAwait(false);
+        var names = record.WithMembers().Select(x => x.Name).ToHashSet();
+        var copyNames = names.Select(x => x + ShardName.CopySuffix).ToHashSet();
 
-        return shards.Select(status =>
-        {
-            if (!ShardName.TryParse(status.Shard, out var live)) return status;
-
-            return status with
-            {
-                ParkedCount = ParkedOf(parked, live!),
-                SkippedByLive = skippedOf(skipped, live!),
-                SkippedByCopy = skippedOf(skipped, live!.ForCopy())
-            };
-        }).ToArray();
+        return Shards(record, snapshot, live, copy).Where(x => isRegistered(x.Tenant)).Select(status =>
+            ShardName.TryParse(status.Shard, out var name)
+                ? status with
+                {
+                    ParkedCount = ParkedOf(parked, name!),
+                    SkippedByLive = skippedOf(skipped, names, name!),
+                    SkippedByCopy = skippedOf(skipped, copyNames, name!)
+                }
+                : status).ToArray();
     }
 
+    /// <summary>
+    ///     What the live side has to be at for the switch, and which tenants count. The rows of a tenant that was removed
+    ///     can stay behind, and nobody runs them.
+    /// </summary>
+    public static async Task<(IReadOnlyList<ProjectionPosition> Positions, Func<string?, bool> IsRegistered)>
+        ReadExpectedAsync(IEventDatabase database, ProjectionCopyRecord record, CancellationToken token)
+    {
+        var isRegistered = await registeredTenantsAsync(database, record, token).ConfigureAwait(false);
+        var positions = await database.FetchProjectionPositionsAsync(record.ProjectionName, token).ConfigureAwait(false);
+        return (LivePositions(record, positions).Where(x => isRegistered(x.Name.TenantId)).ToArray(), isRegistered);
+    }
+
+    private static async Task<Func<string?, bool>> registeredTenantsAsync(IEventDatabase database,
+        ProjectionCopyRecord record, CancellationToken token)
+    {
+        // Only a store that gives each tenant shards of its own puts a tenant into their names
+        if (database is not ICrossTenantRebuildSource source) return _ => true;
+
+        var tenants = await source.FindRebuildTenantsAsync(record.ProjectionName, token).ConfigureAwait(false);
+        var known = tenants.ToHashSet();
+        return tenant => tenant == null || known.Contains(tenant);
+    }
+
+    /// <summary>What a person should know before the switch, from the last comparison and the skipped events.</summary>
+    public static async Task<IReadOnlyList<ProjectionCopyProblem>> FindNoticesAsync(IEventDatabase database,
+        ProjectionCopyRecord record, CancellationToken token)
+    {
+        var skipped = await database.FetchDeadLetterCountsAsync(token).ConfigureAwait(false);
+        var notices = new List<ProjectionCopyProblem>(record.LastComparison?.Notices ?? []);
+
+        // Those from before belong to the tables that are live now
+        var isNew = skippedBy(skipped, record.WithMembers().Select(x => x.Name)) > record.SkippedBefore;
+
+        foreach (var member in record.WithMembers())
+        {
+            foreach (var count in skipped.Where(x =>
+                         x.ProjectionName == member.Name + ShardName.CopySuffix && x.Count > 0))
+            {
+                notices.Add(new ProjectionCopyProblem(ProjectionCopyCodes.SkippedEvents,
+                    $"The copy of '{member.Name}' skipped {count.Count} events. They are dead letters under '{count.ProjectionName}'.")
+                {
+                    Shard = ShardName.Compose(record.ProjectionName, count.ShardKey, count.TenantId, record.Version)
+                        .Identity,
+                    Tenant = count.TenantId,
+                    Member = member.Name == record.ProjectionName ? null : member.Name,
+                    Count = count.Count,
+                    NeedsPerson = isNew
+                });
+            }
+        }
+
+        return notices;
+    }
+
+    public static async Task<IReadOnlyList<ProjectionCopyProblem>> FindForPersonAsync(IEventDatabase database,
+        ProjectionCopyRecord record, CancellationToken token)
+        => (await FindNoticesAsync(database, record, token).ConfigureAwait(false)).Where(x => x.NeedsPerson).ToArray();
+
+    public static async Task<long> CountSkippedByCopyAsync(IEventDatabase database, IEnumerable<string> names,
+        CancellationToken token)
+        => skippedBy(await database.FetchDeadLetterCountsAsync(token).ConfigureAwait(false), names);
+
+    private static long skippedBy(IReadOnlyList<DeadLetterShardCount> counts, IEnumerable<string> names)
+    {
+        var copies = names.Select(x => x + ShardName.CopySuffix).ToHashSet();
+        return counts.Where(x => copies.Contains(x.ProjectionName)).Sum(x => x.Count);
+    }
+
+    /// <summary>The parked identities of the projection, and of the members of a composite.</summary>
     public static async Task<IReadOnlyList<ParkedShardCount>> ParkedCountsAsync(IEventDatabase database,
         ProjectionCopyRecord record, CancellationToken token)
-        => (await database.FetchParkedCountsAsync(null, token).ConfigureAwait(false))
-            .Where(x => x.ProjectionName == record.ProjectionName && x.ProjectionVersion == record.Version).ToArray();
+    {
+        var members = record.WithMembers().Select(x => (x.Name, x.Version)).ToHashSet();
+        return (await database.FetchParkedCountsAsync(null, token).ConfigureAwait(false))
+            .Where(x => members.Contains((x.ProjectionName, x.ProjectionVersion))).ToArray();
+    }
+
+    public static ProjectionCopyProblem Parked(ShardName shard, int count)
+        => new ProjectionCopyProblem(ProjectionCopyCodes.ParkedIdentities,
+            $"{count} identities of this shard are parked. Replay or discard them first.") { Count = count }.On(shard);
 
     // A shard without a tenant slot has the parked identities of every tenant
     public static int ParkedOf(IReadOnlyList<ParkedShardCount> counts, ShardName live)
         => (int)counts.Where(x => x.ShardKey == live.ShardKey && (live.TenantId == null || x.TenantId == live.TenantId))
             .Sum(x => (long)x.Count);
 
-    private static long skippedOf(IReadOnlyList<DeadLetterShardCount> counts, ShardName shard)
-        => counts.Where(x => x.ProjectionName == shard.Name && x.ShardKey == shard.ShardKey &&
+    private static long skippedOf(IReadOnlyList<DeadLetterShardCount> counts, HashSet<string> names, ShardName shard)
+        => counts.Where(x => names.Contains(x.ProjectionName) && x.ShardKey == shard.ShardKey &&
                              (shard.TenantId == null || x.TenantId == shard.TenantId))
             .Sum(x => x.Count);
 
@@ -233,6 +328,12 @@ internal static class ProjectionCopyReadiness
                 add(ProjectionCopyCodes.ParkedIdentities,
                     $"{shard.ParkedCount} identities of this shard are parked. Replay or discard them first.",
                     shard.ParkedCount);
+            }
+
+            if (shard.CopyPosition > shard.LivePosition)
+            {
+                add(ProjectionCopyCodes.NotSamePosition,
+                    $"The copy is at {shard.CopyPosition}, ahead of the live shard at {shard.LivePosition}, so the live shard was set back. Abandon the switchover.");
             }
         }
 

@@ -7,7 +7,7 @@ using JasperFx.Events.Daemon.HighWater;
 using JasperFx.Events.Descriptors;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Projections.Composite;
-using JasperFx.Events.Projections.Copies;
+using JasperFx.Events.Projections.Switchovers;
 using Microsoft.Extensions.Logging;
 using Polly;
 
@@ -344,22 +344,22 @@ public interface IEventStore
     /// <summary>
     ///     jasperfx#1572: can this store build a second set of a projection's tables beside the live ones and switch to
     ///     it? False unless the store implements it and the application turned it on. Then a daemon asks
-    ///     <see cref="ProjectionCopyStorageFor" /> on a timer (<see cref="ProjectionCopyPolling" />).
+    ///     <see cref="ProjectionCopyStorageFor" /> on a timer (<see cref="SwitchoverPolling" />).
     /// </summary>
-    bool SupportsProjectionCopies => false;
+    bool SupportsProjectionSwitchovers => false;
 
     /// <summary>
-    ///     jasperfx#1572: the copies of one database. Only with <see cref="SupportsProjectionCopies" />. Applications use
-    ///     <see cref="ProjectionCopiesExtensions.ProjectionCopies" />.
+    ///     jasperfx#1572: what the switchovers of one database are stored with. Only with <see cref="SupportsProjectionSwitchovers" />. Applications use
+    ///     <see cref="ProjectionSwitchoversExtensions.ProjectionSwitchovers" />.
     /// </summary>
     IProjectionCopyStorage ProjectionCopyStorageFor(IEventDatabase database)
         => throw new NotSupportedException(
-            $"{GetType().FullName} does not build copies of a projection's tables (jasperfx#1572).");
+            $"{GetType().FullName} has no projection switchovers (jasperfx#1572).");
 
     /// <summary>
-    ///     jasperfx#1572: what a copy gets when whoever starts it says nothing else.
+    ///     jasperfx#1572: what a switchover gets when whoever starts it says nothing else.
     /// </summary>
-    ProjectionCopyOptions DefaultProjectionCopyOptions => new();
+    SwitchoverOptions DefaultSwitchoverOptions => new();
 
     /// <summary>
     ///     How far behind every registered projection/subscription cell is, on every database of this store:
@@ -1570,7 +1570,7 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     /// </remarks>
     IEventStore<TOperations, TQuerySession> StoreForCopy(IEventDatabase database, ProjectionCopyRecord copy)
         => throw new NotSupportedException(
-            $"{GetType().FullName} does not build copies of a projection's tables (jasperfx#1572).");
+            $"{GetType().FullName} has no projection switchovers (jasperfx#1572).");
 
     /// <summary>
     ///     jasperfx#1575: satisfies the non-generic <see cref="IEventStore.ProjectionDefinitions" /> from

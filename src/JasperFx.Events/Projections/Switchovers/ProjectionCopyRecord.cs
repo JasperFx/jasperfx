@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using JasperFx.Events.Projections.Definitions;
 
-namespace JasperFx.Events.Projections.Copies;
+namespace JasperFx.Events.Projections.Switchovers;
 
 /// <summary>
 ///     What is going on with the second set of tables of a projection (jasperfx#1572).
@@ -48,7 +48,10 @@ public enum ProjectionCopyDirection
 /// </summary>
 public enum ProjectionSwitchMode
 {
-    /// <summary>A person, from the command line or through <see cref="ProjectionCopies" />. The default.</summary>
+    /// <summary>
+    ///     A person, from the command line or through <see cref="ProjectionSwitchovers" />. The default. Every event is
+    ///     processed twice, for the live tables and for the copy, until somebody switches or abandons the copy.
+    /// </summary>
     Held,
 
     /// <summary>The nodes that run the projection, as soon as the copy is ready.</summary>
@@ -119,20 +122,22 @@ public sealed record ProjectionCopyRecord
     public ProjectionCopyDirection Direction { get; init; }
     public ProjectionSwitchMode SwitchMode { get; init; }
 
-    /// <summary>The most events a shard of the copy may be behind when a switch begins.</summary>
-    public long MaxGap { get; init; } = ProjectionCopyOptions.DefaultMaxGap;
+    /// <summary>
+    ///     The most events a shard of the copy may be behind when a switch begins. Counts events, not time.
+    /// </summary>
+    public long MaxGap { get; init; } = SwitchoverOptions.DefaultMaxGap;
 
     /// <summary>How long the live shards may be held until every shard of the copy has caught up.</summary>
-    public TimeSpan CatchUpTimeout { get; init; } = ProjectionCopyOptions.DefaultCatchUpTimeout;
+    public TimeSpan CatchUpTimeout { get; init; } = SwitchoverOptions.DefaultCatchUpTimeout;
 
     /// <summary>How long the store's switch may take after that.</summary>
-    public TimeSpan SwitchTimeout { get; init; } = ProjectionCopyOptions.DefaultSwitchTimeout;
+    public TimeSpan SwitchTimeout { get; init; } = SwitchoverOptions.DefaultSwitchTimeout;
 
-    /// <summary>See <see cref="ProjectionCopyOptions.CompareDocumentsAge" />.</summary>
-    public TimeSpan CompareDocumentsAge { get; init; } = ProjectionCopyOptions.DefaultCompareDocumentsAge;
+    /// <summary>See <see cref="SwitchoverOptions.CompareDocumentsAge" />.</summary>
+    public TimeSpan CompareDocumentsAge { get; init; } = SwitchoverOptions.DefaultCompareDocumentsAge;
 
-    /// <summary>See <see cref="ProjectionCopyOptions.CompareDocumentsTimeout" />.</summary>
-    public TimeSpan CompareDocumentsTimeout { get; init; } = ProjectionCopyOptions.DefaultCompareDocumentsTimeout;
+    /// <summary>See <see cref="SwitchoverOptions.CompareDocumentsTimeout" />.</summary>
+    public TimeSpan CompareDocumentsTimeout { get; init; } = SwitchoverOptions.DefaultCompareDocumentsTimeout;
 
     public DateTimeOffset StartedAt { get; init; }
     public string? StartedBy { get; init; }
@@ -186,8 +191,8 @@ public sealed record ProjectionCopyRecord
     internal IEnumerable<ProjectionCopyMember> WithMembers()
         => Members.Prepend(new ProjectionCopyMember(ProjectionName, Version));
 
-    internal bool Covers(string projectionName, uint version)
-        => WithMembers().Any(x => x.Name == projectionName && x.Version == version);
+    internal bool NeedsComparison(DateTimeOffset now)
+        => LastComparison == null || now - LastComparison.ComparedAt > CompareDocumentsAge;
 }
 
 /// <summary>
@@ -323,18 +328,20 @@ public static class ProjectionCopyCodes
     public const string NotSamePosition = "not-same-position";
     public const string ParkedIdentities = "parked-identities";
     public const string TimedOut = "timed-out";
+    public const string WaitingForOtherDatabases = "waiting-for-other-databases";
     public const string Error = "error";
     public const string SkippedEvents = "skipped-events";
     public const string DocumentsOnlyInCopy = "documents-only-in-copy";
     public const string DocumentsOnlyInLive = "documents-only-in-live";
     public const string DocumentsNotCompared = "documents-not-compared";
     public const string OwnSessions = "own-sessions";
+    public const string NeedsPerson = "needs-person";
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ProjectionCopyRecord))]
 [JsonSerializable(typeof(ProjectionCopyShard))]
-[JsonSerializable(typeof(ProjectionCopyStatus[]))]
-[JsonSerializable(typeof(ProjectionCopyResult[]))]
+[JsonSerializable(typeof(ProjectionSwitchoverStatus[]))]
+[JsonSerializable(typeof(ProjectionSwitchoverResult[]))]
 internal sealed partial class ProjectionCopyJson : JsonSerializerContext;

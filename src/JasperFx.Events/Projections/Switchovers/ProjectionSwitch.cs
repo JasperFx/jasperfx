@@ -1,4 +1,4 @@
-namespace JasperFx.Events.Projections.Copies;
+namespace JasperFx.Events.Projections.Switchovers;
 
 /// <summary>
 ///     The changes of a record that more than one caller makes.
@@ -64,7 +64,8 @@ internal static class ProjectionSwitch
     ///     and with nothing when the store can switch.
     /// </summary>
     public static IReadOnlyList<ProjectionCopyProblem> NotCaughtUp(ProjectionCopyRecord record,
-        ProjectionCopySnapshot snapshot, IReadOnlyList<ProjectionPosition> expected)
+        ProjectionCopySnapshot snapshot, IReadOnlyList<ProjectionPosition> expected,
+        Func<string?, bool> isRegisteredTenant)
     {
         var reports = snapshot.Shards.Where(x => x.IsFor(record) && x.SwitchId == record.SwitchId)
             .ToDictionary(x => x.ShardIdentity);
@@ -90,6 +91,18 @@ internal static class ProjectionSwitch
                     $"The live shard was stopped at {report.LivePosition} and is at {position} now, so something else runs it.")
                     .On(name));
             }
+        }
+
+        // And the ones without progress: a shard that isn't stopped could commit its first batch in the middle of this
+        var names = expected.Select(x => x.Name.Identity).ToHashSet();
+        foreach (var report in snapshot.Shards.Where(x =>
+                     x.IsFor(record) && x.IsValidAt(snapshot.Now) && !names.Contains(x.ShardIdentity)))
+        {
+            if (report.SwitchId == record.SwitchId && report.Stage == ProjectionCopyStage.CaughtUp) continue;
+            if (!ShardName.TryParse(report.ShardIdentity, out var name) || !isRegisteredTenant(name!.TenantId)) continue;
+
+            problems.Add(new ProjectionCopyProblem(ProjectionCopyCodes.NotCaughtUp,
+                "The live shard did not stop in time.").On(name));
         }
 
         return problems;
