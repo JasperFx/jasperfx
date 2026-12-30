@@ -166,11 +166,11 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
         var stage = Stages.FirstOrDefault(x => x.Order == stageNumber);
         if (stage == null)
         {
+            // The stages run in the order of this list, so in the order of registration. That is not the order of their
+            // numbers when a higher one was registered first, and an application may count on it. It stays that way until
+            // the next major version, with a warning (jasperfx#1573).
             stage = new ProjectionStage<TOperations, TQuerySession>(stageNumber);
-
-            // The stages run in the order of this list, whatever order they were asked for in
-            var next = Stages.FindIndex(x => x.Order > stageNumber);
-            Stages.Insert(next < 0 ? Stages.Count : next, stage);
+            Stages.Add(stage);
         }
 
         return stage;
@@ -299,9 +299,22 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
 
     private int _ignoredMemberSettingsReported;
 
+    /// <summary>
+    /// The numbers of the stages that have members, in the order they run in, when that isn't the order of the numbers.
+    /// Null for a composite whose stages were registered in order.
+    /// </summary>
+    internal IReadOnlyList<int>? StagesRunOutOfOrder()
+    {
+        var numbers = Stages.Where(x => x.Projections.Count > 0).Select(x => x.Order).ToArray();
+        return numbers.SequenceEqual(numbers.Order()) ? null : numbers;
+    }
+
     // Once per composite, not per shard: a composite runs one shard per tenant and database.
     private void reportIgnoredMemberSettings(ILogger logger)
     {
+        // Nobody would read it, and it is only said once
+        if (logger is NullLogger) return;
+
         if (Interlocked.Exchange(ref _ignoredMemberSettingsReported, 1) == 1) return;
 
         if (KeepUnchangedMembers && !KeepsUnchangedMembers)
@@ -309,6 +322,13 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
             logger.LogWarning(
                 "Composite projection '{Composite}' has KeepUnchangedMembers turned on, but it has more than one stage, so every member replays when it does. A member in a later stage reads the output of the stages before it as they replay, which a member that kept its progress would not produce",
                 Name);
+        }
+
+        if (StagesRunOutOfOrder() is { } stages)
+        {
+            logger.LogWarning(
+                "Composite projection '{Composite}' runs its stages in the order they were registered in, {Running}, and not in the order of their numbers, {Numbers}. Register the stages in the order of their numbers, and then rebuild the composite if the documents of a member depend on the order. The next major version runs them in the order of their numbers",
+                Name, string.Join(", ", stages), string.Join(", ", stages.Order()));
         }
 
         foreach (var (member, settings) in MembersWithIgnoredShardSettings())
