@@ -246,6 +246,16 @@ public sealed class ProjectionDefinitionCheck
             builder.Append('\n').Append("Most needed: ").Append(ProjectionDefinitionComparison.Label(WorstAnswer)).Append(".\n");
         }
 
+        // A difference prints its own notes
+        var recordedEarlier = Results.Where(x => x.Comparison.IsSame &&
+                                                 x.Comparison.Notes.Contains(ProjectionDefinitionComparison.RecordedEarlier))
+            .Select(x => x.Comparison.Name).ToArray();
+        if (recordedEarlier.Length > 0)
+        {
+            builder.Append(string.Join(", ", recordedEarlier)).Append(": ")
+                .Append(ProjectionDefinitionComparison.RecordedEarlier).Append('\n');
+        }
+
         builder.Append(ProjectionDefinitionComparison.BlindSpots).Append('\n');
 
         return builder.ToString();

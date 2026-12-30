@@ -12,7 +12,10 @@ public enum ProjectionDefinitionFinding
     /// <summary>Nothing was stored for this projection and version. The running definition is recorded as clean.</summary>
     FirstSeen,
 
-    /// <summary>The running definition is the stored one, and the documents were built under it.</summary>
+    /// <summary>
+    /// The running definition is the stored one, and the documents were built under it. There is something to store all
+    /// the same when the stored one was recorded before all of today's components were part of a definition.
+    /// </summary>
     Unchanged,
 
     /// <summary>
@@ -38,7 +41,11 @@ public enum ProjectionDefinitionFinding
 /// The result of <see cref="StoredProjectionDefinition.Evaluate" />.
 /// </summary>
 /// <param name="Finding">What was found.</param>
-/// <param name="ToStore">The state to write, or null when the stored state stands.</param>
+/// <param name="ToStore">
+/// The state to write, or null when the stored state stands. With <see cref="ProjectionDefinitionFinding.Unchanged" /> it is
+/// the same definition with the components that the stored one was recorded without. Nothing changed, and nothing has to be
+/// reported. Until it is written, a change to those components goes unnoticed.
+/// </param>
 /// <param name="AgainstClean">
 /// The running definition compared with the one the documents were last fully built under. Null for
 /// <see cref="ProjectionDefinitionFinding.FirstSeen" /> and <see cref="ProjectionDefinitionFinding.Unchanged" />.
@@ -89,7 +96,7 @@ public sealed class StoredProjectionDefinition
     public IReadOnlyList<ProjectionDefinition> History { get; }
 
     /// <summary>Are the stored documents a mix of two definitions?</summary>
-    public bool IsMixed => !Clean.Equals(Current);
+    public bool IsMixed => !Clean.IsSameAs(Current);
 
     /// <summary>
     /// Compare the definition a node is about to run with the stored state.
@@ -106,19 +113,26 @@ public sealed class StoredProjectionDefinition
                 new StoredProjectionDefinition(running, running), null);
         }
 
-        if (running.Equals(stored.Current))
+        if (running.IsSameAs(stored.Current))
         {
-            return stored.IsMixed
-                ? new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.StillMixed, null,
-                    ProjectionDefinitionComparison.Compare(stored.Clean, running))
-                : new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.Unchanged, null, null);
+            if (stored.IsMixed)
+            {
+                return new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.StillMixed, null,
+                    ProjectionDefinitionComparison.Compare(stored.Clean, running));
+            }
+
+            // marten#5247: recorded before all of today's components were part of a definition. Written again once, so
+            // that a change to them is seen from now on
+            return new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.Unchanged,
+                running.Equals(stored.Current) ? null : new StoredProjectionDefinition(running, running, stored.History),
+                null);
         }
 
         var againstClean = ProjectionDefinitionComparison.Compare(stored.Clean, running);
 
         // Older code than another node has already run. That includes going back to the clean definition: the
         // documents written in between are still there.
-        if (stored.History.Any(running.Equals))
+        if (stored.History.Any(running.IsSameAs))
         {
             return new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.Superseded, null, againstClean);
         }

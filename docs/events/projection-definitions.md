@@ -26,7 +26,9 @@ A definition is a list of readable components for one projection name and versio
 - for a multi-stream projection, the kind of identity rule for each event type (`Identity`, `Identities`, `IdentityFromStream`, `IdentityFromTag`, `FanOut`, a custom grouping)
 - the stream type filter and `IncludeArchivedEvents`, when they are set
 - the [number of shards](/events/projection-shards), when there is more than one
-- for a composite, its stages and one definition per member
+- for a composite, its stages, the event types it is limited to with `IncludeType<T>()`, and one definition per member
+- for a member of a composite, the version it was given itself, because a store may give every member the composite's version
+- what a projection says about the documents it reads, with `Options.ReadsDocumentsOf<T>()`, `Options.ReadsNoOtherMember()` or `Options.UpstreamStateIsEnough`. This needs nothing when it changes
 
 **Code** is hashed by the JasperFx.Events source generator when you compile:
 
@@ -131,6 +133,12 @@ The file is JSON, written the same way on every machine: keys in order, one comp
 
 A pull request that changes a projection and leaves the lock file alone fails the check. The author then does what the answer asks for, and writes the lock file again. The diff of the lock file shows the reviewer what kind of change it is.
 
+### Files written by an earlier version
+
+The event types of a composite and the versions of its members are part of a definition from 3.44 on. A lock file written before doesn't hold them, and that isn't a difference: the check still passes, and prints a line that asks you to write the file again. Until you do, a change to one of the two goes unnoticed. The format of the file is the same.
+
+An event store that records definitions does this by itself. It finds the projection unchanged, and adds what was missing to the stored definition when the projection starts.
+
 ## From a test
 
 The same check runs from a unit test. It needs the event store built, and no database:
@@ -221,6 +229,8 @@ void IProjectionDefinitionSource.DescribeDefinition(ProjectionDefinitionBuilder 
 | `DependsOnStoredEvents`, `AddedEventTypes` | The answer is `Refold` only because event types were added. `WithStoredEvents(bool)` settles it once the store knows whether it holds such events |
 | `Advice`, `Notes`, `Describe()` | The text, with how far to trust the answer |
 
+**The same definition, recorded earlier.** `Equals()` compares everything. `ProjectionDefinition.IsSameAs()` passes over the components that one of the two was recorded without, as described [above](#files-written-by-an-earlier-version). Use `IsSameAs()` to decide whether a projection changed.
+
 **The state of a tracked projection.** `StoredProjectionDefinition` holds the rules without any storage. It keeps the definition the documents were last fully built under (`Clean`), the one that ran last (`Current`) and the ones before it (`History`).
 
 ```cs
@@ -229,7 +239,8 @@ var evaluation = StoredProjectionDefinition.Evaluate(stored, running);
 // FirstSeen, Unchanged, StillMixed, Changed or Superseded
 var finding = evaluation.Finding;
 
-// The row to write, or null when the stored row stands
+// The row to write, or null when the stored row stands. With Unchanged, it is the same definition
+// with the components that the stored one was recorded without: write it, and report nothing
 var toStore = evaluation.ToStore;
 ```
 

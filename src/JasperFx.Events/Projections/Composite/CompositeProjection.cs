@@ -217,8 +217,8 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
     }
 
     /// <summary>
-    /// jasperfx#1575: the stages with the names of their members, and one definition per member. A composite has
-    /// one version for all of its members, so they are recorded and compared with it.
+    /// jasperfx#1575: the stages with the names of their members, the event types the composite is limited to, and one
+    /// definition per member. A composite has one version for all of its members, so they are recorded and compared with it.
     /// </summary>
     void Definitions.IProjectionDefinitionSource.DescribeDefinition(Definitions.ProjectionDefinitionBuilder builder)
     {
@@ -234,6 +234,12 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
                 builder.Member(Definitions.ProjectionDefinition.For(member));
             }
         }
+
+        // Always, also when it isn't limited: a definition without it was recorded before this was part of one
+        builder.Set(Definitions.DefinitionKeys.EventTypeFilter, IncludedEventTypes.Count == 0
+            ? Definitions.DefinitionKeys.EveryEventType
+            : string.Join(",", IncludedEventTypes.Select(Definitions.DefinitionTypeNames.For).Distinct()
+                .OrderBy(x => x, StringComparer.Ordinal)));
 
         builder.CodeOfProjection(GetType());
     }

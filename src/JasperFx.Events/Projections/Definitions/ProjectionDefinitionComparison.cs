@@ -109,6 +109,12 @@ public sealed class ProjectionDefinitionComparison
     public const string BackfillAdvice =
         "Backfilling a member without a version bump is not available yet (marten#5632): re-fold the projection or bump its version.";
 
+    /// <summary>
+    /// The note on a composite projection that was recorded before 3.44 (marten#5247). It isn't a change.
+    /// </summary>
+    public const string RecordedEarlier =
+        "The event types of the composite and the versions of its members are not compared, because one of the two definitions was recorded before they were part of it. Record it again.";
+
     private ProjectionDefinitionComparison(string name, ProjectionDefinition? before, ProjectionDefinition? after)
     {
         Name = name;
@@ -330,6 +336,13 @@ public sealed class ProjectionDefinitionComparison
 
             if (had && has && old == now) continue;
 
+            // Recorded before this was part of a definition: nothing is known about it, and that isn't a change
+            if (had != has && DefinitionKeys.IsMissingWhenRecordedEarlier(key))
+            {
+                if (key == DefinitionKeys.EventTypeFilter) notes.Add(RecordedEarlier);
+                continue;
+            }
+
             if (DefinitionKeys.IsCode(key))
             {
                 if (!codeCompared) continue;
@@ -346,7 +359,7 @@ public sealed class ProjectionDefinitionComparison
 
         if (changes.Count == 0 && members.Count == 0)
         {
-            if (before.Equals(after))
+            if (before.IsSameAs(after))
             {
                 return new ProjectionDefinitionComparison(after.Name, before, after)
                 {
@@ -481,11 +494,7 @@ public sealed class ProjectionDefinitionComparison
     {
         if (DefinitionKeys.IsCode(key)) return ProjectionChangeAnswer.Refold;
 
-        if (key is DefinitionKeys.Lifecycle or DefinitionKeys.IdentityAccess or DefinitionKeys.UpstreamStateIsEnough
-            or DefinitionKeys.ReadsDocumentsOf)
-        {
-            return ProjectionChangeAnswer.Nothing;
-        }
+        if (DefinitionKeys.SaysNothingAboutDocuments(key)) return ProjectionChangeAnswer.Nothing;
 
         if (key is DefinitionKeys.Kind or DefinitionKeys.Document or DefinitionKeys.Identity
             or DefinitionKeys.StreamTypeFilter)
