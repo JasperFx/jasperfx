@@ -127,14 +127,29 @@ public class ProjectionDefinitionComparisonTests
         var besides = comparison.BesidesTheVersion.ShouldNotBeNull();
         besides.Answer.ShouldBe(ProjectionChangeAnswer.Refold);
         besides.Changes.Single().Key.ShouldBe("code:App.Order:Apply(OrderShipped)");
+        comparison.Recommendation.ShouldBe("Without the new version, this change would have needed: Re-fold.");
     }
 
     [Fact]
-    public void a_version_bump_with_nothing_else()
+    public void a_version_bump_with_nothing_else_was_probably_not_needed()
     {
         var comparison = ProjectionDefinitionComparison.Compare(definition(), definition(version: 2));
 
         comparison.BesidesTheVersion.ShouldNotBeNull().IsSame.ShouldBeTrue();
+        comparison.Recommendation.ShouldStartWith("Nothing else changed as far as the definition shows, so the new version was probably not needed. Unless you changed something that a definition doesn't see");
+    }
+
+    [Fact]
+    public void a_version_bump_for_added_event_types_depends_on_the_stored_events()
+    {
+        var comparison = ProjectionDefinitionComparison.Compare(definition(),
+            definition(x =>
+            {
+                x["event:App.OrderNoted"] = "Apply";
+                x["code:App.Order:Apply(OrderNoted)"] = "1111111111111111";
+            }, version: 2));
+
+        comparison.Recommendation.ShouldBe("The new version is only needed when the store holds events of the added types (App.OrderNoted), as far as the definition shows. Without them, only new events are affected.");
     }
 
     [Theory]
@@ -152,6 +167,7 @@ public class ProjectionDefinitionComparisonTests
             comparison.Answer.ShouldBe(ProjectionChangeAnswer.Nothing);
             comparison.Status.ShouldBe(ProjectionDefinitionStatus.Changed);
             comparison.Changes.Single().Key.ShouldBe(key);
+            comparison.Recommendation.ShouldStartWith("Keep the version.");
         }
     }
 
@@ -166,6 +182,7 @@ public class ProjectionDefinitionComparisonTests
 
         comparison.Answer.ShouldBe(ProjectionChangeAnswer.Refold);
         comparison.Advice.ShouldNotContain("RaiseSideEffects");
+        comparison.Recommendation.ShouldBe("A new version or a rebuild, unless the change gives the same documents for the same events.");
     }
 
     [Fact]
@@ -206,6 +223,26 @@ public class ProjectionDefinitionComparisonTests
         comparison.Answer.ShouldBe(ProjectionChangeAnswer.NewVersion);
         comparison.Changes.Single().Key.ShouldBe("version");
         comparison.Members.Select(x => $"{x.Name}: {x.Answer}").ShouldBe(["b: Refold", "c: Nothing"]);
+        comparison.Recommendation.ShouldBe("2 of 4 members changed (1 of them in a way that changes no document), 2 are rebuilt without a change, as far as the definition shows.");
+
+        // A member has no version to decide about
+        comparison.Members.ShouldAllBe(x => x.Recommendation == string.Empty);
+        comparison.Describe().ShouldContain("  Recommendation: 2 of 4 members changed");
+    }
+
+    [Fact]
+    public void a_version_bump_of_a_composite_without_a_change()
+    {
+        ProjectionDefinitionComparison.Compare(compositeOf(1, ("a", null), ("b", null)), compositeOf(2, ("a", null), ("b", null)))
+            .Recommendation.ShouldStartWith("0 of 2 members changed, 2 are rebuilt without a change, as far as the definition shows. So the new version was probably not needed.");
+    }
+
+    [Fact]
+    public void a_change_to_one_member_without_a_version_bump()
+    {
+        ProjectionDefinitionComparison.Compare(compositeOf(1, ("a", null), ("b", null)),
+                compositeOf(1, ("a", null), ("b", x => x["code:App.Order:Apply(OrderShipped)"] = "1111111111111111")))
+            .Recommendation.ShouldBe("1 of 2 members changed, as far as the definition shows. A composite has one version, so a new one rebuilds all 2.");
     }
 
     // ---- Only added event types and their handlers ----
@@ -691,6 +728,7 @@ public class ProjectionDefinitionComparisonTests
               added    document.member:Amount = decimal
               removed  document.member:Total (was decimal)
               Re-fold: document.member:Total removed or renamed. Stored documents still carry the old member until they are folded again. Old JSON still reads.
+              Recommendation: A new version or a rebuild.
             """.ReplaceLineEndings("\n"));
     }
 

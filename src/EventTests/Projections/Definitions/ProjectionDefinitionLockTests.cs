@@ -218,6 +218,7 @@ public class ProjectionDefinitionLockTests
             orders (version 2): Re-fold
               changed  code:App.Order:Apply(OrderShipped): bbbbbbbbbbbbbbbb -> 1111111111111111
               Re-fold if behaviour changed: code:App.Order:Apply(OrderShipped) changed and the structure is the same. The check cannot tell a refactor from a change in behaviour, and a rename trips it too.
+              Recommendation: A new version or a rebuild, unless the change gives the same documents for the same events.
 
             Most needed: Re-fold.
 

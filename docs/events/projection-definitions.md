@@ -79,6 +79,14 @@ Order (version 1): Backfill a member
 Most needed: Re-fold.
 ```
 
+Under each projection, a line that begins with `Recommendation:` says what to do about it in plain words:
+
+- **For a composite**, how many members changed: `3 of 13 members changed, 10 are rebuilt without a change, as far as the definition shows.`
+- **For a new version**, whether it was needed. A bump doesn't hide the rest: everything else is compared as if the version were the same, also for each member of a composite. When nothing else changed, the new version was probably not needed.
+- **For added event types**, that only new events are affected when the store holds none of those types yet.
+
+It never knows more than the definition does. "As far as the definition shows" means that a change in [one of these places](#what-it-does-not-see) would make it wrong.
+
 ### Changes that need nothing
 
 Two kinds of code are reported when they change, and need nothing by themselves:
@@ -345,6 +353,7 @@ void IProjectionDefinitionSource.DescribeDefinition(ProjectionDefinitionBuilder 
 | `Answer` | `Nothing`, `Unknown`, `BackfillMember`, `Refold` or `NewVersion` |
 | `Changes` | Each component that differs, with its values before and after |
 | `BesidesTheVersion` | When the version differs: the comparison of everything else, as if it didn't. `Changes` and `Members` hold what it found too |
+| `Recommendation` | The line for a person who doesn't read components |
 | `OnlyTheFormatDiffers` | The two were recorded by versions that hash code differently, and their structure is the same |
 | `CodeCompared` | False when a code half is missing or the hashing scheme differs |
 | `DependsOnStoredEvents`, `AddedEventTypes` | The answer is `Refold` only because event types were added. `WithStoredEvents(bool)` settles it once the store knows whether it holds such events |
