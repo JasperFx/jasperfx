@@ -1535,14 +1535,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         if (projection is not IHasIdentitySources { CanKeepSliceIndex: true }) return;
 
-        var key = SliceIndexMarks.KeyFor(shard);
-        var token = _cancellation.Token;
-        var start = await Database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
-        if (start is not (null or SliceIndexMarks.Interrupted))
-        {
-            await Database.SetEventRangeMarkAsync(key, shard.TenantId, SliceIndexMarks.Interrupted, token)
-                .ConfigureAwait(false);
-        }
+        await SliceIndexMarks.InterruptAsync(Database, shard, _cancellation.Token).ConfigureAwait(false);
     }
 
     // A rebuild that can't write this fails, because the marks of an earlier run would vouch for rows that are gone

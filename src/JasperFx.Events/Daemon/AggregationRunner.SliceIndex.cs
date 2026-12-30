@@ -106,7 +106,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
 
         if (!writesSliceIndex)
         {
-            await interruptSliceIndexAsync(shard, token).ConfigureAwait(false);
+            await SliceIndexMarks.InterruptAsync(_database, shard, token).ConfigureAwait(false);
             _sliceIndexChecked = true;
             return;
         }
@@ -165,26 +165,6 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 "The slice index of {Projection} starts at sequence {Start}: replaying a parked identity works now, rebuilding one identity from nothing needs a rebuild of the projection first",
                 Projection.Name, _sliceIndexStart);
         }
-    }
-
-    // jasperfx#1571: a projection that runs without an index. If it had one before, there are events without rows from here
-    // on, whatever the index holds.
-    private async Task interruptSliceIndexAsync(ShardName shard, CancellationToken token)
-    {
-        var key = SliceIndexMarks.KeyFor(shard);
-        try
-        {
-            var start = await _database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
-            if (start is null or SliceIndexMarks.Interrupted) return;
-        }
-        catch (NotSupportedException)
-        {
-            // A store without event-range marks can't have started one, and this projection never asked for it
-            return;
-        }
-
-        await _database.SetEventRangeMarkAsync(key, shard.TenantId, SliceIndexMarks.Interrupted, token)
-            .ConfigureAwait(false);
     }
 
     private async Task<long?> sliceIndexStartAsync(ShardName shard, CancellationToken token)

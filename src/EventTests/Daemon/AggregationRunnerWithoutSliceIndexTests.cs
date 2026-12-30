@@ -70,6 +70,10 @@ public class AggregationRunnerWithoutSliceIndexTests
 
         await Should.NotThrowAsync(() => runAsync());
 
+        // A rebuild asks the same
+        await Should.NotThrowAsync(() =>
+            SliceIndexMarks.InterruptAsync(theDatabase, theShard, CancellationToken.None));
+
         await theDatabase.DidNotReceiveWithAnyArgs().SetEventRangeMarkAsync(default!, default, default);
     }
 
