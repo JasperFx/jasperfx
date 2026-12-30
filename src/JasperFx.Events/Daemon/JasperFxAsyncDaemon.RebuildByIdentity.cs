@@ -1,6 +1,7 @@
 using ImTools;
 using JasperFx.Core;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 using JasperFx.Events.Projections.Definitions;
 using Microsoft.Extensions.Logging;
 
@@ -56,9 +57,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
 
         var plans = _store.RebuildByIdentitySourceFor(Database);
-        foreach (var agent in agents)
+        foreach (var shard in agents.SelectMany(x => planShardsOf(source, x.Name)))
         {
-            await plans.BeginAbandonAsync(agent.Name, token).ConfigureAwait(false);
+            await plans.BeginAbandonAsync(shard, token).ConfigureAwait(false);
         }
 
         // marten#6005: a projection in ranges has no plans, but its one shard can have left one before it was split
@@ -72,14 +73,24 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         foreach (var agent in agents)
         {
-            // A rebuild by identity replaces the plan itself
-            if (strategies.TryGetValue(agent.Name.Identity, out var strategy) &&
-                strategy.Effective == RebuildStrategy.ByIdentity)
+            var shards = planShardsOf(source, agent.Name);
+
+            // A rebuild by identity replaces the plan itself. Of a composite's members the first one is the first to do
+            // that, so its closed plan is what keeps the composite from starting until then.
+            var replaced = strategies.TryGetValue(agent.Name.Identity, out var strategy) &&
+                           strategy.Effective == RebuildStrategy.ByIdentity
+                ? 1
+                : 0;
+
+            foreach (var shard in shards.Skip(replaced))
             {
-                continue;
+                await plans.AbandonAsync(shard, token).ConfigureAwait(false);
             }
 
-            await plans.AbandonAsync(agent.Name, token).ConfigureAwait(false);
+            if (replaced == 0 && isRebuiltWithMembers(source))
+            {
+                await plans.DeleteInputsAndOutputsAsync(shards, shards, token).ConfigureAwait(false);
+            }
         }
 
         return strategies;
@@ -96,11 +107,62 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var floor = await options.DetermineRebuildFloorAsync(shard, Database, token).ConfigureAwait(false);
         strategy = RebuildStrategyDecision.For(options, source, _store, floor);
 
+        // jasperfx#1573: the index of every member that reads one has to be good
+        if (strategy.Effective == RebuildStrategy.ByIdentity && source is IRebuiltWithItsMembers composite)
+        {
+            foreach (var (member, name, grouped) in composite.MembersRebuiltFromSliceIndex(shard))
+            {
+                var own = await RebuildStrategyDecision.AgainstSliceIndexAsync(strategy, grouped, member, Database, token)
+                    .ConfigureAwait(false);
+                if (own.FellBack)
+                {
+                    return own with { Reason = $"Its member '{name}' can't be rebuilt by identity: {own.Reason}" };
+                }
+
+                strategy = own;
+            }
+
+            return strategy;
+        }
+
         return strategy.Effective == RebuildStrategy.ByIdentity &&
                source is IHasIdentitySources { IdentitySources.SliceIndex: true } indexed
             ? await RebuildStrategyDecision.AgainstSliceIndexAsync(strategy, indexed, shard, Database, token)
                 .ConfigureAwait(false)
             : strategy;
+    }
+
+    private bool isRebuiltWithMembers(object? source)
+        => source is CompositeProjection<TOperations, TQuerySession> && _store.SupportsRebuildByIdentityOfComposites;
+
+    // The shards that have the plans of this shard's rebuild: itself, or a composite's members in the order they are
+    // rebuilt (jasperfx#1573)
+    private IReadOnlyList<ShardName> planShardsOf(object? source, ShardName shard)
+        => isRebuiltWithMembers(source)
+            ? ((CompositeProjection<TOperations, TQuerySession>)source!).ConstituentShardNames(shard)
+            : [shard];
+
+    // A composite is unfinished as long as one of its members is, and abandoned when one of them is
+    private async Task<RebuildByIdentityStatus?> readRebuildStatusAsync(object? source, ShardName shard,
+        CancellationToken token)
+    {
+        if (!isRebuiltWithMembers(source))
+        {
+            return await Database.ReadRebuildByIdentityStatusAsync(shard, token).ConfigureAwait(false);
+        }
+
+        var members = new List<RebuildByIdentityStatus>();
+        foreach (var name in planShardsOf(source, shard))
+        {
+            // One that is done belongs to an earlier rebuild. All members finish together.
+            if (await Database.ReadRebuildByIdentityStatusAsync(name, token).ConfigureAwait(false) is
+                { IsUnfinished: true } status)
+            {
+                members.Add(status);
+            }
+        }
+
+        return RebuildByIdentityStatus.RollUp(shard, members) is { } together ? together with { Shard = shard } : null;
     }
 
     // Starting a shard over an unfinished rebuild would apply events a second time to every document that is done,
@@ -113,8 +175,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         // marten#6005: a shard with a range has no plan of its own. An unfinished one of the projection's one shard, from
         // before it was split, leaves the same half-built documents.
-        var status = await Database
-            .ReadRebuildByIdentityStatusAsync(unslicedShardOf(shard.Name) ?? shard.Name, token).ConfigureAwait(false);
+        _projections.TryFindProjection(shard.Name.Name, out var source);
+        var status = await readRebuildStatusAsync(source, unslicedShardOf(shard.Name) ?? shard.Name, token)
+            .ConfigureAwait(false);
         return status is { IsUnfinished: true } ? status : null;
     }
 
@@ -317,11 +380,19 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         foreach (var (shard, _) in unfinished)
         {
             // The same order as before a rebuild, see resetForRebuildAsync
-            await plans.BeginAbandonAsync(shard.Name, token).ConfigureAwait(false);
+            var shards = planShardsOf(source, shard.Name);
+            foreach (var name in shards) await plans.BeginAbandonAsync(name, token).ConfigureAwait(false);
+
+            if (isRebuiltWithMembers(source))
+            {
+                await plans.DeleteInputsAndOutputsAsync(shards, shards, token).ConfigureAwait(false);
+            }
 
             // jasperfx#1571: the slice index is still what the projection's events were grouped into, and it is what the
             // next rebuild may want to go by
-            if (source is IHasIdentitySources { IdentitySources.SliceIndex: true } &&
+            if ((source is IHasIdentitySources { IdentitySources.SliceIndex: true } ||
+                 source is IRebuiltWithItsMembers composite && isRebuiltWithMembers(source) &&
+                 composite.MembersRebuiltFromSliceIndex(shard.Name).Count > 0) &&
                 _store.SupportsRebuildByIdentityFor(IdentityAccessClass.SliceIndex))
             {
                 await _store.TeardownKeepingSliceIndexAsync(Database, source.Name, shard.Name.TenantId, token)
@@ -384,7 +455,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             foreach (var tenant in tenants)
             {
                 var name = tenant == null ? shard.Name : shard.Name.ForTenant(tenant);
-                var status = await Database.ReadRebuildByIdentityStatusAsync(name, token).ConfigureAwait(false);
+                var status = await readRebuildStatusAsync(source, name, token).ConfigureAwait(false);
                 if (status is { IsUnfinished: true }) unfinished.Add((shard with { Name = name }, status));
             }
         }

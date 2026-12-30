@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace JasperFx.Events.Projections.Composite;
 
-public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, IJasperFxProjection<TOperations>, IProjectionSource<TOperations, TQuerySession>, ISubscriptionFactory<TOperations, TQuerySession>, IHasIdentityAccess, IHasProjectionMembers, Definitions.IProjectionDefinitionSource where TOperations : TQuerySession, IStorageOperations
+public partial class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, IJasperFxProjection<TOperations>, IProjectionSource<TOperations, TQuerySession>, ISubscriptionFactory<TOperations, TQuerySession>, IHasIdentityAccess, IHasProjectionMembers, Definitions.IProjectionDefinitionSource where TOperations : TQuerySession, IStorageOperations
 {
     IEnumerable<(string Name, AsyncOptions Options)> IHasProjectionMembers.MemberOptions()
         => AllChildren().Select(x => (x.Name, x.Options));

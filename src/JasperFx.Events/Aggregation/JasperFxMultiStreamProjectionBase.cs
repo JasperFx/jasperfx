@@ -268,13 +268,15 @@ public abstract partial class JasperFxMultiStreamProjectionBase<TDoc, TId, TOper
             if (TenancyGrouping == TenancyGrouping.AcrossTenants)
             {
                 return IdentityAccess.ScanOnly(
-                    "Grouping across tenants puts every tenant's events in one identity, so its events can't be read by stream or tag. Turn on the slice index with UseSliceIndex().");
+                    "Grouping across tenants puts every tenant's events in one identity, so its events can't be read by stream or tag. Turn on the slice index with UseSliceIndex().")
+                    with { NeedsSliceIndex = true };
             }
 
             if (_customSlicer != null)
             {
                 return IdentityAccess.ScanOnly(
-                    $"The custom slicer {_customSlicer.GetType().FullNameInCode()} can't be inverted to find one identity's events. Turn on the slice index with UseSliceIndex().");
+                    $"The custom slicer {_customSlicer.GetType().FullNameInCode()} can't be inverted to find one identity's events. Turn on the slice index with UseSliceIndex().")
+                    with { NeedsSliceIndex = true };
             }
 
             return _defaultSlicer.IdentityAccess;

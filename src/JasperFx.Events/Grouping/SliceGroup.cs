@@ -158,6 +158,9 @@ public class SliceGroup<TDoc, TId> : IEventGrouping<TId> where TId : notnull
     internal List<ISubscriptionExecution> Upstream { get; set; } = [];
     internal IStorageOperations? Operations { get; set; }
 
+    // jasperfx#1573: set while a composite is rebuilt by identity, instead of Upstream
+    internal CompositeRebuildView? RebuildView { get; set; }
+
     /// <summary>
     /// Apply "enrichment" to the event groups to add contextual inforation with data
     /// lookups from other data in the system or upstream projections
@@ -171,12 +174,18 @@ public class SliceGroup<TDoc, TId> : IEventGrouping<TId> where TId : notnull
         {
             throw new InvalidOperationException("This method can only be used within projection execution");
         }
-        
+
+        RebuildView?.AssertFinished(typeof(TEntity));
         return new EntityStep<TEntity>(this, Operations);
     }
     
     private IAggregateCache<TEntityId, TEntity>? findCache<TEntityId, TEntity>()
     {
+        if (RebuildView != null)
+        {
+            return RebuildView.TryFind<TEntityId, TEntity>(TenantId, out var finished) ? finished : null;
+        }
+
         foreach (var execution in Upstream)
         {
             if (execution.TryGetAggregateCache<TEntityId, TEntity>(out var cache))

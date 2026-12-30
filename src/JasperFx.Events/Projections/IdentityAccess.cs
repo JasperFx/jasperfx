@@ -55,6 +55,11 @@ public enum IdentityAccessClass
 /// what to change.</param>
 public sealed record IdentityAccess(IdentityAccessClass Class, string Reason)
 {
+    /// <summary>
+    /// jasperfx#1571: a grouping that nothing can be read backwards from, and that a slice index makes findable.
+    /// </summary>
+    internal bool NeedsSliceIndex { get; init; }
+
     /// <summary>Can one identity's events be found exactly, without a scan?</summary>
     public bool Exact => Class is IdentityAccessClass.SingleStream or IdentityAccessClass.Stream
         or IdentityAccessClass.Tag or IdentityAccessClass.SliceIndex;

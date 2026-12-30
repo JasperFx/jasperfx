@@ -246,10 +246,9 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     // the events the shard had not got to yet, one that was skipped because it failed, and one that was committed after
     // the shard had gone past it. A rebuild by sequence applies all of those, so this one has to know about them. An
     // event the grouping gives to nobody never has a row, and is grouped again each time.
-    internal async Task<long> FillSliceIndexAsync(ISubscriptionAgent agent, long ceiling, ErrorHandlingOptions errors,
-        CancellationToken token)
+    internal async Task<long> FillSliceIndexAsync(ISubscriptionAgent agent, ShardName shard, EventFilterable filter,
+        long ceiling, ErrorHandlingOptions errors, CancellationToken token)
     {
-        var shard = agent.Name;
         var limit = Math.Max(Projection.Options.BatchSize, 1);
         var filled = 0L;
         var after = 0L;
@@ -264,32 +263,32 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 {
                     ProjectionName = shard.Name,
                     ProjectionVersion = shard.Version,
-                    EventTypes = identityProjection!.IncludedEventTypes.ToArray(),
-                    StreamType = identityProjection.StreamType,
-                    IncludeArchivedEvents = identityProjection.IncludeArchivedEvents,
-                    IncludeTags = identityProjection.IncludeEventTags,
+                    EventTypes = filter.IncludedEventTypes.ToArray(),
+                    StreamType = filter.StreamType,
+                    IncludeArchivedEvents = filter.IncludeArchivedEvents,
+                    IncludeTags = filter.IncludeEventTags || identityProjection!.IncludeEventTags,
                     SkipSerializationErrors = errors.SkipSerializationErrors
                 }, token).ConfigureAwait(false);
             if (events.Count == 0) return filled;
 
             after = events[^1].Sequence;
 
-            var session = _store.OpenSession(_database, shard.TenantId ?? StorageConstants.DefaultTenantId);
-            var range = new EventRange(agent, 0, ceiling) { Events = events.ToList(), WritesProgression = false };
-            try
+            var range = new EventRange(shard, 0, ceiling, agent)
             {
-                await range.SliceAsync(identityProjection.BuildSlicer(session)).ConfigureAwait(false);
-            }
-            finally
-            {
-                await session.DisposeAsync().ConfigureAwait(false);
-            }
+                // jasperfx#1573: a grouping that looks something up in a document that isn't finished is stopped
+                Events = events.ToList(), WritesProgression = false,
+                ReadGuard = CompositeMember == null ? null : CompositeMember.NewView().AssertFinished
+            };
+            await using var batch = await _store.StartProjectionBatchAsync(range, _database, ShardExecutionMode.Rebuild,
+                Projection.Options, token).ConfigureAwait(false);
+
+            await range.SliceAsync(identityProjection!.BuildSlicer(
+                batch.SessionForTenant(shard.TenantId ?? StorageConstants.DefaultTenantId))).ConfigureAwait(false);
+            CompositeMember?.RefusedReads.ThrowIfAny();
 
             var entries = collectSliceIndex(range);
             if (entries is not { Count: > 0 }) continue;
 
-            await using var batch = await _store.StartProjectionBatchAsync(range, _database, ShardExecutionMode.Rebuild,
-                Projection.Options, token).ConfigureAwait(false);
             writeSliceIndex(batch, shard, entries);
             await batch.ExecuteAsync(token).ConfigureAwait(false);
 
