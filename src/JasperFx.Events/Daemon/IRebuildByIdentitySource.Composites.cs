@@ -17,6 +17,16 @@ public partial interface IRebuildByIdentitySource
         => throw notForComposites();
 
     /// <summary>
+    /// Does the store keep <see cref="RebuildOutput.DeletedBefore" />, on outputs and on inputs? Where it doesn't, the
+    /// daemon stops a rebuild at the first document that needs it, because the later stage would be wrong without it.
+    /// </summary>
+    /// <remarks>
+    /// A store that keeps it has to tell a row without a deletion from one that was written before the store could keep
+    /// it, and refuse to read the latter: its rebuild has to start again.
+    /// </remarks>
+    bool KeepsDeletedBefore => false;
+
+    /// <summary>
     /// The next <paramref name="count" /> outputs of a member after <paramref name="after" />, in the order of their
     /// tenant and identity, by any collation as long as it is the same for every call. Empty after the last one.
     /// </summary>
@@ -73,7 +83,33 @@ public partial interface IRebuildByIdentitySource
 /// <param name="Position">Where a later stage is told: the sequence of the document's first event, or of the event that
 /// deleted it.</param>
 /// <param name="Deleted">It existed and was deleted</param>
-public sealed record RebuildOutput(ShardName Member, string TenantId, string Identity, long Position, bool Deleted);
+public sealed record RebuildOutput(ShardName Member, string TenantId, string Identity, long Position, bool Deleted)
+{
+    /// <summary>
+    /// For a document that exists again after it was deleted: the sequence of the event that deleted it last. The later
+    /// stage is told of that first, and <see cref="Position" /> is then where the document was created again. Null
+    /// for a document that was never deleted, and when no later stage takes the deletions of this member.
+    /// </summary>
+    public long? DeletedBefore { get; init; }
+
+    // What a later stage is told, one by one. Neither of them has a DeletedBefore.
+    internal IEnumerable<RebuildOutput> Told()
+    {
+        if (DeletedBefore is { } deletedAt) yield return new RebuildOutput(Member, TenantId, Identity, deletedAt, true);
+
+        yield return DeletedBefore == null ? this : this with { DeletedBefore = null };
+    }
+
+    // Back together what one document of a later stage is told of one document
+    internal static RebuildOutput Together(IEnumerable<RebuildOutput> told)
+    {
+        var outputs = told.Distinct().ToArray();
+        if (outputs.Length == 1) return outputs[0];
+
+        var deletion = outputs.Single(x => x.Deleted);
+        return outputs.Single(x => !x.Deleted) with { DeletedBefore = deletion.Position };
+    }
+}
 
 /// <summary>
 /// jasperfx#1573: a document of a later stage, and one output of an earlier stage that goes to it.

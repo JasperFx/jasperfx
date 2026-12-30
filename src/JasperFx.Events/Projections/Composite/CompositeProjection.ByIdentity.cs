@@ -162,8 +162,14 @@ public partial class CompositeProjection<TOperations, TQuerySession> : IRebuiltW
                 Stage = own.Stage,
                 Sources = member.SourcesInComposite,
                 RecordsOutputs = members.Any(x => x.Finished.Stage > own.Stage && mightTake(x.Member, member)),
+                RecordsDeletions = members.Any(x => x.Finished.Stage > own.Stage &&
+                                                    (x.Member.GroupsByItself || x.Member.TakesDeletionsOf(member))),
                 Earlier = members.Where(x => x.Finished.Stage < own.Stage && mightTake(member, x.Member))
                     .ToDictionary(x => x.Finished.Shard.Identity, x => x.Finished),
+                DeletionsOfItsDocuments = members
+                    .Where(x => x.Finished.Stage < own.Stage &&
+                                (member.GroupsByItself || member.TakesDocumentsOf(x.Member)))
+                    .Select(x => x.Member.DeletionType).ToHashSet(),
                 RefusedReads = refused,
                 NewView = () => new CompositeRebuildView(source.Name, finished, unfinished, refused)
             }));
