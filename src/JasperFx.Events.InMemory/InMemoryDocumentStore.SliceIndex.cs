@@ -86,6 +86,36 @@ public partial class InMemoryDocumentStore
             TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
     }
 
+    // jasperfx#1571: everything under the gate, so the grouping mark belongs to the rows that are read
+    internal async Task<long?> CopySliceIndexAsync(SliceIndexCopyRequest request, Func<long?> grouping,
+        CancellationToken token)
+    {
+        long? through = null;
+        await CommitAtomicallyAsync(_ =>
+        {
+            if (grouping() != request.Grouping ||
+                !_sliceIndex.TryGetValue((request.ProjectionName, request.FromVersion), out var from))
+            {
+                return Task.CompletedTask;
+            }
+
+            var rows = from
+                .Where(x => request.TenantId == null || x.Tenant == request.TenantId)
+                .Where(x => x.Sequence > request.AfterSequence && x.Sequence <= request.Ceiling)
+                .OrderBy(x => x.Sequence).ToList();
+
+            through = rows.Count > request.Limit ? rows[Math.Max(request.Limit, 1) - 1].Sequence : request.Ceiling;
+
+            var key = (request.ProjectionName, request.ToVersion);
+            if (!_sliceIndex.TryGetValue(key, out var to)) _sliceIndex[key] = to = [];
+            foreach (var row in rows.Where(x => x.Sequence <= through)) to.Add(row);
+
+            return Task.CompletedTask;
+        }, new InMemoryChangeSet(), token).ConfigureAwait(false);
+
+        return through;
+    }
+
     // A rebuild writes the index again from its start
     private void removeSliceIndexFor(string projectionName, uint? version)
     {

@@ -793,6 +793,34 @@ public interface IEventDatabase
         => Task.FromResult<long?>(null);
 
     /// <summary>
+    ///     jasperfx#1571, daemon-internal: can <see cref="CopySliceIndexAsync" /> be called? False by default, and then a
+    ///     new version's first rebuild writes its slice index itself, by sequence.
+    /// </summary>
+    bool SupportsCopyingSliceIndex => false;
+
+    /// <summary>
+    ///     jasperfx#1571, daemon-internal: copy the next rows of one projection version's slice index to another version,
+    ///     and leave alone the ones that are already there. Called again with the answer as
+    ///     <see cref="SliceIndexCopyRequest.AfterSequence" /> until that is the ceiling.
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///     All rows of one event are copied in one transaction or none of them: an event with some of its rows would pass
+    ///     for one that has them all.
+    ///     </para>
+    ///     <para>
+    ///     The old version may be running, and may be changed to another grouping during the copy. That sets its grouping
+    ///     mark first and writes rows afterwards, so the mark and the rows have to come from one snapshot. Copy nothing
+    ///     and answer null when the mark isn't <see cref="SliceIndexCopyRequest.Grouping" />, or when the old version has
+    ///     no index in this database.
+    ///     </para>
+    /// </remarks>
+    /// <returns>The sequence through which the rows are copied, and the ceiling when there are no more.</returns>
+    Task<long?> CopySliceIndexAsync(SliceIndexCopyRequest request, CancellationToken token = default)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEventDatabase)}.{nameof(CopySliceIndexAsync)} (jasperfx#1571).");
+
+    /// <summary>
     ///     jasperfx#1321: where a shard's rebuild by identity stands, or null when it has none. Works from any
     ///     process, also while no node runs the rebuild. The daemon reads it before it starts a shard, so it should
     ///     cost one indexed read.

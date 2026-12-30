@@ -237,17 +237,29 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
     /// </summary>
     internal bool FromSliceIndex { get; init; }
 
+    /// <summary>
+    /// jasperfx#1571: the shards whose slice index was taken from the version before for this rebuild. Their marks are
+    /// only set when the rebuild starts.
+    /// </summary>
+    internal IReadOnlyList<ShardName> CarriedOver { get; init; } = [];
+
     // A slice index is only good for a rebuild when it is whole and every row in it is what the grouping of today would
     // answer. Whole means that recording began with the first event: the odd event without a row is grouped before the
     // rebuild, but an index that began in the middle of history would have most of it grouped first and read again after.
     internal static async Task<RebuildStrategyDecision> AgainstSliceIndexAsync(RebuildStrategyDecision decision,
-        IHasIdentitySources projection, ShardName shard, IEventDatabase database, CancellationToken token)
+        IHasIdentitySources projection, ShardName shard, IEventDatabase database, CancellationToken token,
+        SliceIndexCarryOver? carryOver = null)
     {
         // Its rows are in the default tenant, together with those of every other tenant
         if (shard.TenantId != null && projection.IdentitySources is { AcrossTenants: true })
         {
             return fallBack(
                 "The projection groups across tenants, so the slice index can't tell which rows belong to one tenant's rebuild.");
+        }
+
+        if (carryOver is { Done: true })
+        {
+            return decision with { FromSliceIndex = true, CarriedOver = [..decision.CarriedOver, shard] };
         }
 
         var start = await database.FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, token)
@@ -277,6 +289,17 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
         return decision with { FromSliceIndex = true };
 
         RebuildStrategyDecision fallBack(string reason)
-            => new(decision.Requested, RebuildStrategy.BySequence, reason);
+            => new(decision.Requested, RebuildStrategy.BySequence,
+                carryOver == null
+                    ? reason
+                    : $"{reason} The index of the version before could not be taken along: {carryOver.Reason}");
     }
+}
+
+/// <summary>jasperfx#1571: what came of taking the slice index of the version before along.</summary>
+internal sealed record SliceIndexCarryOver(bool Done, string Reason)
+{
+    public static SliceIndexCarryOver Complete { get; } = new(true, string.Empty);
+
+    public static SliceIndexCarryOver Refused(string reason) => new(false, reason);
 }

@@ -109,6 +109,10 @@ public class SliceIndexController(IReadOnlyList<IEventStore> stores, ISliceIndex
         SliceIndexState.Partial when status.Retention.IsFull =>
             $"has no rows up to sequence {status.StartsAfter}. Fill them with --fill",
         SliceIndexState.Partial => $"has no rows up to sequence {status.StartsAfter}",
+        SliceIndexState.NotStarted when status is { PreviousVersion: { } version, CarriesOver: true } =>
+            $"not started. The first rebuild by identity takes the index of version {version} along",
+        SliceIndexState.NotStarted when status.PreviousVersion is { } version =>
+            $"not started. Version {version} has a complete one from the same grouping: {nameof(SliceIndexOptions.CarryOverFromPreviousVersion)}() takes it along",
         SliceIndexState.NotStarted => "not started, the projection hasn't run with it yet",
         SliceIndexState.Interrupted => "has a gap, the projection ran without it. A rebuild by sequence writes it again",
         _ => "written by another grouping. A rebuild by sequence writes it again"

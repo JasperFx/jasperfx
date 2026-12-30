@@ -37,7 +37,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var strategies = new Dictionary<string, RebuildStrategyDecision>();
         foreach (var agent in agents)
         {
-            var strategy = await decideRebuildStrategyAsync(source, agent.Name, agent.Options, token)
+            var strategy = await decideRebuildStrategyAsync(source, agent.Name, agent.Options, token, ceiling)
                 .ConfigureAwait(false);
 
             // jasperfx#1573: while the old documents are still there
@@ -77,7 +77,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         if (unsliced != null) await plans.BeginAbandonAsync(unsliced, token).ConfigureAwait(false);
 
         // jasperfx#1571: with the slice index, unless the rebuild reads its identities from it
-        await teardown(strategies.Values.Any(x => x.FromSliceIndex)).ConfigureAwait(false);
+        var keepSliceIndex = strategies.Values.Any(x => x.FromSliceIndex);
+        if (!keepSliceIndex) await forgetCarriedOverAsync(source, agents, token).ConfigureAwait(false);
+        await teardown(keepSliceIndex).ConfigureAwait(false);
 
         if (unsliced != null) await plans.AbandonAsync(unsliced, token).ConfigureAwait(false);
 
@@ -108,7 +110,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
     private async Task<RebuildStrategyDecision> decideRebuildStrategyAsync(
         IProjectionSource<TOperations, TQuerySession> source, ShardName shard, AsyncOptions options,
-        CancellationToken token)
+        CancellationToken token, long? carryOverThrough = null)
     {
         var strategy = RebuildStrategyDecision.For(options, source, _store);
         if (strategy.Effective != RebuildStrategy.ByIdentity) return strategy;
@@ -117,13 +119,18 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var floor = await options.DetermineRebuildFloorAsync(shard, Database, token).ConfigureAwait(false);
         strategy = RebuildStrategyDecision.For(options, source, _store, floor);
 
+        // jasperfx#1571: before a new rebuild, not when one is resumed
+        var carried = strategy.Effective == RebuildStrategy.ByIdentity && carryOverThrough is { } ceiling
+            ? await carryOverSliceIndexesAsync(indexesReadBy(source, shard), ceiling, token).ConfigureAwait(false)
+            : [];
+
         // jasperfx#1573: the index of every member that reads one has to be good
         if (strategy.Effective == RebuildStrategy.ByIdentity && source is IRebuiltWithItsMembers composite)
         {
             foreach (var (member, name, grouped) in composite.MembersRebuiltFromSliceIndex(shard))
             {
-                var own = await RebuildStrategyDecision.AgainstSliceIndexAsync(strategy, grouped, member, Database, token)
-                    .ConfigureAwait(false);
+                var own = await RebuildStrategyDecision.AgainstSliceIndexAsync(strategy, grouped, member, Database, token,
+                    carried.GetValueOrDefault(member.Identity)).ConfigureAwait(false);
                 if (own.FellBack)
                 {
                     return own with { Reason = $"Its member '{name}' can't be rebuilt by identity: {own.Reason}" };
@@ -137,8 +144,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         return strategy.Effective == RebuildStrategy.ByIdentity &&
                source is IHasIdentitySources { IdentitySources.SliceIndex: true } indexed
-            ? await RebuildStrategyDecision.AgainstSliceIndexAsync(strategy, indexed, shard, Database, token)
-                .ConfigureAwait(false)
+            ? await RebuildStrategyDecision.AgainstSliceIndexAsync(strategy, indexed, shard, Database, token,
+                carried.GetValueOrDefault(shard.Identity)).ConfigureAwait(false)
             : strategy;
     }
 

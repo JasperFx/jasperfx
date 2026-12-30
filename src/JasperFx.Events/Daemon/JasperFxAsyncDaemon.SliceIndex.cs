@@ -99,7 +99,17 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var retention = ((IProjectionSource<TOperations, TQuerySession>)projection).Options.SliceIndex!.Retention;
         var start = await Database.FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(name), name.TenantId, token)
             .ConfigureAwait(false);
-        if (start == null) return new SliceIndexStatus(name, SliceIndexState.NotStarted, null, retention);
+        var options = ((IProjectionSource<TOperations, TQuerySession>)projection).Options.SliceIndex!;
+        if (await canCarryOverAsync(name, start, token).ConfigureAwait(false))
+        {
+            return new SliceIndexStatus(name, SliceIndexState.NotStarted, null, retention)
+            {
+                CarriesOver = options.CarriesOverFromPreviousVersion,
+                PreviousVersion = (await findSliceIndexToCarryOverAsync(name, (IHasIdentitySources)projection, token)
+                    .ConfigureAwait(false)).Version
+            };
+        }
+
         if (start == SliceIndexMarks.Interrupted)
         {
             return new SliceIndexStatus(name, SliceIndexState.Interrupted, null, retention);

@@ -27,4 +27,14 @@ public enum SliceIndexState
 /// <param name="StartsAfter">Of a <see cref="SliceIndexState.Partial" /> index: the last sequence without rows</param>
 /// <param name="Retention">How long its rows are kept</param>
 public sealed record SliceIndexStatus(ShardName Shard, SliceIndexState State, long? StartsAfter,
-    SliceIndexRetention Retention);
+    SliceIndexRetention Retention)
+{
+    /// <summary>
+    /// Of an index that isn't started: the version before this one that has a complete index from the same grouping,
+    /// which <see cref="SliceIndexOptions.CarryOverFromPreviousVersion" /> takes along. Null when there is none.
+    /// </summary>
+    public uint? PreviousVersion { get; init; }
+
+    /// <summary>Is <see cref="SliceIndexOptions.CarryOverFromPreviousVersion" /> on?</summary>
+    public bool CarriesOver { get; init; }
+}

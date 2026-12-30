@@ -176,6 +176,18 @@ public sealed class InMemoryEventDatabase : IEventDatabase
         => _store.PruneSliceIndexAsync(request, token);
 
     /// <inheritdoc />
+    public bool SupportsCopyingSliceIndex => true;
+
+    /// <inheritdoc />
+    public Task<long?> CopySliceIndexAsync(SliceIndexCopyRequest request, CancellationToken token = default)
+        => _store.CopySliceIndexAsync(request,
+            () => _marks.TryGetValue(
+                markKey(SliceIndexMarks.GroupingKeyFor(request.ProjectionName, request.FromVersion), request.TenantId),
+                out var grouping)
+                ? grouping
+                : null, token);
+
+    /// <inheritdoc />
     public Task StoreDeadLetterEventAsync(object storage, DeadLetterEvent deadLetterEvent, CancellationToken token)
     {
         _store.StoreDeadLetter(deadLetterEvent);
