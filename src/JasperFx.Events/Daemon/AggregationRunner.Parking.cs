@@ -188,8 +188,9 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         _parkingShard ??= range.ShardName;
 
         // marten#6003: where the slice index starts, set the first time the shard runs with it. A composite member never
-        // parks, but it keeps an index like any other projection (jasperfx#1571).
-        if (mode == ShardExecutionMode.Continuous)
+        // parks, but it keeps an index like any other projection (jasperfx#1571). Catching up moves the shard and writes
+        // rows like running does, and a composite that starts at 0 does all of its history that way first.
+        if (mode is ShardExecutionMode.Continuous or ShardExecutionMode.CatchUp)
         {
             await ensureSliceIndexStartAsync(range.ShardName, range.SequenceFloor, cancellation).ConfigureAwait(false);
         }
