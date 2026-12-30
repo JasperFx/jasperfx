@@ -93,6 +93,8 @@ opts.Projections.Add<TripProjection>(ProjectionLifecycle.Async, o =>
 });
 ```
 
+The same line works in the projection's constructor, on `Options`. A composite takes the indexes of its members along only together: turn it on for every member that has a slice index and a new version.
+
 It's off by default. The rows are copied when the new version's first rebuild by identity starts, and not when the application starts, so nobody has to wait for a copy at startup. The old version can go on running. A copy that was interrupted carries on where it stopped.
 
 The rebuild goes by sequence instead, and says why in the log, when:

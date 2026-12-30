@@ -41,6 +41,24 @@ public partial class CoRatingProjection : MultiStreamProjection<CoRating, Guid>
     public void Apply(CoRated e, CoRating rating) => rating.Count++;
 }
 
+public class CoStamp
+{
+    public Guid Id { get; set; }
+    public long Last { get; set; }
+}
+
+public partial class CoStampProjection : MultiStreamProjection<CoStamp, Guid>
+{
+    public CoStampProjection()
+    {
+        Name = "CoStamp";
+        Options.RebuildByIdentityPageSize = 2;
+        Identities<CoRated>(x => x.Films);
+    }
+
+    public void Apply(IEvent<CoRated> e, CoStamp stamp) => stamp.Last = e.Sequence;
+}
+
 /// <summary>The same class text in every version, and yet another grouping from version 2 on.</summary>
 public partial class CoVersionReadingProjection : MultiStreamProjection<CoRating, Guid>
 {
@@ -170,13 +188,15 @@ public class a_new_version_takes_the_slice_index_along : IAsyncLifetime
         await caughtUpAsync(version);
     }
 
-    private async Task caughtUpAsync(uint version)
+    private Task caughtUpAsync(uint version) => caughtUpAsync(version, shard(version));
+
+    private async Task caughtUpAsync(uint version, ShardName name)
     {
         var deadline = DateTimeOffset.UtcNow.Add(Timeout);
-        while (theStore.ProgressionFor(shard(version).Identity) < theStore.HighestEventSequence())
+        while (theStore.ProgressionFor(name.Identity) < theStore.HighestEventSequence())
         {
             DateTimeOffset.UtcNow.ShouldBeLessThan(deadline,
-                $"version {version} did not catch up: {theStore.ProgressionFor(shard(version).Identity)} of {theStore.HighestEventSequence()}, {theDaemons[version].StatusFor(shard(version).Identity)}\n{string.Join('\n', theLog)}");
+                $"version {version} did not catch up: {theStore.ProgressionFor(name.Identity)} of {theStore.HighestEventSequence()}, {theDaemons[version].StatusFor(name.Identity)}\n{string.Join('\n', theLog)}");
             await Task.Delay(20, Cancellation);
         }
     }
@@ -529,6 +549,49 @@ public class a_new_version_takes_the_slice_index_along : IAsyncLifetime
         await runAsync(2);
         await theIndexIsCompleteAsync(2);
         rowsOf(1).ShouldBe(everyRow());
+    }
+
+    // The members have an index each, and a composite is rebuilt by identity only when it can read all of them
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task the_members_of_a_composite_take_theirs_along_together(bool bothCarryOver)
+    {
+        InMemoryComposite composite(uint version)
+        {
+            var ratings = new InMemoryComposite("Ratings") { Version = version }
+                .With(version<CoRatingProjection>(version))
+                .With(version<CoStampProjection>(version, bothCarryOver));
+            ratings.Options.RebuildStrategy = RebuildStrategy.ByIdentity;
+            return ratings;
+        }
+
+        await deployAsync(composite(2), composite(1));
+        await someHistoryAsync();
+
+        var first = new ShardName("Ratings", ShardName.All, 1);
+        await theDaemons[1].StartAgentAsync(first.Identity, Cancellation);
+        await caughtUpAsync(1, first);
+        await theDaemons[1].StopAgentAsync(first);
+        rowsOf(1).ShouldBe(everyRow());
+
+        await rateAsync(0, 4);
+        await theDaemon.RebuildProjectionAsync("Ratings", Timeout, Cancellation);
+
+        foreach (var member in new[] { "CoRating", "CoStamp" })
+        {
+            var status = await theDatabase.ReadRebuildByIdentityStatusAsync(new ShardName(member, ShardName.All, 2),
+                Cancellation);
+            (status is { State: RebuildByIdentityState.Completed }).ShouldBe(bothCarryOver, string.Join('\n', theLog));
+        }
+
+        theLog.Count(x => x.Contains("Copying the slice index")).ShouldBe(bothCarryOver ? 2 : 0);
+
+        // By identity or by sequence, the documents and the new version's index are the same
+        (await countsAsync()).ShouldBe([3, 2, 2, 1, 1]);
+        await theIndexIsCompleteAsync(2);
+        theStore.SliceIndexFor("CoStamp", 2).Count.ShouldBe(everyRow().Length);
+        (await markAsync(SliceIndexMarks.KeyFor("CoStamp", 2))).ShouldBe(0);
     }
 
     [Fact]
