@@ -3,6 +3,7 @@ using JasperFx.Blocks;
 using JasperFx.Core;
 using JasperFx.Events.Aggregation;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 using Microsoft.Extensions.Logging;
 
 namespace JasperFx.Events.Daemon;
@@ -154,6 +155,8 @@ public class GroupedProjectionExecution : ISubscriptionExecution
 
     public Task CompactCachesAsync() => _runner.CompactCachesAsync();
 
+    void ISubscriptionExecution.AbandonBuild() => _runner.AbandonBuild();
+
     private async Task<EventRange> groupEventRangeAsync(EventRange range, CancellationToken _)
     {
         if (_draining || _cancellation.IsCancellationRequested)
@@ -238,7 +241,8 @@ public class GroupedProjectionExecution : ISubscriptionExecution
             var options = _runner.ErrorHandlingOptions(Mode);
 
             // CANNOT dispose the batch with using declaration here in the case of Composite batches
-            batch = options.SkipApplyErrors
+            // A composite member leaves skipping to the composite.
+            batch = options.SkipApplyErrors && range.BatchBehavior == BatchBehavior.Individual
                 ? await buildBatchWithSkipping(range, _cancellation.Token).ConfigureAwait(false)
                 : await buildBatchAsync(range, _cancellation.Token).ConfigureAwait(false);
 
@@ -299,6 +303,13 @@ public class GroupedProjectionExecution : ISubscriptionExecution
                     "Discarding a failure while processing events for {Name} because the shard is being stopped, but the exception does not look like a cancellation side effect",
                     ShardName.Identity);
             }
+        }
+        catch (Exception e) when (range.BatchBehavior == BatchBehavior.Composite &&
+                                  _runner.ErrorHandlingOptions(Mode).SkipApplyErrors &&
+                                  CompositeMemberApplyException.For(ShardName, e) != null)
+        {
+            activity?.AddException(e);
+            throw CompositeMemberApplyException.For(ShardName, e)!;
         }
         catch (Exception e)
         {
@@ -401,8 +412,12 @@ public class GroupedProjectionExecution : ISubscriptionExecution
                 batch = await buildBatchAsync(range, cancellationToken).ConfigureAwait(false);
             }
             // jasperfx#1029: a systemic database failure is not any one event's fault, so it pauses the shard
-            // rather than being dead-lettered -- otherwise every following event would be skipped the same way
-            catch (AggregateException a) when (!a.InnerExceptions.Any(ProjectionExceptions.IsSystemicDatabaseFailure))
+            // rather than being dead-lettered -- otherwise every following event would be skipped the same way.
+            // Only a failure that has an event of this page to skip goes round again: without one, nothing changes from
+            // one build to the next.
+            catch (AggregateException a) when (!a.InnerExceptions.Any(ProjectionExceptions.IsSystemicDatabaseFailure) &&
+                                               a.InnerExceptions.OfType<ApplyEventException>()
+                                                   .Any(x => isInPage(range, x)))
             {
                 var applyErrors = a.InnerExceptions.OfType<ApplyEventException>().ToArray();
                 foreach (var error in applyErrors)
@@ -413,7 +428,8 @@ public class GroupedProjectionExecution : ISubscriptionExecution
                         .ConfigureAwait(false);
                 }
             }
-            catch (ApplyEventException e) when (!ProjectionExceptions.IsSystemicDatabaseFailure(e))
+            catch (ApplyEventException e) when (!ProjectionExceptions.IsSystemicDatabaseFailure(e) &&
+                                               isInPage(range, e))
             {
                 await range.SkipEventSequence(e.Event.Sequence).ConfigureAwait(false);
                 await range.Agent.RecordDeadLetterEventAsync(new DeadLetterEvent(e.Event, range.ShardName, e))
@@ -423,6 +439,9 @@ public class GroupedProjectionExecution : ISubscriptionExecution
 
         return batch!;
     }
+
+    private static bool isInPage(EventRange range, ApplyEventException failure)
+        => range.Events.Any(x => x.Sequence == failure.Event.Sequence);
 
     private async Task<IProjectionBatch> buildBatchAsync(EventRange range, CancellationToken cancellationToken)
     {

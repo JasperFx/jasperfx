@@ -15,6 +15,12 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
                 var cloned = range.CloneForExecutionLeaf(execution.ShardName);
                 cloned.BatchBehavior = BatchBehavior.Composite;
 
+                // What the member failed on in an earlier attempt at this range, when failing events are skipped
+                if (range.CompositeBuild != null && cloned.Events != null)
+                {
+                    cloned.Events = range.CompositeBuild.EventsFor(execution.ShardName, cloned.Events);
+                }
+
                 // #4751 guard: a composite member MUST record its progress and accumulate its read-model
                 // writes into the SAME ProjectionBatch as the parent composite, so that the member's
                 // progression and its writes commit atomically together with the composite shard's own
@@ -35,7 +41,7 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
 
                 await execution.ProcessRangeAsync(cloned);
 
-                return (execution, actions: cloned.AllRecordedActions());
+                return (execution, recorded: cloned);
             });
         }).ToArray();
 
@@ -50,6 +56,17 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
         }
 
         // This propagates changes from upstream to downstream stages
-        range.Events.InsertRange(0, results.SelectMany(x => x.actions.Select(o => o.ToEvent())));
+        var updates = new List<IEvent>();
+        foreach (var (execution, recorded) in results)
+        {
+            var actions = recorded.AllRecordedActions();
+            for (var i = 0; i < actions.Count; i++)
+            {
+                updates.Add(range.CompositeBuild?.ForLaterStages(execution.ShardName, actions[i],
+                    recorded.RecordedIdentities[i]) ?? actions[i].ToEvent());
+            }
+        }
+
+        range.Events.InsertRange(0, updates);
     }
 }
