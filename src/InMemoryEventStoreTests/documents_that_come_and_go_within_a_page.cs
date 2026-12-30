@@ -3,6 +3,7 @@ using System.Text.Json;
 using JasperFx;
 using JasperFx.Events;
 using JasperFx.Events.Daemon;
+using JasperFx.Events.Grouping;
 using JasperFx.Events.InMemory;
 using JasperFx.Events.InMemory.Projections;
 using JasperFx.Events.Projections;
@@ -138,6 +139,78 @@ public partial class BdTombstoneProjection : MultiStreamProjection<BdTombstone, 
     }
 
     public void Apply(ProjectionDeleted<BdParcel, Guid> _, BdTombstone tombstone) => tombstone.Deletions++;
+}
+
+public class BdDepot
+{
+    public string Id { get; set; } = "";
+    public string City { get; set; } = "";
+}
+
+public class BdRoute
+{
+    public Guid Id { get; set; }
+    public string Depot { get; set; } = "";
+    public string City { get; set; } = "";
+}
+
+/// <summary>Enriches its events, and counts on a document being there when a reference comes, as our samples do.</summary>
+public partial class BdRouteProjection : MultiStreamProjection<BdRoute, Guid>
+{
+    private readonly bool _byHand;
+
+    public BdRouteProjection() : this(false)
+    {
+    }
+
+    /// <param name="byHand">Calls Reference() itself, so nobody knows which event the reference is for.</param>
+    public BdRouteProjection(bool byHand)
+    {
+        _byHand = byHand;
+        Name = "BdRoute";
+        Options.UseSliceIndex(SliceIndexRetention.Full);
+        Options.UpstreamStateIsEnough = true;
+        Options.HasOneUpstreamDocument = true;
+        Identity<IEvent<BdScanned>>(x => x.StreamId);
+        Identity<BdNoted>(x => x.Parcel);
+        Identity<ProjectionDeleted<BdParcel, Guid>>(x => x.Identity);
+    }
+
+    public override async Task EnrichEventsAsync(SliceGroup<BdRoute, Guid> group, IInMemoryQuerySession querySession,
+        CancellationToken cancellation)
+    {
+        if (!_byHand)
+        {
+            await group.EnrichWith<BdDepot>().ForEvent<BdScanned>().ForEntityId(x => x.Depot).AddReferences();
+            return;
+        }
+
+        foreach (var slice in group.Slices)
+        {
+            foreach (var scanned in slice.Events().Select(x => x.Data).OfType<BdScanned>().ToArray())
+            {
+                slice.Reference(new BdDepot { Id = scanned.Depot, City = $"{scanned.Depot}, Texas" });
+            }
+        }
+    }
+
+    public override BdRoute? Evolve(BdRoute? snapshot, Guid id, IEvent e)
+    {
+        switch (e.Data)
+        {
+            case BdScanned scanned:
+                snapshot ??= new BdRoute { Id = id };
+                snapshot.Depot = scanned.Depot;
+                break;
+            case References<BdDepot> depot:
+                snapshot!.City = depot.Entity.City;
+                break;
+            case ProjectionDeleted<BdParcel>:
+                return null;
+        }
+
+        return snapshot;
+    }
 }
 
 public class BdStatus
@@ -385,6 +458,59 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
         await nothingShouldBeLeftAsync();
     }
 
+    private async Task useRoutesAsync(bool byHand)
+    {
+        useParcels((new BdRouteProjection(byHand), 2));
+        await using var session = theStore.LightweightSession();
+        foreach (var depot in (string[])["Austin", "Boston", "Dallas"])
+        {
+            session.Store(new BdDepot { Id = depot, City = $"{depot}, Texas" });
+        }
+
+        await session.SaveChangesAsync(Cancellation);
+    }
+
+    // References are added behind the events of the slice. Behind the deletion there would be no document to put them in
+    [Theory]
+    [MemberData(nameof(AllPagesAndDeletions))]
+    public async Task what_the_events_were_enriched_with_comes_before_the_deletion(Pages pages, bool byHand)
+    {
+        await useRoutesAsync(byHand);
+
+        await runAsync(pages, new BdRegistered("Main Street 1"), new BdScanned("Austin"), new BdVoided());
+
+        await nothingShouldBeLeftAsync();
+        (await loadAsync<BdRoute>()).ShouldBeNull();
+    }
+
+    // In the middle of a slice the document that is made again gets its own references
+    [Theory]
+    [MemberData(nameof(AllPagesAndDeletions))]
+    public async Task a_document_that_is_made_again_gets_its_references(Pages pages, bool byHand)
+    {
+        await useRoutesAsync(byHand);
+
+        await runAsync(pages, new BdRegistered("Main Street 1"), new BdScanned("Austin"), new BdVoided(),
+            new BdScanned("Dallas"));
+
+        var route = (await loadAsync<BdRoute>()).ShouldNotBeNull();
+        (route.Depot, route.City).ShouldBe(("Dallas", "Dallas, Texas"));
+    }
+
+    // The scan's reference has nowhere to go when it comes last: the note after the deletion makes no document
+    [Theory]
+    [MemberData(nameof(AllPages))]
+    public async Task an_event_after_the_deletion_that_makes_no_document(Pages pages)
+    {
+        await useRoutesAsync(false);
+
+        await runAsync(pages, new BdRegistered("Main Street 1"), new BdScanned("Austin"), new BdVoided(),
+            new BdNoted(theParcel));
+
+        await nothingShouldBeLeftAsync();
+        (await loadAsync<BdRoute>()).ShouldBeNull();
+    }
+
     [Theory]
     [MemberData(nameof(AllPages))]
     public async Task events_after_the_deletion_count(Pages pages)
@@ -588,7 +714,7 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
     [InlineData(true)]
     public async Task rebuilding_the_document_removes_what_was_left(bool inTheSameBatch)
     {
-        useParcels((new BdNoteProjection(), 3));
+        await useRoutesAsync(false);
 
         // Where the slice index starts
         await appendToAsync(Guid.NewGuid(), new BdScanned("Boston"));
@@ -608,11 +734,12 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
         await using (var session = theStore.LightweightSession())
         {
             session.Store(new BdDetails { Id = theParcel, Depot = "left over" });
-            session.Store(new BdNote { Id = theParcel, Notes = 1 });
+            session.Store(new BdRoute { Id = theParcel, Depot = "left over" });
             await session.SaveChangesAsync(Cancellation);
         }
 
         await rebuildTheParcelAsync();
         await nothingShouldBeLeftAsync();
+        (await loadAsync<BdRoute>()).ShouldBeNull();
     }
 }
