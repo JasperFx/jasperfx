@@ -167,6 +167,10 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("drop-old", longAliasOnly: true)]
     public bool DropOldFlag { get; set; }
 
+    [Description("With the switchover action, without a projection: let nodes on an older version, or with switchovers turned off, write to the projections that were switched. Do this before you go back to such a version. Asks for confirmation")]
+    [FlagAlias("remove-protection", longAliasOnly: true)]
+    public bool RemoveProtectionFlag { get; set; }
+
     [Description("With the switchover action: compare the ids of the documents in the new tables with the live ones now")]
     [FlagAlias("compare", longAliasOnly: true)]
     public bool CompareFlag { get; set; }

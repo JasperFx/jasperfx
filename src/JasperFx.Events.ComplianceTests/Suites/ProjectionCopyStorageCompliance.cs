@@ -493,4 +493,53 @@ public abstract class ProjectionCopyStorageCompliance<TFixture, TOperations, TQu
         // An agent from before the switch must stay refused
         (await theStorage.ReadGenerationAsync(theShard, Cancellation)).ShouldBe(1);
     }
+
+    [Fact]
+    public async Task the_protection_from_older_nodes_goes_on_with_a_switch_and_off_when_asked()
+    {
+        await startAsync();
+        if (await isProtectedAsync() == null) Assert.Skip("This event store has no protection from nodes that don't know of switchovers");
+        (await isProtectedAsync()).ShouldBe(false);
+
+        // While there is a record of any kind it is refused, and nothing changes
+        var record = await createAsync();
+        (await isProtectedAsync()).ShouldBe(false);
+        await removalIsRefusedAsync();
+        await putAtAsync(theShard, 9);
+        await putAtAsync(theShard.ForCopy(), 9);
+        (await switchAsync(await askForSwitchAsync(record), 9)).Outcome.ShouldBe(ProjectionSwitchOutcome.Switched);
+        (await isProtectedAsync()).ShouldBe(true);
+        await removalIsRefusedAsync();
+        (await isProtectedAsync()).ShouldBe(true);
+        record = await changeAsync(await recordAsync() with { State = ProjectionCopyState.Removing });
+        await removalIsRefusedAsync();
+
+        // Dropping the old tables doesn't end it
+        await theStorage.RemoveAsync(record, Cancellation);
+        (await isProtectedAsync()).ShouldBe(true);
+
+        // Again changes nothing
+        (await theStorage.RemoveProtectionAsync(Cancellation)).Ok.ShouldBeTrue();
+        (await isProtectedAsync()).ShouldBe(false);
+        (await theStorage.RemoveProtectionAsync(Cancellation)).Ok.ShouldBeTrue();
+        (await isProtectedAsync()).ShouldBe(false);
+        (await theStorage.ReadGenerationAsync(theShard, Cancellation)).ShouldBe(1);
+
+        // Only the next switch brings it back, because an older node may still run the projection while a copy is built
+        record = await createAsync();
+        (await isProtectedAsync()).ShouldBe(false);
+        await putAtAsync(theShard.ForCopy(), 9);
+        (await switchAsync(await askForSwitchAsync(record), 9)).Outcome.ShouldBe(ProjectionSwitchOutcome.Switched);
+        (await isProtectedAsync()).ShouldBe(true);
+        (await theStorage.ReadGenerationAsync(theShard, Cancellation)).ShouldBe(2);
+    }
+
+    private async Task<bool?> isProtectedAsync() => (await theStorage.FetchAsync(Cancellation)).IsProtected;
+
+    private async Task removalIsRefusedAsync()
+    {
+        var problem = (await theStorage.RemoveProtectionAsync(Cancellation)).Problems.Single();
+        problem.Code.ShouldBe(ProjectionCopyCodes.CopyExists);
+        problem.Projection.ShouldBe(CopiedWatchtowerProjection.ProjectionName);
+    }
 }

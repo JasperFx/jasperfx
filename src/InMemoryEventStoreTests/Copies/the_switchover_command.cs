@@ -114,10 +114,51 @@ public class the_switchover_command : CopiedTrips
     }
 
     [Fact]
+    public async Task removing_the_protection()
+    {
+        await StartNodeAndMoveAsync(2);
+        (await run("Trips", "--start", "--when-ready")).ShouldBeTrue();
+        await WaitForStateAsync(ProjectionCopyState.Switched);
+        (await run("--remove-protection", "--yes")).ShouldBeFalse();
+        theView.Databases.Single().Problems.Single().Projection.ShouldBe("Trips");
+
+        (await run("Trips", "--drop-old", "--yes")).ShouldBeTrue();
+        await WaitForStateAsync(null);
+        (await run("--status")).ShouldBeTrue();
+        theView.Databases.Single().IsProtected.ShouldBe(true);
+
+        theView.Answer = false;
+        (await run("--remove-protection")).ShouldBeFalse();
+        theView.Questions.Single().ShouldContain("can write to these projections again. The next switch turns the protection on again.");
+        (await run("--status")).ShouldBeTrue();
+        theView.Databases.Single().IsProtected.ShouldBe(true);
+
+        var file = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.json");
+        try
+        {
+            theView.Answer = true;
+            (await run("--remove-protection", "--json", file)).ShouldBeTrue();
+            theView.Databases.Single().IsProtected.ShouldBe(false);
+            var json = JsonDocument.Parse(await File.ReadAllTextAsync(file)).RootElement[0];
+            json.GetProperty("isProtected").GetBoolean().ShouldBeFalse();
+            json.GetProperty("database").GetString().ShouldBe(TheDatabase.Identifier);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+
+        var other = new InMemoryDocumentStore { SupportsProjectionSwitchovers = true };
+        (await runAgainst([other, theStore], "--remove-protection", "--yes")).ShouldBeFalse();
+        theView.Errors.Last().ShouldContain("Name the store with --store");
+    }
+
+    [Fact]
     public async Task the_status_of_every_projection_and_of_none()
     {
         (await run("--status")).ShouldBeTrue();
         theView.Messages.Single().ShouldBe("There are no switchovers.");
+        theView.Databases.Single().IsProtected.ShouldBe(false);
 
         await MoveAsync();
         (await run("Trips", "--start")).ShouldBeTrue();
@@ -161,6 +202,8 @@ public class the_switchover_command : CopiedTrips
     [InlineData("One action at a time", "Trips", "--switch", "--when-ready")]
     [InlineData("either --when-ready or --hold", "Trips", "--start", "--when-ready", "--hold")]
     [InlineData("Name the projection", "--start")]
+    [InlineData("takes no projection", "Trips", "--remove-protection")]
+    [InlineData("One action at a time", "--remove-protection", "--status")]
     [InlineData("--tenant doesn't apply", "Trips", "--start", "--tenant", "t1")]
     [InlineData("no database 'other'", "Trips", "--start", "--database", "other")]
     [InlineData("version 7", "Trips", "--start", "--version", "7")]
@@ -204,6 +247,8 @@ public class the_switchover_command : CopiedTrips
 
         public void WriteStatus(IReadOnlyList<ProjectionSwitchoverStatus> statuses) => Statuses = statuses;
         public void WriteResults(IReadOnlyList<ProjectionSwitchoverResult> results) => Results = results;
+        public IReadOnlyList<ProjectionSwitchoverProtection> Databases { get; private set; } = [];
+        public void WriteProtection(IReadOnlyList<ProjectionSwitchoverProtection> databases) => Databases = databases;
         public void WriteMessage(string message) => Messages.Add(message);
         public void WriteError(string message) => Errors.Add(message);
 

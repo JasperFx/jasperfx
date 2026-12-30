@@ -8,6 +8,13 @@ public sealed record ProjectionCopySnapshot(
     IReadOnlyList<ProjectionCopyRecord> Records,
     IReadOnlyList<ProjectionCopyShard> Shards)
 {
+    /// <summary>
+    ///     Does this database refuse the writes of a node that doesn't know of switchovers, to a projection that was
+    ///     switched? False before the first switch, and after <see cref="IProjectionCopyStorage.RemoveProtectionAsync" />
+    ///     until the next one. Null when the store has no such protection.
+    /// </summary>
+    public bool? IsProtected { get; init; }
+
     /// <summary>The record of a projection version. Versions 0, which a composite has by default, and 1 are the same.</summary>
     public ProjectionCopyRecord? Find(string projectionName, uint version)
         => Records.FirstOrDefault(x => x.ProjectionName == projectionName &&
@@ -136,4 +143,14 @@ public interface IProjectionCopyStorage
     ///     step has to be repeatable.
     /// </summary>
     Task RemoveAsync(ProjectionCopyRecord record, CancellationToken token);
+
+    /// <summary>
+    ///     Let nodes that don't know of switchovers write to every projection of this database again, before somebody
+    ///     goes back to an older version or turns the feature off. While any projection has a record it is refused, with a
+    ///     <see cref="ProjectionCopyCodes.CopyExists" /> for each that names it in
+    ///     <see cref="ProjectionCopyProblem.Projection" />. The check and the change are one transaction, which
+    ///     <see cref="CreateAsync" /> can't get in between. The generations stay, and the next switch turns the protection
+    ///     on again. Not called when <see cref="ProjectionCopySnapshot.IsProtected" /> is null.
+    /// </summary>
+    Task<ProjectionCopyCheck> RemoveProtectionAsync(CancellationToken token) => Task.FromResult(ProjectionCopyCheck.Clean);
 }

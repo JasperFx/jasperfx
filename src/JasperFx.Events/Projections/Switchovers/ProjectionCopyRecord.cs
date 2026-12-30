@@ -305,6 +305,9 @@ public sealed record ProjectionCopyShard
 /// <param name="Message">The same for a person.</param>
 public sealed record ProjectionCopyProblem(string Code, string Message)
 {
+    /// <summary>The projection it is about, when it isn't the one that was asked about.</summary>
+    public string? Projection { get; init; }
+
     /// <summary>The identity of the live shard it is about, when it is about one.</summary>
     public string? Shard { get; init; }
 
@@ -365,6 +368,7 @@ public static class ProjectionCopyCodes
 [JsonSerializable(typeof(ProjectionCopyShard))]
 [JsonSerializable(typeof(ProjectionSwitchoverStatus[]))]
 [JsonSerializable(typeof(ProjectionSwitchoverResult[]))]
+[JsonSerializable(typeof(ProjectionSwitchoverProtection[]))]
 internal sealed partial class ProjectionCopyJson : JsonSerializerContext;
 
 /// <summary>

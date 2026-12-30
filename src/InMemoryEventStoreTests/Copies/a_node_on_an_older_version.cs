@@ -115,6 +115,42 @@ public class a_node_on_an_older_version : CopiedTrips
         await AssertEveryEventCountedOnceAsync();
     }
 
+    [Fact]
+    public async Task it_can_take_over_after_the_protection_was_removed()
+    {
+        await aReadyCopyAsync();
+        (await SwitchAsync()).Succeeded.ShouldBeTrue();
+        await MoveAsync();
+
+        var refused = (await TheCopies.RemoveProtectionAsync()).Single();
+        refused.IsProtected.ShouldBe(true);
+        refused.Problems.Single().Projection.ShouldBe("Trips");
+
+        ShouldHaveSucceeded(await TheCopies.DropRetiredAsync(TheName));
+        await WaitForStateAsync(null);
+        (await TheCopies.ReadProtectionAsync()).Single().IsProtected.ShouldBe(true);
+        var removed = (await TheCopies.RemoveProtectionAsync()).Single();
+        removed.Problems.ShouldBeEmpty();
+        removed.IsProtected.ShouldBe(false);
+        await StopNodeAsync(Nodes.Single());
+
+        // The rollback, with events from before it and after
+        await MoveAsync();
+        var old = await startOldNodeAsync();
+        await MoveAsync(2);
+        await AssertEveryEventCountedOnceAsync();
+        await stopOldNodeAsync(old);
+
+        // And the next switch brings it back
+        await StartNodeAsync();
+        await StartCopyAsync();
+        await WaitUntilReadyAsync();
+        (await SwitchAsync()).Succeeded.ShouldBeTrue();
+        (await TheCopies.ReadProtectionAsync()).Single().IsProtected.ShouldBe(true);
+        await MoveAsync();
+        await AssertEveryEventCountedOnceAsync();
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

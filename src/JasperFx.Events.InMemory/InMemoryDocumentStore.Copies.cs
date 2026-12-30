@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Projections.Composite;
@@ -19,6 +20,7 @@ public partial class InMemoryDocumentStore
 {
     // All guarded by the commit gate
     private readonly Dictionary<string, long> _generations = new();
+    private readonly StrongBox<bool> _isProtected = new();
     private readonly Dictionary<(string Name, uint Version), CopyRow> _copies = new();
 
     // On the store that a copy's agents run on
@@ -48,6 +50,7 @@ public partial class InMemoryDocumentStore
         _events = live._events;
         _progression = live._progression;
         _generations = live._generations;
+        _isProtected = live._isProtected;
         _parked = live._parked;
         _deadLetters = live._deadLetters;
         _unreadable = live._unreadable;
@@ -127,7 +130,7 @@ public partial class InMemoryDocumentStore
     // Inside a projection batch's commit. A batch that carries an older generation is from an agent that missed a switch.
     internal void AssertGeneration(ShardName shard, long generation)
     {
-        if (!shard.IsCopy && generation < _generations.GetValueOrDefault(shard.Identity))
+        if (_isProtected.Value && !shard.IsCopy && generation < _generations.GetValueOrDefault(shard.Identity))
         {
             throw new ProgressionProgressOutOfOrderException(shard);
         }
@@ -225,7 +228,7 @@ public partial class InMemoryDocumentStore
             {
                 return Task.FromResult(new ProjectionCopySnapshot(now(),
                     store._copies.Values.Select(x => x.Record).ToArray(),
-                    store._copies.Values.SelectMany(x => x.Shards.Values).ToArray()));
+                    store._copies.Values.SelectMany(x => x.Shards.Values).ToArray()) { IsProtected = store._isProtected.Value });
             }
         }
 
@@ -423,6 +426,7 @@ public partial class InMemoryDocumentStore
                     }
                 }
 
+                store._isProtected.Value = true;
                 row.Record = ProjectionCopyRecord.FromJson(request.Completed.ToJson()) with
                 {
                     Revision = request.Record.Revision + 1
@@ -487,6 +491,23 @@ public partial class InMemoryDocumentStore
                     Shard = parked.Key, Count = parked.Count()
                 });
             }
+        }
+
+        public async Task<ProjectionCopyCheck> RemoveProtectionAsync(CancellationToken token)
+        {
+            var problems = new List<ProjectionCopyProblem>();
+            await store.CommitAtomicallyAsync(_ =>
+            {
+                problems.AddRange(store._copies.Values.Select(x => new ProjectionCopyProblem(ProjectionCopyCodes.CopyExists,
+                    $"'{x.Record.ProjectionName}' has a switchover, or still has its old tables. Finish it, and drop them first.")
+                {
+                    Projection = x.Record.ProjectionName
+                }));
+                if (problems.Count == 0) store._isProtected.Value = false;
+                return Task.CompletedTask;
+            }, new InMemoryChangeSet(), token).ConfigureAwait(false);
+
+            return new ProjectionCopyCheck(problems, []);
         }
 
         public Task RemoveAsync(ProjectionCopyRecord record, CancellationToken token)

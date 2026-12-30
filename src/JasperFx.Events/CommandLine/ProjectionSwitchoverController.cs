@@ -12,6 +12,7 @@ public interface IProjectionSwitchoverView
 {
     void WriteStatus(IReadOnlyList<ProjectionSwitchoverStatus> statuses);
     void WriteResults(IReadOnlyList<ProjectionSwitchoverResult> results);
+    void WriteProtection(IReadOnlyList<ProjectionSwitchoverProtection> databases);
     void WriteMessage(string message);
     void WriteError(string message);
 
@@ -32,7 +33,7 @@ public interface IProjectionSwitchoverView
 /// </remarks>
 public class ProjectionSwitchoverController
 {
-    private const string Actions = "--start, --status, --switch, --back, --abandon, --drop-old, --accept, --compare, or --when-ready or --hold without --start";
+    private const string Actions = "--start, --status, --switch, --back, --abandon, --drop-old, --accept, --compare, --remove-protection, or --when-ready or --hold without --start";
 
     private readonly IReadOnlyList<IEventStore> _stores;
     private readonly IProjectionSwitchoverView _view;
@@ -64,6 +65,8 @@ public class ProjectionSwitchoverController
         try
         {
             if (input.StatusFlag) return await readStatusAsync(input, supporting, token).ConfigureAwait(false);
+
+            if (input.RemoveProtectionFlag) return await removeProtectionAsync(input, supporting, token).ConfigureAwait(false);
 
             var name = input.ProjectionFlag!;
             if (supporting.Length > 1)
@@ -104,13 +107,18 @@ public class ProjectionSwitchoverController
         var actions = new[]
         {
             input.StartFlag, input.StatusFlag, input.SwitchFlag, input.BackFlag, input.AbandonFlag, input.DropOldFlag,
-            input.AcceptFlag, input.CompareFlag, mode && !input.StartFlag
+            input.AcceptFlag, input.CompareFlag, input.RemoveProtectionFlag, mode && !input.StartFlag
         }.Count(x => x);
 
         if (actions == 0) return $"Say what to do, with one of {Actions}.";
         if (actions > 1) return $"One action at a time. Use only one of {Actions}.";
 
-        if (!input.StatusFlag && input.ProjectionFlag.IsEmpty())
+        if (input.RemoveProtectionFlag && (input.ProjectionFlag.IsNotEmpty() || input.VersionFlag != null))
+        {
+            return "The protection is for all projections of a database, so --remove-protection takes no projection and no --version. Use --database to name one database.";
+        }
+
+        if (!input.StatusFlag && !input.RemoveProtectionFlag && input.ProjectionFlag.IsEmpty())
         {
             return "Name the projection: projections switchover <projection>.";
         }
@@ -129,6 +137,8 @@ public class ProjectionSwitchoverController
                 $"Give up the switchover of '{input.ProjectionFlag}' in {where} and drop its new tables? The live tables stay as they are. If it is going back to the old tables now, this only stops that and drops nothing.",
             { DropOldFlag: true } =>
                 $"Drop the old tables of '{input.ProjectionFlag}' in {where}? This can't be undone, and there is no going back to them.",
+            { RemoveProtectionFlag: true } =>
+                $"Remove the protection of the switched projections in {where}? Nodes on an older version, or with switchovers turned off, can write to these projections again. The next switch turns the protection on again.",
             _ => null
         };
     }
@@ -156,11 +166,26 @@ public class ProjectionSwitchoverController
         };
     }
 
+    private async Task<bool> removeProtectionAsync(ProjectionInput input, IEventStore[] stores, CancellationToken token)
+    {
+        if (stores.Length > 1) return refuse(input, "Several event stores have projection switchovers. Name the store with --store.");
+        if (!input.YesFlag && !_view.Confirm(questionFor(input)!)) return refuse(input, "Nothing was changed.");
+
+        var databases = await stores[0].ProjectionSwitchovers()
+            .RemoveProtectionAsync(input.DatabaseFlag.IsEmpty() ? null : input.DatabaseFlag, token).ConfigureAwait(false);
+        writeJson(input, JsonSerializer.Serialize(databases.ToArray(), ProjectionCopyJson.Default.ProjectionSwitchoverProtectionArray));
+        _view.WriteProtection(databases);
+        return databases.All(x => x.Problems.Count == 0);
+    }
+
     private async Task<bool> readStatusAsync(ProjectionInput input, IEventStore[] stores, CancellationToken token)
     {
         var statuses = new List<ProjectionSwitchoverStatus>();
+        var databases = new List<ProjectionSwitchoverProtection>();
         foreach (var store in stores)
         {
+            databases.AddRange(await store.ProjectionSwitchovers().ReadProtectionAsync(
+                input.DatabaseFlag.IsEmpty() ? null : input.DatabaseFlag, token).ConfigureAwait(false));
             statuses.AddRange((await store.ProjectionSwitchovers().ReadStatusAsync(
                     input.ProjectionFlag.IsEmpty() ? null : input.ProjectionFlag,
                     input.DatabaseFlag.IsEmpty() ? null : input.DatabaseFlag, token).ConfigureAwait(false))
@@ -179,6 +204,8 @@ public class ProjectionSwitchoverController
             _view.WriteStatus(statuses);
         }
 
+        // Without a switchover too: before a rollback, that is what somebody looks for
+        _view.WriteProtection(databases);
         return true;
     }
 
@@ -257,6 +284,26 @@ internal class ProjectionSwitchoverView : IProjectionSwitchoverView
                 $"{(result.Succeeded ? "[green]Done[/]" : "[red]Refused[/]")}: {Markup.Escape(result.ProjectionName)} in {Markup.Escape(result.Database)}, {(result.State == null ? "no switchover now" : $"the switchover is {result.State} now")}");
             write("Reason", result.Problems, "red");
             write("Notice", result.Notices, "yellow");
+        }
+    }
+
+    public void WriteProtection(IReadOnlyList<ProjectionSwitchoverProtection> databases)
+    {
+        foreach (var database in databases)
+        {
+            if (database.Problems.Count > 0)
+            {
+                AnsiConsole.MarkupLine($"[red]Refused[/]: the protection in {Markup.Escape(database.Database)} was not changed");
+                write("Reason", database.Problems, "red");
+                continue;
+            }
+
+            AnsiConsole.MarkupLine($"{Markup.Escape(database.Database)}: {database.IsProtected switch
+            {
+                true => "protected, so nodes on an older version or with switchovers turned off can't write to the projections that were switched",
+                false => "not protected, so nodes on an older version or with switchovers turned off can write to every projection",
+                null => "this event store has no protection from nodes on an older version"
+            }}");
         }
     }
 

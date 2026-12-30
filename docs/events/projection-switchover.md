@@ -58,9 +58,11 @@ dotnet run -- projections switchover Trip --drop-old
 | `--accept` | Goes on with the code of this build | `AcceptDefinitionAsync()` |
 | `--abandon` | Gives up, and drops the copy. Asks first | `AbandonAsync()` |
 | `--drop-old` | Drops the old tables after a switch. Asks first | `DropRetiredAsync()` |
+| `--remove-protection` | Before you go back to an [older version](#nodes-on-an-older-version). Takes no projection. Asks first | `RemoveProtectionAsync()` |
 
 - `--database` names one database, `--version` one version of the projection, and `--store` one event store. `--tenant` is refused, because the tenants of a database are switched together.
-- `--yes` skips the question of `--abandon` and `--drop-old`. A script needs it.
+- `--status` also says for each database whether it is protected from older nodes (`ReadProtectionAsync()`).
+- `--yes` skips the question of `--abandon`, `--drop-old` and `--remove-protection`. A script needs it.
 - `--json <file>` writes the status or the results to a file. The file has an empty array when the call was refused before it got to a database, for example because no projection has that name.
 - The exit code is not 0 when anything was refused in any of the databases, so a script can stop there.
 - The limits below are set in code only.
@@ -211,7 +213,24 @@ A node on a version of the event store from before switchovers, or with the feat
 | After the first switch | The database refuses the old node's writes to this projection, because it can't know which tables are live. Nothing of the refused batch is stored and none of its side effects happen. The shard fails there with an error, and stands still until a node with the feature on runs it |
 | Somebody rebuilds the projection on an old node | Before a switch the live tables are rebuilt, and the switchover is ready again when they have caught up. After a switch the rebuild is refused like any other write |
 
-So get every node onto the same version, with the feature on, before you start. After a switch **don't roll back** to a version without switchovers, and don't turn the feature off: the projection would stand still. That is still so after you went back to the old tables or dropped them. If you have to, the documentation of your event store says how to take the protection away first.
+So get every node onto the same version, with the feature on, before you start. 
+
+### Going back to an older version
+
+After a switch the projection would stand still on an older version, or with the feature turned off. That is still so after you went back to the old tables or dropped them. Remove the protection first, with the version that still has the feature on:
+
+1. Finish or abandon every switchover, and drop the old tables with `--drop-old`.
+2. Run `projections switchover --remove-protection`. A database in which a projection still has a switchover or its old tables is refused, with the name of the projection.
+3. Deploy the older version, or turn the feature off.
+
+```cs
+foreach (var database in await eventStore.ProjectionSwitchovers().RemoveProtectionAsync())
+{
+    foreach (var problem in database.Problems) Console.WriteLine($"{database.Database}: {problem}");
+}
+```
+
+The next switch turns the protection on again. Don't remove it for any other reason: it is what stops a node that missed a switch from writing old documents into the new tables. `IsProtected` is null for an event store that has no such protection.
 
 ## Good to know
 
@@ -230,6 +249,8 @@ A store supports this with four things:
 2. Implement `IProjectionCopyStorage`: one record for each projection version that has a switchover, a small row for each shard, and `SwitchAsync()` as a single transaction. The comments on the interface say what each member has to guarantee. Return it from `IEventStore.ProjectionCopyStorageFor()`.
 3. Return a store from `StoreForCopy()` whose batches, sessions and projection storage use the tables that are not live. Everything else is the live store's.
 4. Leave rows whose shard name `IsCopy` out of `IEventDatabase.AllProjectionProgress()`, and return them from `FetchProjectionPositionsAsync("Trip~copy")`.
+
+`RemoveProtectionAsync()` and `ProjectionCopySnapshot.IsProtected` are for a store that refuses the writes of nodes that don't know of switchovers. Without that, leave both out.
 
 A batch also has to be refused when its `EventRange.StorageGeneration` is lower than the one stored with the shard. That is what stops a node that missed a switch.
 

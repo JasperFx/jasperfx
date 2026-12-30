@@ -105,6 +105,60 @@ public sealed class ProjectionSwitchovers
     }
 
     /// <summary>
+    ///     Whether each database refuses the writes of nodes that don't know of switchovers.
+    /// </summary>
+    public async Task<IReadOnlyList<ProjectionSwitchoverProtection>> ReadProtectionAsync(string? databaseIdentifier = null,
+        CancellationToken token = default)
+    {
+        var answers = new List<ProjectionSwitchoverProtection>();
+        foreach (var database in await databasesAsync(databaseIdentifier).ConfigureAwait(false))
+        {
+            var snapshot = await _store.ProjectionCopyStorageFor(database).FetchAsync(token).ConfigureAwait(false);
+            answers.Add(protectionOf(database, snapshot, []));
+        }
+
+        return answers;
+    }
+
+    /// <summary>
+    ///     Let nodes that don't know of switchovers write to every projection again. Call it before you go back to an older
+    ///     version of the event store or turn the feature off, from a process that still has it on. Refused for a database
+    ///     in which any projection has a switchover or keeps its old tables. The next switch turns the protection on again.
+    /// </summary>
+    public async Task<IReadOnlyList<ProjectionSwitchoverProtection>> RemoveProtectionAsync(
+        string? databaseIdentifier = null, CancellationToken token = default)
+    {
+        var answers = new List<ProjectionSwitchoverProtection>();
+        foreach (var database in await databasesAsync(databaseIdentifier).ConfigureAwait(false))
+        {
+            token.ThrowIfCancellationRequested();
+
+            var storage = _store.ProjectionCopyStorageFor(database);
+            var snapshot = await storage.FetchAsync(token).ConfigureAwait(false);
+            IReadOnlyList<ProjectionCopyProblem> problems = [];
+            if (snapshot.IsProtected != null)
+            {
+                problems = (await storage.RemoveProtectionAsync(token).ConfigureAwait(false)).Problems;
+                snapshot = await storage.FetchAsync(token).ConfigureAwait(false);
+            }
+
+            answers.Add(protectionOf(database, snapshot, problems));
+        }
+
+        return answers;
+    }
+
+    private ProjectionSwitchoverProtection protectionOf(IEventDatabase database, ProjectionCopySnapshot snapshot,
+        IReadOnlyList<ProjectionCopyProblem> problems)
+        => new()
+        {
+            Store = _store.Subject,
+            Database = database.Identifier,
+            IsProtected = snapshot.IsProtected,
+            Problems = problems
+        };
+
+    /// <summary>
     ///     Switch to the copy, and wait for the outcome. The nodes hold the projection's live shards for the time it
     ///     takes, let the copy catch up to exactly where they stopped, and exchange the tables. When anything is not
     ///     right the live shards go on as if nothing had happened, and the result has every reason.
@@ -489,7 +543,8 @@ public sealed class ProjectionSwitchovers
             SwitchedAt = record.SwitchedAt,
             LastAttempt = record.LastAttempt,
             LastComparison = record.LastComparison,
-            Shards = shards
+            Shards = shards,
+            IsProtected = snapshot.IsProtected
         };
     }
 

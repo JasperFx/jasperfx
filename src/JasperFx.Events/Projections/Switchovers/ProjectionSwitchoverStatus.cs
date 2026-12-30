@@ -93,6 +93,32 @@ public sealed record ProjectionSwitchoverStatus
     public ProjectionCopyComparison? LastComparison { get; init; }
 
     public IReadOnlyList<ProjectionCopyShardStatus> Shards { get; init; } = [];
+
+    /// <summary>See <see cref="ProjectionSwitchoverProtection.IsProtected" />. It is about the whole database.</summary>
+    public bool? IsProtected { get; init; }
+}
+
+/// <summary>
+///     Whether one database refuses the writes of nodes that don't know of switchovers.
+/// </summary>
+public sealed record ProjectionSwitchoverProtection
+{
+    /// <summary>The <see cref="IEventStore.Subject" /> of the event store.</summary>
+    public Uri? Store { get; init; }
+
+    public required string Database { get; init; }
+
+    /// <summary>
+    ///     True from the first switch on: a node on an older version, or with the feature off, can't write to a projection
+    ///     that was switched. Null when the store has no such protection.
+    /// </summary>
+    public required bool? IsProtected { get; init; }
+
+    /// <summary>
+    ///     Why the protection was not removed, with the name of each projection that is in the way. Empty when it was, and
+    ///     when it was only read.
+    /// </summary>
+    public IReadOnlyList<ProjectionCopyProblem> Problems { get; init; } = [];
 }
 
 /// <summary>
