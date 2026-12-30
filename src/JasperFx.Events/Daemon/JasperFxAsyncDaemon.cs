@@ -30,6 +30,10 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // StartAgentAsync(ShardName) attach it as the inner exception instead of throwing a causeless one.
     private ImHashMap<string, Exception> _lastStartFailures = ImHashMap<string, Exception>.Empty;
 
+    // marten#6538: the shards that started before the store had events and have not finished a page, by shard identity.
+    // Written under the registry lock only.
+    private ImHashMap<string, LiveStart> _liveStarts = ImHashMap<string, LiveStart>.Empty;
+
     // jasperfx#1009: the rebuilds in flight on this daemon, as (projection name, tenant) with a null tenant
     // meaning every tenant. A rebuild's replay agent is not registered in _agents while it replays, so this
     // is the only record that the shard is busy. Guarded by its own lock, not _semaphore: rebuilds claim
@@ -442,6 +446,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             }
 
             var highWaterMark = HighWaterMark();
+            var isMarkKnown = true;
 
             // marten#4717: a tenant-scoped continuous agent must advance against its OWN tenant's
             // high-water, not the store-global mark — each tenant's seq_id is independent, so seeding a
@@ -449,7 +454,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             // primes the per-tenant ceilings before starting agents; fall back to 0 until first polled.
             if (_tenantHighWater != null && agent.Name.TenantId != null)
             {
-                highWaterMark = _tenantHighWater.CeilingFor(agent.Name.TenantId) ?? 0L;
+                var ceiling = _tenantHighWater.CeilingFor(agent.Name.TenantId);
+                isMarkKnown = ceiling.HasValue;
+                highWaterMark = ceiling ?? 0L;
             }
 
             // wolverine#4569: a Rebuild-mode agent that follows the store resumes from its own progress. Every
@@ -487,6 +494,12 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 // high-water can only be raised after start (a lower MarkHighWater is ignored), so this
                 // must be passed at start or the agent over-runs to the store-global mark.
                 request = request with { StartingHighWater = highWaterMark };
+            }
+
+            if (mode == ShardExecutionMode.Continuous &&
+                findLiveStart(agent.Name.Identity, position.Floor, highWaterMark, isMarkKnown) is { } liveStart)
+            {
+                request = request with { LiveStart = liveStart, DisableOptimizedReplay = true };
             }
 
             // jasperfx#598/#610: the blue/green side-effect gate is now armed ON the agent instead of
@@ -548,6 +561,28 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         }
 
         return true;
+    }
+
+    // marten#6538: a composite that starts at 0 beside events replays them without side effects. That is right for events
+    // older than the composite, and wrong for the first page of one that was running already and paused or stopped on it.
+    // This daemon knows the difference as long as it lives. After a restart of the process, or on another node, a shard
+    // at 0 beside events is taken for a new one, as before.
+    private LiveStart? findLiveStart(string identity, long floor, long highWaterMark, bool isMarkKnown)
+    {
+        if (floor == 0)
+        {
+            if (_liveStarts.TryFind(identity, out var existing) && !existing.FinishedAPage) return existing;
+
+            if (highWaterMark == 0 && isMarkKnown)
+            {
+                var started = new LiveStart();
+                _liveStarts = _liveStarts.AddOrUpdate(identity, started);
+                return started;
+            }
+        }
+
+        _liveStarts = _liveStarts.RebuiltWithout(identity);
+        return null;
     }
 
     // jasperfx#497: one rebuild "cell" — a single (projection, tenant/shard) replay. The cell draws a

@@ -28,6 +28,10 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     private bool _replaying;
     private Task? _replayTask;
 
+    // marten#6538: both from the request of the last StartAsync
+    private bool _disableOptimizedReplay;
+    private LiveStart? _liveStart;
+
     // The continuous-startup optimized rebuild running off the command loop (#4721), for tests that wait on it
     internal Task? ReplayTask => _replayTask;
 
@@ -371,6 +375,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         // failure the operator already recovered from.
         Failure = null;
 
+        _disableOptimizedReplay = request.DisableOptimizedReplay;
+        _liveStart = request.LiveStart;
+
         // jasperfx#598/#610: arm the blue/green side-effect gate BEFORE the Start command is posted, so the
         // very first page the command loop loads is already clamped to the gate mark and already suppressed.
         // Only meaningful for a Continuous start: a Rebuild suppresses side effects wholesale anyway.
@@ -688,6 +695,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     public async ValueTask MarkSuccessAsync(long processedCeiling)
     {
         var now = _timeProvider.GetUtcNow();
+        _liveStart?.MarkSuccess(processedCeiling);
         await _commandBlock.PostAsync(Command.Completed(processedCeiling));
         await _tracker.PublishAsync(stamp(new ShardState(Name, processedCeiling)
         {
@@ -793,8 +801,11 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
                 // execution with nothing left to suppress. Before #598 this could not happen because
                 // the warm-up had already pushed committed progression to the mark before Continuous
                 // ever started.
-                if (Mode != ShardExecutionMode.Rebuild && !_sideEffectsSuppressed && LastCommitted == 0 &&
-                    HighWaterMark > 0 && _execution.TryBuildReplayExecutor(out var executor))
+                //
+                // marten#6538: a shard that was running before the first event arrived, and paused or stopped before
+                // it finished a page, is at 0 as well. The replay would swallow the side effects it owes.
+                if (Mode != ShardExecutionMode.Rebuild && !_sideEffectsSuppressed && !_disableOptimizedReplay &&
+                    LastCommitted == 0 && HighWaterMark > 0 && _execution.TryBuildReplayExecutor(out var executor))
                 {
                     _logger.LogInformation("Starting optimized rebuild for projection/subscription {ShardName}",
                         Name.Identity);
