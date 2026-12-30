@@ -39,6 +39,8 @@ A definition is a list of readable components for one projection name and versio
 
 The generator hashes projection classes, self-aggregating types, event projections and, from 3.44 on, custom groupers and slicers that are written in C#. It also hashes the class of the document that a projection builds, with its base classes, whether it has handlers or not. A static factory, a computed property, an initializer or a nested class in there decides what is stored as much as a handler does. The document's class has to be in the same project as the projection. When it isn't, and its signatures show that it has code, the definition says that this code wasn't seen. A hash covers the code without whitespace and comments, so reformatting a file changes nothing. Renaming a local variable does change it.
 
+The version is in none of the hashes, because the definition holds it by itself. That goes for `[ProjectionVersion(2)]` and for `Version = 2;` directly in a constructor, so a new version alone isn't a change to the class. The version stays in the hash of a class that also reads it, for example in `if (Version > 1)`, or whose base class does, because then it decides something. The same goes for a class with a base class from another project, unless that is a framework's, and for a version that isn't written as a number in the constructor. A constant declared in the class, `const uint Current = 2;`, is part of the class like any other field.
+
 Nothing reads a method body at runtime. The hashes are written into your assembly as `[assembly: ProjectionCodeHash(...)]` attributes, and nothing looks at them until a definition is asked for.
 
 ## The command
@@ -102,7 +104,7 @@ By default any difference fails the check, also one that needs nothing, because 
 Two kinds of code are reported when they change, and need nothing by themselves:
 
 - **`RaiseSideEffects`.** A rebuild runs no side effects, so it couldn't repeat them.
-- **Options that only decide how a projection runs**, when the constructor sets them to a constant: `BatchSize`, `MaximumHopperSize`, `CacheLimitPerTenant`, `RebuildFlushThreshold`, `RebuildByIdentityPageSize`, `GateSideEffectsBehindPriorVersion`, `UpstreamStateIsEnough`, and the calls of `ReadsDocumentsOf<T>()` and `ReadsNoOtherMember()`.
+- **Options that only decide how a projection runs**, when the constructor sets them to a constant: `BatchSize`, `MaximumHopperSize`, `CacheLimitPerTenant`, `RebuildFlushThreshold`, `RebuildByIdentityPageSize`, `GateSideEffectsBehindPriorVersion`, `UpstreamStateIsEnough`, `HasOneUpstreamDocument`, and the calls of `ReadsDocumentsOf<T>()` and `ReadsNoOtherMember()`.
 
 Any other statement in a constructor counts as a change to the class, and the answer is *Re-fold*. That includes options that could change what is stored, such as `EnableDocumentTrackingByIdentity`, `TeardownDataOnRebuild` or the place a projection starts from. It also includes a runtime option inside an `if`, or one that is set to the result of a method.
 
@@ -248,7 +250,7 @@ A pull request that changes a projection and leaves the lock file alone fails th
 
 ### Files written by an earlier version
 
-How a definition is computed can change from one version to the next. JasperFx 3.44.0 does it differently from its alphas, the first versions that had definitions: it hashes the class of the document, keeps the options and the side effects apart from the rest of the class, and adds the event types of a composite and the versions of its members. A definition says how its code was hashed (`"scheme": 2`), and hashes of two schemes are never compared.
+How a definition is computed can change from one version to the next. JasperFx 3.44.0 does it differently from its alphas, the first versions that had definitions: it hashes the class of the document, keeps the options and the side effects apart from the rest of the class, leaves the version out of it, and adds the event types of a composite and the versions of its members. A definition says how its code was hashed (`"scheme": 2`), and hashes of two schemes are never compared.
 
 So the first check with 3.44.0 against a file that an alpha wrote fails once, with one paragraph for all projections:
 

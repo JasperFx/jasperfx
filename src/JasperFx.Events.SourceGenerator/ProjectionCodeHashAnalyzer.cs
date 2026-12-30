@@ -50,7 +50,7 @@ internal static class ProjectionCodeHashAnalyzer
     /// </summary>
     /// <remarks>
     /// 1: handlers and the rest of the class. An attribute without a scheme. 2: the class of the document and its base
-    /// classes too, and "options" of its own beside the class.
+    /// classes too, "options" of its own beside the class, and the version of the projection in none of them.
     /// </remarks>
     internal const int Scheme = 2;
 
@@ -59,7 +59,10 @@ internal static class ProjectionCodeHashAnalyzer
     private static readonly HashSet<string> RuntimeSettings = new(StringComparer.Ordinal)
     {
         "BatchSize", "MaximumHopperSize", "CacheLimitPerTenant", "RebuildFlushThreshold", "RebuildByIdentityPageSize",
-        "GateSideEffectsBehindPriorVersion", "UpstreamStateIsEnough"
+        "GateSideEffectsBehindPriorVersion", "UpstreamStateIsEnough",
+
+        // jasperfx#1573: whether one document can be repaired by itself
+        "HasOneUpstreamDocument"
     };
 
     // The same for its methods: statements about what the projection reads. Each is a component of its own as well
@@ -116,14 +119,14 @@ internal static class ProjectionCodeHashAnalyzer
     public static bool IsEnabledFor(Compilation compilation)
     {
         if (compilation.GetTypeByMetadataName(AttributeMetadataName) == null) return false;
-        if (compilation.AssemblyName != null && FrameworkAssemblyNames.Contains(compilation.AssemblyName)) return false;
 
-        foreach (var attribute in compilation.Assembly.GetAttributes())
-        {
-            if (attribute.AttributeClass?.ToDisplayString() == FrameworkAssemblyAttributeMetadataName) return false;
-        }
+        return !IsFramework(compilation.Assembly);
+    }
 
-        return true;
+    private static bool IsFramework(IAssemblySymbol assembly)
+    {
+        return FrameworkAssemblyNames.Contains(assembly.Name) || assembly.GetAttributes()
+            .Any(x => x.AttributeClass?.ToDisplayString() == FrameworkAssemblyAttributeMetadataName);
     }
 
     /// <summary>
@@ -157,8 +160,8 @@ internal static class ProjectionCodeHashAnalyzer
 
         if (InheritsProjectionBase(type))
         {
-            var options = RuntimeOptions(type, context.SemanticModel.Compilation, ct);
-            return HashType(type, ProjectionHandlerNames, options, DocumentClasses(DocumentTypeOf(type), type, ct), ct);
+            var apart = FindApart(type, context.SemanticModel.Compilation, ct);
+            return HashType(type, ProjectionHandlerNames, apart, DocumentClasses(DocumentTypeOf(type), type, ct), ct);
         }
 
         // A grouping has no handlers: all of it decides who gets an event
@@ -176,7 +179,7 @@ internal static class ProjectionCodeHashAnalyzer
     }
 
     private static ProjectionCodeHashInfo HashType(INamedTypeSymbol type, HashSet<string> handlerNames,
-        List<SyntaxNode>? options, List<ProjectionCodeHashInfo>? documents, CancellationToken ct)
+        ApartFromTheClass? apart, List<ProjectionCodeHashInfo>? documents, CancellationToken ct)
     {
         var handlers = new List<IMethodSymbol>();
         foreach (var member in type.GetMembers())
@@ -210,17 +213,17 @@ internal static class ProjectionCodeHashAnalyzer
             components.Add(new KeyValuePair<string, string>(group.Key, Hash(texts)));
         }
 
-        if (options is { Count: > 0 })
+        if (apart is { Options.Count: > 0 })
         {
-            // A constructor that is there for its options only holds none of the statements itself
-            components.Add(new KeyValuePair<string, string>(OptionsComponent,
-                Hash(options.Where(x => x is StatementSyntax).Select(x => NormalizedText(x, null)).ToList())));
-            ownComponent.AddRange(options);
+            components.Add(new KeyValuePair<string, string>(OptionsComponent, Hash(apart.Options)));
         }
+
+        // The version of a document or an aggregate is only ever an attribute, and its own code can't read it
+        ownComponent.AddRange(apart?.Nodes ?? VersionAttributes(type, ct));
 
         // Everything else in the class, across every partial declaration: constructors and the lambdas in them,
         // fields, properties, helper methods, attributes and the base list.
-        var rest = new List<string>();
+        var rest = new List<string>(apart?.InTheClassToo ?? []);
         foreach (var reference in type.DeclaringSyntaxReferences)
         {
             ct.ThrowIfCancellationRequested();
@@ -274,42 +277,98 @@ internal static class ProjectionCodeHashAnalyzer
     }
 
     /// <summary>
-    /// The statements in the constructors of a projection that only set one of the <see cref="RuntimeSettings" /> to a
-    /// constant, or make one of the <see cref="RuntimeCalls" />. A constructor with nothing else in it is in the list as
-    /// well, so that adding it isn't a change to the class.
+    /// What isn't part of the class: the options that only decide how the projection runs, which are a component of their
+    /// own, and its version, which the definition holds and compares by itself. A bump alone would be a change to the
+    /// class otherwise. A constructor with nothing else in it is left out as well, so that adding it isn't a change to
+    /// the class.
     /// </summary>
-    private static List<SyntaxNode>? RuntimeOptions(INamedTypeSymbol type, Compilation compilation, CancellationToken ct)
+    private static ApartFromTheClass FindApart(INamedTypeSymbol type, Compilation compilation, CancellationToken ct)
     {
-        List<SyntaxNode>? found = null;
+        var apart = new ApartFromTheClass();
+        var readsVersion = ReadsItsVersion(type, compilation, ct);
+        if (readsVersion)
+        {
+            // Then the version decides something, such as which identities an event has. What is set in this class stays
+            // in it. What is set elsewhere isn't in the hashes there, and is added here
+            for (var current = type.BaseType; current != null; current = current.BaseType)
+            {
+                apart.InTheClassToo.AddRange(VersionAttributes(current, ct).Select(x => NormalizedText(x, null)));
+                apart.InTheClassToo.AddRange(ConstructorExpressions(current, compilation, ct)
+                    .Where(x => IsVersion(x.Expression, x.Model, ct)).Select(x => NormalizedText(x.Expression, null)));
+            }
+
+            for (var current = DocumentTypeOf(type); current != null; current = current.BaseType)
+            {
+                apart.InTheClassToo.AddRange(VersionAttributes(current, ct).Select(x => NormalizedText(x, null)));
+            }
+        }
+        else
+        {
+            apart.Nodes.AddRange(VersionAttributes(type, ct));
+        }
+
+        foreach (var constructor in ConstructorExpressions(type, compilation, ct).GroupBy(x => x.Constructor))
+        {
+            var found = 0;
+            foreach (var part in constructor)
+            {
+                if (IsRuntimeOption(part.Expression, part.Model, ct))
+                {
+                    apart.Options.Add(NormalizedText(part.Expression, null));
+                }
+                else if (readsVersion || !IsVersion(part.Expression, part.Model, ct))
+                {
+                    continue;
+                }
+
+                apart.Nodes.Add(part.Node);
+                found++;
+            }
+
+            var declaration = constructor.Key;
+            if (found > 0 && found == (declaration.Body?.Statements.Count ?? 1) && declaration.Initializer == null &&
+                declaration.AttributeLists.Count == 0 && declaration.ParameterList.Parameters.Count == 0 &&
+                declaration.Modifiers.Any(SyntaxKind.PublicKeyword) && type.InstanceConstructors.Length == 1)
+            {
+                apart.Nodes.Add(declaration);
+            }
+        }
+
+        return apart;
+    }
+
+    /// <summary>
+    /// The expressions that a constructor always runs: its top-level statements, or the one behind its arrow. Not the
+    /// ones inside an <c>if</c> or any other statement.
+    /// </summary>
+    private static IEnumerable<ConstructorExpression> ConstructorExpressions(INamedTypeSymbol type,
+        Compilation compilation, CancellationToken ct)
+    {
         foreach (var constructor in type.InstanceConstructors)
         {
             foreach (var reference in constructor.DeclaringSyntaxReferences)
             {
-                if (reference.GetSyntax(ct) is not ConstructorDeclarationSyntax { Body: { } body } declaration) continue;
+                if (reference.GetSyntax(ct) is not ConstructorDeclarationSyntax declaration) continue;
+                if (!compilation.ContainsSyntaxTree(declaration.SyntaxTree)) continue;
 
                 var model = compilation.GetSemanticModel(declaration.SyntaxTree);
-                var statements = body.Statements.Where(x => IsRuntimeOption(x, model, ct)).ToArray();
-                if (statements.Length == 0) continue;
-
-                found ??= new List<SyntaxNode>();
-                found.AddRange(statements);
-
-                if (statements.Length == body.Statements.Count && declaration.Initializer == null &&
-                    declaration.AttributeLists.Count == 0 && declaration.ParameterList.Parameters.Count == 0 &&
-                    constructor.DeclaredAccessibility == Accessibility.Public && type.InstanceConstructors.Length == 1)
+                if (declaration.ExpressionBody is { } arrow)
                 {
-                    found.Add(declaration);
+                    yield return new ConstructorExpression(declaration, arrow.Expression, arrow.Expression, model);
+                }
+
+                foreach (var statement in declaration.Body?.Statements ?? default)
+                {
+                    if (statement is not ExpressionStatementSyntax { Expression: var expression }) continue;
+
+                    yield return new ConstructorExpression(declaration, statement, expression, model);
                 }
             }
         }
-
-        return found;
     }
 
-    private static bool IsRuntimeOption(StatementSyntax statement, SemanticModel model, CancellationToken ct)
+    private static bool IsRuntimeOption(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
-        if (statement is not ExpressionStatementSyntax { Expression: var expression }) return false;
-
         if (expression is AssignmentExpressionSyntax assignment)
         {
             return assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)
@@ -332,6 +391,103 @@ internal static class ProjectionCodeHashAnalyzer
         }
 
         return current != expression && IsOptions(current, model, ct);
+    }
+
+    /// <summary><c>Version = 2</c>, with a constant.</summary>
+    private static bool IsVersion(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        return expression is AssignmentExpressionSyntax assignment
+               && assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)
+               && assignment.Left is IdentifierNameSyntax or MemberAccessExpressionSyntax
+               {
+                   Expression: ThisExpressionSyntax or BaseExpressionSyntax
+               }
+               && IsVersionOfProjection(assignment.Left, model, ct)
+               && model.GetConstantValue(assignment.Right, ct).HasValue;
+    }
+
+    private static bool IsVersionOfProjection(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        var info = model.GetSymbolInfo(expression, ct);
+        return (info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is IPropertySymbol { Name: "Version" } property
+               && property.ContainingType.Name == "ProjectionBase"
+               && property.ContainingType.ContainingNamespace?.ToDisplayString() == "JasperFx.Events.Projections";
+    }
+
+    /// <summary>
+    /// Does the class, or a base class of it, do anything with its version other than setting it? A base class from
+    /// another project can't be read, so it counts as one that does.
+    /// </summary>
+    private static bool ReadsItsVersion(INamedTypeSymbol type, Compilation compilation, CancellationToken ct)
+    {
+        for (var current = type; current != null; current = current.BaseType)
+        {
+            if (!SymbolEqualityComparer.Default.Equals(current.ContainingAssembly, compilation.Assembly))
+            {
+                if (IsFramework(current.ContainingAssembly) || current.SpecialType == SpecialType.System_Object) continue;
+
+                return true;
+            }
+
+            var set = new HashSet<ExpressionSyntax>(ConstructorExpressions(current, compilation, ct)
+                .Where(x => IsVersion(x.Expression, x.Model, ct))
+                .Select(x => ((AssignmentExpressionSyntax)x.Expression).Left));
+
+            foreach (var reference in current.DeclaringSyntaxReferences)
+            {
+                var node = reference.GetSyntax(ct);
+                foreach (var name in node.DescendantNodes().OfType<IdentifierNameSyntax>())
+                {
+                    if (name.Identifier.ValueText != "Version") continue;
+                    if (set.Contains(name) || (name.Parent is MemberAccessExpressionSyntax access && set.Contains(access))) continue;
+
+                    if (IsVersionOfProjection(name, compilation.GetSemanticModel(name.SyntaxTree), ct)) return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// <c>[ProjectionVersion(2)]</c>. An aggregation reads it from the class of its document, any other projection from
+    /// its own.
+    /// </summary>
+    private static IEnumerable<SyntaxNode> VersionAttributes(INamedTypeSymbol type, CancellationToken ct)
+    {
+        foreach (var attribute in type.GetAttributes())
+        {
+            if (attribute.AttributeClass is not { Name: "ProjectionVersionAttribute" } found) continue;
+            if (found.ContainingNamespace?.ToDisplayString() != "JasperFx.Events.Projections") continue;
+            if (attribute.ApplicationSyntaxReference?.GetSyntax(ct) is not { } node) continue;
+
+            // With its brackets, unless they hold other attributes too
+            yield return node.Parent is AttributeListSyntax { Attributes.Count: 1 } list ? list : node;
+        }
+    }
+
+    private readonly struct ConstructorExpression(ConstructorDeclarationSyntax constructor, SyntaxNode node,
+        ExpressionSyntax expression, SemanticModel model)
+    {
+        public ConstructorDeclarationSyntax Constructor { get; } = constructor;
+
+        /// <summary>The whole statement, or the expression behind the arrow.</summary>
+        public SyntaxNode Node { get; } = node;
+
+        public ExpressionSyntax Expression { get; } = expression;
+        public SemanticModel Model { get; } = model;
+    }
+
+    private sealed class ApartFromTheClass
+    {
+        /// <summary>What isn't hashed with the class.</summary>
+        public List<SyntaxNode> Nodes { get; } = new();
+
+        /// <summary>The text of the options component.</summary>
+        public List<string> Options { get; } = new();
+
+        /// <summary>What is hashed with the class although it is declared elsewhere.</summary>
+        public List<string> InTheClassToo { get; } = new();
     }
 
     // The projection's own Options, and not something else with that name

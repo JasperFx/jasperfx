@@ -410,6 +410,141 @@ public class Order : Tracked { public bool Open => !Done; }
     }
 
     [Fact]
+    public void an_option_behind_the_arrow_of_a_constructor()
+    {
+        var hashes = parse(hashesFor(ProjectionClass.Replace("    {\n        Name = \"orders\";\n    }", "        => Options.BatchSize = 100;")));
+
+        hashes.ShouldBe(parse(hashesFor(withConstructor("Options.BatchSize = 100;"))));
+        hashes.Keys.ShouldContain("App.OrderSummaryProjection|options");
+    }
+
+    // The definition holds the version by itself. In a hash, every bump would look like a change to the class
+    [Theory]
+    [InlineData("Version = 2;")]
+    [InlineData("this.Version = 2;")]
+    [InlineData("const uint next = 3; Version = 2;", "const uint next = 3;")]
+    public void the_version_in_the_constructor_is_in_no_hash(string statements, string without = "")
+    {
+        parse(hashesFor(withConstructor("Name = \"orders\"; " + statements)))
+            .ShouldBe(parse(hashesFor(withConstructor("Name = \"orders\"; " + without))));
+    }
+
+    [Theory]
+    [InlineData("    {\n        Version = 2;\n    }")]
+    [InlineData("    {\n        Version = 2; Version = 3;\n    }")]
+    [InlineData("        => Version = 2;")]
+    public void a_constructor_that_only_sets_the_version_is_no_change(string body)
+    {
+        const string constructor = "    public OrderSummaryProjection()\n    {\n        Name = \"orders\";\n    }\n";
+        ProjectionClass.ShouldContain(constructor);
+
+        parse(hashesFor(ProjectionClass.Replace(constructor, "    public OrderSummaryProjection()\n" + body + "\n")))
+            .ShouldBe(parse(hashesFor(ProjectionClass.Replace(constructor, ""))));
+    }
+
+    [Fact]
+    public void a_constructor_with_the_version_and_an_option_is_no_change_to_the_class()
+    {
+        parse(hashesFor(withConstructor("Version = 2; Options.BatchSize = 100;")))
+            .ShouldBe(parse(hashesFor(withConstructor("Options.BatchSize = 100;"))));
+    }
+
+    // An aggregation reads it from its document, any other projection from its own class
+    [Theory]
+    [InlineData("public class OrderSummary\n")]
+    [InlineData("public class OrderSummaryProjection ")]
+    public void the_version_attribute_is_in_no_hash(string declaration)
+    {
+        ProjectionClass.ShouldContain(declaration);
+        var versioned = ProjectionClass.Replace(declaration, "[ProjectionVersion(2)]\n" + declaration);
+
+        parse(hashesFor(versioned)).ShouldBe(parse(hashesFor(ProjectionClass)));
+    }
+
+    [Fact]
+    public void the_version_attribute_of_an_aggregate_is_in_no_hash()
+    {
+        parse(hashesFor(SelfAggregating.Replace("public class Order\n", "[ProjectionVersion(2)]\npublic class Order\n")))
+            .ShouldBe(parse(hashesFor(SelfAggregating)));
+    }
+
+    [Theory]
+    [InlineData("Version = Sizes.Next();")]
+    [InlineData("if (DateTime.Now.Year > 2000) Version = 2;")]
+    [InlineData("var Other = new OrderSummaryProjection(); Other.Version = 2;")]
+    public void any_other_way_to_set_the_version_stays_in_the_class(string statement)
+    {
+        const string sizes = "\npublic static class Sizes { public static uint Next() => 1; }\n";
+        var first = parse(hashesFor(withConstructor("Name = \"orders\";") + sizes));
+        var second = parse(hashesFor(withConstructor("Name = \"orders\"; " + statement) + sizes));
+
+        second["App.OrderSummaryProjection|class"].ShouldNotBe(first["App.OrderSummaryProjection|class"]);
+    }
+
+    // It may decide which identities an event has, so an index written under another version can't stand for this one
+    [Theory]
+    [InlineData("if (Version > 1) Name = \"next\";")]
+    [InlineData("if (this.Version > 1) Name = \"next\";")]
+    [InlineData("if (this is { Version: > 1 }) Name = \"next\";")]
+    [InlineData("Func<uint> version = () => Version;")]
+    public void the_version_stays_in_a_class_that_reads_it(string reads)
+    {
+        var first = parse(hashesFor(withConstructor("Version = 1; " + reads)));
+        var second = parse(hashesFor(withConstructor("Version = 2; " + reads)));
+
+        second["App.OrderSummaryProjection|class"].ShouldNotBe(first["App.OrderSummaryProjection|class"]);
+    }
+
+    // Something else with that name
+    [Fact]
+    public void the_version_of_an_event_is_not_the_version_of_the_projection()
+    {
+        string source(string version) => withConstructor("Name = \"orders\"; " + version)
+            .Replace("Apply(OrderShipped e, OrderSummary summary)", "Apply(IEvent<OrderShipped> e, OrderSummary summary)")
+            .Replace("summary.Total += 0;", "summary.Total += e.Version;");
+
+        source("").ShouldContain("e.Version");
+        parse(hashesFor(source("Version = 2;"))).ShouldBe(parse(hashesFor(source(""))));
+    }
+
+    private const string WithBaseClass = Events + @"
+[ProjectionVersion(1)]
+public class OrderSummary { public Guid Id { get; set; } }
+
+public abstract class Versioned : JasperFxSingleStreamProjectionBase<OrderSummary, Guid, IOps, IQuery>
+{
+    protected Versioned() { Version = 4; }
+    protected bool IsLater() => false;
+}
+
+public class OrderSummaryProjection : Versioned
+{
+    public OrderSummaryProjection() { Version = 7; Name = IsLater() ? ""a"" : ""b""; }
+    public OrderSummary Create(OrderPlaced e) => new OrderSummary { Id = e.OrderId };
+}
+";
+
+    [Theory]
+    [InlineData("ProjectionVersion(1)", "ProjectionVersion(2)")]
+    [InlineData("Version = 4", "Version = 5")]
+    [InlineData("Version = 7", "Version = 8")]
+    public void a_class_that_reads_the_version_through_its_base_class_or_that_a_base_class_sets(string before, string after)
+    {
+        // Nobody reads it
+        parse(hashesFor(WithBaseClass.Replace(before, after))).ShouldBe(parse(hashesFor(WithBaseClass)));
+
+        // The base class reads it, and the projection that is registered has another hash
+        var reading = WithBaseClass.Replace("IsLater() => false", "IsLater() => Version > 4");
+        parse(hashesFor(reading.Replace(before, after)))["App.OrderSummaryProjection|class"]
+            .ShouldNotBe(parse(hashesFor(reading))["App.OrderSummaryProjection|class"]);
+
+        // The projection itself reads it
+        reading = WithBaseClass.Replace("Name = IsLater()", "Name = Version > 4");
+        parse(hashesFor(reading.Replace(before, after)))["App.OrderSummaryProjection|class"]
+            .ShouldNotBe(parse(hashesFor(reading))["App.OrderSummaryProjection|class"]);
+    }
+
+    [Fact]
     public void a_method_that_only_has_the_name_of_the_side_effects_stays_in_the_class()
     {
         string withHelper(string body) => ProjectionClass.Replace("    public void Apply(OrderShipped e, OrderSummary summary)",
