@@ -171,51 +171,83 @@ public partial class InMemoryDocumentStore
     internal Task CompleteRebuildAsync(IReadOnlyList<RebuildByIdentityPlan> plans, CancellationToken token)
         => CommitAtomicallyAsync(changes =>
         {
-            var rebuild = plans[0];
-            WriteRebuildPlans(rebuild.Shard, stored =>
-            {
-                if (stored.Count == 0 || stored.Values.Any(x =>
-                        x is not { Status.State: RebuildByIdentityState.Rebuilding, Pending.Count: 0 }))
-                {
-                    throw new InvalidOperationException(
-                        $"The rebuild by identity of '{rebuild.Shard.Identity}' is not at its end.");
-                }
-
-                // Every stored plan is one of this rebuild, which share their start and their ceiling
-                if (stored.Values.Any(x => !rebuild.IsSamePlanAs(x.Status)))
-                {
-                    throw new InvalidOperationException(
-                        $"The rebuild by identity of '{rebuild.Shard.Identity}' that started at {rebuild.Status.StartedAt:O} was replaced by another one, which this run can't complete.");
-                }
-
-                return stored.ToDictionary(x => x.Key,
-                    x => x.Value with { Status = x.Value.Status with { State = RebuildByIdentityState.Completed } });
-            }, changes);
-
-            var key = rebuild.Shard.Identity;
-            var existed = _progression.TryGetValue(key, out var previous);
-            _progression[key] = (rebuild.Ceiling, Events.TimeProvider.GetUtcNow());
-            changes.OnUndo(() =>
-            {
-                if (existed) _progression[key] = previous;
-                else _progression.Remove(key);
-            });
-
+            completeRebuild(plans, changes);
             return Task.CompletedTask;
         }, new InMemoryChangeSet(), token);
+
+    // Inside a commit
+    private void completeRebuild(IReadOnlyList<RebuildByIdentityPlan> plans, InMemoryChangeSet changes)
+    {
+        var rebuild = plans[0];
+        WriteRebuildPlans(rebuild.Shard, stored =>
+        {
+            if (stored.Count == 0 || stored.Values.Any(x =>
+                    x is not { Status.State: RebuildByIdentityState.Rebuilding, Pending.Count: 0 }))
+            {
+                throw new InvalidOperationException(
+                    $"The rebuild by identity of '{rebuild.Shard.Identity}' is not at its end.");
+            }
+
+            // Every stored plan is one of this rebuild, which share their start and their ceiling
+            if (stored.Values.Any(x => !rebuild.IsSamePlanAs(x.Status)))
+            {
+                throw new InvalidOperationException(
+                    $"The rebuild by identity of '{rebuild.Shard.Identity}' that started at {rebuild.Status.StartedAt:O} was replaced by another one, which this run can't complete.");
+            }
+
+            return stored.ToDictionary(x => x.Key,
+                x => x.Value with { Status = x.Value.Status with { State = RebuildByIdentityState.Completed } });
+        }, changes);
+
+        writeRebuiltProgression(rebuild.Shard, rebuild.Ceiling, changes);
+    }
+
+    // Inside a commit
+    private void writeRebuiltProgression(ShardName shard, long ceiling, InMemoryChangeSet changes)
+    {
+        var key = shard.Identity;
+        var existed = _progression.TryGetValue(key, out var previous);
+        _progression[key] = (ceiling, Events.TimeProvider.GetUtcNow());
+        changes.OnUndo(() =>
+        {
+            if (existed) _progression[key] = previous;
+            else _progression.Remove(key);
+        });
+    }
 
     // Every identity with an event the projection reads, each tenant's in a queue of its own, by its latest such event,
     // newest first. From the events and never from the streams' aggregate types, so every projection over a stream
     // finds it. A tenant without such an identity is not in the result.
     internal IReadOnlyDictionary<string, IReadOnlyDictionary<long, RebuildIdentityTicket>> QueueIdentities(
         RebuildByIdentityRequest request)
-        => identitiesInRebuild(request, request.Ceiling)
+        => queuedIn(request)
             .GroupBy(x => x.TenantId)
             .ToDictionary(tenant => tenant.Key, tenant => (IReadOnlyDictionary<long, RebuildIdentityTicket>)tenant
                 .GroupBy(x => x.Identity)
-                .OrderByDescending(x => x.Max(e => e.Event.Sequence))
+                .OrderByDescending(x => x.Max(e => e.Position))
                 .Select((x, i) => new RebuildIdentityTicket(tenant.Key, x.Key, i + 1))
                 .ToDictionary(x => x.Ordinal));
+
+    // What puts an identity in the queue, and where: its own events, and for a composite's member the documents of
+    // earlier stages that go to it (jasperfx#1573). Inside a commit.
+    private IEnumerable<(string TenantId, string Identity, long Position)> queuedIn(RebuildByIdentityRequest request)
+    {
+        var queued = Enumerable.Empty<(string TenantId, string Identity, long Position)>();
+        if (request.ReadsStoredEvents)
+        {
+            queued = identitiesInRebuild(request, request.Ceiling)
+                .Where(x => request.QueuedEventTypes.Count == 0 ||
+                            request.QueuedEventTypes.Any(t => t.IsAssignableFrom(x.Event.EventType)))
+                .Select(x => (x.TenantId, x.Identity, x.Event.Sequence));
+        }
+
+        if (request.QueuesInputs && _rebuildInputs.TryGetValue(request.Shard.Identity, out var inputs))
+        {
+            queued = queued.Concat(inputs.Select(x => (x.TenantId, x.Identity, x.Output.Position)));
+        }
+
+        return queued;
+    }
 
     internal IReadOnlyList<RebuildIdentityEvents> EventsForRebuildPage(RebuildByIdentityPlan plan,
         IReadOnlyList<RebuildIdentityTicket> page)

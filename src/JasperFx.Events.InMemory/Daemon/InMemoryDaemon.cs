@@ -91,15 +91,22 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
     // jasperfx#1321: the identities this page of a rebuild finishes
     private readonly List<(RebuildByIdentityPlan Plan, IReadOnlyList<RebuildIdentityOutcome> Outcomes)> _rebuilt = new();
 
-    internal InMemoryProjectionBatch(InMemoryDocumentStore store, ShardExecutionMode mode) : base(mode)
+    // jasperfx#1573: the outputs of a composite member's page
+    private readonly List<(RebuildByIdentityPlan Plan, IReadOnlyList<RebuildOutput> Outputs)> _outputs = new();
+
+    private readonly Action<Type>? _readGuard;
+
+    internal InMemoryProjectionBatch(InMemoryDocumentStore store, ShardExecutionMode mode,
+        Action<Type>? readGuard = null) : base(mode)
     {
         _store = store;
+        _readGuard = readGuard;
     }
 
     protected override IMessageOutbox Outbox { get; } = new NoOutbox();
 
     protected override InMemoryDocumentSession OpenSessionForTenant(string tenantId)
-        => _store.ProjectionBatchSession(tenantId);
+        => _store.ProjectionBatchSession(tenantId, _readGuard);
 
     IInMemoryDocumentSession IProjectionBatch<IInMemoryDocumentSession, IInMemoryQuerySession>.SessionForTenant(
         string tenantId) => SessionForTenant(tenantId);
@@ -140,6 +147,11 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
         lock (_parks) _rebuilt.Add((plan, outcomes));
     }
 
+    internal void WriteRebuildOutputs(RebuildByIdentityPlan plan, IReadOnlyList<RebuildOutput> outputs)
+    {
+        lock (_parks) _outputs.Add((plan, outputs));
+    }
+
     protected override Task ExecuteOperationsInTransactionAsync(Func<CancellationToken, Task> beforeCommit,
         CancellationToken token)
     {
@@ -156,6 +168,11 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
             foreach (var (plan, outcomes) in _rebuilt)
             {
                 _store.CompleteRebuildIdentities(plan, outcomes, set);
+            }
+
+            foreach (var (plan, outputs) in _outputs)
+            {
+                _store.WriteRebuildOutputs(plan, outputs, set);
             }
 
             foreach (var session in Sessions)

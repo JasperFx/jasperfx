@@ -248,7 +248,7 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
                 nameof(range));
         }
 
-        var batch = new Daemon.InMemoryProjectionBatch(this, mode);
+        var batch = new Daemon.InMemoryProjectionBatch(this, mode, range.ReadGuard);
         await batch.RecordProgress(range).ConfigureAwait(false);
         return batch;
     }

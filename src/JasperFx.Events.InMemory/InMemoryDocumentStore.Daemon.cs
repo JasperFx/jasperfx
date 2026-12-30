@@ -15,8 +15,8 @@ public partial class InMemoryDocumentStore
     // Guarded by the commit gate like the events: written inside a commit, or under the gate taken for writing
     private readonly Dictionary<string, (long Sequence, DateTimeOffset LastUpdated)> _progression = new();
 
-    internal InMemoryDocumentSession ProjectionBatchSession(string tenantId)
-        => new(this, tenantId) { QueuesProjectionWrites = true };
+    internal InMemoryDocumentSession ProjectionBatchSession(string tenantId, Action<Type>? readGuard = null)
+        => new(this, tenantId) { QueuesProjectionWrites = true, ReadGuard = readGuard };
 
     internal long ProgressionFor(string shardIdentity)
     {
@@ -112,6 +112,14 @@ public partial class InMemoryDocumentStore
         => CommitAtomicallyAsync(_ =>
         {
             removeProgressionRowsFor(subscriptionName);
+            return Task.CompletedTask;
+        }, new InMemoryChangeSet(), token);
+
+    // One row, whether or not a projection of that name is still registered
+    internal Task DeleteProgressionRowAsync(string shardIdentity, CancellationToken token)
+        => CommitAtomicallyAsync(_ =>
+        {
+            _progression.Remove(shardIdentity);
             return Task.CompletedTask;
         }, new InMemoryChangeSet(), token);
 
