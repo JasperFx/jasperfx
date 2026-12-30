@@ -1,0 +1,225 @@
+using JasperFx.Events;
+using JasperFx.Events.Daemon;
+using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Switchovers;
+using NSubstitute;
+using Shouldly;
+
+namespace EventTests.Projections.Copies;
+
+/// <summary>jasperfx#1572: what keeps a copy from being switched to, worked out from the rows and reports of a database.</summary>
+public class when_a_copy_is_ready
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
+
+    private readonly IEventDatabase theDatabase = Substitute.For<IEventDatabase, ICrossTenantRebuildSource>();
+    private readonly List<ProjectionPosition> theLiveRows = [];
+    private readonly List<ProjectionPosition> theCopyRows = [];
+    private readonly List<ProjectionCopyShard> theReports = [];
+    private readonly List<ParkedShardCount> theParked = [];
+    private readonly List<DeadLetterShardCount> theDeadLetters = [];
+
+    private ProjectionCopyRecord theRecord = new()
+    {
+        ProjectionName = "Orders", Version = 3, CopyId = Guid.NewGuid(), State = ProjectionCopyState.Building,
+        Members = [new ProjectionCopyMember("Lines", 1), new ProjectionCopyMember("Totals", 2)]
+    };
+
+    public when_a_copy_is_ready()
+    {
+        theDatabase.FetchProjectionPositionsAsync("Orders", Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IReadOnlyList<ProjectionPosition>>(theLiveRows.ToArray()));
+        theDatabase.FetchProjectionPositionsAsync("Orders~copy", Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IReadOnlyList<ProjectionPosition>>(theCopyRows.ToArray()));
+        theDatabase.FetchParkedCountsAsync(null, Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IReadOnlyList<ParkedShardCount>>(theParked.ToArray()));
+        theDatabase.FetchDeadLetterCountsAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IReadOnlyList<DeadLetterShardCount>>(theDeadLetters.ToArray()));
+        ((ICrossTenantRebuildSource)theDatabase).FindRebuildTenantsAsync("Orders", Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IReadOnlyList<string>>(["red", "blue"]));
+
+        aShard("red", 100, 100);
+        aShard("blue", 50, 40);
+    }
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    private static ShardName shard(string tenant) => new("Orders", ShardName.All, 3, tenant);
+
+    private void aShard(string tenant, long live, long copy, ProjectionCopyStage? stage = ProjectionCopyStage.Following)
+    {
+        theLiveRows.Add(new ProjectionPosition(shard(tenant), live));
+        theCopyRows.Add(new ProjectionPosition(shard(tenant).ForCopy(), copy));
+        if (stage == null) return;
+        theReports.Add(new ProjectionCopyShard
+        {
+            ProjectionName = "Orders", Version = 3, CopyId = theRecord.CopyId, SwitchId = theRecord.SwitchId,
+            ShardIdentity = shard(tenant).Identity, ReportedAt = Now, Stage = stage.Value, LivePosition = live,
+            CopyPosition = copy
+        });
+    }
+
+    private ProjectionCopySnapshot theSnapshot => new(Now, [theRecord], theReports.ToArray());
+
+    private Task<IReadOnlyList<ProjectionCopyShardStatus>> readAsync()
+        => ProjectionCopyReadiness.ReadShardsAsync(theDatabase, theRecord, theSnapshot, Token);
+
+    private async Task<string[]> reasonsAsync()
+        => ProjectionCopyReadiness.NotReady(theRecord, await readAsync()).Select(x => $"{x.Tenant}: {x.Code}").ToArray();
+
+    [Fact]
+    public async Task every_tenant_is_close_enough()
+    {
+        (await reasonsAsync()).ShouldBeEmpty();
+        (await readAsync()).Select(x => (x.Tenant, x.Gap)).ShouldBe([("blue", 10), ("red", 0)]);
+    }
+
+    [Fact]
+    public async Task one_tenant_is_too_far_behind()
+    {
+        theRecord = theRecord with { MaxGap = 9 };
+        (await reasonsAsync()).ShouldBe(["blue: behind"]);
+    }
+
+    [Fact]
+    public async Task a_tenant_that_nobody_runs()
+    {
+        theReports.RemoveAll(x => x.ShardIdentity == shard("red").Identity);
+        (await reasonsAsync()).ShouldBe(["red: not-reported"]);
+    }
+
+    [Fact]
+    public async Task a_report_that_is_too_old_does_not_count()
+    {
+        theReports[0] = theReports[0] with { ReportedAt = Now - theReports[0].ValidFor - TimeSpan.FromSeconds(1) };
+        (await reasonsAsync()).ShouldBe(["red: not-reported"]);
+    }
+
+    [Fact]
+    public async Task the_report_of_a_former_copy_does_not_count()
+    {
+        theReports[0] = theReports[0] with { CopyId = Guid.NewGuid() };
+        (await reasonsAsync()).ShouldBe(["red: not-reported"]);
+    }
+
+    [Fact]
+    public async Task a_removed_tenant_is_left_out_everywhere()
+    {
+        // Its rows are still there, and nobody runs them
+        aShard("gone", 70, 0, stage: null);
+
+        (await reasonsAsync()).ShouldBeEmpty();
+        var (positions, isRegistered) = await ProjectionCopyReadiness.ReadExpectedAsync(theDatabase, theRecord, Token);
+        positions.Select(x => x.Name.TenantId).ShouldBe(["red", "blue"]);
+        isRegistered("gone").ShouldBeFalse();
+        isRegistered(null).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task what_a_switch_expects()
+    {
+        theLiveRows.Add(new ProjectionPosition(new ShardName("Orders", ShardName.All, 2, "red"), 90));
+        theLiveRows.Add(new ProjectionPosition(new ShardName("Orders", ShardName.All, 3), ShardLayout.Fence));
+        theLiveRows.Add(new ProjectionPosition(new ShardName("Orders", "other", 3, "red"), 0));
+
+        // Not another version, not the fence, and not a shard without progress
+        (await ProjectionCopyReadiness.ReadExpectedAsync(theDatabase, theRecord, Token)).Positions
+            .ShouldBe([new ProjectionPosition(shard("red"), 100), new ProjectionPosition(shard("blue"), 50)]);
+    }
+
+    [Fact]
+    public async Task parked_identities_of_a_member_count()
+    {
+        theParked.Add(new ParkedShardCount("Totals", 2, ShardName.All, "blue", 7));
+        theParked.Add(new ParkedShardCount("Totals", 1, ShardName.All, "red", 5));
+        theParked.Add(new ParkedShardCount("Unrelated", 1, ShardName.All, "red", 5));
+
+        (await reasonsAsync()).ShouldBe(["blue: parked-identities"]);
+        ProjectionCopyReadiness.NotReady(theRecord, await readAsync()).Single().Count.ShouldBe(7);
+    }
+
+    [Fact]
+    public async Task events_that_a_member_of_the_copy_skipped_need_a_person()
+    {
+        theDeadLetters.Add(new DeadLetterShardCount("Totals~copy", ShardName.All, 4, "blue"));
+        theDeadLetters.Add(new DeadLetterShardCount("Totals", ShardName.All, 9, "red"));
+
+        // It doesn't keep a person from switching
+        (await reasonsAsync()).ShouldBeEmpty();
+        var status = (await readAsync()).ToDictionary(x => x.Tenant!);
+        status["blue"].SkippedByCopy.ShouldBe(4);
+        status["blue"].SkippedByLive.ShouldBe(0);
+        status["red"].SkippedByLive.ShouldBe(9);
+
+        var notice = (await ProjectionCopyReadiness.FindForPersonAsync(theDatabase, theRecord, Token)).ShouldHaveSingleItem();
+        notice.Code.ShouldBe(ProjectionCopyCodes.SkippedEvents);
+        notice.Member.ShouldBe("Totals");
+        notice.Tenant.ShouldBe("blue");
+        notice.Count.ShouldBe(4);
+
+        // On the way back those are from before, and belong to the tables that are live now
+        var back = theRecord with { Direction = ProjectionCopyDirection.Back, SkippedBefore = 4 };
+        (await ProjectionCopyReadiness.FindForPersonAsync(theDatabase, back, Token)).ShouldBeEmpty();
+        (await ProjectionCopyReadiness.FindNoticesAsync(theDatabase, back, Token)).ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task a_live_shard_that_was_set_back()
+    {
+        theCopyRows[0] = theCopyRows[0] with { Sequence = 101 };
+        (await reasonsAsync()).ShouldBe(["red: not-same-position"]);
+    }
+
+    private IReadOnlyList<ProjectionCopyProblem> notCaughtUp()
+        => ProjectionSwitch.NotCaughtUp(theRecord, theSnapshot, theLiveRows, tenant => tenant is null or "red" or "blue");
+
+    private void switching(ProjectionCopyStage red, ProjectionCopyStage blue)
+    {
+        theRecord = theRecord.Begin(Now, "test");
+        theReports.Clear();
+        theLiveRows.Clear();
+        theCopyRows.Clear();
+        aShard("red", 100, 100, red);
+        aShard("blue", 50, 50, blue);
+    }
+
+    [Fact]
+    public void every_shard_has_caught_up()
+    {
+        switching(ProjectionCopyStage.CaughtUp, ProjectionCopyStage.CaughtUp);
+        notCaughtUp().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void one_shard_has_not()
+    {
+        switching(ProjectionCopyStage.CaughtUp, ProjectionCopyStage.LiveStopped);
+        var problem = notCaughtUp().ShouldHaveSingleItem();
+        problem.Code.ShouldBe(ProjectionCopyCodes.NotCaughtUp);
+        problem.Tenant.ShouldBe("blue");
+    }
+
+    [Fact]
+    public void the_answer_to_an_earlier_switch_does_not_count()
+    {
+        switching(ProjectionCopyStage.CaughtUp, ProjectionCopyStage.CaughtUp);
+        theReports[0] = theReports[0] with { SwitchId = Guid.NewGuid() };
+        notCaughtUp().Select(x => x.Code).ShouldBe([ProjectionCopyCodes.NotReported]);
+    }
+
+    [Fact]
+    public void something_moved_the_live_shard_after_it_stopped()
+    {
+        switching(ProjectionCopyStage.CaughtUp, ProjectionCopyStage.CaughtUp);
+        theLiveRows[0] = theLiveRows[0] with { Sequence = 101 };
+        notCaughtUp().Select(x => x.Code).ShouldBe([ProjectionCopyCodes.NotSamePosition]);
+    }
+
+    [Fact]
+    public void a_shard_without_progress_has_to_be_stopped_too()
+    {
+        switching(ProjectionCopyStage.CaughtUp, ProjectionCopyStage.Following);
+        theLiveRows.RemoveAll(x => x.Name.TenantId == "blue");
+        notCaughtUp().Select(x => x.Code).ShouldBe([ProjectionCopyCodes.NotCaughtUp]);
+    }
+}
