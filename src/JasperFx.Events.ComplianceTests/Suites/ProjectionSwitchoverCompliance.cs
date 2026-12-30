@@ -447,7 +447,7 @@ public abstract class ProjectionSwitchoverCompliance<TFixture, TOperations, TQue
     }
 
     [Fact]
-    public async Task the_members_of_a_composite_are_rewound_with_it()
+    public async Task the_members_of_a_composites_copy_start_where_it_starts()
     {
         SkipUnlessSupported();
         Assert.SkipUnless(theFixture.SupportsAddingProjectionsToComposites,
@@ -459,22 +459,22 @@ public abstract class ProjectionSwitchoverCompliance<TFixture, TOperations, TQue
         _nodes.Remove(node);
         await stopAsync(node);
 
-        // Without a node nothing moves the rows of the copy either
+        // Without a node nothing else moves the rows of the copy
         await startCopyAsync();
         var members = (await recordAsync())!.Members;
         members.Count.ShouldBe(2);
 
         var database = await theDatabaseAsync();
-        foreach (var shard in new[] { theLiveShard(), theLiveShard().ForCopy() })
-        {
-            await Store.RewindSubscriptionProgressAsync(database, shard.Identity, Cancellation, 5);
+        var copy = theLiveShard().ForCopy();
 
-            (await database.ProjectionProgressFor(shard, Cancellation)).ShouldBe(5);
-            foreach (var member in members)
-            {
-                (await database.ProjectionProgressFor(memberOf(shard, member), Cancellation))
-                    .ShouldBe(5, memberOf(shard, member).Identity);
-            }
+        // What the daemon does for a projection that starts at a later event
+        await Store.RewindSubscriptionProgressAsync(database, copy.Identity, Cancellation, 5);
+
+        (await database.ProjectionProgressFor(copy, Cancellation)).ShouldBe(5);
+        foreach (var member in members)
+        {
+            (await database.ProjectionProgressFor(memberOf(copy, member), Cancellation))
+                .ShouldBe(5, memberOf(copy, member).Identity);
         }
     }
 

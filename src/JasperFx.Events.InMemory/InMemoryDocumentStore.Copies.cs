@@ -164,14 +164,14 @@ public partial class InMemoryDocumentStore
             ? composite.AllProjections().Select(x => new ProjectionCopyMember(x.Name, x.Version)).ToArray()
             : [];
 
-    // The rows of a composite's members move with its own, those of a copy too. KeepUnchangedMembers leaves them where
-    // they are.
+    // A composite's copy that starts at a later event starts there with its members. A live composite is rewound with its
+    // own row only.
     private IEnumerable<string> withMembers(string shardIdentity)
     {
         yield return shardIdentity;
 
-        if (!ShardName.TryParse(shardIdentity, out var shard) ||
-            !tryFindVersion(shard!.ForLive().Name, shard.Version, out var source) ||
+        if (!ShardName.TryParse(shardIdentity, out var shard) || !shard!.IsCopy ||
+            !tryFindVersion(shard.ForLive().Name, shard.Version, out var source) ||
             source is not CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> { KeepsUnchangedMembers: false })
         {
             yield break;
@@ -179,8 +179,7 @@ public partial class InMemoryDocumentStore
 
         foreach (var member in membersOf(source))
         {
-            var row = memberShard(shard, member);
-            yield return (shard.IsCopy ? row.ForCopy() : row).Identity;
+            yield return memberShard(shard, member).ForCopy().Identity;
         }
     }
 

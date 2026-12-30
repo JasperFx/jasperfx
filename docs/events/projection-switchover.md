@@ -257,7 +257,7 @@ A store supports this with four things:
 
 `RemoveProtectionAsync()` and `ProjectionCopySnapshot.IsProtected` are for a store that refuses the writes of nodes that don't know of switchovers. Without that, leave both out.
 
-In a composite, `RewindSubscriptionProgressAsync()` has to move the rows of the members together with the composite's own, unless `KeepUnchangedMembers` applies.
+When `RewindSubscriptionProgressAsync()` sets the position of a composite's copy, it has to set the rows of the copy's members too. The daemon calls it for a projection that starts at a later event.
 
 What the store finds out before the commit of a switch and a person should know goes into the record with `ProjectionSwitchRequest.CompletedWith()`.
 
