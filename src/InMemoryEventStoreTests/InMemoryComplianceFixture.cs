@@ -4,6 +4,7 @@ using JasperFx.Events.Daemon;
 using JasperFx.Events.InMemory;
 using JasperFx.Events.InMemory.Projections;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 using JasperFx.Events.Tags;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
@@ -52,6 +53,8 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
         // jasperfx#1222: a backfill declaration is refused unless a job host manages the store
         store.Events.HasJobHost = config.HasJobHost;
+
+        store.SupportsProjectionSwitchovers = config.ProjectionSwitchovers;
 
         // marten#6412: the TagValue conflict scope axis
         store.DcbConflictsIgnoreEventTypes = config.DcbConflictScope == ComplianceDcbConflictScope.TagValue;
@@ -236,6 +239,13 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // marten#6005: and for a projection in several shards
     public override bool SupportsShardCount => true;
 
+    // jasperfx#1572: and for a projection's copy, with the messages it publishes and with composites
+    public override bool SupportsProjectionSwitchovers => true;
+
+    public override bool SupportsMessageOutbox => true;
+
+    public override bool SupportsAddingProjectionsToComposites => true;
+
     // This store keeps a plan's queue as the tickets still pending, and takes a finished one out
     public override Task<long> CountRebuildQueueRowsAsync(ShardName shard, CancellationToken token)
         => Task.FromResult(Store.RebuildPlansFor(shard).Sum(x => (long)x.Pending.Count));
@@ -377,11 +387,28 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
         public void AddProjection(ProjectionBase projection, ProjectionLifecycle lifecycle)
             => store.Projections.Add(projection, lifecycle);
 
+        public void UseMessageOutbox(RecordingMessageOutbox outbox) => store.MessageOutbox = outbox;
+
         public void Subscribe(ComplianceSubscription subscription) => throw notSupported("Subscriptions");
 
         public void AddRewriteTransform<TEvent>(string name, Func<TEvent, TEvent> transform) where TEvent : class
             => store.Events.AddRewriteTransform(name, transform);
 
         public void SoftDeleted<TDoc>() where TDoc : notnull => store.SoftDeletedTypes.Add(typeof(TDoc));
+    }
+
+    private sealed class CompositeBuilder(CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> composite)
+        : IComplianceCompositeBuilder
+    {
+        public void Snapshot<TDoc>(int stageNumber) where TDoc : notnull
+            => Add((ProjectionBase)InMemoryAggregateIdentity.CreateLiveProjection<TDoc>(
+                InMemoryAggregateIdentity.ResolveIdType(typeof(TDoc), StreamIdentity.AsGuid)), stageNumber);
+
+        public void Add(ProjectionBase projection, int stageNumber)
+        {
+            projection.Lifecycle = ProjectionLifecycle.Async;
+            composite.StageFor(stageNumber)
+                .Add((IProjectionSource<IInMemoryDocumentSession, IInMemoryQuerySession>)projection);
+        }
     }
 }

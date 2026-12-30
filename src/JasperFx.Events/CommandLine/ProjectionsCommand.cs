@@ -66,6 +66,14 @@ public class ProjectionsCommand: JasperFxAsyncCommand<ProjectionInput>
                 .ConfigureAwait(false);
         }
 
+        // jasperfx#1572: writes requests into the database and waits for the nodes to carry them out. No daemon here.
+        if (input.Action == ProjectionAction.switchover)
+        {
+            var stores = host.Services.GetServices<IEventStore>().ToArray();
+            return await new ProjectionSwitchoverController(stores, new ProjectionSwitchoverView()).ExecuteAsync(input)
+                .ConfigureAwait(false);
+        }
+
         // marten#6420: release a held projection version, or list them. No daemon involved.
         if (input.Action is ProjectionAction.release or ProjectionAction.rollouts)
         {

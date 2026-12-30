@@ -177,7 +177,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     public ErrorHandlingOptions ErrorOptions { get; private set; } = new();
 
     /// <inheritdoc />
-    public long StorageGeneration { get; private set; }
+    public long StorageGeneration { get; internal set; }
 
     public async Task ReportCriticalFailureAsync(Exception ex, long lastProcessed)
     {
@@ -470,6 +470,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // jasperfx#1321: only set, and only published, while this agent replays
     private RebuildStrategyDecision? _rebuildStrategy;
     private volatile RebuildByIdentityStatus? _rebuildProgress;
+
+    // jasperfx#1572: for the report on a copy that is built by identity, whose tracker nobody reads
+    internal RebuildByIdentityStatus? RebuildProgress => _rebuildProgress;
 
     public async ValueTask MarkRebuildProgressAsync(RebuildByIdentityStatus progress)
     {

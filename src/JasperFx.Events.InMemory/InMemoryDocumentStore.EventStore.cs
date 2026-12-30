@@ -168,14 +168,15 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
     public ErrorHandlingOptions RebuildErrors => Projections.RebuildErrors;
 
     ErrorHandlingOptions IEventStore<IInMemoryDocumentSession, IInMemoryQuerySession>.ContinuousErrors
-        => Projections.Errors;
+        => ErrorHandlingOptions(ShardExecutionMode.Continuous);
 
     ErrorHandlingOptions IEventStore<IInMemoryDocumentSession, IInMemoryQuerySession>.RebuildErrors
-        => Projections.RebuildErrors;
+        => ErrorHandlingOptions(ShardExecutionMode.Rebuild);
 
     /// <inheritdoc />
     public ErrorHandlingOptions ErrorHandlingOptions(ShardExecutionMode mode)
-        => mode == ShardExecutionMode.Rebuild ? Projections.RebuildErrors : Projections.Errors;
+        => _isCopy ? Projections.Errors.ForCopy()
+            : mode == ShardExecutionMode.Rebuild ? Projections.RebuildErrors : Projections.Errors;
 
     /// <summary>
     /// jasperfx#1256: the pipeline the async daemon builds each projection batch through, so a batch whose build fails

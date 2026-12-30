@@ -40,7 +40,12 @@ public enum ProjectionAction
     /// <summary>
     /// slice-index: show what a projection's slice index is good for, or fill it for old events (jasperfx#1571)
     /// </summary>
-    slice_index
+    slice_index,
+
+    /// <summary>
+    /// Build a projection's tables a second time beside the live ones and switch over to them (jasperfx#1572)
+    /// </summary>
+    switchover
 }
 
 public class ProjectionInput: NetCoreInput
@@ -115,11 +120,11 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("wait", longAliasOnly: true)]
     public int? WaitFlag { get; set; }
 
-    [Description("With the floor or parked action, or fingerprint --accept: don't ask for confirmation before changing anything")]
+    [Description("With the floor or parked action, fingerprint --accept, or switchover --abandon and --drop-old: don't ask for confirmation before changing anything")]
     [FlagAlias("yes", longAliasOnly: true)]
     public bool YesFlag { get; set; }
 
-    [Description("With the release or rollouts action: only this version of the projection")]
+    [Description("With the release, rollouts or switchover action: only this version of the projection")]
     [FlagAlias("version", longAliasOnly: true)]
     public uint? VersionFlag { get; set; }
 
@@ -137,9 +142,55 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("fail-on", longAliasOnly: true)]
     public JasperFx.Events.Projections.Definitions.ProjectionCheckFailOn FailOnFlag { get; set; }
 
-    [Description("With the fingerprint action: on an event store that tracks projection definitions, take the definition this projection runs under now as the one its documents were built under. The one fingerprint mode that needs a database. Use --database for one database, and --yes to skip the confirmation")]
+    [Description("With the fingerprint action, for one named projection: on an event store that tracks projection definitions, take the definition it runs under now as the one its documents were built under. The one fingerprint mode that needs a database. Use --database for one database, and --yes to skip the confirmation. With the switchover action: take the definition in this build as the one every node has to have during the switchover")]
     [FlagAlias("accept", longAliasOnly: true)]
-    public string? AcceptFlag { get; set; }
+    public bool AcceptFlag { get; set; }
+
+    // jasperfx#1572: the switchover action's modes. Long-only, for the same reason as the floor action's.
+
+    [Description("With the switchover action: start building the projection's tables a second time beside the live ones")]
+    [FlagAlias("start", longAliasOnly: true)]
+    public bool StartFlag { get; set; }
+
+    [Description("With the switchover action: where the switchover of the projection, or of every projection, is")]
+    [FlagAlias("status", longAliasOnly: true)]
+    public bool StatusFlag { get; set; }
+
+    [Description("With the switchover action: switch to the new tables now, and wait for the outcome")]
+    [FlagAlias("switch", longAliasOnly: true)]
+    public bool SwitchFlag { get; set; }
+
+    [Description("With the switchover action: go back to the old tables. They catch up first, and then the nodes switch by themselves")]
+    [FlagAlias("back", longAliasOnly: true)]
+    public bool BackFlag { get; set; }
+
+    [Description("With the switchover action: give up the switchover and drop the new tables. Asks for confirmation")]
+    [FlagAlias("abandon", longAliasOnly: true)]
+    public bool AbandonFlag { get; set; }
+
+    [Description("With the switchover action: drop the old tables after a switch, which ends the switchover. There is no going back then. Asks for confirmation")]
+    [FlagAlias("drop-old", longAliasOnly: true)]
+    public bool DropOldFlag { get; set; }
+
+    [Description("With the switchover action, without a projection: let nodes on an older version, or with switchovers turned off, write to the projections that were switched. Do this before you go back to such a version. Asks for confirmation")]
+    [FlagAlias("remove-protection", longAliasOnly: true)]
+    public bool RemoveProtectionFlag { get; set; }
+
+    [Description("With the switchover action: compare the ids of the documents in the new tables with the live ones now")]
+    [FlagAlias("compare", longAliasOnly: true)]
+    public bool CompareFlag { get; set; }
+
+    [Description("With the switchover action, together with --start or by itself: the nodes switch by themselves as soon as the new tables are ready")]
+    [FlagAlias("when-ready", longAliasOnly: true)]
+    public bool WhenReadyFlag { get; set; }
+
+    [Description("With the switchover action, together with --start or by itself: the switch waits for --switch")]
+    [FlagAlias("hold", longAliasOnly: true)]
+    public bool HoldFlag { get; set; }
+
+    [Description("With the switchover action: write the status or the results to this file as JSON")]
+    [FlagAlias("json", longAliasOnly: true)]
+    public string? JsonFlag { get; set; }
 
     [Description("With the slice-index action: write the rows of the events from before the index was turned on. The projection keeps running, and no document is touched")]
     [FlagAlias("fill", longAliasOnly: true)]
