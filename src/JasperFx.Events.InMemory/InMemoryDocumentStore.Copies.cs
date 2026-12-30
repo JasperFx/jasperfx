@@ -172,7 +172,7 @@ public partial class InMemoryDocumentStore
 
         if (!ShardName.TryParse(shardIdentity, out var shard) ||
             !tryFindVersion(shard!.ForLive().Name, shard.Version, out var source) ||
-            source is not CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> { KeepUnchangedMembers: false })
+            source is not CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> { KeepsUnchangedMembers: false })
         {
             yield break;
         }
@@ -273,10 +273,10 @@ public partial class InMemoryDocumentStore
 
             if (source is not CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> composite) yield break;
 
-            if (composite.KeepUnchangedMembers)
+            if (composite.KeepsUnchangedMembers)
             {
                 yield return new ProjectionCopyProblem(ProjectionCopyCodes.UnsupportedProjection,
-                    $"'{projectionName}' keeps the documents of unchanged members ({nameof(composite.KeepUnchangedMembers)}), and a copy builds all of them.");
+                    $"'{projectionName}' keeps the documents of unchanged members ({nameof(composite.KeepUnchangedMembers)}), and a copy builds all of them. Turn the option off for this deployment, start the switchover again, and turn it on again after the switch.");
             }
 
             foreach (var member in composite.AllProjections()

@@ -273,7 +273,34 @@ public class composites_that_have_no_copy : CopiedTrips
 
         result.Succeeded.ShouldBeFalse();
         result.Problems.Single().Code.ShouldBe(ProjectionCopyCodes.UnsupportedProjection);
+        result.Problems.Single().Message.ShouldContain("Turn the option off");
         (await RecordAsync()).ShouldBeNull();
+
+        // As the message says
+        theComposite.KeepUnchangedMembers = false;
+        await StartCopyAsync();
+        await WaitUntilReadyAsync();
+        (await SwitchAsync()).Succeeded.ShouldBeTrue();
+        theComposite.KeepUnchangedMembers = true;
+        await StopNodeAsync(Nodes.Single());
+        await StartNodeAsync();
+        await MoveAsync(2);
+        await AssertEveryEventCountedOnceAsync();
+    }
+
+    [Fact]
+    public async Task but_with_several_stages_the_option_has_no_effect_and_refuses_nothing()
+    {
+        theComposite.KeepUnchangedMembers = true;
+        theComposite.StageFor(2).Add(new CopiedTotalProjection { Lifecycle = ProjectionLifecycle.Async });
+        await StartNodeAndMoveAsync(2);
+
+        await StartCopyAsync();
+        await WaitUntilReadyAsync();
+        (await SwitchAsync()).Succeeded.ShouldBeTrue();
+
+        await MoveAsync(2);
+        await AssertEveryEventCountedOnceAsync();
     }
 
     [Fact]
@@ -288,6 +315,7 @@ public class composites_that_have_no_copy : CopiedTrips
         result.Succeeded.ShouldBeFalse();
         result.Problems.Single().Code.ShouldBe(ProjectionCopyCodes.UnsupportedProjection);
         result.Problems.Single().Member.ShouldBe("Inner");
+        result.Problems.Single().Message.ShouldContain("Rebuild 'Everything' the normal way");
         (await RecordAsync()).ShouldBeNull();
     }
 }
