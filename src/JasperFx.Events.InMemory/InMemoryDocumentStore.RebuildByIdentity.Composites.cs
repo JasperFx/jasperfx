@@ -15,6 +15,9 @@ public partial class InMemoryDocumentStore
     /// <summary>jasperfx#1573: the store keeps the outputs and inputs of a composite's members.</summary>
     public bool SupportsRebuildByIdentityOfComposites => true;
 
+    /// <summary>For tests: a store that has no place for <see cref="RebuildOutput.DeletedBefore" />.</summary>
+    internal bool KeepsDeletedBefore { get; set; } = true;
+
     // Inside a projection batch's commit. An identity that is built again replaces what it was before.
     internal void WriteRebuildOutputs(RebuildByIdentityPlan plan, IReadOnlyList<RebuildOutput> outputs,
         InMemoryChangeSet changes)
