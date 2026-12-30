@@ -198,6 +198,51 @@ var result = await daemon.RebuildIdentityAsync("Trip", tenantId: null, tripId, t
 
 A rebuild that can't run is refused before anything is written, with an `IdentityRebuildRefusedException` whose `IdentityRebuildRefusal` says why: the store doesn't support it, the shard is being rebuilt, has never committed (a request made while the shard's first batch is still in flight waits for that batch instead), isn't running on this node, is running on another node, or stopped before the rebuild could be bound to a batch.
 
+### Rebuilding one document of a composite projection
+
+<Badge type="tip" text="3.44" />
+
+Pass the name of the member that writes the document, and the document's identity:
+
+```cs
+await daemon.RebuildIdentityAsync("Order", tenantId: null, orderId, token);
+```
+
+The composite has to be running. Its next batch folds the document again from its events, and also every document of a later stage that's made from it: the order, then its invoice, then the receipt for that invoice. All of them are committed together, or none is. If one of them fails, the call throws, the documents stay as they were, and the composite carries on. Side effects only run for events that arrived in that same batch. One batch carries one request, so several requests take several batches.
+
+An invoice is made again from its own events and from the one order that was rebuilt. If other orders went into it too, they would be missing afterwards, so you have to say that there are none:
+
+```cs
+composite.Add(orders, stageNumber: 1);
+
+composite.Add(invoices, stageNumber: 2);
+invoices.Options.UpstreamStateIsEnough = true;
+invoices.Options.HasOneUpstreamDocument = true;
+```
+
+Declare it where the projection is registered. A line there isn't a change to the projection, and a line in its constructor is a change to its code.
+
+`HasOneUpstreamDocument` promises that each document of this projection comes from exactly one document of an earlier stage. Set it for an invoice per order. Don't set it for a customer that adds up all of its orders. The default is `false`, and then the request is refused.
+
+::: warning
+Neither JasperFx nor your event store can check this promise in full. If it's wrong, documents lose data without an error. That's for somebody who knows the data to decide. An AI assistant has to ask the developer and must never set it by itself. The same goes for [`UpstreamStateIsEnough`](/events/rebuilding-by-identity#when-finished-documents-are-enough), which such a projection needs as well.
+:::
+
+It's only used here. A rebuild of the whole composite doesn't look at it, and it isn't part of the projection's definition.
+
+The request is refused with `IdentityRebuildRefusal.NotPossibleInComposite`, and the message names the member that's in the way, when:
+
+- the document is made from documents of an earlier stage itself. Rebuild the earlier document instead.
+- a member of a later stage takes the document and doesn't declare `HasOneUpstreamDocument` and `UpstreamStateIsEnough`, has a custom grouping, or takes documents of two members.
+- another member reads one of the documents that change, or could read them and doesn't [say whether it does](/events/rebuilding-by-identity#composite-projections).
+- a later stage has an event projection, a flat table, a nested composite or a projection from the application's container.
+- a member it reaches can't find the events of one document. A multi-stream projection needs a complete slice index, or to group by stream or tag.
+- two members write the same document type, the composite runs in several shards, or its stages were registered out of order.
+
+It fails while it runs, and changes nothing, when the old document went to an identity of a later stage that the new one doesn't go to, for example because the invoice number was wrong. Another document may belong there, and nothing records which. Rebuild the whole composite then. It also fails on an event that the composite skipped before, because the document can't be folded over it.
+
+`RebuildIdentityByScanAsync()` and `SkipFailingEvents` don't work for a member of a composite.
+
 ### Rebuilding one identity of a multi-stream projection
 
 Since 3.10.0 `RebuildIdentityAsync` also works for a multi-stream projection whose identities can be found exactly. It re-folds the identity from nothing in the shard that runs it, the way it does for a single-stream projection:

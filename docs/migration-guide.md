@@ -8,6 +8,8 @@ Changing a projection gets cheaper ([jasperfx#1569](https://github.com/JasperFx/
 
 * **Rebuild a composite projection by identity** ([#1573](https://github.com/JasperFx/jasperfx/issues/1573)). The composite is rebuilt one stage after the other. A member that uses documents of other members has to declare it, with `AsyncOptions.ReadsDocumentsOf<T>()`, `ReadsNoOtherMember()` and `UpstreamStateIsEnough`. Without the declarations the composite is rebuilt by sequence, and the reason names the member. See [Composite projections](/events/rebuilding-by-identity#composite-projections).
 
+* **Rebuild one document of a composite projection** ([#1573](https://github.com/JasperFx/jasperfx/issues/1573)). `RebuildIdentityAsync()` takes the name of a composite's member now, and also rebuilds the documents of later stages that are made from that one. Those members have to declare `AsyncOptions.HasOneUpstreamDocument`. See [Rebuilding one document of a composite projection](/events/parked-identities#rebuilding-one-document-of-a-composite-projection).
+
 * **Know when a projection changed** ([#1575](https://github.com/JasperFx/jasperfx/issues/1575)). `projections fingerprint --write` puts the definitions of your projections in a file you commit, and `--check` fails your CI build when one changed, with what to do about it. It needs no database. A store can also refuse to start a projection whose definition changed. See [Projection Definitions](/events/projection-definitions).
 
 * **Run a projection in several shards** ([marten#6005](https://github.com/JasperFx/marten/issues/6005)). `AsyncOptions.ShardCount` splits an async projection over its streams, so its shards can run side by side and on different nodes. The default is 1, and shard names don't change unless you set it. See [Running a Projection in Several Shards](/events/projection-shards).
@@ -22,8 +24,8 @@ Changing a projection gets cheaper ([jasperfx#1569](https://github.com/JasperFx/
 
 ### For event stores
 
-* **All new members have defaults.** Rebuilding by identity is `IEventStore.SupportsRebuildByIdentity`, `SupportsRebuildByIdentityFor()`, `SupportsRebuildByIdentityOfComposites` and `RebuildByIdentitySourceFor()`. Definitions are the hooks `BeforeShardStartAsync`, `AfterProjectionRebuiltAsync` and `AcceptProjectionDefinitionAsync`. Shard counts are `ProjectionGraph.ShardCountRefusal`, which refuses every count but 1 until you override it.
-* **New compliance suites:** `RebuildByIdentityCompliance`, `RebuildByIdentityFromTagCompliance`, `RebuildByIdentityFromSliceIndexCompliance`, `CompositeSliceIndexCompliance`, `CompositeRebuildByIdentityCompliance` and `ShardCountCompliance`, each behind a fixture flag that is off by default. A store that runs `ComplianceSuiteInventory.AssertEnrolled` has to enroll or excuse them.
+* **All new members have defaults.** Rebuilding by identity is `IEventStore.SupportsRebuildByIdentity`, `SupportsRebuildByIdentityFor()`, `SupportsRebuildByIdentityOfComposites`, `SupportsIdentityRebuildInComposites` and `RebuildByIdentitySourceFor()`. Definitions are the hooks `BeforeShardStartAsync`, `AfterProjectionRebuiltAsync` and `AcceptProjectionDefinitionAsync`. Shard counts are `ProjectionGraph.ShardCountRefusal`, which refuses every count but 1 until you override it.
+* **New compliance suites:** `RebuildByIdentityCompliance`, `RebuildByIdentityFromTagCompliance`, `RebuildByIdentityFromSliceIndexCompliance`, `CompositeSliceIndexCompliance`, `CompositeRebuildByIdentityCompliance`, `CompositeIdentityRebuildCompliance` and `ShardCountCompliance`, each behind a fixture flag that is off by default. A store that runs `ComplianceSuiteInventory.AssertEnrolled` has to enroll or excuse them.
 
 ## Key Changes in 3.43.2
 

@@ -144,7 +144,7 @@ public partial class CbShippingLabelProjection : MultiStreamProjection<CbShippin
     public void Apply(Updated<CbOrder> e, CbShippingLabel label) => label.Customer = e.Entity.Customer;
 }
 ```
-<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/InMemoryEventStoreTests/rebuilding_a_composite_by_identity.cs#L150-L168' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_upstream_state_is_enough' title='Start of snippet'>anchor</a></sup>
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/InMemoryEventStoreTests/rebuilding_a_composite_by_identity.cs#L153-L171' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_upstream_state_is_enough' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
 This one must not. The customer keeps the total of every order, also of one that was deleted later. In a rebuild by identity the deleted order is only known as deleted, so its total was never there:
@@ -167,8 +167,10 @@ public partial class CbSpendingProjection : MultiStreamProjection<CbSpending, st
     public void Apply(Updated<CbOrder> e, CbSpending spending) => spending.Orders[e.Entity.Id] = e.Entity.Total;
 }
 ```
-<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/InMemoryEventStoreTests/rebuilding_a_composite_by_identity.cs#L176-L193' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_upstream_state_is_not_enough' title='Start of snippet'>anchor</a></sup>
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/InMemoryEventStoreTests/rebuilding_a_composite_by_identity.cs#L179-L196' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_upstream_state_is_not_enough' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
+
+An AI assistant has to ask the developer about this promise and must never set it by itself.
 
 It is also wrong for a projection that
 
@@ -321,6 +323,10 @@ A store that rebuilds composites answers true for `IEventStore.SupportsRebuildBy
 `RebuildByIdentityRequest` has three members for this. `QueuedEventTypes` are the event types that put an identity in the queue when they are fewer than `EventTypes`. `QueuesInputs` asks to queue the identities of the shard's inputs as well. `ReadsStoredEvents` is false for a member that has inputs only.
 
 `CompleteCompositeAsync()` finishes all members and the composite in one transaction. A batch started for an `EventRange` with a `ReadGuard` has to call it with the document type before every load and query of its sessions.
+
+### One document of a composite
+
+A store that can rebuild [one document of a composite's member](/events/parked-identities#rebuilding-one-document-of-a-composite-projection) answers true for `SupportsIdentityRebuildInComposites`. It needs nothing new: it already implements `LoadEventsForIdentityRebuildAsync()` and `LoadEventsForIdentityAsync()`, and `IProjectionStorage.HardDeleteById()` followed by a store of the same document has to work in the batch of a composite too. `CompositeIdentityRebuildCompliance` checks it, behind the fixture flag of the same name.
 
 ### Pages and batches
 
