@@ -25,6 +25,7 @@ A definition is a list of readable components for one projection name and versio
 - the handled event types, each with its kinds of handler (`Create`, `Apply`, `ShouldDelete`, `DeleteEvent`, `Project`)
 - for a multi-stream projection, the kind of identity rule for each event type (`Identity`, `Identities`, `IdentityFromStream`, `IdentityFromTag`, `FanOut`, a custom grouping)
 - the stream type filter and `IncludeArchivedEvents`, when they are set
+- the [number of shards](/events/projection-shards), when there is more than one
 - for a composite, its stages and one definition per member
 
 **Code** is hashed by the JasperFx.Events source generator when you compile:

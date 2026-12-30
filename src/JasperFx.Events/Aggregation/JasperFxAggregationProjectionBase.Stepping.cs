@@ -297,7 +297,7 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     /// </summary>
     private protected virtual Func<IEvent, TId> stepIdentitySource(object identity)
     {
-        if (identity is TId id) return _ => id;
+        if (ParkedIdentityText.TryCoerce<TId>(identity, out var id)) return _ => id;
 
         throw new ArgumentException(
             $"Projection '{Name}' needs an identity of type '{typeof(TId).FullNameInCode()}' to fold these events under, " +

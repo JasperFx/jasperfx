@@ -220,6 +220,24 @@ public class store_steps_around_a_shard_start_and_a_rebuild : IAsyncLifetime
     }
 
     [Fact]
+    public async Task a_refusal_can_carry_the_comparison_and_the_stores_own_description()
+    {
+        await aStoreAsync(0);
+        var running = ((IEventStore)theStore).ProjectionDefinitions().Single();
+        var comparison = ProjectionDefinitionComparison.Compare(null, running);
+
+        var refusal = new ProjectionDefinitionChangedException(theShard, comparison, "Rebuild it first.");
+
+        refusal.Shard.ShouldBe(theShard);
+        refusal.Comparison.ShouldBeSameAs(comparison);
+        refusal.Description.ShouldBe("Rebuild it first.");
+        refusal.Message.ShouldEndWith("changed without a new version. Rebuild it first.");
+
+        Should.Throw<ArgumentNullException>(() =>
+            new ProjectionDefinitionChangedException(theShard, null!, "Rebuild it first."));
+    }
+
+    [Fact]
     public async Task a_shard_refused_for_an_unfinished_rebuild_never_reaches_the_store()
     {
         var ids = await aStoreAsync(2, RebuildStrategy.ByIdentity, x => x.RebuildByIdentityPageSize = 1);

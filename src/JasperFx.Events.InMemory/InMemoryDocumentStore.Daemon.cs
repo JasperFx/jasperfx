@@ -144,9 +144,13 @@ public partial class InMemoryDocumentStore
     }
 
     internal IReadOnlyList<IEvent> EventsForShard(long floor, long ceiling, int limit, EventFilterable filtering,
-        string? tenantId)
+        ShardName shard)
     {
         var types = filtering.IncludedEventTypes;
+        var tenantId = shard.TenantId;
+
+        // marten#6005: a shard with a range of the streams loads only theirs
+        var isRange = SliceRange.TryParse(shard.ShardKey, out var range);
 
         using (EnterReadGate())
         {
@@ -155,6 +159,9 @@ public partial class InMemoryDocumentStore
                 .Where(x => types.Count == 0 || types.Any(t => t.IsAssignableFrom(x.EventType)))
                 .Where(x => filtering.IncludeArchivedEvents || !x.IsArchived)
                 .Where(x => tenantId == null || x.TenantId == tenantId)
+                .Where(x => !isRange || range.Contains(x.StreamKey is { } key
+                    ? StreamSlices.For(key)
+                    : StreamSlices.For(x.StreamId)))
                 .Take(Math.Max(limit, 1))
                 .ToList();
         }
@@ -166,7 +173,7 @@ public partial class InMemoryDocumentStore
     {
         var page = new EventPage(request.Floor);
         var loaded = EventsForShard(request.Floor, request.HighWater, request.BatchSize, filtering,
-            request.Name.TenantId);
+            request.Name);
 
         var skipped = 0;
         foreach (var @event in loaded)

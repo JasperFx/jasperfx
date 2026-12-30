@@ -61,7 +61,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             await plans.BeginAbandonAsync(agent.Name, token).ConfigureAwait(false);
         }
 
+        // marten#6005: a projection in ranges has no plans, but its one shard can have left one before it was split
+        var unsliced = agents.Select(x => unslicedShardOf(x.Name)).FirstOrDefault(x => x != null);
+        if (unsliced != null) await plans.BeginAbandonAsync(unsliced, token).ConfigureAwait(false);
+
         await teardown().ConfigureAwait(false);
+
+        if (unsliced != null) await plans.AbandonAsync(unsliced, token).ConfigureAwait(false);
 
         foreach (var agent in agents)
         {
@@ -98,7 +104,10 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     {
         if (shard.Role != ShardRole.Projection || !_store.SupportsRebuildByIdentity) return null;
 
-        var status = await Database.ReadRebuildByIdentityStatusAsync(shard.Name, token).ConfigureAwait(false);
+        // marten#6005: a shard with a range has no plan of its own. An unfinished one of the projection's one shard, from
+        // before it was split, leaves the same half-built documents.
+        var status = await Database
+            .ReadRebuildByIdentityStatusAsync(unslicedShardOf(shard.Name) ?? shard.Name, token).ConfigureAwait(false);
         return status is { IsUnfinished: true } ? status : null;
     }
 
@@ -170,6 +179,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         if (refusal.InnerException is ProjectionDefinitionChangedException changed)
         {
             throw new ShardStartException(name.Identity, changed.Message, refusal.Reason, changed);
+        }
+
+        if (_reportedLayoutRefusals.TryGetValue(name.Identity, out var layout) && layout == refusal.Description)
+        {
+            throw refusal.InnerException == null
+                ? new ShardStartException(name.Identity, layout, refusal.Reason)
+                : new ShardStartException(name.Identity, layout, refusal.Reason, refusal.InnerException);
         }
 
         var abandoned = _reportedRebuildRefusals.TryGetValue(name.Identity, out var reported) &&

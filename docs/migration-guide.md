@@ -1,5 +1,27 @@
 # Migration Guide
 
+## Key Changes in 3.44.0
+
+Changing a projection gets cheaper ([jasperfx#1569](https://github.com/JasperFx/jasperfx/issues/1569)). Everything here is opt-in, and each store takes it up on its own, so check your store's release notes for what it supports.
+
+* **Rebuild a projection one identity at a time** ([#1321](https://github.com/JasperFx/jasperfx/issues/1321), [#1570](https://github.com/JasperFx/jasperfx/issues/1570)). With `AsyncOptions.RebuildStrategy = RebuildStrategy.ByIdentity`, a rebuild folds each identity from nothing and commits its document together with its place in a stored queue. The default is still `BySequence`. It works for identities that are streams or event tags, and any other projection falls back to a rebuild by sequence and says why. After an interruption the shard doesn't start until you call `ResumeRebuildAsync()`, `AbandonRebuildAsync()`, or start the rebuild again. See [Rebuilding by Identity](/events/rebuilding-by-identity).
+
+* **Know when a projection changed** ([#1575](https://github.com/JasperFx/jasperfx/issues/1575)). `projections fingerprint --write` puts the definitions of your projections in a file you commit, and `--check` fails your CI build when one changed, with what to do about it. It needs no database. A store can also refuse to start a projection whose definition changed. See [Projection Definitions](/events/projection-definitions).
+
+* **Run a projection in several shards** ([marten#6005](https://github.com/JasperFx/marten/issues/6005)). `AsyncOptions.ShardCount` splits an async projection over its streams, so its shards can run side by side and on different nodes. The default is 1, and shard names don't change unless you set it. See [Running a Projection in Several Shards](/events/projection-shards).
+
+* **A parked identity is accepted as its strong-typed id or its plain value** by every call that takes one, so you can pass on what a store reads back. See [Parked Identities](/events/parked-identities).
+
+### Behaviour to check
+
+* **`StartAgentAsync(string)` throws a `ShardStartException` for a shard that is refused**, with the reason `RebuildIncomplete`, `DefinitionChanged` or `ShardCountChanged`. The `ShardName` overload already did. Given a bare projection name, it starts the other shards first.
+* **`ShardStartFailureReason` has three new values:** `RebuildIncomplete`, `DefinitionChanged` and `ShardCountChanged`. None of them is transient: trying again doesn't help until somebody finishes the rebuild, accepts the change or rebuilds. Handle them if you switch on the reason.
+
+### For event stores
+
+* **All new members have defaults.** Rebuilding by identity is `IEventStore.SupportsRebuildByIdentity`, `SupportsRebuildByIdentityFor()` and `RebuildByIdentitySourceFor()`. Definitions are the hooks `BeforeShardStartAsync`, `AfterProjectionRebuiltAsync` and `AcceptProjectionDefinitionAsync`. Shard counts are `ProjectionGraph.ShardCountRefusal`, which refuses every count but 1 until you override it.
+* **New compliance suites:** `RebuildByIdentityCompliance`, `RebuildByIdentityFromTagCompliance` and `ShardCountCompliance`, each behind a fixture flag that is off by default. A store that runs `ComplianceSuiteInventory.AssertEnrolled` has to enroll or excuse them.
+
 ## Key Changes in 3.43.2
 
 Two changes in `JasperFx.Events.ComplianceTests`. The runtime packages are unchanged apart from the version.

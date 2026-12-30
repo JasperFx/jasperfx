@@ -131,6 +131,13 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
                 $"Only identities that are streams or tag values can be rebuilt by identity so far, and this projection is {access}");
         }
 
+        // marten#6005: a plan queues every stream, and a shard with a range of them would need a queue of its own streams
+        if (options.ShardCount > 1)
+        {
+            return fallBack(
+                $"A projection with {nameof(AsyncOptions.ShardCount)} = {options.ShardCount} is rebuilt by sequence in this version, with all of its shards at the same time.");
+        }
+
         if (floor > 0)
         {
             return fallBack(

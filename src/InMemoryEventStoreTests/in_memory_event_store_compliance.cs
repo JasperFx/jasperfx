@@ -123,6 +123,10 @@ public class rebuild_by_identity_compliance
 public class rebuild_by_identity_from_tag_compliance
     : RebuildByIdentityFromTagCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// marten#6005: one projection as several shards
+public class shard_count_compliance
+    : ShardCountCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 // jasperfx#1215 / #1222: the reference store for the event-range marks, the stored-event rewrite and the backfill
 public class event_range_mark_compliance
     : EventRangeMarkCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;

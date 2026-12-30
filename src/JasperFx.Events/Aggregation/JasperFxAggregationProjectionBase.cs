@@ -183,7 +183,9 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
 
     public Type ImplementationType => GetType();
     public SubscriptionType Type { get; }
-    public ShardName[] ShardNames() => [ShardName.Compose(Name, version: Version)];
+
+    // marten#6005: one, or one for each range of the streams
+    public ShardName[] ShardNames() => ShardLayout.NamesFor(Name, Version, Options.ShardCount);
 
     private static readonly string[] methodNames = [nameof(DetermineAction), nameof(DetermineActionAsync), nameof(Evolve), nameof(EvolveAsync)];
     
@@ -799,10 +801,9 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
 
     IReadOnlyList<AsyncShard<TOperations, TQuerySession>> ISubscriptionSource<TOperations, TQuerySession>.Shards()
     {
-        return
-        [
-            new AsyncShard<TOperations, TQuerySession>(Options, ShardRole.Projection, ShardName.Compose(Name, version: Version), this, this)
-        ];
+        return ShardNames()
+            .Select(name => new AsyncShard<TOperations, TQuerySession>(Options, ShardRole.Projection, name, this, this))
+            .ToArray();
     }
 
     /// <summary>

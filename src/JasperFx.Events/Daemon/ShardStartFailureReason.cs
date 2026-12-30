@@ -96,5 +96,15 @@ public enum ShardStartFailureReason
     ///     it a new version, or accept the definition with
     ///     <see cref="IEventStore.AcceptProjectionDefinitionAsync" />.
     /// </summary>
-    DefinitionChanged
+    DefinitionChanged,
+
+    /// <summary>
+    ///     The projection's <see cref="Projections.AsyncOptions.ShardCount" /> changed without a new version
+    ///     (marten#6005), and the shards of the other layout have progress in this database. Both layouts own the same
+    ///     streams, so running this shard would apply events a second time. The
+    ///     <see cref="Projections.ShardCountChangedException" /> is the <see cref="Exception.InnerException" />. Not
+    ///     transient: give the projection a new version, rebuild it, or set the shard count back. Unlike
+    ///     <see cref="DefinitionChanged" /> it can't be accepted.
+    /// </summary>
+    ShardCountChanged
 }
