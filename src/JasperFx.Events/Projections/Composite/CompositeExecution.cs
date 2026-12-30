@@ -12,11 +12,13 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
     private readonly IReadOnlyList<ExecutionStage> _inners;
     private readonly EventFilterable _filtering;
     private readonly bool _replayEligible;
+    private readonly CompositeProjection<TOperations, TQuerySession>? _composite;
 
     public CompositeExecution(ShardName shardName, AsyncOptions options, IEventStore<TOperations, TQuerySession> store, IEventDatabase database, IJasperFxProjection<TOperations> projection, ILogger logger, IReadOnlyList<ExecutionStage> inners, bool replayEligible = true) : base(shardName, options, store, database, projection, logger)
     {
         _inners = inners;
         _replayEligible = replayEligible;
+        _composite = projection as CompositeProjection<TOperations, TQuerySession>;
 
         // The composite projection is itself an EventFilterable; the replay loader uses it to scope the
         // single pass the same way the continuous shard does.
@@ -66,15 +68,26 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
 
     public override bool TryBuildReplayExecutor([NotNullWhen(true)] out IReplayExecutor? executor)
     {
-        executor = null;
-        if (!_replayEligible)
+        // jasperfx#1573: only for a rebuild. A continuous shard that starts at 0 asks too.
+        if (Mode == ShardExecutionMode.Rebuild &&
+            _composite is { } composite &&
+            RebuildStrategyDecision.For(composite.Options, composite, _store).Effective == RebuildStrategy.ByIdentity)
         {
-            return false;
+            executor = new CompositeByIdentityReplayExecutor<TOperations, TQuerySession>(composite, _store, _database,
+                _logger, buildSinglePass);
+            return true;
         }
 
+        executor = buildSinglePass();
+        return executor != null;
+    }
+
+    private IReplayExecutor? buildSinglePass()
+    {
+        if (!_replayEligible) return null;
+
         var loader = _store.BuildEventLoader(_database, _logger, _filtering, _options, _shardName);
-        executor = new CompositeReplayExecutor(_shardName, loader, this, _database, _options, _logger);
-        return true;
+        return new CompositeReplayExecutor(_shardName, loader, this, _database, _options, _logger);
     }
 
     void ISubscriptionExecution.AbandonBuild()

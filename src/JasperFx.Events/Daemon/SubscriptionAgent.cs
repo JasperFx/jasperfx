@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using JasperFx.Blocks;
 using JasperFx.Core;
@@ -583,6 +584,23 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         }
     }
 
+    private bool tryBuildReplayExecutor(SubscriptionExecutionRequest request,
+        [NotNullWhen(true)] out IReplayExecutor? executor)
+    {
+        executor = null;
+        if (request.DisableOptimizedReplay || !_execution.TryBuildReplayExecutor(out executor)) return false;
+
+        // jasperfx#1571: by identity only when the daemon decided so. It knows what the projection can't, such as a slice
+        // index that isn't complete, and it only hands over a ceiling when it did.
+        if (executor is IRebuildsByIdentity byIdentity &&
+            request.RebuildStrategy is not { Effective: RebuildStrategy.ByIdentity })
+        {
+            executor = byIdentity.BySequence;
+        }
+
+        return executor != null;
+    }
+
     public async Task ReplayAsync(SubscriptionExecutionRequest request, long highWaterMark, TimeSpan timeout)
     {
         Mode = ShardExecutionMode.Rebuild;
@@ -600,7 +618,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
 
         try
         {
-            if (!request.DisableOptimizedReplay && _execution.TryBuildReplayExecutor(out var executor))
+            if (tryBuildReplayExecutor(request, out var executor))
             {
                 _logger.LogInformation("Starting optimized rebuild for projection/subscription {ShardName}",
                     Name.Identity);

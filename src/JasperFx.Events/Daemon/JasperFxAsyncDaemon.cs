@@ -601,7 +601,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             }
 
             // marten#6003: teardown cleared the projection's slice index, and this rebuild writes it again from here
-            await markSliceIndexStartAsync(agent, floor).ConfigureAwait(false);
+            await markSliceIndexStartAsync(agent, floor, strategy).ConfigureAwait(false);
 
             var request = new SubscriptionExecutionRequest(floor, ShardExecutionMode.Rebuild, errorOptions, this);
 
@@ -1491,7 +1491,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     }
 
     // marten#6003: a rebuild writes the slice index again from its floor, so the index starts there
-    private async Task markSliceIndexStartAsync(ISubscriptionAgent agent, long floor)
+    private async Task markSliceIndexStartAsync(ISubscriptionAgent agent, long floor,
+        RebuildStrategyDecision? strategy = null)
     {
         if (agent.Name.IsCopy || !_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex)) return;
 
@@ -1513,7 +1514,34 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 continue;
             }
 
+            // jasperfx#1573: a composite's rebuild by identity reads the index of the members that go by it, and adds what
+            // is missing there. It writes none for a member that finds its documents in another way.
+            if (strategy is { Effective: RebuildStrategy.ByIdentity })
+            {
+                if (member is not ICompositeMember { SourcesInComposite.Plan.SliceIndex: true })
+                {
+                    await interruptSliceIndexAsync(name, member).ConfigureAwait(false);
+                }
+
+                continue;
+            }
+
             await markSliceIndexStartAsync(name, member, floor).ConfigureAwait(false);
+        }
+    }
+
+    // The rebuild writes no rows, so an index from before it is worth nothing afterwards
+    private async Task interruptSliceIndexAsync(ShardName shard, object projection)
+    {
+        if (projection is not IHasIdentitySources { CanKeepSliceIndex: true }) return;
+
+        var key = SliceIndexMarks.KeyFor(shard);
+        var token = _cancellation.Token;
+        var start = await Database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
+        if (start is not (null or SliceIndexMarks.Interrupted))
+        {
+            await Database.SetEventRangeMarkAsync(key, shard.TenantId, SliceIndexMarks.Interrupted, token)
+                .ConfigureAwait(false);
         }
     }
 
@@ -1527,14 +1555,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         if (!grouped.IdentitySources.SliceIndex)
         {
-            // The rebuild writes no rows, so an index from before it is worth nothing afterwards
-            var start = await Database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
-            if (start is not (null or SliceIndexMarks.Interrupted))
-            {
-                await Database.SetEventRangeMarkAsync(key, shard.TenantId, SliceIndexMarks.Interrupted, token)
-                    .ConfigureAwait(false);
-            }
-
+            await interruptSliceIndexAsync(shard, projection).ConfigureAwait(false);
             return;
         }
 
