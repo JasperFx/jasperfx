@@ -275,6 +275,21 @@ public class composites_that_have_no_copy : CopiedTrips
         result.Problems.Single().Code.ShouldBe(ProjectionCopyCodes.UnsupportedProjection);
         (await RecordAsync()).ShouldBeNull();
     }
+
+    [Fact]
+    public async Task one_inside_another()
+    {
+        var inner = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Inner") { Version = 1 };
+        inner.StageFor(1).Add(new CopiedTotalProjection { Lifecycle = ProjectionLifecycle.Async });
+        theComposite.StageFor(2).Add(inner);
+
+        var result = (await TheCopies.StartAsync(TheName)).Single();
+
+        result.Succeeded.ShouldBeFalse();
+        result.Problems.Single().Code.ShouldBe(ProjectionCopyCodes.UnsupportedProjection);
+        result.Problems.Single().Member.ShouldBe("Inner");
+        (await RecordAsync()).ShouldBeNull();
+    }
 }
 
 /// <summary>

@@ -213,7 +213,13 @@ public enum ProjectionCopyStage
     CaughtUp,
 
     /// <summary>The node runs no agent of the copy any more.</summary>
-    Released
+    Released,
+
+    /// <summary>
+    ///     The copy's documents are built one identity at a time (<see cref="RebuildStrategy.ByIdentity" />), up to where the
+    ///     live shard was at the start. The copy's position stays at 0 until all of them are done, and then it follows.
+    /// </summary>
+    BuildingByIdentity
 }
 
 /// <summary>
@@ -264,6 +270,12 @@ public sealed record ProjectionCopyShard
 
     /// <summary>When the copy's agent is started again after it failed.</summary>
     public DateTimeOffset? NextTry { get; init; }
+
+    /// <summary>How many identities are done, in a copy that is built by identity.</summary>
+    public long? IdentitiesDone { get; init; }
+
+    /// <summary>How many there are to do, in a copy that is built by identity.</summary>
+    public long? IdentitiesTotal { get; init; }
 
     public string ToJson() => JsonSerializer.Serialize(this, ProjectionCopyJson.Default.ProjectionCopyShard);
 

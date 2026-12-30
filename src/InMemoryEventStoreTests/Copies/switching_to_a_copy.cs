@@ -177,6 +177,62 @@ public class switching_four_shards : switching_to_a_copy
     }
 }
 
+/// <summary>The copy's documents are built one identity at a time, and from there it follows event by event.</summary>
+public class switching_a_copy_that_is_built_by_identity : switching_to_a_copy
+{
+    protected override void Configure(InMemoryProjectionGraph projections)
+    {
+        theProjection.Options.RebuildStrategy = RebuildStrategy.ByIdentity;
+        theProjection.Options.RebuildByIdentityPageSize = 2;
+        base.Configure(projections);
+    }
+
+    private static readonly ShardName _copy = new ShardName("Trips", ShardName.All, 1).ForCopy();
+
+    [Fact]
+    public async Task the_plan_is_the_copys_and_goes_with_it()
+    {
+        await StartNodeAndMoveAsync(4);
+        var position = theStore.HighestEventSequence();
+
+        await StartCopyAsync();
+        await WaitUntilReadyAsync();
+
+        var plan = (await TheDatabase.ReadRebuildByIdentityStatusAsync(_copy, default)).ShouldNotBeNull();
+        plan.State.ShouldBe(RebuildByIdentityState.Completed);
+        plan.Completed.ShouldBe(5);
+        plan.Ceiling.ShouldBe(position);
+        (await TheDatabase.ReadRebuildByIdentityStatusAsync(_copy.ForLive(), default)).ShouldBeNull();
+
+        ShouldHaveSucceeded(await TheCopies.AbandonAsync(TheName));
+        await WaitForStateAsync(null);
+        (await TheDatabase.ReadRebuildByIdentityStatusAsync(_copy, default)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task an_identity_that_fails_stops_it_and_it_goes_on_from_there()
+    {
+        await StartNodeAndMoveAsync(2);
+        await AppendAsync(theTrips[2], new TripPoisoned());
+        await WaitForTheLiveSideAsync();
+        theProjection.Poisoned[theTrips[2]] = true;
+
+        await StartCopyAsync();
+        await WaitForAsync(async () => (await StatusAsync()).Shards.SingleOrDefault()?.Problem != null, "the copy failed");
+
+        // Not ready for a switch, and the live shard goes on
+        (await StatusAsync()).Ready.ShouldBeFalse();
+        await MoveAsync(2);
+        await WaitForTheLiveSideAsync();
+
+        theProjection.Poisoned.Clear();
+        await WaitUntilReadyAsync();
+        (await SwitchAsync()).Succeeded.ShouldBeTrue();
+        await MoveAsync(2);
+        await AssertEveryEventCountedOnceAsync();
+    }
+}
+
 public class switching_a_composite : switching_to_a_copy
 {
     protected override string TheName => "Everything";

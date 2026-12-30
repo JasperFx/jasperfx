@@ -43,6 +43,14 @@ public sealed record ProjectionCopyShardStatus
 
     /// <summary>What is wrong with the live shard.</summary>
     public string? LiveProblem { get; init; }
+
+    /// <summary>
+    ///     How many identities are done, while the copy is built by identity. <see cref="CopyPosition" /> is 0 until then.
+    /// </summary>
+    public long? IdentitiesDone { get; init; }
+
+    /// <summary>How many there are to do, while the copy is built by identity.</summary>
+    public long? IdentitiesTotal { get; init; }
 }
 
 /// <summary>
@@ -144,7 +152,9 @@ internal static class ProjectionCopyReadiness
                 ParkedCount = report?.ParkedCount ?? 0,
                 Problem = report?.Problem,
                 NextTry = report?.NextTry,
-                LiveProblem = report?.LiveProblem
+                LiveProblem = report?.LiveProblem,
+                IdentitiesDone = report?.IdentitiesDone,
+                IdentitiesTotal = report?.IdentitiesTotal
             });
         }
 
@@ -311,6 +321,14 @@ internal static class ProjectionCopyReadiness
             if (shard.Problem != null)
             {
                 problems.Add(shard.Problem with { Shard = shard.Shard, Tenant = shard.Tenant });
+            }
+            else if (shard.Stage == ProjectionCopyStage.BuildingByIdentity)
+            {
+                add(ProjectionCopyCodes.Behind, shard.IdentitiesTotal == null
+                        ? "The copy is built by identity, and the queue of its identities is being filled."
+                        : $"The copy is built by identity, and {shard.IdentitiesDone} of {shard.IdentitiesTotal} are done.",
+                    shard.IdentitiesTotal - shard.IdentitiesDone);
+                continue;
             }
             else if (shard.Stage != ProjectionCopyStage.Following)
             {

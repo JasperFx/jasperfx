@@ -470,6 +470,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     private RebuildStrategyDecision? _rebuildStrategy;
     private volatile RebuildByIdentityStatus? _rebuildProgress;
 
+    // jasperfx#1572: for the report on a copy that is built by identity, whose tracker nobody reads
+    internal RebuildByIdentityStatus? RebuildProgress => _rebuildProgress;
+
     public async ValueTask MarkRebuildProgressAsync(RebuildByIdentityStatus progress)
     {
         _rebuildProgress = progress;

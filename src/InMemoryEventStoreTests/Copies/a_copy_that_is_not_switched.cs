@@ -214,6 +214,27 @@ public class a_copy_that_is_not_switched : CopiedTrips
     }
 
     [Fact]
+    public async Task discarding_the_last_parked_identity_makes_it_ready_too()
+    {
+        await aReadyCopyAsync();
+        var trip = theTrips[0];
+        theProjection.Poisoned[trip] = true;
+        await AppendAsync(trip, new TripPoisoned());
+        await WaitForAsync(async () => (await StatusAsync()).NotReady.Any(x => x.Code == ProjectionCopyCodes.ParkedIdentities),
+            "the parked identity is in the status");
+
+        await Nodes.Single().DiscardParkedIdentityAsync("Trips", null, trip, default);
+        theProjection.Poisoned.Clear();
+
+        await WaitUntilReadyAsync();
+        (await LoadAsync<CopiedTrip>(trip))!.Sequences.ShouldNotContain(SequencesOf(trip, typeof(TripPoisoned)).Single());
+        (await SwitchAsync()).Succeeded.ShouldBeTrue();
+
+        // The copy did not skip it, so now the document has it
+        await AssertEveryEventCountedOnceAsync();
+    }
+
+    [Fact]
     public async Task an_identity_that_is_parked_between_the_check_and_the_pause()
     {
         await aReadyCopyAsync();

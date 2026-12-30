@@ -178,6 +178,14 @@ A member that opens sessions by itself, from a document store it got in its cons
 
 A composite inside a composite, and one with `KeepUnchangedMembers`, can't have a switchover yet.
 
+## Building by identity
+
+When the projection is [rebuilt by identity](/events/rebuilding-by-identity) (`Options.RebuildStrategy = RebuildStrategy.ByIdentity`), its copy is built that way too: one document at a time with all of its events, up to where the live projection was when the copy began. After that the copy follows event by event like any other. A crash or a deployment doesn't start it over.
+
+The status shows how many identities are done. The copy's position stays at 0 until the last one is, so don't read it as progress here.
+
+An identity that fails stops the copy until it can be built, because a copy can't park. Where a rebuild in place falls back to the sequence, for example in a composite or with several shards, the copy does so as well.
+
 ## What gets lost
 
 The copy has what the projection makes of the events, and nothing else:

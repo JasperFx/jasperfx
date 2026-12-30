@@ -175,6 +175,13 @@ public partial class InMemoryDocumentStore
             }
 
             _deadLetters.RemoveAll(x => x.ProjectionName == copy);
+
+            // Of a copy that was built by identity. One that is left would tell the next copy that identities are done.
+            foreach (var key in _rebuildPlans.Keys.Where(x => ShardName.TryParse(x, out var name) && name!.Name == copy &&
+                                                              name.Version == member.Version).ToArray())
+            {
+                _rebuildPlans.Remove(key);
+            }
         }
     }
 

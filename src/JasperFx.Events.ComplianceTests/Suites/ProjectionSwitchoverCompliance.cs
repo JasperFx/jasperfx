@@ -80,7 +80,8 @@ public partial class CopiedWatchtowerProjection : ComplianceWatchtowerProjection
 /// </para>
 /// <para>
 /// The message facts need <c>SupportsMessageOutbox</c>, the composite one <c>SupportsAddingProjectionsToComposites</c>, the
-/// one with several shards <c>SupportsShardCount</c>, and the one with parked identities <c>SupportsParkedIdentities</c>.
+/// one with several shards <c>SupportsShardCount</c>, and the one with parked identities <c>SupportsParkedIdentities</c>,
+/// and the one built by identity <c>SupportsRebuildByIdentity</c>.
 /// Without them the rest still runs. Run the suite on the tenant-partitioned axis too if the store has it.
 /// </para>
 /// </remarks>
@@ -122,6 +123,15 @@ public abstract class ProjectionSwitchoverCompliance<TFixture, TOperations, TQue
             common(config, schema, withOutbox).AddProjection(projection, ProjectionLifecycle.Async);
         };
 
+    private static Action<ComplianceStoreConfig> byIdentity(bool withOutbox)
+        => config =>
+        {
+            var projection = new CopiedWatchtowerProjection();
+            projection.Options.RebuildStrategy = RebuildStrategy.ByIdentity;
+            projection.Options.RebuildByIdentityPageSize = 2;
+            common(config, "compliance_copies_identity", withOutbox).AddProjection(projection, ProjectionLifecycle.Async);
+        };
+
     private static Action<ComplianceStoreConfig> conjoined(bool withOutbox)
         => config =>
         {
@@ -144,6 +154,8 @@ public abstract class ProjectionSwitchoverCompliance<TFixture, TOperations, TQue
     private static readonly Action<ComplianceStoreConfig> _loudShards = oneProjection("compliance_copies_shards", 4, true);
     private static readonly Action<ComplianceStoreConfig> _silentTenants = conjoined(false);
     private static readonly Action<ComplianceStoreConfig> _loudTenants = conjoined(true);
+    private static readonly Action<ComplianceStoreConfig> _silentIdentity = byIdentity(false);
+    private static readonly Action<ComplianceStoreConfig> _loudIdentity = byIdentity(true);
     private static readonly Action<ComplianceStoreConfig> _silentComposite = composite(false);
     private static readonly Action<ComplianceStoreConfig> _loudComposite = composite(true);
     private static readonly Action<ComplianceStoreConfig> _none = config => config.SchemaName = "compliance_copies_none";
@@ -391,6 +403,31 @@ public abstract class ProjectionSwitchoverCompliance<TFixture, TOperations, TQue
         Assert.SkipUnless(theFixture.SupportsConjoinedEventTenancy, "This event store has no conjoined event tenancy");
         await useAsync(_silentTenants, _loudTenants, CopiedWatchtowerProjection.ProjectionName);
         await beforeDuringAndAfterAsync("red", "blue", "acme");
+    }
+
+    [Fact]
+    public async Task the_same_when_the_copy_is_built_by_identity()
+    {
+        SkipUnlessSupported();
+        Assert.SkipUnless(theFixture.SupportsRebuildByIdentity, "This event store does not rebuild by identity");
+        await useAsync(_silentIdentity, _loudIdentity, CopiedWatchtowerProjection.ProjectionName);
+        await beforeDuringAndAfterAsync();
+
+        // The plan is the copy's, and never one of the live shard, which would not start then
+        var database = await theDatabaseAsync();
+        var live = EventStore.RegisteredShardNames().Single(x => x.Name == _name);
+        (await database.ReadRebuildByIdentityStatusAsync(live, Cancellation)).ShouldBeNull();
+        var plan = (await database.ReadRebuildByIdentityStatusAsync(live.ForCopy(), Cancellation)).ShouldNotBeNull();
+        plan.State.ShouldBe(RebuildByIdentityState.Completed);
+        plan.Completed.ShouldBe(StreamCount);
+
+        // One that is left would tell the next copy that it is done
+        shouldHaveSucceeded(await Copies.DropRetiredAsync(_name, token: Cancellation));
+        (await database.ReadRebuildByIdentityStatusAsync(live.ForCopy(), Cancellation)).ShouldBeNull();
+        await startCopyAsync(ProjectionSwitchMode.WhenReady);
+        await waitUntilSwitchedAsync();
+        await tickAsync();
+        await everyEventCountsOnceAsync("new");
     }
 
     private async Task beforeDuringAndAfterAsync(params string[] tenants)

@@ -23,6 +23,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
     private const int ShardsAtOnce = 8;
 
+    // How long a build by identity may go without finishing a page of identities, as in RebuildProjectionAsync()
+    private static readonly TimeSpan CopyPageTimeout = TimeSpan.FromMinutes(5);
+
     private sealed class CopyHome(AsyncShard<TOperations, TQuerySession> shard)
     {
         public AsyncShard<TOperations, TQuerySession> Shard { get; } = shard;
@@ -48,6 +51,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         public Guid? SwitchId;
         public volatile SubscriptionAgent? Copy;
         public ShardStateTracker? CopyTracker;
+
+        // Instead of the agent above, while the documents are built by identity
+        public IdentityReplay? Replay;
         public ProjectionCopyStage Stage;
         public long StoppedAt;
         public long CopyPosition;
@@ -77,6 +83,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             NextTry = null;
             Reported = null;
         }
+    }
+
+    private sealed class IdentityReplay(SubscriptionAgent agent, CancellationTokenSource stopping)
+    {
+        public SubscriptionAgent Agent { get; } = agent;
+        public CancellationTokenSource Stopping { get; } = stopping;
+        public Task Work { get; set; } = Task.CompletedTask;
     }
 
     private readonly ConcurrentDictionary<string, CopyHome> _homes = new();
@@ -175,6 +188,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         {
             home.Left = true;
             if (home.Copy is { } copy) _ = disposeAgentAsync(copy);
+            home.Replay?.Stopping.Cancel();
         }
 
         _homes.Clear();
@@ -442,7 +456,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             }
         })).ConfigureAwait(false);
 
-        if (!homes.Any(x => x is { Left: false, Copy: not null, HasCaughtUpOnce: false })) endBuildingCopies();
+        if (!homes.Any(x => x.Replay != null || x is { Left: false, Copy: not null, HasCaughtUpOnce: false })) endBuildingCopies();
 
         var delay = delays.Min();
         if (!await startLiveAgainAsync(homes, token).ConfigureAwait(false) && delay > CopyPolling.Active)
@@ -502,7 +516,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 return CopyPolling.Active;
 
             default:
-                foreach (var home in homes.Where(x => x.Copy != null))
+                foreach (var home in homes.Where(x => x.Copy != null || x.Replay != null))
                 {
                     await withGateAsync(home, () => stopCopyAsync(home)).ConfigureAwait(false);
                 }
@@ -593,6 +607,23 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             return;
         }
 
+        if (home.Replay is { } replay)
+        {
+            home.Stage = ProjectionCopyStage.BuildingByIdentity;
+            if (!replay.Work.IsCompleted) return;
+
+            await stopCopyAsync(home).ConfigureAwait(false);
+            if (!replay.Work.IsCompletedSuccessfully)
+            {
+                noteCopyFailure(home, replay.Work.Exception?.GetBaseException().Message ?? "It was stopped.", now);
+                return;
+            }
+
+            // Every identity is done, and the copy's row is where the live shard was when it began. From here it follows.
+            home.Problem = null;
+            home.RetryDelay = TimeSpan.Zero;
+        }
+
         if (home.NextTry > now) return;
 
         var position = await Database.ProjectionProgressFor(home.Name.ForCopy(), token).ConfigureAwait(false);
@@ -610,10 +641,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         try
         {
-            await startCopyAsync(home, record, position, target, token).ConfigureAwait(false);
-            if (home.Problem?.Code == ProjectionCopyCodes.WaitingForOtherDatabases) home.Problem = null;
+            var isByIdentity = position == 0 && target > 0 &&
+                               await startByIdentityAsync(home, record, target, token).ConfigureAwait(false);
+            if (!isByIdentity) await startCopyAsync(home, record, position, target, token).ConfigureAwait(false);
+
+            if (home.Problem?.Code == ProjectionCopyCodes.WaitingForOtherDatabases || isByIdentity) home.Problem = null;
             home.NextTry = null;
-            home.Stage = ProjectionCopyStage.Following;
+            home.Stage = isByIdentity ? ProjectionCopyStage.BuildingByIdentity : ProjectionCopyStage.Following;
         }
         catch (Exception e) when (!token.IsCancellationRequested)
         {
@@ -670,9 +704,98 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             home.Name.Identity, Database.Identifier, position, Math.Max(0, target - position));
     }
 
+    // Under the home's gate. The same rebuild by identity as in place (jasperfx#1321), on the copy's shard: its plan and
+    // queue are stored under the copy's name, so a crash or another home goes on where it stopped, and finishing it puts
+    // the copy's own progression row to the plan's ceiling.
+    private async Task<bool> startByIdentityAsync(CopyHome home, ProjectionCopyRecord record, long target,
+        CancellationToken token)
+    {
+        if (!_store.SupportsRebuildByIdentity) return false;
+
+        var source = _projections.All.FirstOrDefault(x => x.Name == home.Name.Name && x.Version == home.Name.Version);
+        if (source == null) return false;
+
+        var name = home.Name.ForCopy();
+        var strategy = await decideRebuildStrategyAsync(source, home.Name, home.Shard.Options, token).ConfigureAwait(false);
+        if (strategy.Effective != RebuildStrategy.ByIdentity)
+        {
+            // Another build of the application had it by identity. By sequence, the finished documents would get every
+            // event a second time.
+            var status = await Database.ReadRebuildByIdentityStatusAsync(name, token).ConfigureAwait(false);
+            if (status is { IsUnfinished: true })
+            {
+                throw new InvalidOperationException(
+                    $"The copy was begun by identity, and this projection is rebuilt by sequence now. {strategy.Reason} Abandon the copy and start a new one.");
+            }
+
+            if (strategy.FellBack)
+            {
+                Logger.LogInformation("The copy of projection shard {Shard} is built by sequence, not by identity. {Reason}",
+                    home.Name.Identity, strategy.Reason);
+            }
+
+            return false;
+        }
+
+        var store = _store.StoreForCopy(Database, record);
+        home.CopyTracker = new ShardStateTracker(Logger);
+        var agent = buildAgentForShard(home.Shard with { Name = name }, store, home.CopyTracker);
+        var replay = new IdentityReplay(agent, CancellationTokenSource.CreateLinkedTokenSource(_cancellation.Token));
+        home.Replay = replay;
+
+        var request = new SubscriptionExecutionRequest(0, ShardExecutionMode.Rebuild,
+            store.ErrorHandlingOptions(ShardExecutionMode.Rebuild), this)
+        {
+            RebuildStrategy = strategy,
+
+            // Never past the live shard. A plan that is resumed keeps its own.
+            StartingHighWater = target,
+            Cancellation = replay.Stopping.Token
+        };
+
+        Logger.LogInformation(
+            "Building the copy of projection shard {Name} in database {DatabaseIdentifier} by identity, up to {Position}",
+            home.Name.Identity, Database.Identifier, target);
+
+        replay.Work = Task.Run(async () =>
+        {
+            try
+            {
+                await agent.ReplayAsync(request, target, CopyPageTimeout).ConfigureAwait(false);
+            }
+            finally
+            {
+                wakeCopies();
+            }
+        }, CancellationToken.None);
+        return true;
+    }
+
     // Under the home's gate. An agent that failed is stopped already, and is disposed here.
     private async Task stopCopyAsync(CopyHome home)
     {
+        if (home.Replay is { } replay)
+        {
+            home.Replay = null;
+            await replay.Stopping.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                using var bound = stopAndDrainCancellation();
+                await replay.Work.WaitAsync(bound.Token).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                // The caller looks at how it ended. What it had finished is stored.
+                Logger.LogDebug(e, "The build by identity of the copy of projection shard {Name} ended before it was done",
+                    home.Name.Identity);
+            }
+
+            await disposeAgentAsync(replay.Agent).ConfigureAwait(false);
+            (home.CopyTracker as IDisposable)?.Dispose();
+            home.CopyTracker = null;
+            return;
+        }
+
         if (home.Copy is not { } copy) return;
         home.Copy = null;
 
@@ -753,6 +876,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 Problem = home.Problem,
                 ParkedCount = ProjectionCopyReadiness.ParkedOf(parked, home.Name),
                 NextTry = home.NextTry,
+                IdentitiesDone = home.Replay?.Agent.RebuildProgress is { } done ? done.Completed + done.Failed : null,
+                IdentitiesTotal = home.Replay?.Agent.RebuildProgress?.Total,
                 LiveProblem = home.SwitchId == null &&
                               _agents.TryFind(home.Name.Identity, out var live) && live.Status != AgentStatus.Running
                     ? $"The live shard is {live.Status}. {live.Failure?.Message}".TrimEnd()
