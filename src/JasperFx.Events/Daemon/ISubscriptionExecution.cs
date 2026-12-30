@@ -47,6 +47,13 @@ public interface ISubscriptionExecution: IAsyncDisposable
     }
 
     /// <summary>
+    /// marten#6003: on the shard's heartbeat, delete the slice index rows that nothing needs any more. A composite passes
+    /// it on to its members (jasperfx#1571).
+    /// </summary>
+    internal Task MaintainSliceIndexAsync(long committed, CancellationToken token)
+        => TryGetParkingHost(out var host) ? host.MaintainSliceIndexAsync(committed, token) : Task.CompletedTask;
+
+    /// <summary>
     /// jasperfx#1201: the per-identity rebuilder behind this execution. Only a single-stream aggregation's
     /// execution has one.
     /// </summary>

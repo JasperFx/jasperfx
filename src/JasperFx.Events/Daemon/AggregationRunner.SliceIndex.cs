@@ -46,7 +46,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     // Before the binding and the parked filter take anything out of the page
     private List<SliceIndexEntry>? collectSliceIndex(EventRange range)
     {
-        if (!writesSliceIndex || range.BatchBehavior != BatchBehavior.Individual) return null;
+        if (!writesSliceIndex) return null;
 
         var entries = new List<SliceIndexEntry>();
         foreach (var group in range.Groups.OfType<SliceGroup<TDoc, TId>>())
@@ -60,6 +60,11 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 foreach (var @event in slice.Events())
                 {
                     if (previous == @event.Sequence) continue;
+
+                    // jasperfx#1571: what an earlier stage of a composite, or an enrichment, put into the slice is no
+                    // stored event. A replay gets it from the document it is about.
+                    if (@event.Sequence <= 0) continue;
+
                     previous = @event.Sequence;
                     entries.Add(new SliceIndexEntry(group.TenantId, identity, @event.Sequence));
                 }
@@ -80,13 +85,32 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     }
 
     // At the first continuous build: where the index starts. A projection that turns the index on for existing data
-    // starts it at the shard's position, so every identity parked from now on finds its rows.
+    // starts it at the shard's position, so every identity parked from now on finds its rows. One that starts from
+    // nothing writes every row again, so what an earlier run left goes. A composite with a new version does that to the
+    // members whose own version is the same.
     private async Task ensureSliceIndexStartAsync(ShardName shard, long position, CancellationToken token)
     {
         if (!writesSliceIndex || _sliceIndexStart.HasValue) return;
 
-        _sliceIndexStart = await _database
-            .TrySetEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, position, token)
+        var key = SliceIndexMarks.KeyFor(shard);
+        if (position <= 0 &&
+            await _database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false) != null)
+        {
+            await _database.PruneSliceIndexAsync(new SliceIndexPruneRequest
+            {
+                ProjectionName = shard.Name,
+                ProjectionVersion = shard.Version,
+                TenantId = shard.TenantId,
+                DeleteThrough = long.MaxValue,
+                OlderThan = DateTimeOffset.MaxValue
+            }, token).ConfigureAwait(false);
+
+            await _database.SetEventRangeMarkAsync(key, shard.TenantId, 0, token).ConfigureAwait(false);
+            _sliceIndexStart = 0;
+            return;
+        }
+
+        _sliceIndexStart = await _database.TrySetEventRangeMarkAsync(key, shard.TenantId, position, token)
             .ConfigureAwait(false);
 
         if (_sliceIndexStart > 0)

@@ -926,6 +926,14 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     /// </remarks>
     public virtual bool SupportsKeepingUnchangedCompositeMembers => false;
 
+    /// <summary>
+    /// True in a store that keeps a slice index for each member of a composite that turns one on: it creates their
+    /// storage, and a teardown or rewind of the composite takes their rows along (jasperfx#1571). Also needs
+    /// <see cref="IComplianceCompositeBuilder.Add"/>. Gates
+    /// <see cref="CompositeSliceIndexCompliance{TFixture,TOperations,TQuerySession}"/>.
+    /// </summary>
+    public virtual bool SupportsSliceIndexOnCompositeMembers => false;
+
     /// True in a store whose <see cref="IEventDatabase.AllProjectionProgress(System.Threading.CancellationToken)" />
     /// populates <see cref="Projections.ShardState.LastUpdated" /> from the progression row's own
     /// <c>last_updated</c> column. Gates the two liveness facts of

@@ -127,6 +127,8 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     public override bool SupportsProjectionFloors => true;
 
+    public override bool SupportsSliceIndexOnCompositeMembers => true;
+
     public override bool SupportsPendingEventAges => true;
 
     public override bool SupportsEventRangeCounts => true;
@@ -325,6 +327,23 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
         public void Snapshot<TDoc>(SnapshotLifecycle lifecycle) where TDoc : notnull
             => store.Projections.Snapshot<TDoc>(lifecycle);
+
+        // jasperfx#1571. The store has no composite class of its own, so the shared one is all there is
+        public void AddCompositeProjection(string name, Action<IComplianceCompositeBuilder> configure)
+        {
+            var composite = new InMemoryComposite(name);
+            configure(new CompositeBuilder(composite));
+            store.Projections.Add(composite, ProjectionLifecycle.Async);
+        }
+
+        private sealed class CompositeBuilder(InMemoryComposite composite) : IComplianceCompositeBuilder
+        {
+            public void Snapshot<TDoc>(int stageNumber) where TDoc : notnull => throw new NotSupportedException();
+
+            public void Add(ProjectionBase projection, int stageNumber) => composite.With(projection, stageNumber);
+
+            public void KeepUnchangedMembers() => composite.KeepUnchangedMembers = true;
+        }
 
         // jasperfx#1420: the store's own class, bare, so the document folds itself
         public void AddSingleTagProjection<TDoc, TTag, TId>(ProjectionLifecycle lifecycle)

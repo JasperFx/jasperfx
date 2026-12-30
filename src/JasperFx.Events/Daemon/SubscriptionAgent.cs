@@ -1242,7 +1242,6 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     {
         if (_disposed || _cancellation.IsCancellationRequested) return;
         if (Status != AgentStatus.Running || Mode != ShardExecutionMode.Continuous) return;
-        if (!_execution.TryGetParkingHost(out var host)) return;
         if (Interlocked.CompareExchange(ref _maintainingSliceIndex, 1, 0) != 0) return;
 
         var committed = LastCommitted;
@@ -1250,7 +1249,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         {
             try
             {
-                await host.MaintainSliceIndexAsync(committed, _cancellation.Token).ConfigureAwait(false);
+                await _execution.MaintainSliceIndexAsync(committed, _cancellation.Token).ConfigureAwait(false);
             }
             catch (Exception e)
             {

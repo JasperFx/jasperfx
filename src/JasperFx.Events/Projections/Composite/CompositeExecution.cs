@@ -5,7 +5,8 @@ using Microsoft.Extensions.Logging;
 
 namespace JasperFx.Events.Projections.Composite;
 
-public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecution<TOperations, TQuerySession>
+public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecution<TOperations, TQuerySession>,
+    ISubscriptionExecution
     where TOperations : TQuerySession, IStorageOperations
 {
     private readonly IReadOnlyList<ExecutionStage> _inners;
@@ -74,6 +75,20 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
         var loader = _store.BuildEventLoader(_database, _logger, _filtering, _options, _shardName);
         executor = new CompositeReplayExecutor(_shardName, loader, this, _database, _options, _logger);
         return true;
+    }
+
+    void ISubscriptionExecution.AbandonBuild()
+    {
+        foreach (var execution in _inners.SelectMany(x => x.Executions)) execution.AbandonBuild();
+    }
+
+    // jasperfx#1571: the members move in lockstep with the composite, so what it committed is what they did
+    async Task ISubscriptionExecution.MaintainSliceIndexAsync(long committed, CancellationToken token)
+    {
+        foreach (var execution in _inners.SelectMany(x => x.Executions))
+        {
+            await execution.MaintainSliceIndexAsync(committed, token).ConfigureAwait(false);
+        }
     }
 
     // Members that skip failing events don't build again by themselves: what they wrote, and what it led to in later

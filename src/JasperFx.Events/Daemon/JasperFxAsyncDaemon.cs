@@ -6,6 +6,7 @@ using JasperFx.Core;
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Daemon.HighWater;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 using JasperFx.Events.Projections.Definitions;
 using JasperFx.Events.Subscriptions;
 using Microsoft.Extensions.Logging;
@@ -1492,19 +1493,45 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // marten#6003: a rebuild writes the slice index again from its floor, so the index starts there
     private async Task markSliceIndexStartAsync(ISubscriptionAgent agent, long floor)
     {
-        if (agent.Options.SliceIndex == null || !_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex))
+        if (!_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex)) return;
+
+        if (agent.Options.SliceIndex != null)
+        {
+            await markSliceIndexStartAsync(agent.Name, floor).ConfigureAwait(false);
+        }
+
+        // jasperfx#1571: a composite's members have an index of their own
+        if (!_projections.TryFindProjection(agent.Name.Name, out var source) ||
+            source is not CompositeProjection<TOperations, TQuerySession> composite)
         {
             return;
         }
 
+        foreach (var (name, member) in composite.ConstituentMembers(agent.Name))
+        {
+            if (member.Options.SliceIndex == null) continue;
+
+            // The teardown leaves a member that is kept (jasperfx#684) its progress, and with it its index
+            if (composite.KeepsUnchangedMembers &&
+                await Database.ProjectionProgressFor(name, _cancellation.Token).ConfigureAwait(false) > floor)
+            {
+                continue;
+            }
+
+            await markSliceIndexStartAsync(name, floor).ConfigureAwait(false);
+        }
+    }
+
+    private async Task markSliceIndexStartAsync(ShardName shard, long floor)
+    {
         try
         {
-            await Database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(agent.Name), agent.Name.TenantId, floor,
+            await Database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, floor,
                 _cancellation.Token).ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            Logger.LogWarning(e, "Could not mark where the slice index of {ShardName} starts", agent.Name.Identity);
+            Logger.LogWarning(e, "Could not mark where the slice index of {ShardName} starts", shard.Identity);
         }
     }
 

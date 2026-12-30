@@ -1,6 +1,8 @@
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Daemon;
+using JasperFx.Events.InMemory.Projections;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 
 namespace JasperFx.Events.InMemory;
 
@@ -73,23 +75,38 @@ public partial class InMemoryDocumentStore
     }
 
     internal Task SetProgressionAsync(string shardIdentity, long sequence, CancellationToken token)
-        => CommitAtomicallyAsync(changes =>
-        {
-            var existed = _progression.TryGetValue(shardIdentity, out var previous);
-            _progression[shardIdentity] = (sequence, Events.TimeProvider.GetUtcNow());
-            changes.OnUndo(() =>
-            {
-                if (existed) _progression[shardIdentity] = previous;
-                else _progression.Remove(shardIdentity);
-            });
+    {
+        // jasperfx#1571: a composite's members move with it
+        IReadOnlyList<ShardName> members =
+            ShardName.TryParse(shardIdentity, out var shard) &&
+            Projections.TryFindProjection(shard!.Name, out var source) &&
+            source is CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> composite
+                ? composite.ConstituentShardNames(shard)
+                : [];
 
-            // marten#6003: an identity parked above the new floor is parked again when the shard gets there, and the
-            // slice index rows above it are written again
-            removeParkedRowsAtOrAbove(shardIdentity, sequence);
-            removeSliceIndexAbove(shardIdentity, sequence);
+        return CommitAtomicallyAsync(changes =>
+        {
+            foreach (var identity in members.Select(x => x.Identity).Prepend(shardIdentity))
+            {
+                var existed = _progression.TryGetValue(identity, out var previous);
+                if (!existed && identity != shardIdentity) continue;
+
+                _progression[identity] = (sequence, Events.TimeProvider.GetUtcNow());
+                changes.OnUndo(() =>
+                {
+                    if (existed) _progression[identity] = previous;
+                    else _progression.Remove(identity);
+                });
+
+                // marten#6003: an identity parked above the new floor is parked again when the shard gets there, and the
+                // slice index rows above it are written again
+                removeParkedRowsAtOrAbove(identity, sequence);
+                removeSliceIndexAbove(identity, sequence);
+            }
 
             return Task.CompletedTask;
         }, new InMemoryChangeSet(), token);
+    }
 
     internal Task DeleteProgressionAsync(string subscriptionName, CancellationToken token)
         => CommitAtomicallyAsync(_ =>
@@ -99,7 +116,7 @@ public partial class InMemoryDocumentStore
         }, new InMemoryChangeSet(), token);
 
     // A rebuild starts from no progression and none of the projection's documents
-    internal Task TeardownProjectionAsync(string projectionName, CancellationToken token)
+    internal async Task TeardownProjectionAsync(IEventDatabase database, string projectionName, CancellationToken token)
     {
         var found = Projections.TryFindProjection(projectionName, out var source);
 
@@ -107,7 +124,16 @@ public partial class InMemoryDocumentStore
         var published = found && source!.Options.TeardownDataOnRebuild ? source.PublishedTypes().ToArray() : [];
         uint? version = found ? source!.Version : null;
 
-        return CommitAtomicallyAsync(_ =>
+        // A composite's members have progress, documents and an index of their own, and some may be kept (jasperfx#684)
+        IReadOnlyList<ProjectionBase> members = [];
+        if (source is CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> composite)
+        {
+            members = (await composite.MembersToTearDownAsync(database, null, token).ConfigureAwait(false))
+                .Cast<ProjectionBase>().ToArray();
+            if (published.Length > 0) published = members.SelectMany(x => x.PublishedTypes()).Distinct().ToArray();
+        }
+
+        await CommitAtomicallyAsync(_ =>
         {
             removeProgressionRowsFor(projectionName);
 
@@ -115,6 +141,12 @@ public partial class InMemoryDocumentStore
             // again from its start
             removeParkedRowsFor(projectionName);
             removeSliceIndexFor(projectionName, version);
+
+            foreach (var member in members)
+            {
+                removeProgressionRowsFor(member.Name);
+                removeSliceIndexFor(member.Name, member.Version);
+            }
 
             foreach (var type in published)
             {
@@ -131,7 +163,7 @@ public partial class InMemoryDocumentStore
             }
 
             return Task.CompletedTask;
-        }, new InMemoryChangeSet(), token);
+        }, new InMemoryChangeSet(), token).ConfigureAwait(false);
     }
 
     private void removeProgressionRowsFor(string name)

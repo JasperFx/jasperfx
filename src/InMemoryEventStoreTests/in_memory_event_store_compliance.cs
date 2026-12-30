@@ -150,6 +150,9 @@ public class parked_identity_compliance
 public class multi_stream_parked_identity_compliance
     : MultiStreamParkedIdentityCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+public class in_memory_composite_slice_index_compliance
+    : CompositeSliceIndexCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 // jasperfx#1342 / #1343: the reference store for the store-neutral DCB surface -- tag queries, boundaries and their
 // consistency check, AssignTagWhere, tag rules, [DcbTag] and IdentityFromTag grouping
 public class dcb_tag_query_and_consistency_compliance

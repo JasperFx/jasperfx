@@ -127,6 +127,32 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
         return names;
     }
 
+    /// <summary>
+    /// The members that aren't composites themselves, a nested composite's included, with the shard name each runs under.
+    /// </summary>
+    internal IReadOnlyList<(ShardName Name, IProjectionSource<TOperations, TQuerySession> Member)> ConstituentMembers(
+        ShardName parent)
+    {
+        var members = new List<(ShardName, IProjectionSource<TOperations, TQuerySession>)>();
+        foreach (var stage in Stages)
+        {
+            foreach (var projection in stage.Projections)
+            {
+                var name = stage.MemberShardName(projection, parent);
+                if (projection is CompositeProjection<TOperations, TQuerySession> nested)
+                {
+                    members.AddRange(nested.ConstituentMembers(name));
+                }
+                else
+                {
+                    members.Add((name, projection));
+                }
+            }
+        }
+
+        return members;
+    }
+
     protected internal List<ProjectionStage<TOperations, TQuerySession>> Stages { get; } = new();
 
     protected internal ProjectionStage<TOperations, TQuerySession> StageFor(int stageNumber)

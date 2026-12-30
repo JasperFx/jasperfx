@@ -220,7 +220,7 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
     /// <inheritdoc />
     public Task TeardownExistingProjectionStateAsync(IEventDatabase database, string subscriptionName,
         CancellationToken token)
-        => TeardownProjectionAsync(subscriptionName, token);
+        => TeardownProjectionAsync(database, subscriptionName, token);
 
     /// <inheritdoc />
     public Task DeleteProjectionProgressAsync(IEventDatabase database, string subscriptionName,
