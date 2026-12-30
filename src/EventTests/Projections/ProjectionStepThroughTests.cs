@@ -755,6 +755,24 @@ public class ProjectionStepThroughTests
         ex.Message.ShouldContain("RunMultiStreamProjectionAsync");
     }
 
+    // A monitor steps a parked identity with the value it read from the parked row, which may be the simple value
+    // inside a strong-typed identity
+    [Fact]
+    public async Task a_strong_typed_identity_is_stepped_by_its_simple_value_too()
+    {
+        foreach (var identity in new object[] { new LedgerNumber(3), 3 })
+        {
+            var one = await stepThroughOf(new NumberedLedgerProjection()).RunMultiStreamProjectionForIdentityAsync(
+                "Numbered", identity, [record(new Allocated([3, 4], 2))], null, new FakeSession(), CancellationToken.None);
+            balance(one.FinalState).ShouldBe(2);
+
+            var named = await stepThroughOf(new NumberedLedgerProjection()).RunProjectionAsync<NumberedLedger>("Numbered",
+                identity, [record(new Allocated([3], 5))], null, new FakeSession(), CancellationToken.None);
+            named.FinalState!.Id.ShouldBe(new LedgerNumber(3));
+            named.FinalState.Balance.ShouldBe(5);
+        }
+    }
+
     // ----- Stamping a record onto an event
 
     [Fact]
@@ -1193,6 +1211,30 @@ public class ProjectionStepThroughTests
                 snapshot.Balance += deposited.Amount;
             }
 
+            return snapshot;
+        }
+    }
+
+    public readonly record struct LedgerNumber(int Value);
+
+    public class NumberedLedger
+    {
+        public LedgerNumber Id { get; set; }
+        public int Balance { get; set; }
+    }
+
+    public class NumberedLedgerProjection : JasperFxMultiStreamProjectionBase<NumberedLedger, LedgerNumber, FakeOperations, FakeSession>
+    {
+        public NumberedLedgerProjection()
+        {
+            ((ProjectionBase)this).Name = "Numbered";
+            Identities<Allocated>(x => x.Ledgers.Select(n => new LedgerNumber(n)).ToArray());
+        }
+
+        public override NumberedLedger? Evolve(NumberedLedger? snapshot, LedgerNumber id, IEvent e)
+        {
+            snapshot ??= new NumberedLedger { Id = id };
+            if (e.Data is Allocated allocated) snapshot.Balance += allocated.Amount;
             return snapshot;
         }
     }

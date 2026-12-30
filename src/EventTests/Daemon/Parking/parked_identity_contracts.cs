@@ -17,6 +17,10 @@ public readonly record struct OrderCode(string Value);
 
 public readonly record struct SeatNumber(int Value);
 
+public readonly record struct BadgeNumber(long Value);
+
+public readonly record struct OtherNumber(Guid Value);
+
 public readonly record struct ServiceDay(DateOnly Value);
 
 public record OrderPlaced(Guid OrderId);
@@ -193,6 +197,40 @@ public class parked_identity_contracts
         ParkedIdentityText.Format(identity).ShouldBe(text);
         ParkedIdentityText.TypeNameOf(identity).ShouldBe(type);
         ParkedIdentityText.Parse(text, identity.GetType()).ShouldBe(identity);
+    }
+
+    [Fact]
+    public void an_identity_is_taken_as_the_projections_own_or_as_the_simple_value_inside_it()
+    {
+        var number = Guid.NewGuid();
+        takes(new OrderNumber(number), number);
+        takes(new OrderCode("ABC"), "ABC");
+        takes(new SeatNumber(-42), -42);
+        takes(new BadgeNumber(9876543210L), 9876543210L);
+        takes(new ServiceDay(new DateOnly(2026, 2, 3)), new DateOnly(2026, 2, 3));
+
+        // Plain already
+        takes(number, number);
+        takes("ABC", "ABC");
+        takes(-42, -42);
+        takes(9876543210L, 9876543210L);
+
+        // Not text, not another simple type, and not another identifier over the same type
+        ParkedIdentityText.TryCoerce<SeatNumber>("-42", out _).ShouldBeFalse();
+        ParkedIdentityText.TryCoerce<SeatNumber>(-42L, out _).ShouldBeFalse();
+        ParkedIdentityText.TryCoerce<OrderNumber>(new OtherNumber(number), out _).ShouldBeFalse();
+        ParkedIdentityText.TryCoerce<Guid>(new OrderNumber(number), out _).ShouldBeFalse();
+        ParkedIdentityText.TryCoerce<OrderCode>(null, out _).ShouldBeFalse();
+        return;
+
+        static void takes<TId>(TId identity, object simpleValue) where TId : notnull
+        {
+            ParkedIdentityText.TryCoerce<TId>(identity, out var same).ShouldBeTrue();
+            same.ShouldBe(identity);
+
+            ParkedIdentityText.TryCoerce<TId>(simpleValue, out var wrapped).ShouldBeTrue();
+            wrapped.ShouldBe(identity);
+        }
     }
 
     [Fact]

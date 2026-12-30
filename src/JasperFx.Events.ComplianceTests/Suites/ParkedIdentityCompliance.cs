@@ -540,6 +540,41 @@ public abstract class ParkedIdentityCompliance<TFixture, TOperations, TQuerySess
         }
     }
 
+    /// <summary>
+    /// A store may read a row back with the simple value inside a strong-typed identity, or with the strong-typed one.
+    /// Whoever lists the parked identities passes on what the row holds, so the daemon takes either, or the row's text.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(IdentityKinds))]
+    public async Task a_parked_identity_replays_by_the_value_its_row_was_read_with(string kindName)
+    {
+        SkipUnlessSupported();
+        var kind = _kinds[kindName];
+
+        var (daemon, parked, _, _) = await aParkedIdentityAsync(kind);
+        var name = projectionNameFor(kind);
+
+        try
+        {
+            var row = await theParkedRowAsync(name, parked);
+
+            daemon.IsIdentityParked(name, null, row.Identity).ShouldBeTrue();
+            daemon.IsIdentityParked(name, null, ParkedIdentityText.Unwrap(row.Identity)).ShouldBeTrue();
+            daemon.IsIdentityParked(name, null, row.IdentityText).ShouldBeTrue();
+
+            ParkingPoison.Off(parked);
+            var result = await daemon.ReplayParkedIdentityAsync(name, null, row.Identity, Cancellation);
+
+            result.Outcome.ShouldBe(ParkedReplayOutcome.Replayed);
+            (await loadCounterAsync(kind, parked))!.Sequences.ShouldBe(await handledSequencesAsync(parked));
+            (await parkedRowsAsync(name)).ShouldBeEmpty();
+        }
+        finally
+        {
+            ParkingPoison.Off(parked);
+        }
+    }
+
     [Theory]
     [MemberData(nameof(IdentityKinds))]
     public async Task a_replay_that_fails_again_leaves_the_identity_parked_with_the_new_error(string kindName)

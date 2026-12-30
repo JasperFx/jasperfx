@@ -10,7 +10,7 @@ namespace JasperFx.Events.Daemon;
 /// of its own page, and commits the result together with the shard's progression.
 /// </summary>
 /// <param name="TenantId">The tenant the identity belongs to. Use <see cref="StorageConstants.DefaultTenantId" /> when the store is not multi-tenanted.</param>
-/// <param name="Identity">The identity of the projected document, which for a single-stream projection is its stream's identity.</param>
+/// <param name="Identity">The identity of the projected document, which for a single-stream projection is its stream's identity. A strong-typed identifier, or the simple value inside it.</param>
 public sealed record IdentityRebuildRequest(string TenantId, object Identity)
 {
     /// <summary>
@@ -264,7 +264,7 @@ public static class IdentityRebuildGuard
 
     internal static TId CoerceIdentity<TId>(string projectionName, object identity)
     {
-        if (identity is TId id) return id;
+        if (ParkedIdentityText.TryCoerce<TId>(identity, out var id)) return id;
 
         throw new ArgumentOutOfRangeException(nameof(identity),
             $"Projection '{projectionName}' is keyed by {typeof(TId).FullNameInCode()}, but the identity to rebuild was a {identity.GetType().FullNameInCode()}.");

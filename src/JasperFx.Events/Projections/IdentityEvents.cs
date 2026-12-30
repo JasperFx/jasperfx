@@ -121,7 +121,10 @@ public sealed record IdentityEventsRequest
     /// <summary>The projection's name.</summary>
     public required string ProjectionName { get; init; }
 
-    /// <summary>The identity, as the projection knows it, or its text.</summary>
+    /// <summary>
+    /// The identity as the projection knows it, the simple value inside a strong-typed one (what
+    /// <see cref="Daemon.ParkedIdentity.Identity" /> may hold), or its text.
+    /// </summary>
     public required object Identity { get; init; }
 
     /// <summary>The tenant. Null means the default tenant.</summary>
