@@ -164,7 +164,7 @@ To write the file again, run the test once with the environment variable `JASPER
 The answers are a worst case, and they aren't equally reliable.
 
 - **Nothing** is reliable for what a definition holds. See [what it does not see](#what-it-does-not-see).
-- **Unknown** means you have to decide. A projection class was renamed or moved, its code was hashed in only one of the two builds, or the earlier definition holds nothing about the projection. If only a name changed, nothing is needed. It fails a check by default, and not with `--fail-on Refold` or `--fail-on NewVersion`.
+- **Unknown** means you have to decide. A projection class was renamed or moved, its code was hashed in only one of the two builds, or the earlier definition holds nothing about the projection. If only a name changed, nothing is needed. The change of a projection from `Inline` to `Async` is unknown too: without progress, it starts at the first event and applies every event again to the documents that are there. Call `SubscribeAsInlineToAsync()` on its options when nothing else changed. An unknown answer fails a check by default, and not with `--fail-on Refold` or `--fail-on NewVersion`.
 - **New version** is exact for structural changes: the type of a document member, the identity type, an identity rule, a handler that was removed, the document type, the stream type filter. Every document is affected. Whether you bump the version or rebuild in place is your choice.
 - **Re-fold** for a changed handler body can't tell a refactor from a change in behaviour. It also fires on a rename. The text says "re-fold if behaviour changed".
 - **Re-fold** for a removed or renamed document member is exact: the stored documents still carry the old member. Old JSON still reads.

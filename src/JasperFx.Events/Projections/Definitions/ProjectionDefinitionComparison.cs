@@ -125,6 +125,10 @@ public sealed class ProjectionDefinitionComparison
     public const string RecordedEarlier =
         "The event types of the composite and the versions of its members are not compared, because one of the two definitions was recorded before they were part of it. Record it again.";
 
+    /// <summary>The advice for a projection that ran inline and is async now.</summary>
+    public const string InlineToAsyncAdvice =
+        $"the lifecycle changed from Inline to Async. An async projection without progress starts at the first event, and applies every event again to the documents that are there. Call {nameof(AsyncOptions.SubscribeAsInlineToAsync)}() on its options, so that it starts at the latest event instead, or rebuild it. With that call nothing else is needed.";
+
     private ProjectionDefinitionComparison(string name, ProjectionDefinition? before, ProjectionDefinition? after)
     {
         Name = name;
@@ -409,6 +413,12 @@ public sealed class ProjectionDefinitionComparison
             changes.Add(new ComponentChange(key, kind, old, now, needs(key, kind, old, now, addedEvents)));
         }
 
+        // Also beside a change that needs more: what is done about that one may not be a rebuild
+        if (changes.Count > 1 && changes.Any(x => x.Key == DefinitionKeys.Lifecycle && isInlineToAsync(x.Before, x.After)))
+        {
+            notes.Add(char.ToUpperInvariant(InlineToAsyncAdvice[0]) + InlineToAsyncAdvice[1..]);
+        }
+
         var members = compareMembers(before, after);
 
         if (changes.Count == 0 && members.Count == 0)
@@ -572,6 +582,9 @@ public sealed class ProjectionDefinitionComparison
     {
         if (DefinitionKeys.IsCode(key)) return ProjectionChangeAnswer.Refold;
 
+        // It depends on where the projection starts, and that isn't in a definition
+        if (key == DefinitionKeys.Lifecycle && isInlineToAsync(old, now)) return ProjectionChangeAnswer.Unknown;
+
         if (DefinitionKeys.SaysNothingAboutDocuments(key)) return ProjectionChangeAnswer.Nothing;
 
         if (key is DefinitionKeys.Kind or DefinitionKeys.Document or DefinitionKeys.Identity
@@ -621,6 +634,9 @@ public sealed class ProjectionDefinitionComparison
         // JasperFx.Events does not know: the documents may differ, and their shape is not known to have changed.
         return ProjectionChangeAnswer.Refold;
     }
+
+    private static bool isInlineToAsync(string? old, string? now)
+        => old == nameof(ProjectionLifecycle.Inline) && now == nameof(ProjectionLifecycle.Async);
 
     private static HashSet<string> kinds(string? value)
     {
@@ -678,6 +694,11 @@ public sealed class ProjectionDefinitionComparison
         {
             return (ProjectionChangeAnswer.Refold, true,
                 $"Nothing if the store holds no events of the added types ({string.Join(", ", addedEventTypes)}), otherwise re-fold. This check has no database, so it cannot tell which.{codeSuffix}");
+        }
+
+        if (code.Length == 0 && changes.Any(x => x.Needs == ProjectionChangeAnswer.Unknown))
+        {
+            return (ProjectionChangeAnswer.Unknown, false, "Unknown: " + InlineToAsyncAdvice + codeSuffix);
         }
 
         if (code.Length > 0)

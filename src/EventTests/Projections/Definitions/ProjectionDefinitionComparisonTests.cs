@@ -83,6 +83,23 @@ public class ProjectionDefinitionComparisonTests
         comparison.Advice.ShouldStartWith("Nothing:");
     }
 
+    // An async projection without progress starts at event 0, over the documents the inline one wrote
+    [Fact]
+    public void from_inline_to_async_names_the_option_that_it_takes()
+    {
+        static void inline(Dictionary<string, string> x) => x["lifecycle"] = "Inline";
+
+        var comparison = ProjectionDefinitionComparison.Compare(definition(inline), definition());
+        comparison.Answer.ShouldBe(ProjectionChangeAnswer.Unknown);
+        comparison.Advice.ShouldContain("SubscribeAsInlineToAsync()");
+
+        // Beside a change that needs more
+        comparison = ProjectionDefinitionComparison.Compare(definition(inline),
+            definition(x => x.Remove("document.member:Total")));
+        comparison.Answer.ShouldBe(ProjectionChangeAnswer.Refold);
+        comparison.Notes.Single().ShouldContain("SubscribeAsInlineToAsync()");
+    }
+
     // ---- The version ----
 
     [Fact]
