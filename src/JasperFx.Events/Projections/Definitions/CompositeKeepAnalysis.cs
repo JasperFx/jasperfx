@@ -224,7 +224,8 @@ internal sealed class CompositeKeepAnalysis
         return reasons;
 
         // At the same version, or the comparison ends with the versions being different
-        ProjectionDefinition withoutMembers(ProjectionDefinition x) => x.With(_after.Version, members: []);
+        ProjectionDefinition withoutMembers(ProjectionDefinition x)
+            => x.With(_after.Version, DefinitionKeys.IsCodeBesideTheDocuments, members: []);
     }
 
     private void addOwnReasons(Node node, IReadOnlyList<ProjectionDefinition> removed)
@@ -276,8 +277,11 @@ internal sealed class CompositeKeepAnalysis
             node.Add(CompositeKeepReasonKind.ReadsRemovedMember, $"reads {gone.Name}, which is no longer a member", gone.Name);
         }
 
-        ProjectionDefinition asBuilt(ProjectionDefinition x) => x.With(node.After.Version, DefinitionKeys.SaysNothingAboutDocuments);
+        ProjectionDefinition asBuilt(ProjectionDefinition x) => x.With(node.After.Version, changesNoDocument);
     }
+
+    private static bool changesNoDocument(string key)
+        => DefinitionKeys.SaysNothingAboutDocuments(key) || DefinitionKeys.IsCodeBesideTheDocuments(key);
 
     private static void addVersionReason(Node node, ProjectionDefinition before)
     {

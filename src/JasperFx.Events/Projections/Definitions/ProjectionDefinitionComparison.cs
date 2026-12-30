@@ -110,7 +110,7 @@ public sealed class ProjectionDefinitionComparison
 {
     /// <summary>What every <see cref="ProjectionChangeAnswer.Nothing" /> is blind to.</summary>
     public const string BlindSpots =
-        "A definition does not see helper methods outside the projection class and its aggregate, base classes in other assemblies, lambdas passed at registration outside the class, or F# code. A change there changes no component.";
+        "A definition sees the code of the projection class and of its document class, with their base classes in your own projects. It does not see code in any other class that they use: a helper, an extension method, a service, a helper that several groupers share, or the class of a document's member. Nor does it see base classes in other assemblies, lambdas passed at registration outside the class, or F# code. A change there changes no component.";
 
     /// <summary>
     /// The advice for <see cref="ProjectionChangeAnswer.BackfillMember" /> until a member can be backfilled
@@ -120,7 +120,7 @@ public sealed class ProjectionDefinitionComparison
         "Backfilling a member without a version bump is not available yet (marten#5632): re-fold the projection or bump its version.";
 
     /// <summary>
-    /// The note on a composite projection that was recorded before 3.44 (marten#5247). It isn't a change.
+    /// The note on a composite projection that an alpha of 3.44 recorded (marten#5247). It isn't a change.
     /// </summary>
     public const string RecordedEarlier =
         "The event types of the composite and the versions of its members are not compared, because one of the two definitions was recorded before they were part of it. Record it again.";
@@ -179,6 +179,13 @@ public sealed class ProjectionDefinitionComparison
 
     /// <summary>One sentence or two: the answer, why, and how far to trust it.</summary>
     public string Advice { get; private init; } = string.Empty;
+
+    /// <summary>
+    /// True when the only difference is that the two definitions were recorded with different ways of hashing code, because
+    /// JasperFx.Events was upgraded in between. Their structure is the same, and whether the code changed can't be told
+    /// (<see cref="ProjectionChangeAnswer.Unknown" />). Record the definition again.
+    /// </summary>
+    public bool OnlyTheFormatDiffers { get; private init; }
 
     // Code that may have changed and could not be compared. No code on either side is not that: nothing is known to
     // differ, and Notes says that nobody looked.
@@ -276,6 +283,7 @@ public sealed class ProjectionDefinitionComparison
             Notes = Notes,
             Members = Members,
             CodeUnknown = CodeUnknown,
+            OnlyTheFormatDiffers = OnlyTheFormatDiffers,
             DependsOnStoredEvents = false,
             Answer = anyEventsOfTheAddedTypes ? ProjectionChangeAnswer.Refold
                 : unknown ? ProjectionChangeAnswer.Unknown
@@ -365,6 +373,8 @@ public sealed class ProjectionDefinitionComparison
         var notes = new List<string>();
         var codeCompared = canCompareCode(before, after, notes);
 
+        var formatDiffers = before.HasCode && after.HasCode && before.Scheme != after.Scheme;
+
         // An owner (a class) whose code is in one definition and not in the other was not seen on one side. Its
         // components are not "removed" or "added": they are not comparable.
         var ownersBefore = codeOwners(before);
@@ -386,6 +396,19 @@ public sealed class ProjectionDefinitionComparison
             {
                 notes.Add($"The code of {owner} is in one definition and not in the other, so it was not compared.");
             }
+        }
+
+        // A class in an assembly that was built with another source generator than the last time
+        var ownersOfAnotherScheme = codeCompared
+            ? before.Components.Where(x => DefinitionKeys.IsCode(x.Key) &&
+                                           after.Components.TryGetValue(x.Key, out var now) &&
+                                           DefinitionKeys.SchemeOfHash(x.Value) != DefinitionKeys.SchemeOfHash(now))
+                .Select(x => DefinitionKeys.CodeOwner(x.Key)).ToHashSet(StringComparer.Ordinal)
+            : [];
+        foreach (var owner in ownersOfAnotherScheme.OrderBy(x => x, StringComparer.Ordinal))
+        {
+            codeUnknown = true;
+            notes.Add($"The code of {owner} was hashed by another version of the source generator, so it was not compared.");
         }
 
         var changes = new List<ComponentChange>();
@@ -412,6 +435,8 @@ public sealed class ProjectionDefinitionComparison
 
                 var owner = DefinitionKeys.CodeOwner(key);
                 if (!ownersBefore.Contains(owner) || !ownersAfter.Contains(owner)) continue;
+
+                if (ownersOfAnotherScheme.Contains(owner)) continue;
             }
 
             var kind = !had ? ComponentChangeKind.Added : !has ? ComponentChangeKind.Removed : ComponentChangeKind.Changed;
@@ -451,9 +476,10 @@ public sealed class ProjectionDefinitionComparison
                 Answer = ProjectionChangeAnswer.Unknown,
                 CodeUnknown = true,
                 CodeCompared = codeCompared,
+                OnlyTheFormatDiffers = formatDiffers,
                 Notes = notes,
-                Advice = before.Scheme != after.Scheme && before.HasCode && after.HasCode
-                    ? "Unknown for the code: the hashing scheme changed, so the hashes cannot be compared. The structure is the same. Record the definition again."
+                Advice = formatDiffers
+                    ? "Unknown for the code: another version of JasperFx.Events recorded the earlier definition, and it hashes code differently. The structure is the same. That is no change to the projection by itself. Record the definition again."
                     : codeCompared && ownersOnOneSide.Count > 0
                         ? "Unknown: the structure is the same. Whether the code changed can't be told, because a class was renamed, moved, added or removed. If only its name changed, nothing is needed. Record the definition again."
                         : "Unknown: the structure is the same. Whether the code changed is unknown, because part of it could not be compared. Record the definition again."
@@ -504,6 +530,10 @@ public sealed class ProjectionDefinitionComparison
             Changes = changes,
             CodeCompared = codeCompared,
             CodeUnknown = codeUnknown,
+
+            // A composite whose members are all that differs
+            OnlyTheFormatDiffers = changes.Count == 0 && (formatDiffers || !codeUnknown) &&
+                                   members.All(x => x.OnlyTheFormatDiffers),
             DependsOnStoredEvents = dependsOnEvents,
             AddedEventTypes = addedEventTypes,
             AddedMembers = addedMembers,
@@ -549,7 +579,7 @@ public sealed class ProjectionDefinitionComparison
         if (before.Scheme != after.Scheme)
         {
             notes.Add(
-                $"Code not compared: the hashing scheme changed ({before.Scheme} -> {after.Scheme}), so the hashes cannot be compared. This is not a change to the projection.");
+                $"Code not compared: the way of hashing it changed ({before.Scheme} -> {after.Scheme}) with a version of JasperFx.Events. That is no change to the projection.");
             return false;
         }
 
@@ -585,6 +615,9 @@ public sealed class ProjectionDefinitionComparison
     private static ProjectionChangeAnswer needs(string key, ComponentChangeKind kind, string? old, string? now,
         HashSet<string> addedEvents)
     {
+        // A rebuild runs no side effects, and these options never decide what is in a document
+        if (DefinitionKeys.IsCodeBesideTheDocuments(key)) return ProjectionChangeAnswer.Nothing;
+
         if (DefinitionKeys.IsCode(key)) return ProjectionChangeAnswer.Refold;
 
         // It depends on where the projection starts, and that isn't in a definition
@@ -661,7 +694,7 @@ public sealed class ProjectionDefinitionComparison
                 $"New version, or a rebuild in place: {list(newVersion)} changed, which affects every stored document. That much is exact. Whether it becomes a new version or a rebuild in place is a deployment choice.{codeSuffix}");
         }
 
-        var code = changes.Where(x => DefinitionKeys.IsCode(x.Key)).ToArray();
+        var code = changes.Where(x => DefinitionKeys.IsCode(x.Key) && x.Needs != ProjectionChangeAnswer.Nothing).ToArray();
         var changedCode = code.Where(x => x.Kind != ComponentChangeKind.Added).ToArray();
 
         // Structure that needs a re-fold whatever the code did. An added event type, and an identity rule or a new

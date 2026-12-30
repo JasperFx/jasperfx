@@ -55,5 +55,8 @@
     <ItemGroup>
         <!-- The wire of an unlabelled model as it was before Event Model labels, pinned byte for byte. -->
         <None Update="EventModeling\Labels\Pins\*.json" CopyToOutputDirectory="PreserveNewest" />
+
+        <!-- Lock files that released versions wrote -->
+        <None Update="Projections\Definitions\Recorded\*.json" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 </Project>

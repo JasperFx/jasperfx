@@ -101,8 +101,8 @@ public class ProjectionDefinitionBuildingTests
         definition.Components.Keys.ShouldContain($"code:{Ns}DefOrderSummaryProjection:Apply(DefOrderShipped, DefOrderSummary)");
         definition.Components.Keys.ShouldContain($"code:{Ns}DefOrderSummaryProjection:class");
 
-        // The document declares no handler, so it has no code and that is not a gap
-        definition.Components.Keys.ShouldNotContain(x => x.StartsWith($"code:{Ns}DefOrderSummary:"));
+        // The document declares no handler, and its class can have code that a handler uses
+        definition.Components.Keys.ShouldContain($"code:{Ns}DefOrderSummary:class");
     }
 
     [Fact]

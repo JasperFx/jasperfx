@@ -23,7 +23,7 @@ public class CompositeDefinitionAdditionsTests
         return composite;
     }
 
-    // As 3.43.2 and the alphas recorded it
+    // As the alphas of 3.44 recorded it
     private static ProjectionDefinition recordedBefore(ProjectionDefinition definition)
         => new(definition.Name, definition.Version, definition.Scheme, definition.Code, definition.CodeNotes,
             definition.Components.Where(x => x.Key != DefinitionKeys.EventTypeFilter && x.Key != DefinitionKeys.MemberVersion),
@@ -138,7 +138,8 @@ public class CompositeDefinitionAdditionsTests
         evaluation.AgainstClean.ShouldBeNull();
         evaluation.ToStore!.Clean.ShouldBe(now);
         evaluation.ToStore.Current.ShouldBe(now);
-        evaluation.ToStore.History.ShouldBeEmpty();
+        // For a node of the version that recorded it, which may still run: it looks its own definition up in here
+        evaluation.ToStore.History.ShouldBe([before]);
 
         StoredProjectionDefinition.Evaluate(evaluation.ToStore, now).ToStore.ShouldBeNull();
     }

@@ -224,10 +224,12 @@ public sealed class ProjectionDefinitionCheck
     public string Describe()
     {
         var builder = new StringBuilder();
-        var differences = Differences.ToArray();
+        var differences = Differences.Where(x => !x.Comparison.OnlyTheFormatDiffers).ToArray();
+        var earlierFormat = Differences.Where(x => x.Comparison.OnlyTheFormatDiffers).Select(x => x.Comparison.Name).ToArray();
 
         if (differences.Length == 0)
         {
+            if (earlierFormat.Length > 0) builder.Append(Results.Count - earlierFormat.Length).Append(" of ");
             builder.Append(Results.Count).Append(" projection definition(s) match the lock file.\n");
         }
         else
@@ -245,6 +247,14 @@ public sealed class ProjectionDefinitionCheck
             }
 
             builder.Append('\n').Append("Most needed: ").Append(ProjectionDefinitionComparison.Label(WorstAnswer)).Append(".\n");
+        }
+
+        // Once for all of them: an upgrade does this to every projection with code
+        if (earlierFormat.Length > 0)
+        {
+            builder.Append('\n').Append(earlierFormat.Length).Append(" projection definition(s) were recorded by another version of JasperFx.Events, which hashes code differently: ")
+                .Append(string.Join(", ", earlierFormat))
+                .Append(".\nTheir structure is the same. Whether their code changed can't be told, so write the file again from code that is deployed, and compare your changes with that.\n\n");
         }
 
         // A difference prints its own notes

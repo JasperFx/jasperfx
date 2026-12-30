@@ -409,9 +409,20 @@ public static class DefinitionKeys
 
     /// <summary>
     /// <c>code:{type}:{component}</c> to a hash from the source generator. The component is a handler, such as
-    /// <c>Apply(OrderPlaced)</c>, or <c>class</c> for the rest of the class.
+    /// <c>Apply(OrderPlaced)</c>, <c>options</c> for the options that only decide how the projection runs, or
+    /// <c>class</c> for the rest of the class.
     /// </summary>
     public const string Code = "code:";
+
+    // Code that decides how a projection runs, or what it does beside its documents. A rebuild doesn't run side effects
+    internal static bool IsCodeBesideTheDocuments(string key)
+        => IsCode(key) && CodeComponent(key) is { } component &&
+           (component == ProjectionCodeHashAttribute.OptionsComponent ||
+            component.StartsWith("RaiseSideEffects(", StringComparison.Ordinal));
+
+    // "1:c8469836029b4e9b" where an assembly was built with an earlier source generator than the rest
+    internal static string? SchemeOfHash(string hash)
+        => hash.IndexOf(':') is var colon && colon < 0 ? null : hash[..colon];
 
     /// <summary>Is this the key of a code component?</summary>
     public static bool IsCode(string key) => key.StartsWith(Code, StringComparison.Ordinal);

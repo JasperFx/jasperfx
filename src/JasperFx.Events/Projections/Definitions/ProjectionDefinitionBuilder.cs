@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
 namespace JasperFx.Events.Projections.Definitions;
@@ -41,8 +42,10 @@ public sealed class ProjectionDefinitionBuilder
     private readonly SortedDictionary<string, string> _components = new(StringComparer.Ordinal);
     private readonly SortedDictionary<string, SortedSet<string>> _sets = new(StringComparer.Ordinal);
     private readonly List<string> _codeNotes = new();
+    private readonly List<string> _documentNotes = new();
     private readonly List<ProjectionDefinition> _members = new();
     private readonly HashSet<Type> _codeRead = new();
+    private readonly Dictionary<string, int> _codeSchemes = new(StringComparer.Ordinal);
     private int _scheme;
 
     internal ProjectionDefinitionBuilder(string name, uint version)
@@ -205,9 +208,9 @@ public sealed class ProjectionDefinitionBuilder
     }
 
     /// <summary>
-    /// Read the code hashes of an aggregate or document type and its base classes. A type that declares no
-    /// conventional handler has no code to see. One that declares handlers the source generator did not hash is
-    /// recorded as not visible.
+    /// Read the code hashes of an aggregate or document type and its base classes. One that declares handlers, or other
+    /// code that its signatures show, and that the source generator did not hash is recorded as not visible. A type with
+    /// nothing but properties has no code to see.
     /// </summary>
     public ProjectionDefinitionBuilder CodeOfAggregate(Type aggregateType)
     {
@@ -221,6 +224,11 @@ public sealed class ProjectionDefinitionBuilder
             {
                 CodeNotVisible(
                     $"the handlers on {DefinitionTypeNames.For(type)} were not seen by the source generator ({describeAssembly(type.Assembly)})");
+            }
+            else if (declaresCode(type))
+            {
+                _documentNotes.Add(
+                    $"the code of the document class {DefinitionTypeNames.For(type)} was not seen by the source generator, which finds a document in the project of its projection");
             }
         }
 
@@ -256,6 +264,17 @@ public sealed class ProjectionDefinitionBuilder
         foreach (var pair in _sets) _components[pair.Key] = string.Join(",", pair.Value);
 
         var hasCode = _components.Keys.Any(DefinitionKeys.IsCode);
+
+        // When nothing at all was hashed, the notes say so already
+        if (hasCode) foreach (var note in _documentNotes) CodeNotVisible(note);
+
+        // An assembly that was built with an earlier source generator. Its hashes say so themselves, because the definition
+        // has one scheme for all of them
+        foreach (var (key, scheme) in _codeSchemes)
+        {
+            if (scheme != _scheme) _components[key] = $"{scheme}:{_components[key]}";
+        }
+
         var visibility = _codeNotes.Count == 0
             ? ProjectionCodeVisibility.Visible
             : hasCode
@@ -274,7 +293,9 @@ public sealed class ProjectionDefinitionBuilder
         var owner = DefinitionTypeNames.For(type);
         foreach (var hash in hashes)
         {
-            _components[DefinitionKeys.Code + owner + ":" + hash.Component] = hash.Hash;
+            var key = DefinitionKeys.Code + owner + ":" + hash.Component;
+            _components[key] = hash.Hash;
+            _codeSchemes[key] = hash.Scheme;
             if (hash.Scheme > _scheme) _scheme = hash.Scheme;
         }
 
@@ -289,6 +310,21 @@ public sealed class ProjectionDefinitionBuilder
         }
 
         return false;
+    }
+
+    // Methods, computed properties and constructors that somebody wrote, by their signatures. What the compiler writes for
+    // a property or a record is marked. The initializer of a property can't be seen this way.
+    private static bool declaresCode(Type type)
+    {
+        const BindingFlags declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                                      BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+        var methods = type.GetMethods(declared);
+        if (methods.Any(x => !x.IsAbstract && !x.IsDefined(typeof(CompilerGeneratedAttribute), false))) return true;
+
+        // The constructor of a positional record isn't marked
+        return methods.All(x => x.Name != "<Clone>$") &&
+               type.GetConstructors(declared).Any(x => x.GetParameters().Length > 0);
     }
 
     private static string describeAssembly(Assembly assembly)

@@ -1,0 +1,116 @@
+{
+  "format": 1,
+  "projections": [
+    {
+      "store": "main",
+      "name": "Parcel",
+      "version": 1,
+      "scheme": 1,
+      "code": "visible",
+      "components": {
+        "code:EventTests.Projections.Definitions.Recorded.RecParcelProjection:Apply(RecShipped, RecParcel)": "f763a1edf440bdc5",
+        "code:EventTests.Projections.Definitions.Recorded.RecParcelProjection:Create(RecOpened)": "f1227c5a8c3a76cc",
+        "code:EventTests.Projections.Definitions.Recorded.RecParcelProjection:class": "c3621c482742fea3",
+        "document": "EventTests.Projections.Definitions.Recorded.RecParcel",
+        "document.member:Boxes": "int",
+        "document.member:Heavy": "bool",
+        "document.member:Id": "System.Guid",
+        "event:EventTests.Projections.Definitions.Recorded.RecOpened": "Create",
+        "event:EventTests.Projections.Definitions.Recorded.RecShipped": "Apply",
+        "event:JasperFx.Events.Archived": "handled",
+        "event:JasperFx.Events.Compacted<EventTests.Projections.Definitions.Recorded.RecParcel>": "handled",
+        "identity": "System.Guid",
+        "identity.access": "SingleStream",
+        "kind": "SingleStreamProjection",
+        "lifecycle": "Async"
+      }
+    },
+    {
+      "store": "main",
+      "name": "Ticket",
+      "version": 1,
+      "scheme": 1,
+      "code": "visible",
+      "components": {
+        "code:EventTests.Projections.Definitions.Recorded.RecTicket:Apply(RecClosed)": "29ee87c84de8ae73",
+        "code:EventTests.Projections.Definitions.Recorded.RecTicket:Create(RecOpened)": "b293c78b7dc49d9a",
+        "code:EventTests.Projections.Definitions.Recorded.RecTicket:class": "7a3ed40050d343b7",
+        "code:EventTests.Projections.Definitions.Recorded.RecTicketProjection:class": "b6e90348ac52c53d",
+        "document": "EventTests.Projections.Definitions.Recorded.RecTicket",
+        "document.member:Closed": "bool",
+        "document.member:Id": "System.Guid",
+        "event:EventTests.Projections.Definitions.Recorded.RecClosed": "Apply",
+        "event:EventTests.Projections.Definitions.Recorded.RecOpened": "Create",
+        "event:JasperFx.Events.Archived": "handled",
+        "event:JasperFx.Events.Compacted<EventTests.Projections.Definitions.Recorded.RecTicket>": "handled",
+        "identity": "System.Guid",
+        "identity.access": "SingleStream",
+        "kind": "SingleStreamProjection",
+        "lifecycle": "Async"
+      }
+    },
+    {
+      "store": "main",
+      "name": "Tracking",
+      "version": 2,
+      "scheme": 1,
+      "code": "visible",
+      "components": {
+        "code:EventTests.Projections.Definitions.Recorded.RecComposite:class": "c2327c20f50d170e",
+        "composite.stage:1": "Ticket",
+        "composite.stage:2": "Parcel",
+        "identity.access": "NotSupported",
+        "kind": "CompositeProjection",
+        "lifecycle": "Async"
+      },
+      "members": [
+        {
+          "name": "Parcel",
+          "version": 1,
+          "scheme": 1,
+          "code": "visible",
+          "components": {
+            "code:EventTests.Projections.Definitions.Recorded.RecParcelProjection:Apply(RecShipped, RecParcel)": "f763a1edf440bdc5",
+            "code:EventTests.Projections.Definitions.Recorded.RecParcelProjection:Create(RecOpened)": "f1227c5a8c3a76cc",
+            "code:EventTests.Projections.Definitions.Recorded.RecParcelProjection:class": "c3621c482742fea3",
+            "document": "EventTests.Projections.Definitions.Recorded.RecParcel",
+            "document.member:Boxes": "int",
+            "document.member:Heavy": "bool",
+            "document.member:Id": "System.Guid",
+            "event:EventTests.Projections.Definitions.Recorded.RecOpened": "Create",
+            "event:EventTests.Projections.Definitions.Recorded.RecShipped": "Apply",
+            "event:JasperFx.Events.Archived": "handled",
+            "event:JasperFx.Events.Compacted<EventTests.Projections.Definitions.Recorded.RecParcel>": "handled",
+            "identity": "System.Guid",
+            "identity.access": "SingleStream",
+            "kind": "SingleStreamProjection",
+            "lifecycle": "Async"
+          }
+        },
+        {
+          "name": "Ticket",
+          "version": 1,
+          "scheme": 1,
+          "code": "visible",
+          "components": {
+            "code:EventTests.Projections.Definitions.Recorded.RecTicket:Apply(RecClosed)": "29ee87c84de8ae73",
+            "code:EventTests.Projections.Definitions.Recorded.RecTicket:Create(RecOpened)": "b293c78b7dc49d9a",
+            "code:EventTests.Projections.Definitions.Recorded.RecTicket:class": "7a3ed40050d343b7",
+            "code:EventTests.Projections.Definitions.Recorded.RecTicketProjection:class": "b6e90348ac52c53d",
+            "document": "EventTests.Projections.Definitions.Recorded.RecTicket",
+            "document.member:Closed": "bool",
+            "document.member:Id": "System.Guid",
+            "event:EventTests.Projections.Definitions.Recorded.RecClosed": "Apply",
+            "event:EventTests.Projections.Definitions.Recorded.RecOpened": "Create",
+            "event:JasperFx.Events.Archived": "handled",
+            "event:JasperFx.Events.Compacted<EventTests.Projections.Definitions.Recorded.RecTicket>": "handled",
+            "identity": "System.Guid",
+            "identity.access": "SingleStream",
+            "kind": "SingleStreamProjection",
+            "lifecycle": "Async"
+          }
+        }
+      ]
+    }
+  ]
+}

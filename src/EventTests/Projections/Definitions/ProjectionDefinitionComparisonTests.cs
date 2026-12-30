@@ -64,7 +64,9 @@ public class ProjectionDefinitionComparisonTests
     [Fact]
     public void the_blind_spots_of_nothing_are_spelled_out()
     {
-        ProjectionDefinitionComparison.BlindSpots.ShouldContain("helper methods outside the projection class");
+        ProjectionDefinitionComparison.BlindSpots.ShouldContain("does not see code in any other class that they use: a helper");
+        ProjectionDefinitionComparison.BlindSpots.ShouldContain("a helper that several groupers share");
+        ProjectionDefinitionComparison.BlindSpots.ShouldContain("the class of a document's member");
         ProjectionDefinitionComparison.BlindSpots.ShouldContain("base classes in other assemblies");
         ProjectionDefinitionComparison.BlindSpots.ShouldContain("lambdas passed at registration");
         ProjectionDefinitionComparison.BlindSpots.ShouldContain("F#");
@@ -119,6 +121,49 @@ public class ProjectionDefinitionComparisonTests
             definition(x => x["document.member:Total"] = "int", version: 2));
 
         comparison.Changes.Single().Key.ShouldBe("version");
+    }
+
+    [Theory]
+    [InlineData("code:App.OrderProjection:options")]
+    [InlineData("code:App.OrderProjection:RaiseSideEffects(FakeOperations, IEventSlice<Order>)")]
+    public void side_effects_and_runtime_options_are_reported_and_need_nothing(string key)
+    {
+        foreach (var comparison in new[]
+                 {
+                     compare(x => x[key] = "1111111111111111"),
+                     ProjectionDefinitionComparison.Compare(definition(x => x[key] = "2222222222222222"), definition(x => x[key] = "1111111111111111")),
+                     ProjectionDefinitionComparison.Compare(definition(x => x[key] = "2222222222222222"), definition())
+                 })
+        {
+            comparison.Answer.ShouldBe(ProjectionChangeAnswer.Nothing);
+            comparison.Status.ShouldBe(ProjectionDefinitionStatus.Changed);
+            comparison.Changes.Single().Key.ShouldBe(key);
+        }
+    }
+
+    [Fact]
+    public void side_effects_do_not_hide_a_changed_handler_beside_them()
+    {
+        var comparison = compare(x =>
+        {
+            x["code:App.OrderProjection:RaiseSideEffects(FakeOperations, IEventSlice<Order>)"] = "1111111111111111";
+            x["code:App.Order:Apply(OrderShipped)"] = "1111111111111111";
+        });
+
+        comparison.Answer.ShouldBe(ProjectionChangeAnswer.Refold);
+        comparison.Advice.ShouldNotContain("RaiseSideEffects");
+    }
+
+    [Fact]
+    public void code_hashed_by_another_source_generator_in_one_assembly_is_not_compared()
+    {
+        var comparison = ProjectionDefinitionComparison.Compare(
+            definition(x => x["code:App.Order:class"] = "1:cccccccccccccccc", scheme: 2), definition(scheme: 2));
+
+        comparison.Answer.ShouldBe(ProjectionChangeAnswer.Unknown);
+        comparison.Changes.ShouldBeEmpty();
+        comparison.OnlyTheFormatDiffers.ShouldBeFalse();
+        comparison.Notes.ShouldContain("The code of App.Order was hashed by another version of the source generator, so it was not compared.");
     }
 
     // ---- Only added event types and their handlers ----
@@ -423,9 +468,10 @@ public class ProjectionDefinitionComparisonTests
         comparison.Changes.ShouldBeEmpty();
         comparison.CodeCompared.ShouldBeFalse();
         comparison.Status.ShouldBe(ProjectionDefinitionStatus.Changed);
-        comparison.Advice.ShouldStartWith("Unknown for the code: the hashing scheme changed");
-        comparison.Notes.Single().ShouldContain("the hashing scheme changed (1 -> 2)");
-        comparison.Notes.Single().ShouldContain("This is not a change to the projection.");
+        comparison.OnlyTheFormatDiffers.ShouldBeTrue();
+        comparison.Advice.ShouldStartWith("Unknown for the code: another version of JasperFx.Events recorded the earlier definition");
+        comparison.Notes.Single().ShouldContain("the way of hashing it changed (1 -> 2)");
+        comparison.Notes.Single().ShouldContain("That is no change to the projection.");
     }
 
     [Fact]

@@ -61,7 +61,7 @@ public class CompositeKeepReportControllerTests : IDisposable
         => new CompositeKeepReportController([store], theView).ExecuteAsync(parse(args), TestContext.Current.CancellationToken);
 
     private void writeTheLockFile() => new ProjectionDefinitionLock(ProjectionDefinition.ForAll(theProjections())
-        .Select(x => new ProjectionDefinitionLock.Entry("marten://main", x))).WriteTo(theLockFile);
+        .Select(x => new ProjectionDefinitionLock.Entry(new Uri("marten://main").ToString(), x))).WriteTo(theLockFile);
 
     [Fact]
     public async Task compares_the_build_with_a_lock_file()

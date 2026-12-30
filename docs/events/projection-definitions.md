@@ -34,9 +34,10 @@ A definition is a list of readable components for one projection name and versio
 **Code** is hashed by the JasperFx.Events source generator when you compile:
 
 - one hash per handler method, such as `Apply(OrderShipped)`, and one each for overrides of `EnrichEventsAsync` and `RaiseSideEffects`
-- one hash named `class` for everything else in the class: the constructor with its `Identity<T>(...)` lambdas, fields, properties and helper methods
+- one hash named `options` for the statements in a projection's constructor that only decide how it runs, see [below](#changes-that-need-nothing)
+- one hash named `class` for everything else in the class: the rest of the constructor with its `Identity<T>(...)` lambdas, fields, properties and helper methods
 
-The generator hashes projection classes, self-aggregating types, event projections and, <Badge type="tip" text="3.44" />, custom groupers and slicers that are written in C#. A hash covers the code without whitespace and comments, so reformatting a file changes nothing. Renaming a local variable does change it.
+The generator hashes projection classes, self-aggregating types, event projections and, from 3.44 on, custom groupers and slicers that are written in C#. It also hashes the class of the document that a projection builds, with its base classes, whether it has handlers or not. A static factory, a computed property, an initializer or a nested class in there decides what is stored as much as a handler does. The document's class has to be in the same project as the projection. When it isn't, and its signatures show that it has code, the definition says that this code wasn't seen. A hash covers the code without whitespace and comments, so reformatting a file changes nothing. Renaming a local variable does change it.
 
 Nothing reads a method body at runtime. The hashes are written into your assembly as `[assembly: ProjectionCodeHash(...)]` attributes, and nothing looks at them until a definition is asked for.
 
@@ -77,6 +78,15 @@ Order (version 1): Backfill a member
 
 Most needed: Re-fold.
 ```
+
+### Changes that need nothing
+
+Two kinds of code are reported when they change, and need nothing by themselves:
+
+- **`RaiseSideEffects`.** A rebuild runs no side effects, so it couldn't repeat them.
+- **Options that only decide how a projection runs**, when the constructor sets them to a constant: `BatchSize`, `MaximumHopperSize`, `CacheLimitPerTenant`, `RebuildFlushThreshold`, `RebuildByIdentityPageSize`, `GateSideEffectsBehindPriorVersion`, `UpstreamStateIsEnough`, and the calls of `ReadsDocumentsOf<T>()` and `ReadsNoOtherMember()`.
+
+Any other statement in a constructor counts as a change to the class, and the answer is *Re-fold*. That includes options that could change what is stored, such as `EnableDocumentTrackingByIdentity`, `TeardownDataOnRebuild` or the place a projection starts from. It also includes a runtime option inside an `if`, or one that is set to the result of a method.
 
 By default any difference fails the check, also one that needs nothing, because the lock file no longer describes the build. `--fail-on` relaxes that:
 
@@ -203,9 +213,10 @@ The file is JSON, written the same way on every machine: keys in order, one comp
       "store": "marten://main/",
       "name": "CustomerTotals",
       "version": 1,
-      "scheme": 1,
+      "scheme": 2,
       "code": "visible",
       "components": {
+        "code:CustomerTotals:class": "3f0c5a7be21d9948",
         "code:CustomerTotalsProjection:Apply(OrderPlaced, CustomerTotals)": "c8469836029b4e9b",
         "code:CustomerTotalsProjection:class": "8ab3bfa636d5f820",
         "document": "CustomerTotals",
@@ -227,9 +238,22 @@ A pull request that changes a projection and leaves the lock file alone fails th
 
 ### Files written by an earlier version
 
-The event types of a composite and the versions of its members are part of a definition from 3.44 on. A lock file written before doesn't hold them, and that isn't a difference: the check still passes, and prints a line that asks you to write the file again. Until you do, a change to one of the two goes unnoticed. The format of the file is the same.
+How a definition is computed can change from one version to the next. JasperFx 3.44.0 does it differently from its alphas, the first versions that had definitions: it hashes the class of the document, keeps the options and the side effects apart from the rest of the class, and adds the event types of a composite and the versions of its members. A definition says how its code was hashed (`"scheme": 2`), and hashes of two schemes are never compared.
 
-An event store that records definitions does this by itself. It finds the projection unchanged, and adds what was missing to the stored definition when the projection starts.
+So the first check with 3.44.0 against a file that an alpha wrote fails once, with one paragraph for all projections:
+
+```text
+0 of 3 projection definition(s) match the lock file.
+
+3 projection definition(s) were recorded by another version of JasperFx.Events, which hashes code differently: CustomerTotals, Order, Tracking.
+Their structure is the same. Whether their code changed can't be told, so write the file again from code that is deployed, and compare your changes with that.
+```
+
+It is an *Unknown* answer, so it doesn't fail with `--fail-on Refold` or `--fail-on NewVersion`. Upgrade JasperFx and write the file again in a change of its own, before you change a projection. The structure is compared all the same, and a change there is reported as always.
+
+A projection whose code isn't hashed at all has no scheme. When only the event types of a composite or the versions of its members are missing in the file, the check passes, and prints a line that asks you to write the file again.
+
+An event store that records definitions does this by itself, when the projection starts. It records the definition anew, says so once, and doesn't take the documents for a mix. That holds as well for a store that refuses a changed projection. Documents that were a mix before the upgrade stay one until they are rebuilt or accepted.
 
 ## From a test
 
@@ -268,7 +292,9 @@ When part of a projection's code wasn't hashed, the comparison says "code not co
 
 A change in one of these places changes no component:
 
-- a method that a handler calls: a helper in another class, an extension method, a service
+- a method in another class that a handler or the document calls: a helper, an extension method, a service, a base class or a helper that several groupers share
+- the class of a document's member, such as the address of an order. Its members and their types are in the structure, the code of a computed property isn't
+- the code of a document's class that is declared in another project than its projection. When it can be seen that there is code, the definition says so
 - a base class in a framework assembly, such as your event store's `SingleStreamProjection<TDoc, TId>`
 - a lambda that is passed where the projection is registered, outside the class
 - serializer settings and upcasters
@@ -318,6 +344,7 @@ void IProjectionDefinitionSource.DescribeDefinition(ProjectionDefinitionBuilder 
 | `Status` | `Same`, `Changed`, `Added` or `Removed` |
 | `Answer` | `Nothing`, `Unknown`, `BackfillMember`, `Refold` or `NewVersion` |
 | `Changes` | Each component that differs, with its values before and after |
+| `OnlyTheFormatDiffers` | The two were recorded by versions that hash code differently, and their structure is the same |
 | `CodeCompared` | False when a code half is missing or the hashing scheme differs |
 | `DependsOnStoredEvents`, `AddedEventTypes` | The answer is `Refold` only because event types were added. `WithStoredEvents(bool)` settles it once the store knows whether it holds such events |
 | `Advice`, `Notes`, `Describe()` | The text, with how far to trust the answer |
@@ -337,6 +364,7 @@ var finding = evaluation.Finding;
 var toStore = evaluation.ToStore;
 ```
 
+- When the comparison answers `Unknown`, nothing says that the documents are a mix. `ToStore` then holds the running definition as the clean one. Report it once, and don't refuse the projection for it.
 - After a change without a version bump the documents are a mix of two definitions (`IsMixed`). That stays so until a rebuild of the projection finishes or somebody accepts it, and the store then calls `Accept()`.
 - `Superseded` means this node runs a definition that another node has already replaced. It is reported and nothing is refused.
 

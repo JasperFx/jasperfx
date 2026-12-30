@@ -7,10 +7,11 @@ namespace JasperFx.Events.Projections.Definitions;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The generator emits one attribute per conventional handler of a projection class or of a self-aggregating
-/// type (<c>Apply(OrderPlaced)</c>, <c>Create(OrderPlaced)</c>, <c>ShouldDelete(OrderCancelled)</c>,
+/// The generator emits one attribute per conventional handler of a projection class, of the document it builds or of a
+/// self-aggregating type (<c>Apply(OrderPlaced)</c>, <c>Create(OrderPlaced)</c>, <c>ShouldDelete(OrderCancelled)</c>,
 /// <c>Evolve(...)</c>, <c>Project(...)</c>), and one named <see cref="ClassComponent" /> for everything else in
-/// the class: constructors, <c>Identity&lt;T&gt;(...)</c> lambdas, fields, helper methods.
+/// the class: constructors, <c>Identity&lt;T&gt;(...)</c> lambdas, fields, helper methods. The statements in a
+/// projection's constructor that only set how it runs are apart from that, as <see cref="OptionsComponent" />.
 /// </para>
 /// <para>
 /// The hash is over the tokens of the declaration without whitespace and comments, so reformatting does not
@@ -28,8 +29,17 @@ public sealed class ProjectionCodeHashAttribute : Attribute
     /// <summary>The component that covers everything in a class but its conventional handlers.</summary>
     public const string ClassComponent = "class";
 
-    /// <summary>The hashing scheme this version of JasperFx.Events understands.</summary>
-    public const int CurrentScheme = 1;
+    /// <summary>
+    /// The component that covers the options a projection sets in its constructor to decide how it runs, such as its
+    /// batch size or its cache limit. They change no document.
+    /// </summary>
+    public const string OptionsComponent = "options";
+
+    /// <summary>
+    /// The hashing scheme of this version's source generator. 1 is JasperFx.Events up to 3.43. 2, from 3.44, also hashes
+    /// the class of the document, and keeps <see cref="OptionsComponent" /> apart from the class.
+    /// </summary>
+    public const int CurrentScheme = 2;
 
     public ProjectionCodeHashAttribute(string typeName, string component, string hash)
     {
@@ -55,7 +65,8 @@ public sealed class ProjectionCodeHashAttribute : Attribute
 
     /// <summary>
     /// How the hash was computed. Two hashes made under different schemes cannot be compared, and a comparison
-    /// says so instead of reporting a change.
+    /// says so instead of reporting a change. An attribute that doesn't say is from the first scheme, whatever version
+    /// reads it.
     /// </summary>
-    public int Scheme { get; set; } = CurrentScheme;
+    public int Scheme { get; set; } = 1;
 }
