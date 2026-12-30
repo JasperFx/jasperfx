@@ -232,4 +232,59 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             Interlocked.Exchange(ref _pruningSliceIndex, 0);
         }
     }
+
+    // jasperfx#1571: the rows of the events up to the ceiling that have none, before a rebuild reads the index. There are
+    // the events the shard had not got to yet, one that was skipped because it failed, and one that was committed after
+    // the shard had gone past it. A rebuild by sequence applies all of those, so this one has to know about them. An
+    // event the grouping gives to nobody never has a row, and is grouped again each time.
+    internal async Task<long> FillSliceIndexAsync(ISubscriptionAgent agent, long ceiling, ErrorHandlingOptions errors,
+        CancellationToken token)
+    {
+        var shard = agent.Name;
+        var limit = Math.Max(Projection.Options.BatchSize, 1);
+        var filled = 0L;
+        var after = 0L;
+
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+
+            var events = await _store.LoadEventsForIdentityAsync(_database,
+                new IdentityEventLoadRequest(IdentityEventSource.MissingFromSliceIndex, shard.TenantId, null, after,
+                    ceiling, limit)
+                {
+                    ProjectionName = shard.Name,
+                    ProjectionVersion = shard.Version,
+                    EventTypes = identityProjection!.IncludedEventTypes.ToArray(),
+                    StreamType = identityProjection.StreamType,
+                    IncludeArchivedEvents = identityProjection.IncludeArchivedEvents,
+                    IncludeTags = identityProjection.IncludeEventTags,
+                    SkipSerializationErrors = errors.SkipSerializationErrors
+                }, token).ConfigureAwait(false);
+            if (events.Count == 0) return filled;
+
+            after = events[^1].Sequence;
+
+            var session = _store.OpenSession(_database, shard.TenantId ?? StorageConstants.DefaultTenantId);
+            var range = new EventRange(agent, 0, ceiling) { Events = events.ToList(), WritesProgression = false };
+            try
+            {
+                await range.SliceAsync(identityProjection.BuildSlicer(session)).ConfigureAwait(false);
+            }
+            finally
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+
+            var entries = collectSliceIndex(range);
+            if (entries is not { Count: > 0 }) continue;
+
+            await using var batch = await _store.StartProjectionBatchAsync(range, _database, ShardExecutionMode.Rebuild,
+                Projection.Options, token).ConfigureAwait(false);
+            writeSliceIndex(batch, shard, entries);
+            await batch.ExecuteAsync(token).ConfigureAwait(false);
+
+            filled += entries.Select(x => x.Sequence).Distinct().Count();
+        }
+    }
 }

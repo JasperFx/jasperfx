@@ -229,6 +229,8 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // jasperfx#1570: and for tag values
     public override bool SupportsRebuildByIdentityFromTags => true;
 
+    public override bool SupportsRebuildByIdentityFromSliceIndex => true;
+
     // marten#6005: and for a projection in several shards
     public override bool SupportsShardCount => true;
 

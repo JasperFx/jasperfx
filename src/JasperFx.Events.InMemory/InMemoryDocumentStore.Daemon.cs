@@ -116,7 +116,8 @@ public partial class InMemoryDocumentStore
         }, new InMemoryChangeSet(), token);
 
     // A rebuild starts from no progression and none of the projection's documents
-    internal async Task TeardownProjectionAsync(IEventDatabase database, string projectionName, CancellationToken token)
+    internal async Task TeardownProjectionAsync(IEventDatabase database, string projectionName, CancellationToken token,
+        bool keepSliceIndex = false)
     {
         var found = Projections.TryFindProjection(projectionName, out var source);
 
@@ -140,12 +141,12 @@ public partial class InMemoryDocumentStore
             // marten#6003: a rebuild re-folds every identity, so nothing stays parked, and it writes the slice index
             // again from its start
             removeParkedRowsFor(projectionName);
-            removeSliceIndexFor(projectionName, version);
+            if (!keepSliceIndex) removeSliceIndexFor(projectionName, version);
 
             foreach (var member in members)
             {
                 removeProgressionRowsFor(member.Name);
-                removeSliceIndexFor(member.Name, member.Version);
+                if (!keepSliceIndex) removeSliceIndexFor(member.Name, member.Version);
             }
 
             foreach (var type in published)

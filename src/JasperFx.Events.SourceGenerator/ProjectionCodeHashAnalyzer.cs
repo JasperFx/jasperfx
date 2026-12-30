@@ -58,7 +58,10 @@ internal static class ProjectionCodeHashAnalyzer
     private static readonly HashSet<string> ProjectionHandlerNames = new(StringComparer.Ordinal)
     {
         "Apply", "Create", "ShouldDelete", "Project", "Transform", "Evolve", "EvolveAsync", "DetermineAction",
-        "DetermineActionAsync", "ApplyAsync"
+        "DetermineActionAsync", "ApplyAsync",
+
+        // Not handlers, but they run after the grouping too, and a change to one is worth its own name (jasperfx#1571)
+        "EnrichEventsAsync", "RaiseSideEffects"
     };
 
     private static readonly HashSet<string> AggregateHandlerNames = new(StringComparer.Ordinal)

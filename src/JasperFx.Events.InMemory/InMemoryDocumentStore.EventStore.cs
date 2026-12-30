@@ -223,6 +223,13 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
         => TeardownProjectionAsync(database, subscriptionName, token);
 
     /// <inheritdoc />
+    public Task TeardownKeepingSliceIndexAsync(IEventDatabase database, string subscriptionName, string? tenantId,
+        CancellationToken token)
+        => tenantId == null
+            ? TeardownProjectionAsync(database, subscriptionName, token, true)
+            : throw new NotSupportedException("The in-memory store has no shards of a single tenant.");
+
+    /// <inheritdoc />
     public Task DeleteProjectionProgressAsync(IEventDatabase database, string subscriptionName,
         CancellationToken token)
         => DeleteProgressionAsync(subscriptionName, token);

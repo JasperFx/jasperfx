@@ -27,9 +27,12 @@ public partial class InMemoryDocumentStore
     /// <summary>jasperfx#1321: the store implements the rebuild-by-identity seams.</summary>
     public bool SupportsRebuildByIdentity => true;
 
-    /// <summary>jasperfx#1570: identities that are streams, and ones that are tag values.</summary>
+    /// <summary>
+    /// jasperfx#1570, jasperfx#1571: identities that are streams, ones that are tag values, and ones in a slice index.
+    /// </summary>
     public bool SupportsRebuildByIdentityFor(IdentityAccessClass access)
-        => access is IdentityAccessClass.SingleStream or IdentityAccessClass.Stream or IdentityAccessClass.Tag;
+        => access is IdentityAccessClass.SingleStream or IdentityAccessClass.Stream or IdentityAccessClass.Tag
+            or IdentityAccessClass.SliceIndex;
 
     /// <inheritdoc />
     public RebuildStrategy DefaultRebuildStrategy => Projections.DefaultRebuildStrategy;
@@ -206,10 +209,8 @@ public partial class InMemoryDocumentStore
     // finds it. A tenant without such an identity is not in the result.
     internal IReadOnlyDictionary<string, IReadOnlyDictionary<long, RebuildIdentityTicket>> QueueIdentities(
         RebuildByIdentityRequest request)
-        => _events
-            .Where(x => isInRebuild(x, request, request.Ceiling))
-            .SelectMany(x => identitiesOf(x, request), (e, identity) => (Event: e, Identity: identity))
-            .GroupBy(x => x.Event.TenantId)
+        => identitiesInRebuild(request, request.Ceiling)
+            .GroupBy(x => x.TenantId)
             .ToDictionary(tenant => tenant.Key, tenant => (IReadOnlyDictionary<long, RebuildIdentityTicket>)tenant
                 .GroupBy(x => x.Identity)
                 .OrderByDescending(x => x.Max(e => e.Event.Sequence))
@@ -223,11 +224,9 @@ public partial class InMemoryDocumentStore
         using (EnterReadGate())
         {
             var wanted = page.Select(x => (x.TenantId, x.Identity)).ToHashSet();
-            events = _events
-                .Where(x => isInRebuild(x, plan.Request, plan.Ceiling))
-                .SelectMany(x => identitiesOf(x, plan.Request), (e, identity) => (Event: e, Key: (e.TenantId, identity)))
-                .Where(x => wanted.Contains(x.Key))
-                .ToLookup(x => x.Key, x => x.Event);
+            events = identitiesInRebuild(plan.Request, plan.Ceiling)
+                .Where(x => wanted.Contains((x.TenantId, x.Identity)))
+                .ToLookup(x => (x.TenantId, x.Identity), x => x.Event);
         }
 
         var loaded = new List<RebuildIdentityEvents>();
@@ -256,6 +255,25 @@ public partial class InMemoryDocumentStore
         }
 
         return loaded;
+    }
+
+    // Every (tenant, identity, event) the rebuild covers, in sequence order. Under the gate.
+    private IEnumerable<(string TenantId, string Identity, IEvent Event)> identitiesInRebuild(
+        RebuildByIdentityRequest request, long ceiling)
+    {
+        var events = _events.Where(x => isInRebuild(x, request, ceiling));
+        if (request.IdentityAccess.Class != IdentityAccessClass.SliceIndex)
+        {
+            return events.SelectMany(x => identitiesOf(x, request), (e, identity) => (e.TenantId, identity, e));
+        }
+
+        // jasperfx#1571: what the index says, in the tenant it says
+        var rows = _sliceIndex.TryGetValue((request.SliceIndexOf.Name, request.SliceIndexOf.Version), out var index)
+            ? index.ToLookup(x => x.Sequence)
+            : Array.Empty<(string Tenant, object Identity, long Sequence)>().ToLookup(x => x.Sequence);
+
+        return events.SelectMany(x => rows[x.Sequence],
+            (e, row) => (row.Tenant, ParkedIdentityText.Format(row.Identity), e));
     }
 
     private static bool isInRebuild(IEvent @event, RebuildByIdentityRequest request, long ceiling)

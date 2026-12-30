@@ -2353,7 +2353,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         // Tear down the current state
         var strategies = await resetForRebuildAsync(source, agents,
-            () => _store.TeardownExistingProjectionStateAsync(Database, subscriptionName, token), token)
+            keepIndex => keepIndex
+                ? _store.TeardownKeepingSliceIndexAsync(Database, subscriptionName, null, token)
+                : _store.TeardownExistingProjectionStateAsync(Database, subscriptionName, token), token)
             .ConfigureAwait(false);
 
         if (token.IsCancellationRequested)
@@ -2443,7 +2445,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         // NOT call the store-global TeardownExistingProjectionStateAsync here — that would wipe every
         // other tenant's data.
         var strategies = await resetForRebuildAsync(source, agents,
-            () => _store.DeleteProjectionProgressAsync(Database, subscriptionName, tenantId, token), token)
+            keepIndex => keepIndex
+                ? _store.TeardownKeepingSliceIndexAsync(Database, subscriptionName, tenantId, token)
+                : _store.DeleteProjectionProgressAsync(Database, subscriptionName, tenantId, token), token)
             .ConfigureAwait(false);
 
         if (token.IsCancellationRequested) return false;

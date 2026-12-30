@@ -16,6 +16,10 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
 
     bool IHasIdentitySources.CanKeepSliceIndex => Scope == AggregationScope.MultiStream;
 
+    bool IHasIdentitySources.RerunsCustomGrouping => RerunsCustomGrouping;
+
+    internal virtual bool RerunsCustomGrouping => false;
+
     bool IHasIdentitySources.TryGetGroupingCode(out long hash, out string reason)
         => TryGetGroupingCode(out hash, out reason);
 

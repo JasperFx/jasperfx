@@ -120,6 +120,27 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
     {
         var source = _store.RebuildByIdentitySourceFor(_database);
 
+        await using var runner = new AggregationRunner<TDoc, TId, TOperations, TQuerySession>(_store, _database,
+            _projection, SliceBehavior.None, new NulloEventSlicer(), Logger);
+
+        // jasperfx#1571: a slice index is the list of identities, so it has to be whole before the queue is filled. A
+        // rebuild that is resumed has its queue.
+        if (_projection.IdentitySources.SliceIndex)
+        {
+            var stored = await _database.ReadRebuildByIdentityStatusAsync(agent.Name, stopping).ConfigureAwait(false);
+            if (stored is not { State: RebuildByIdentityState.Rebuilding })
+            {
+                var filled = await runner.FillSliceIndexAsync(agent, ceiling, request.ErrorHandling, stopping)
+                    .ConfigureAwait(false);
+                if (filled > 0)
+                {
+                    Logger.LogInformation(
+                        "The slice index of {Shard} had no row for {Count} events up to sequence {Ceiling}, which were grouped before the rebuild",
+                        agent.Name.Identity, filled, ceiling);
+                }
+            }
+        }
+
         // One plan for each tenant with identities to rebuild. That is a single plan everywhere but under conjoined
         // tenancy, where this one shard reads every tenant's events.
         var identities = _projection.IdentitySources;
@@ -163,9 +184,6 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
             first.Resumed ? "Resuming" : "Starting", agent.Name.Identity, first.Ceiling, progress.Remaining,
             progress.Total, plans.Count);
         await agent.MarkRebuildProgressAsync(progress).ConfigureAwait(false);
-
-        await using var runner = new AggregationRunner<TDoc, TId, TOperations, TQuerySession>(_store, _database,
-            _projection, SliceBehavior.None, new NulloEventSlicer(), Logger);
 
         var pageSize = _projection.Options.RebuildByIdentityPageSize;
 

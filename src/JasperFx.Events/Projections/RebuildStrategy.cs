@@ -19,6 +19,12 @@ internal interface IHasIdentitySources
     bool CanKeepSliceIndex { get; }
 
     /// <summary>
+    /// jasperfx#1571: does it have a custom grouping that is to run again over what the slice index recorded
+    /// (<see cref="SliceIndexOptions.RerunCustomGroupingOnReplay" />)?
+    /// </summary>
+    bool RerunsCustomGrouping { get; }
+
+    /// <summary>
     /// jasperfx#1571: a hash of everything that decides which identities an event goes to, or why there is none.
     /// </summary>
     bool TryGetGroupingCode(out long hash, out string reason);
@@ -133,10 +139,40 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
                     $"A projection grouped by stream as well as by tag is rebuilt by sequence in this version, and this projection is {access}");
             }
         }
+        else if (access.Class == IdentityAccessClass.SliceIndex)
+        {
+            if (!store.SupportsRebuildByIdentityFor(access.Class))
+            {
+                return fallBack(
+                    $"The event store {store.GetType().FullNameInCode()} does not rebuild from a slice index, and this projection is {access}");
+            }
+
+            // jasperfx#1571: rows that were pruned would all have to be written again first, which is a rebuild by
+            // sequence and then some
+            if (options.SliceIndex is { Retention.IsFull: false } index)
+            {
+                return fallBack(
+                    $"The projection's slice index only keeps rows for {index.Retention}, and a rebuild by identity needs all of them. Use UseSliceIndex({nameof(SliceIndexRetention)}.{nameof(SliceIndexRetention.Full)}).");
+            }
+
+            // An identity that gets an event only by today's answer has no row for it
+            if (projection is IHasIdentitySources { RerunsCustomGrouping: true })
+            {
+                return fallBack(
+                    "The projection's custom grouping is to run again (RerunCustomGroupingOnReplay()), and may give an event to an identity that the slice index doesn't have it for. Only reading all events in sequence finds those.");
+            }
+
+            var reason = "it is not an aggregation of this library";
+            if (projection is not IHasIdentitySources sources || !sources.TryGetGroupingCode(out _, out reason))
+            {
+                return fallBack(
+                    $"Nothing can tell whether the projection's grouping is still the one that wrote its slice index: {reason}. The rows of another grouping would give identities the wrong events.");
+            }
+        }
         else if (access.Class is not (IdentityAccessClass.SingleStream or IdentityAccessClass.Stream))
         {
             return fallBack(
-                $"Only identities that are streams or tag values can be rebuilt by identity so far, and this projection is {access}");
+                $"Only identities that are streams, tag values or in a slice index can be rebuilt by identity, and this projection is {access}");
         }
 
         // marten#6005: a plan queues every stream, and a shard with a range of them would need a queue of its own streams
@@ -155,5 +191,46 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
         return new RebuildStrategyDecision(requested, RebuildStrategy.ByIdentity, access.ToString());
 
         RebuildStrategyDecision fallBack(string reason) => new(requested, RebuildStrategy.BySequence, reason);
+    }
+
+    /// <summary>
+    /// jasperfx#1571: does this rebuild take the identities and their events from the projection's slice index?
+    /// </summary>
+    internal bool FromSliceIndex { get; init; }
+
+    // A slice index is only good for a rebuild when it is whole and every row in it is what the grouping of today would
+    // answer. Whole means that recording began with the first event: the odd event without a row is grouped before the
+    // rebuild, but an index that began in the middle of history would have most of it grouped first and read again after.
+    internal static async Task<RebuildStrategyDecision> AgainstSliceIndexAsync(RebuildStrategyDecision decision,
+        IHasIdentitySources projection, ShardName shard, IEventDatabase database, CancellationToken token)
+    {
+        var start = await database.FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, token)
+            .ConfigureAwait(false);
+
+        switch (start)
+        {
+            case null:
+                return fallBack("The projection's slice index has not been started yet. This rebuild writes it.");
+            case SliceIndexMarks.Interrupted:
+                return fallBack(
+                    "The projection ran without UseSliceIndex() for a while, so its slice index has a gap. This rebuild writes it again.");
+            case > 0:
+                return fallBack(
+                    $"The projection's slice index starts at sequence {start}, after events that were already there when it was turned on. This rebuild writes all of it.");
+        }
+
+        var writtenBy = await database
+            .FetchEventRangeMarkAsync(SliceIndexMarks.GroupingKeyFor(shard), shard.TenantId, token)
+            .ConfigureAwait(false);
+        if (!projection.TryGetGroupingCode(out var hash, out _) || writtenBy != hash)
+        {
+            return fallBack(
+                "The projection's slice index was written, or partly written, by another grouping: the identity rules, the event types or the code of the projection class outside its handlers changed since, or the index is from before that was recorded. This rebuild writes it again.");
+        }
+
+        return decision with { FromSliceIndex = true };
+
+        RebuildStrategyDecision fallBack(string reason)
+            => new(decision.Requested, RebuildStrategy.BySequence, reason);
     }
 }

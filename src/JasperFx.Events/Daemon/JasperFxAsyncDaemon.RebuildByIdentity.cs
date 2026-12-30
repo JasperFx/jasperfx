@@ -31,7 +31,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // finished documents were removed, and nobody can start the shard over the documents of half a rebuild.
     private async Task<IReadOnlyDictionary<string, RebuildStrategyDecision>> resetForRebuildAsync(
         IProjectionSource<TOperations, TQuerySession> source, IReadOnlyList<SubscriptionAgent> agents,
-        Func<Task> teardown, CancellationToken token)
+        Func<bool, Task> teardown, CancellationToken token)
     {
         var strategies = new Dictionary<string, RebuildStrategyDecision>();
         foreach (var agent in agents)
@@ -51,7 +51,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         if (!_store.SupportsRebuildByIdentity)
         {
-            await teardown().ConfigureAwait(false);
+            await teardown(false).ConfigureAwait(false);
             return strategies;
         }
 
@@ -65,7 +65,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var unsliced = agents.Select(x => unslicedShardOf(x.Name)).FirstOrDefault(x => x != null);
         if (unsliced != null) await plans.BeginAbandonAsync(unsliced, token).ConfigureAwait(false);
 
-        await teardown().ConfigureAwait(false);
+        // jasperfx#1571: with the slice index, unless the rebuild reads its identities from it
+        await teardown(strategies.Values.Any(x => x.FromSliceIndex)).ConfigureAwait(false);
 
         if (unsliced != null) await plans.AbandonAsync(unsliced, token).ConfigureAwait(false);
 
@@ -93,7 +94,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         // The floor is stored, so it is only read when it can matter
         var floor = await options.DetermineRebuildFloorAsync(shard, Database, token).ConfigureAwait(false);
-        return RebuildStrategyDecision.For(options, source, _store, floor);
+        strategy = RebuildStrategyDecision.For(options, source, _store, floor);
+
+        return strategy.Effective == RebuildStrategy.ByIdentity &&
+               source is IHasIdentitySources { IdentitySources.SliceIndex: true } indexed
+            ? await RebuildStrategyDecision.AgainstSliceIndexAsync(strategy, indexed, shard, Database, token)
+                .ConfigureAwait(false)
+            : strategy;
     }
 
     // Starting a shard over an unfinished rebuild would apply events a second time to every document that is done,
@@ -312,7 +319,15 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             // The same order as before a rebuild, see resetForRebuildAsync
             await plans.BeginAbandonAsync(shard.Name, token).ConfigureAwait(false);
 
-            if (shard.Name.TenantId != null)
+            // jasperfx#1571: the slice index is still what the projection's events were grouped into, and it is what the
+            // next rebuild may want to go by
+            if (source is IHasIdentitySources { IdentitySources.SliceIndex: true } &&
+                _store.SupportsRebuildByIdentityFor(IdentityAccessClass.SliceIndex))
+            {
+                await _store.TeardownKeepingSliceIndexAsync(Database, source.Name, shard.Name.TenantId, token)
+                    .ConfigureAwait(false);
+            }
+            else if (shard.Name.TenantId != null)
             {
                 await _store.DeleteProjectionProgressAsync(Database, source.Name, shard.Name.TenantId, token)
                     .ConfigureAwait(false);

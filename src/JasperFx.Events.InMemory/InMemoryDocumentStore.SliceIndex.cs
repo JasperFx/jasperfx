@@ -151,6 +151,19 @@ public partial class InMemoryDocumentStore
                     candidates = candidates.Where(x => sequences.Contains(x.Sequence));
                     break;
 
+                case IdentityEventSource.MissingFromSliceIndex:
+                    var indexed = _sliceIndex.TryGetValue((request.ProjectionName!, request.ProjectionVersion),
+                        out var rows)
+                        ? rows.Select(x => x.Sequence).ToHashSet()
+                        : [];
+
+                    // One that is skipped must not end the reading
+                    candidates = candidates
+                        .Where(x => request.TenantId == null || x.TenantId == request.TenantId)
+                        .Where(x => !indexed.Contains(x.Sequence))
+                        .Where(x => !request.SkipSerializationErrors || !IsUnreadable(x.Sequence));
+                    break;
+
                 case IdentityEventSource.Scan:
                     candidates = candidates.Where(x => request.TenantId == null || x.TenantId == request.TenantId);
                     break;

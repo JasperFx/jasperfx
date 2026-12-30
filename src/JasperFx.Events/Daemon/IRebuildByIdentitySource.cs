@@ -23,6 +23,12 @@ namespace JasperFx.Events.Daemon;
 /// each of them.
 /// </para>
 /// <para>
+/// For a slice index (<see cref="IdentityAccessClass.SliceIndex" />, jasperfx#1571), an identity is one the index of
+/// <see cref="RebuildByIdentityRequest.SliceIndexOf" /> has a row for, in the tenant of the row, and its events are the
+/// ones those rows name, whatever tenant they are in themselves. The daemon has written the rows of every event up to
+/// the ceiling before it calls <see cref="PrepareAsync" />.
+/// </para>
+/// <para>
 /// A rebuild of a shard is stored as one plan per tenant. A plan has its own queue, numbered from 1, its own counts,
 /// and one tenant's identities: every ticket of a plan has the plan's
 /// <see cref="RebuildByIdentityPlan.TenantId" />. With conjoined tenancy one shard reads the events of every tenant,
@@ -219,6 +225,12 @@ public sealed record RebuildByIdentityRequest(ShardName Shard, long Ceiling, Ide
     /// values of all of them taken together, each value once. Empty for the other classes.
     /// </summary>
     public IReadOnlyList<Type> TagTypes { get; init; } = [];
+
+    /// <summary>
+    /// jasperfx#1571: for <see cref="IdentityAccessClass.SliceIndex" />, the projection whose index to read, by
+    /// <see cref="ShardName.Name" /> and <see cref="ShardName.Version" />. The shard itself unless it says otherwise.
+    /// </summary>
+    public ShardName SliceIndexOf { get; init; } = Shard;
 
     /// <summary>The event types the projection reads. Empty means all of them.</summary>
     public IReadOnlyList<Type> EventTypes { get; init; } = [];

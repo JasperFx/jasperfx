@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using JasperFx.Events.Projections;
 using JasperFx.Events.Projections.Definitions;
 
 namespace JasperFx.Events.Aggregation;
@@ -8,6 +9,10 @@ namespace JasperFx.Events.Aggregation;
 public abstract partial class JasperFxMultiStreamProjectionBase<TDoc, TId, TOperations, TQuerySession>
 {
     private (bool Known, long Hash, string Reason)? _groupingCode;
+
+    internal override bool RerunsCustomGrouping
+        => (_customSlicer != null || _defaultSlicer.HasLookupGrouping) &&
+           Options.SliceIndex is { CustomGroupingReplay: not SliceIndexGroupingReplay.AsRecorded };
 
     // jasperfx#1571: the rows of a slice index are what the grouping answered when an event was applied. They only stand
     // for what it would answer now while everything that decides it is the same: the rules, the event types, and the code

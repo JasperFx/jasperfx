@@ -1319,6 +1319,16 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsRebuildByIdentityFromTags => false;
 
     /// <summary>
+    /// True in a store that also rebuilds a projection with <c>UseSliceIndex(SliceIndexRetention.Full)</c> one identity
+    /// at a time from that index (jasperfx#1571): it answers true for
+    /// <see cref="IdentityAccessClass.SliceIndex" /> in <see cref="IEventStore.SupportsRebuildByIdentityFor" />, reads
+    /// <see cref="IdentityEventSource.MissingFromSliceIndex" /> and implements <c>TeardownKeepingSliceIndexAsync</c>.
+    /// Needs <see cref="SupportsRebuildByIdentity" />. Gates
+    /// <see cref="RebuildByIdentityFromSliceIndexCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsRebuildByIdentityFromSliceIndex => false;
+
+    /// <summary>
     /// True in a store that can run one projection as several shards, each with a range of the streams
     /// (<see cref="AsyncOptions.ShardCount" />, marten#6005): its loader reads only the streams of a shard whose key is
     /// a <see cref="SliceRange" />, its projection registry has no <c>ShardCountRefusal</c>, and the teardown of a

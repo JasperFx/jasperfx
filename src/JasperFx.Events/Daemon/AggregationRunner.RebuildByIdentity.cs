@@ -172,12 +172,13 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         }
     }
 
-    // Always by the projection's own grouping, which is right for streams and for tags: both are declared rules that
-    // give an identity the same events every time. "As recorded" is for a slice index over a custom grouping, and no
-    // projection with one gets here (RebuildStrategyDecision).
+    // By the projection's own grouping, which is right for streams, for tags and for a slice index over plain rules:
+    // they give an identity the same events every time. "As recorded" is for a slice index over a custom grouping,
+    // where the index is the grouping (jasperfx#1571).
     private ValueTask<EventSlice<TDoc, TId>?> sliceIdentityAsync(TOperations operations, string tenantId, TId id,
         IReadOnlyList<IEvent> candidates)
-        => identityProjection!.SliceForIdentityAsync(operations, tenantId, id, candidates, false);
+        => identityProjection!.SliceForIdentityAsync(operations, tenantId, id, candidates,
+            identitySources is { SliceIndex: true, AsRecorded: true });
 
     private async Task foldPageIdentityAsync(PageIdentity identity, TOperations operations,
         IProjectionStorage<TDoc, TId> storage, ErrorHandlingOptions errors, CancellationToken cancellation)

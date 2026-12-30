@@ -30,7 +30,7 @@ A definition is a list of readable components for one projection name and versio
 
 **Code** is hashed by the JasperFx.Events source generator when you compile:
 
-- one hash per handler method, such as `Apply(OrderShipped)`
+- one hash per handler method, such as `Apply(OrderShipped)`, and one each for overrides of `EnrichEventsAsync` and `RaiseSideEffects`
 - one hash named `class` for everything else in the class: the constructor with its `Identity<T>(...)` lambdas, fields, properties and helper methods
 
 The generator hashes projection classes, self-aggregating types, event projections and, <Badge type="tip" text="3.44" />, custom groupers and slicers that are written in C#. A hash covers the code without whitespace and comments, so reformatting a file changes nothing. Renaming a local variable does change it.
