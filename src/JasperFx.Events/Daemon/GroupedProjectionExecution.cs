@@ -311,6 +311,14 @@ public class GroupedProjectionExecution : ISubscriptionExecution
             activity?.AddException(e);
             throw CompositeMemberApplyException.For(ShardName, e)!;
         }
+        catch (Exception e) when (range.BatchBehavior == BatchBehavior.Composite &&
+                                  _runner.ErrorHandlingOptions(Mode).SkipApplyErrors &&
+                                  RepeatedBuild.NoEventIsAtFault(e))
+        {
+            // The composite builds the whole batch again, or pauses
+            activity?.AddException(e);
+            throw new CompositeMemberFailedException(e);
+        }
         catch (Exception e)
         {
             activity?.AddException(e);
@@ -405,6 +413,7 @@ public class GroupedProjectionExecution : ISubscriptionExecution
         CancellationToken cancellationToken)
     {
         IProjectionBatch? batch = default;
+        var repeated = new RepeatedBuild();
         while (batch == null && !cancellationToken.IsCancellationRequested)
         {
             try
@@ -413,8 +422,8 @@ public class GroupedProjectionExecution : ISubscriptionExecution
             }
             // jasperfx#1029: a systemic database failure is not any one event's fault, so it pauses the shard
             // rather than being dead-lettered -- otherwise every following event would be skipped the same way.
-            // Only a failure that has an event of this page to skip goes round again: without one, nothing changes from
-            // one build to the next.
+            // Only a failure that has an event of this page to skip goes round again right away: without one, nothing
+            // changes from one build to the next.
             catch (AggregateException a) when (!a.InnerExceptions.Any(ProjectionExceptions.IsSystemicDatabaseFailure) &&
                                                a.InnerExceptions.OfType<ApplyEventException>()
                                                    .Any(x => isInPage(range, x)))
@@ -434,6 +443,17 @@ public class GroupedProjectionExecution : ISubscriptionExecution
                 await range.SkipEventSequence(e.Event.Sequence).ConfigureAwait(false);
                 await range.Agent.RecordDeadLetterEventAsync(new DeadLetterEvent(e.Event, range.ShardName, e))
                     .ConfigureAwait(false);
+            }
+            // No event to skip, but it can pass: a few more tries, with a pause before each
+            catch (AggregateException a) when (repeated.CanRepeat(a))
+            {
+                await repeated.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                // The slices still have what the failed build raised and folded. Skipping an event replaces them too.
+                if (_runner.SliceBehavior == SliceBehavior.Preprocess && !cancellationToken.IsCancellationRequested)
+                {
+                    await range.SliceAsync(_runner.Slicer).ConfigureAwait(false);
+                }
             }
         }
 

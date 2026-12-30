@@ -45,6 +45,7 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
             return await base.buildBatchAsync(range).ConfigureAwait(false);
         }
 
+        var repeated = new RepeatedBuild();
         while (true)
         {
             _cancellation.Token.ThrowIfCancellationRequested();
@@ -69,6 +70,13 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
 
                 // Nothing was left out, so the next attempt would fail in the same way
                 if (skipped == 0) ExceptionDispatchInfo.Throw(e.InnerException!);
+            }
+            catch (CompositeMemberFailedException e)
+            {
+                if (!repeated.CanRepeat(e.InnerException!)) ExceptionDispatchInfo.Throw(e.InnerException!);
+
+                await repeated.WaitAsync(_cancellation.Token).ConfigureAwait(false);
+                continue;
             }
 
             foreach (var failure in failures)

@@ -39,6 +39,13 @@ internal class CompositeMemberApplyException : Exception
 }
 
 /// <summary>
+/// Thrown by a member of a composite that is configured to skip failing events, when it failed without an event being at
+/// fault, so that the composite builds the whole batch again.
+/// </summary>
+internal class CompositeMemberFailedException(Exception innerException)
+    : Exception(innerException.Message, innerException);
+
+/// <summary>
 /// The state of building one range of a composite, over however many attempts it takes: what the stages added to the
 /// range, and the events each member skips.
 /// </summary>
