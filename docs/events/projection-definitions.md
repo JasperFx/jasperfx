@@ -100,6 +100,97 @@ dotnet run -- projections definitions --accept CustomerTotals
 
 This is the one mode that writes to a database. It asks before it changes anything, unless you pass `--yes`. `--database` names one database, and without it every database of the store is meant. A store that doesn't track definitions answers that it doesn't.
 
+## Which members of a composite could keep their documents <Badge type="tip" text="3.44" />
+
+A new version of a composite projection rebuilds every member, also the ones that didn't change. This report says which members could keep the documents they have, and gives the reason for each one that couldn't:
+
+```bash
+# Compare the build with a lock file. No database is opened
+dotnet run -- projections definitions --keep-report --against projections.lock.json
+
+# Compare the build with what each database has recorded
+dotnet run -- projections definitions --keep-report
+```
+
+::: warning
+It is only a report. Nothing is kept yet: a new version of a composite still rebuilds every member.
+:::
+
+```text
+Orders 3 -> 4: 2 of 5 members could keep their documents.
+Nothing is kept yet. This is only a report: a new version of a composite still rebuilds every member.
+Couldn't keep them:
+  Return   changed: Apply(ReturnReceived, Return)
+  Region   reads Return (Identity<Updated<Return>>)
+  Label    reads Return
+Could keep them: Customer, Order
+```
+
+Compare with the lock file of the version that is deployed, so before you write the file again. The report takes the highest version below the one in this build. When there is none, it takes the same version, and tells you about the next one.
+
+### When a member can't keep its documents
+
+A member can keep them when nothing about it changed, and when the same is true for every member it is connected with.
+
+- **It changed.** Its handlers, its document, its identity rules, its own version, or its stage when it's connected with other members. A new member has nothing to keep.
+- **The composite changed** in a way that reaches every member, such as its event types.
+- **It is connected with a member that is rebuilt.** Members that read each other's documents are kept together or not at all, in both directions and whatever their stages. During a rebuild, a member that reads kept documents would see them as they are at the end and not as they were at each event.
+- **It can't be kept at all**: an event projection, a flat table projection, a projection that implements `IProjection` directly, a composite inside the composite, a member that is resolved from the application's container, or one whose code isn't in its definition.
+- **The documents are a mix** of two definitions, because a projection changed earlier without a new version.
+
+### Say what a member reads
+
+Most reads can't be seen. A member that is given a session can load any document, and a member can read what a later stage writes. So as long as one member that could read says nothing, a change to any member means that no member can keep its documents. The report then names the members that say nothing, and how many could keep their documents at most.
+
+Say it on the member's options, the same way as for [a rebuild by identity](/events/rebuilding-by-identity):
+
+```cs
+// It loads documents that another member writes
+projection.Options.ReadsDocumentsOf<Customer>();
+
+// Whatever it loads, no member of this composite writes it
+projection.Options.ReadsNoOtherMember();
+```
+
+Nothing checks that this is true. Say it for every member that overrides `EnrichEventsAsync()`, `EvolveAsync()` or `DetermineActionAsync()`, or that is given a session in any other way. Adding it changes no document and needs no new version.
+
+### What the report doesn't check
+
+- anything a definition [doesn't see](#what-it-does-not-see)
+- whether a database has caught up with the earlier version, or still has its tables
+- whether the declarations are right
+
+### Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--keep-report` | off | Write this report instead of the definitions |
+| `--against <file>` | what the databases recorded | Compare with this lock file. No database is opened |
+| `--json <file>` | not written | Also write the report to this file as JSON |
+| `--projection`, `--store`, `--database` | all | Only this composite, event store or database |
+
+Without `--against`, the event store has to record definitions in its database. The command only reads them.
+
+The exit code is 0 when there is a report, whatever it says, and 1 when there is none. The JSON file says `"keepsDocuments": false` for as long as nothing is kept.
+
+### From code
+
+`IEventStore` has the same two reports, for a monitoring tool for example:
+
+```cs
+// Against definitions you have, from a lock file. No database is opened
+var recorded = ProjectionDefinitionLock.ReadFrom("projections.lock.json");
+IReadOnlyList<CompositeKeepReport> reports =
+    store.CompositeKeepReports(recorded.Entries.Select(x => x.Definition));
+
+// Against what one database has recorded, or every database for null
+reports = await store.CompositeKeepReportsAsync(databaseIdentifier: null, token);
+```
+
+`CompositeKeepReport.Members` has the reasons as values (`CompositeKeepReasonKind`) and as text. `CompositeKeepReport.ToJson(reports)` is the JSON the command writes.
+
+An event store that doesn't record definitions throws a `NotSupportedException` from `CompositeKeepReportsAsync()`. One that keeps the documents of some projections outside its own tables overrides `CompositeKeepReports()` and passes the reason as `whyNot` to `CompositeKeepReport.ForAll()`.
+
 ## The lock file
 
 The file is JSON, written the same way on every machine: keys in order, one component per line, line feeds.

@@ -149,6 +149,14 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("fail-on", longAliasOnly: true)]
     public JasperFx.Events.Projections.Definitions.ProjectionCheckFailOn FailOnFlag { get; set; }
 
+    [Description("With the definitions action: report which members of each composite projection could keep their documents under a new version of it, and why the others couldn't. Only a report: a new version still rebuilds every member. Compares with --against, or else with what the databases have recorded")]
+    [FlagAlias("keep-report", longAliasOnly: true)]
+    public bool KeepReportFlag { get; set; }
+
+    [Description("With the definitions action and --keep-report: compare the build with this lock file. No database is opened")]
+    [FlagAlias("against", longAliasOnly: true)]
+    public string? AgainstFlag { get; set; }
+
     [Description("With the definitions action, for one named projection: on an event store that tracks projection definitions, take the definition it runs under now as the one its documents were built under. The one mode of this action that needs a database. Use --database for one database, and --yes to skip the confirmation. With the switchover action: take the definition in this build as the one every node has to have during the switchover")]
     [FlagAlias("accept", longAliasOnly: true)]
     public bool AcceptFlag { get; set; }
@@ -195,7 +203,7 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("hold", longAliasOnly: true)]
     public bool HoldFlag { get; set; }
 
-    [Description("With the switchover action: write the status or the results to this file as JSON")]
+    [Description("With the switchover action, or definitions --keep-report: write the status, the results or the report to this file as JSON")]
     [FlagAlias("json", longAliasOnly: true)]
     public string? JsonFlag { get; set; }
 

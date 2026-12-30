@@ -241,8 +241,13 @@ public sealed class ProjectionDefinitionComparison
                     new ComponentChange("version", ComponentChangeKind.Changed, before.Version.ToString(),
                         after.Version.ToString(), ProjectionChangeAnswer.NewVersion)
                 ],
+                // The members are not compared here: every one of them is rebuilt. Which of them didn't change is worth
+                // knowing all the same (marten#5247)
                 Advice =
-                    $"New version, already declared: {before.Version} -> {after.Version}. The new version builds its own documents from the start."
+                    $"New version, already declared: {before.Version} -> {after.Version}. The new version builds its own documents from the start." +
+                    (after.Members.Count > 0
+                        ? " To see which members changed, run 'projections definitions --keep-report --against' with the lock file of the earlier version."
+                        : string.Empty)
             };
         }
 
