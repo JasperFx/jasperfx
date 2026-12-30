@@ -64,7 +64,7 @@ public class Argument : TokenHandlerBase
         var memberType = _member!.GetMemberType()!;
         if (memberType.GetTypeInfo().IsEnum)
         {
-            return Enum.GetNames(memberType).Join("|");
+            return EnumerationConversion.Describe(memberType);
         }
 
         return $"<{_member.Name.ToLowerInvariant()}>";

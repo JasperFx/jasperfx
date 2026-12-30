@@ -86,6 +86,8 @@ This allows both `--verbose` and `-v` on the command line.
 | `Enum` | `--flag value` | `--level Debug` |
 | `IEnumerable<T>`, `List<T>`, `T[]` | `--flag value1 value2 ...` | `--tag fast slow` |
 
+An enum takes the names of its members, in any case. An underscore in a name can be written as a dash, which is how the help shows it: the member `slice_index` is `slice-index`. A wrong value is answered with the list of the right ones.
+
 An enumerable flag takes every value up to the next flag, and it can also be repeated: `--tag fast --tag slow`
 is the same as `--tag fast slow`, and the two forms mix. The first occurrence replaces the member's default value
 rather than adding to it.
