@@ -71,6 +71,7 @@ export default withMermaid(
             { text: 'Releasing a Projection Version', link: '/events/projection-rollouts' },
             { text: 'Running a Projection in Several Shards', link: '/events/projection-shards' },
             { text: 'Projection Definitions and the CI Check', link: '/events/projection-definitions' },
+            { text: 'Projection Switchovers', link: '/events/projection-switchover' },
             { text: 'ASP.NET Core Helpers', link: '/events/aspnetcore' }
           ]
         },
