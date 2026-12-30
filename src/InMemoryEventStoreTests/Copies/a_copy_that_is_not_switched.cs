@@ -247,7 +247,7 @@ public class a_copy_that_is_not_switched : CopiedTrips
         await aReadyCopyAsync();
         var refusal = await Should.ThrowAsync<InvalidOperationException>(() =>
             Nodes.Single().RebuildProjectionAsync("Trips", default));
-        refusal.Message.ShouldContain("Abandon the copy first");
+        refusal.Message.ShouldContain("Abandon the switchover first");
 
         await MoveAsync();
         await AssertEveryEventCountedOnceAsync();

@@ -324,3 +324,50 @@ public class a_copy_that_skips_an_event : CopiedTrips
         }
     }
 }
+
+/// <summary>The same in a composite, where the batch of all members is thrown away and built again.</summary>
+public class a_copy_of_a_composite_that_skips_an_event : CopiedTrips
+{
+    protected override string TheName => "Everything";
+
+    protected override void Configure(InMemoryProjectionGraph projections)
+    {
+        projections.Errors.ApplyErrors = ProjectionErrorAction.Skip;
+        theProjection.Options.CacheLimitPerTenant = 100;
+        theProjection.Lifecycle = ProjectionLifecycle.Async;
+
+        var composite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>("Everything") { Version = 1 };
+        composite.Options.BatchSize = 12;
+        composite.StageFor(1).Add(theProjection);
+        composite.StageFor(2).Add(new CopiedTotalProjection { Lifecycle = ProjectionLifecycle.Async });
+        projections.Add(composite, ProjectionLifecycle.Async);
+    }
+
+    [Fact]
+    public async Task the_other_events_are_applied_once_in_every_member()
+    {
+        await StartNodeAndMoveAsync(3);
+        theProjection.Poisoned[theTrips[1]] = true;
+        await StartCopyAsync();
+        await WaitUntilReadyAsync();
+
+        await AppendAsync(theTrips[1], new TripPoisoned());
+        await MoveAsync(3);
+        await WaitForTheLiveSideAsync();
+        await WaitUntilReadyAsync();
+        await WaitForAsync(async () => (await StatusAsync()).Shards.Single().SkippedByCopy == 1, "the copy skipped it");
+        (await StatusAsync()).Notices.Single(x => x.Code == ProjectionCopyCodes.SkippedEvents).Member.ShouldBe("Trips");
+        (await SwitchAsync()).Succeeded.ShouldBeTrue();
+        await MoveAsync(2);
+        await WaitForTheLiveSideAsync();
+
+        foreach (var trip in theTrips)
+        {
+            (await LoadAsync<CopiedTrip>(trip))!.Sequences
+                .ShouldBe(SequencesOf(trip, typeof(TripMoved), typeof(TripNoted)));
+            (await LoadAsync<CopiedTotal>(trip))!.Sequences.ShouldBe(SequencesOf(trip, typeof(TripMoved)));
+        }
+
+        Reported("Trips").ShouldBe(Reported("Totals"));
+    }
+}

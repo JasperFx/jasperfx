@@ -137,7 +137,7 @@ public class the_switchover_command : CopiedTrips
             result.GetProperty("succeeded").GetBoolean().ShouldBeTrue();
             result.GetProperty("projectionName").GetString().ShouldBe("Trips");
             result.GetProperty("state").GetString().ShouldBe("Building");
-            result.GetProperty("store").GetString().ShouldBe(((IEventStore)theStore).Subject.ToString());
+            result.GetProperty("store").GetString().ShouldBe(((IEventStore)theStore).Subject.OriginalString);
 
             (await run("Trips", "--status", "--json", file)).ShouldBeTrue();
             var status = JsonDocument.Parse(await File.ReadAllTextAsync(file)).RootElement[0];

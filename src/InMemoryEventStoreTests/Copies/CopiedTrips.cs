@@ -77,7 +77,12 @@ public partial class CopiedTotalProjection : SingleStreamProjection<CopiedTotal,
 
     public override ValueTask RaiseSideEffects(IInMemoryDocumentSession operations, IEventSlice<CopiedTotal> slice)
     {
-        foreach (var e in slice.Events()) slice.PublishMessage(new TripReported(Name, e.StreamId, e.Sequence));
+        // A member of a composite is given the events of the other members too
+        foreach (var e in slice.Events().Where(x => x.Data is TripMoved))
+        {
+            slice.PublishMessage(new TripReported(Name, e.StreamId, e.Sequence));
+        }
+
         return ValueTask.CompletedTask;
     }
 }
