@@ -149,51 +149,6 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
         }
     }
 
-    // Members that skip failing events don't build again by themselves: what they wrote, and what it led to in later
-    // stages, is in the one batch of the composite. So that batch is thrown away and all of it is built again, with the
-    // event left out for the member that failed on it.
-    protected override async Task<IProjectionBatch> buildBatchAsync(EventRange range)
-    {
-        if (!_store.ErrorHandlingOptions(Mode).SkipApplyErrors)
-        {
-            return await base.buildBatchAsync(range).ConfigureAwait(false);
-        }
-
-        while (true)
-        {
-            _cancellation.Token.ThrowIfCancellationRequested();
-
-            ShardName failed;
-            IReadOnlyList<ApplyEventException> failures;
-            try
-            {
-                return await buildBatchResilientlyAsync(range, _cancellation.Token).ConfigureAwait(false);
-            }
-            catch (CompositeMemberApplyException e)
-            {
-                failed = e.Member;
-                failures = e.Failures;
-
-                // One event can fail for several documents, and is left out once
-                var skipped = 0;
-                foreach (var failure in failures)
-                {
-                    if (range.CompositeBuild!.TrySkip(failed, failure.Event)) skipped++;
-                }
-
-                // Nothing was left out, so the next attempt would fail in the same way
-                if (skipped == 0) ExceptionDispatchInfo.Throw(e.InnerException!);
-            }
-
-            foreach (var failure in failures)
-            {
-                range.Agent.MarkSkipped(failure.Event.Sequence);
-                await range.Agent.RecordDeadLetterEventAsync(new DeadLetterEvent(failure.Event, failed, failure))
-                    .ConfigureAwait(false);
-            }
-        }
-    }
-
     protected override async Task<IProjectionBatch> buildBatchWithNoSkippingAsync(EventRange range, CancellationToken cancellationToken)
     {
         // The store's resilience pipeline builds a range again too
