@@ -24,6 +24,8 @@ public record RebuiltOrderCancelled;
 
 public record RebuiltCustomerNamed(string Customer, string Name);
 
+public record RebuiltOrderPaid(Guid Order, int Amount);
+
 public partial class ComplianceWatchtower
 {
     public string OrderedBy { get; set; } = string.Empty;
@@ -110,6 +112,27 @@ public partial class RebuiltInvoiceProjection : ComplianceBalanceProjectionBase
         => invoice.Amount = -1;
 }
 
+/// <summary>
+/// Stage 2, with events of its own: what was paid for an order. It goes with the order, whatever was paid before.
+/// </summary>
+public partial class RebuiltPaymentsProjection : ComplianceBalanceProjectionBase
+{
+    public const string ProjectionName = "RebuiltPayments";
+
+    public RebuiltPaymentsProjection()
+    {
+        Name = ProjectionName;
+        Options.UpstreamStateIsEnough = true;
+        Options.UseSliceIndex(SliceIndexRetention.Full);
+
+        Identity<RebuiltOrderPaid>(x => x.Order);
+        Identity<ProjectionDeleted<ComplianceWatchtower, Guid>>(x => x.Identity);
+        DeleteEvent<ProjectionDeleted<ComplianceWatchtower, Guid>>();
+    }
+
+    public void Apply(RebuiltOrderPaid e, ComplianceBalance balance) => balance.Amount += e.Amount;
+}
+
 /// <summary>Stage 3: how many lines each customer of stage 2 has.</summary>
 public partial class RebuiltLoyaltyProjection : ComplianceMemberLoyaltyProjectionBase
 {
@@ -185,6 +208,7 @@ public abstract class CompositeRebuildByIdentityCompliance<TFixture, TOperations
         config.AddEventType<RebuiltOrderChanged>();
         config.AddEventType<RebuiltOrderCancelled>();
         config.AddEventType<RebuiltCustomerNamed>();
+        config.AddEventType<RebuiltOrderPaid>();
         if (conjoined) config.ConjoinedEventTenancy = true;
 
         config.AddCompositeProjection(CompositeName, composite =>
@@ -384,6 +408,47 @@ public abstract class CompositeRebuildByIdentityCompliance<TFixture, TOperations
             (await loadAsync<ComplianceWatchtower>(gone)).ShouldBeNull();
             (await loadAsync<ComplianceBalance>(gone)).ShouldNotBeNull().Amount.ShouldBe(-1);
             (await loadAsync<ComplianceBalance>(back)).ShouldNotBeNull().Amount.ShouldBe(3);
+        }
+    }
+
+    // Every event in a page of its own, so the running composite was told of the deletion between the payments
+    [Fact]
+    public async Task a_deletion_takes_the_events_before_it_and_leaves_those_after_it()
+    {
+        await reconfigureAsync(configure("compliance_composite_by_identity_deletion", composite =>
+        {
+            composite.Add(new RebuiltOrderProjection(), 1);
+            composite.Add(new RebuiltPaymentsProjection(), 2);
+        }));
+
+        var daemon = await StartDaemonAsync();
+        var gone = Guid.NewGuid();
+        var paidLater = Guid.NewGuid();
+        foreach (var order in new[] { gone, paidLater })
+        {
+            await oneAsync(order, new RebuiltOrderPlaced("customer0", 100));
+            await oneAsync(Guid.NewGuid(), new RebuiltOrderPaid(order, 10));
+            await oneAsync(order, new RebuiltOrderCancelled());
+        }
+
+        await oneAsync(Guid.NewGuid(), new RebuiltOrderPaid(paidLater, 5));
+        await rightAsync();
+
+        await daemon.RebuildProjectionAsync(CompositeName, _timeout, Cancellation);
+
+        (await statusAsync(RebuiltPaymentsProjection.ProjectionName)).ShouldNotBeNull();
+        await rightAsync();
+
+        async Task oneAsync(Guid stream, object @event)
+        {
+            await appendAsync(stream, null, @event);
+            await WaitForNonStaleProjectionDataAsync(_timeout);
+        }
+
+        async Task rightAsync()
+        {
+            (await loadAsync<ComplianceBalance>(gone)).ShouldBeNull();
+            (await loadAsync<ComplianceBalance>(paidLater)).ShouldNotBeNull().Amount.ShouldBe(5);
         }
     }
 

@@ -116,7 +116,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
 
             if (identity.AllCandidates.Count == 0) continue;
 
-            identity.Slice = await sliceIdentityAsync(operations, tenantId, x.Id, identity.AllCandidates)
+            identity.Slice = await sliceIdentityAsync(operations, identity, identity.AllCandidates)
                 .ConfigureAwait(false);
             if (identity.Slice != null) group.Slices.Fill(x.Id, identity.Slice);
         }
@@ -133,8 +133,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 continue;
             }
 
-            identity.Result = await foldSliceAsync(identity.Slice, null, false, operations, storage, cancellation)
-                .ConfigureAwait(false);
+            identity.Result = withStoredVersion(await foldSliceAsync(identity.Slice, null, false, operations, storage,
+                cancellation).ConfigureAwait(false));
             identity.Output = await outputOfAsync(range.ShardName, identity, identity.Result, operations, storage,
                 cancellation).ConfigureAwait(false);
         }
@@ -220,7 +220,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
 
         if (identity.From != null)
         {
-            page.AllCandidates = withInputs(events, [(identity.From.Output!.Position, identity.From.After!)]);
+            page.AddInputs([(identity.From.Output!.Position, identity.From.After!)]);
         }
 
         return page;

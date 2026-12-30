@@ -111,6 +111,8 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
 
     IReadOnlyList<Type> ICompositeMember.OwnEventTypes => OwnStoredEventTypes();
 
+    internal void SetVersion(TDoc aggregate, IEvent @event) => _versioning.TrySetVersion(aggregate, @event);
+
     // jasperfx#1573: where a document came to be and went, one event at a time as a running shard with pages of one
     // event would have it. Null when the events never made a document: then no stage was ever told of it.
     internal async Task<long?> FindDeletionAsync(TQuerySession session, TId id, IIdentitySetter<TDoc, TId> identitySetter,
