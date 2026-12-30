@@ -145,7 +145,10 @@ public partial class RebuiltUntruthfulProjection : ComplianceMemberLoyaltyProjec
     public override async Task EnrichEventsAsync(SliceGroup<ComplianceMemberLoyalty, Guid> group,
         ComplianceQuerySession querySession, CancellationToken cancellation)
     {
-        if (Reads) await querySession.LoadAsync<ComplianceDepartment>("anybody", cancellation).ConfigureAwait(false);
+        // Called for a page without any of its events too
+        if (!Reads || group.Slices.Count == 0) return;
+
+        await querySession.LoadAsync<ComplianceDepartment>("anybody", cancellation).ConfigureAwait(false);
     }
 
     public void Apply(RebuiltOrderPlaced e, ComplianceMemberLoyalty loyalty) => loyalty.Points++;
