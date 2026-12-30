@@ -58,6 +58,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         public long StoppedAt;
         public long CopyPosition;
         public bool HasCaughtUpOnce;
+        public ProjectionCopyGapHistory Gaps { get; } = new();
 
         public ProjectionCopyProblem? Problem;
         public long FailedAt;
@@ -77,6 +78,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             Stage = ProjectionCopyStage.Waiting;
             CopyPosition = 0;
             HasCaughtUpOnce = false;
+            Gaps.Clear();
             Problem = null;
             FailedAt = 0;
             RetryDelay = TimeSpan.Zero;
@@ -596,6 +598,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             copy.MarkHighWater(target);
 
             if (target - home.CopyPosition <= record.MaxGap) home.HasCaughtUpOnce = true;
+            home.Gaps.Add(now, target - home.CopyPosition, record.MaxGap);
             if (home.Problem != null && (home.CopyPosition > home.FailedAt || home.CopyPosition >= target))
             {
                 home.Problem = null;
@@ -774,6 +777,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // Under the home's gate. An agent that failed is stopped already, and is disposed here.
     private async Task stopCopyAsync(CopyHome home)
     {
+        home.Gaps.Clear();
+
         if (home.Replay is { } replay)
         {
             home.Replay = null;
@@ -859,6 +864,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         await eachAsync(due, async home =>
         {
+            _agents.TryFind(home.Name.Identity, out var live);
+            var isLiveRunning = live?.Status == AgentStatus.Running;
+
             var report = new ProjectionCopyShard
             {
                 ProjectionName = record.ProjectionName,
@@ -878,8 +886,10 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 NextTry = home.NextTry,
                 IdentitiesDone = home.Replay?.Agent.RebuildProgress is { } done ? done.Completed + done.Failed : null,
                 IdentitiesTotal = home.Replay?.Agent.RebuildProgress?.Total,
-                LiveProblem = home.SwitchId == null &&
-                              _agents.TryFind(home.Name.Identity, out var live) && live.Status != AgentStatus.Running
+                LiveGap = isLiveRunning ? Math.Max(0, live!.HighWaterMark - live.Position) : null,
+                EarlierGap = home.Gaps.Earlier?.Gap,
+                EarlierGapAt = home.Gaps.Earlier?.At,
+                LiveProblem = home.SwitchId == null && live != null && !isLiveRunning
                     ? $"The live shard is {live.Status}. {live.Failure?.Message}".TrimEnd()
                     : null
             };
@@ -910,7 +920,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var storage = _store.ProjectionCopyStorageFor(Database);
         var shards = await ProjectionCopyReadiness.ReadShardsAsync(Database, record, snapshot, token)
             .ConfigureAwait(false);
-        var isReady = ProjectionCopyReadiness.NotReady(record, shards).Count == 0;
+        var isReady = ProjectionCopyReadiness.NotReady(record, shards, snapshot.Now).Count == 0;
 
         if (isReady != (record.ReadySince != null))
         {

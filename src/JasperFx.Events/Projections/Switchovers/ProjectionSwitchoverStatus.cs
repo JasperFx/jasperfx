@@ -21,6 +21,20 @@ public sealed record ProjectionCopyShardStatus
     /// <summary>How many events the copy still has to process to be where the live shard is.</summary>
     public long Gap => Math.Max(0, LivePosition - CopyPosition);
 
+    /// <summary>
+    ///     How far the live shard itself is behind the last event. While that is much, the copy has no time to catch up.
+    ///     Null when it isn't known.
+    /// </summary>
+    public long? LiveGap { get; init; }
+
+    /// <summary>
+    ///     The <see cref="Gap" /> at <see cref="EarlierGapAt" />, some minutes ago. Null until the copy has been too far
+    ///     behind for a switch for that long.
+    /// </summary>
+    public long? EarlierGap { get; init; }
+
+    public DateTimeOffset? EarlierGapAt { get; init; }
+
     /// <summary>Null when no node takes part in the copy for this shard, or not any more.</summary>
     public ProjectionCopyStage? Stage { get; init; }
 
@@ -179,6 +193,9 @@ internal static class ProjectionCopyReadiness
                 Problem = report?.Problem,
                 NextTry = report?.NextTry,
                 LiveProblem = report?.LiveProblem,
+                LiveGap = isReported ? report!.LiveGap : null,
+                EarlierGap = isReported ? report!.EarlierGap : null,
+                EarlierGapAt = isReported ? report!.EarlierGapAt : null,
                 IdentitiesDone = report?.IdentitiesDone,
                 IdentitiesTotal = report?.IdentitiesTotal
             });
@@ -313,8 +330,33 @@ internal static class ProjectionCopyReadiness
                                 ProjectionCopyRecord.IsSameVersion(x.Name.Version, record.Version) &&
                                 x.Name.Name == record.ProjectionName);
 
+    // Somebody who reads only how far it is behind would wait, possibly for ever
+    private static string describeGap(ProjectionCopyShardStatus shard, long maxGap, DateTimeOffset now)
+    {
+        var message = $"The copy is {shard.Gap} events behind, and {maxGap} is the most for a switch.";
+        var isCatchingUp = true;
+
+        if (shard is { EarlierGap: { } earlier, EarlierGapAt: { } at })
+        {
+            isCatchingUp = shard.Gap < earlier;
+            message += $" It was {earlier} events behind {(int)Math.Round((now - at).TotalMinutes)} minutes ago";
+            message += isCatchingUp ? "." : ", so it isn't catching up.";
+        }
+
+        // One that stands still because of an error doesn't take the copy's time
+        if (shard.LiveProblem == null && shard.LiveGap > maxGap)
+        {
+            message += $" The live shard itself is {shard.LiveGap} events behind the last one";
+            message += isCatchingUp
+                ? "."
+                : ", so there is no time to spare for the copy. It catches up when fewer events are appended.";
+        }
+
+        return message;
+    }
+
     public static IReadOnlyList<ProjectionCopyProblem> NotReady(ProjectionCopyRecord record,
-        IReadOnlyList<ProjectionCopyShardStatus> shards)
+        IReadOnlyList<ProjectionCopyShardStatus> shards, DateTimeOffset now)
     {
         var problems = new List<ProjectionCopyProblem>();
         if (record.State != ProjectionCopyState.Building)
@@ -364,8 +406,7 @@ internal static class ProjectionCopyReadiness
 
             if (shard.Gap > record.MaxGap)
             {
-                add(ProjectionCopyCodes.Behind,
-                    $"The copy is {shard.Gap} events behind, and {record.MaxGap} is the most for a switch.", shard.Gap);
+                add(ProjectionCopyCodes.Behind, describeGap(shard, record.MaxGap, now), shard.Gap);
             }
 
             if (shard.ParkedCount > 0)

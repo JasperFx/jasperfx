@@ -521,7 +521,7 @@ public sealed class ProjectionSwitchovers
     {
         var shards = await ProjectionCopyReadiness.ReadShardsAsync(database, record, snapshot, token)
             .ConfigureAwait(false);
-        var notReady = ProjectionCopyReadiness.NotReady(record, shards);
+        var notReady = ProjectionCopyReadiness.NotReady(record, shards, snapshot.Now);
         var notices = await ProjectionCopyReadiness.FindNoticesAsync(database, record, token).ConfigureAwait(false);
 
         return new ProjectionSwitchoverStatus

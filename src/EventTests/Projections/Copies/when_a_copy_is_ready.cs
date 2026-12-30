@@ -65,7 +65,7 @@ public class when_a_copy_is_ready
         => ProjectionCopyReadiness.ReadShardsAsync(theDatabase, theRecord, theSnapshot, Token);
 
     private async Task<string[]> reasonsAsync()
-        => ProjectionCopyReadiness.NotReady(theRecord, await readAsync()).Select(x => $"{x.Tenant}: {x.Code}").ToArray();
+        => ProjectionCopyReadiness.NotReady(theRecord, await readAsync(), Now).Select(x => $"{x.Tenant}: {x.Code}").ToArray();
 
     [Fact]
     public async Task every_tenant_is_close_enough()
@@ -79,6 +79,83 @@ public class when_a_copy_is_ready
     {
         theRecord = theRecord with { MaxGap = 9 };
         (await reasonsAsync()).ShouldBe(["blue: behind"]);
+    }
+
+    private async Task<string> gapMessageAsync(Func<ProjectionCopyShard, ProjectionCopyShard> change)
+    {
+        theRecord = theRecord with { MaxGap = 9 };
+        theReports[1] = change(theReports[1]);
+        var problem = ProjectionCopyReadiness.NotReady(theRecord, await readAsync(), Now).ShouldHaveSingleItem();
+        problem.Code.ShouldBe(ProjectionCopyCodes.Behind);
+        problem.Count.ShouldBe(10);
+        return problem.Message;
+    }
+
+    [Fact]
+    public async Task a_copy_that_is_behind_and_nothing_else_is_known()
+        => (await gapMessageAsync(x => x)).ShouldBe("The copy is 10 events behind, and 9 is the most for a switch.");
+
+    [Fact]
+    public async Task a_copy_that_is_catching_up()
+        => (await gapMessageAsync(x => x with { EarlierGap = 11, EarlierGapAt = Now.AddMinutes(-5), LiveGap = 9 }))
+            .ShouldBe("The copy is 10 events behind, and 9 is the most for a switch. It was 11 events behind 5 minutes ago.");
+
+    [Fact]
+    public async Task a_copy_that_is_not_catching_up()
+        => (await gapMessageAsync(x => x with { EarlierGap = 10, EarlierGapAt = Now.AddMinutes(-6), LiveGap = 0 }))
+            .ShouldBe("The copy is 10 events behind, and 9 is the most for a switch. It was 10 events behind 6 minutes ago, so it isn't catching up.");
+
+    [Fact]
+    public async Task a_copy_without_time_to_catch_up()
+        => (await gapMessageAsync(x => x with { EarlierGap = 8, EarlierGapAt = Now.AddMinutes(-5), LiveGap = 4386 }))
+            .ShouldEndWith("so it isn't catching up. The live shard itself is 4386 events behind the last one, so there is no time to spare for the copy. It catches up when fewer events are appended.");
+
+    [Fact]
+    public async Task the_live_shard_is_behind_too()
+        => (await gapMessageAsync(x => x with { LiveGap = 4386 }))
+            .ShouldEndWith("for a switch. The live shard itself is 4386 events behind the last one.");
+
+    [Fact]
+    public void a_report_of_a_node_that_does_not_write_the_gaps()
+    {
+        var report = ProjectionCopyShard.FromJson(
+            """{"projectionName":"Orders","version":3,"shardIdentity":"Orders:V3:All","stage":"Following"}""");
+        report.LiveGap.ShouldBeNull();
+        report.EarlierGap.ShouldBeNull();
+        report.EarlierGapAt.ShouldBeNull();
+
+        report = report with { LiveGap = 5, EarlierGap = 6, EarlierGapAt = Now };
+        ProjectionCopyShard.FromJson(report.ToJson()).ShouldBe(report);
+    }
+
+    [Fact]
+    public void the_gap_five_minutes_ago()
+    {
+        var history = new ProjectionCopyGapHistory();
+        void look(int second, long gap) => history.Add(Now.AddSeconds(second), gap, maxGap: 1000);
+
+        // A node looks every two seconds
+        for (var second = 0; second < 300; second += 2) look(second, 5000 - second);
+        history.Earlier.ShouldBeNull();
+
+        look(300, 4700);
+        history.Earlier.ShouldBe((Now, 5000));
+        look(354, 4650);
+        history.Earlier.ShouldBe((Now, 5000));
+        look(360, 4640);
+        history.Earlier.ShouldBe((Now.AddMinutes(1), 4940));
+
+        // Close enough once, so it starts again
+        look(366, 1000);
+        history.Earlier.ShouldBeNull();
+        look(372, 1001);
+        look(666, 1002);
+        history.Earlier.ShouldBeNull();
+        look(672, 1003);
+        history.Earlier.ShouldBe((Now.AddSeconds(372), 1001));
+
+        history.Clear();
+        history.Earlier.ShouldBeNull();
     }
 
     [Fact]
@@ -135,7 +212,7 @@ public class when_a_copy_is_ready
         theParked.Add(new ParkedShardCount("Unrelated", 1, ShardName.All, "red", 5));
 
         (await reasonsAsync()).ShouldBe(["blue: parked-identities"]);
-        ProjectionCopyReadiness.NotReady(theRecord, await readAsync()).Single().Count.ShouldBe(7);
+        ProjectionCopyReadiness.NotReady(theRecord, await readAsync(), Now).Single().Count.ShouldBe(7);
     }
 
     [Fact]

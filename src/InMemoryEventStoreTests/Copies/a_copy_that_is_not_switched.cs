@@ -34,7 +34,12 @@ public class a_copy_that_is_not_switched : CopiedTrips
         await Task.Delay(1500);
 
         (await RecordAsync())!.State.ShouldBe(ProjectionCopyState.Building);
-        (await StatusAsync()).ReadyFor!.Value.ShouldBeGreaterThan(1.Seconds());
+        var status = await StatusAsync();
+        status.ReadyFor!.Value.ShouldBeGreaterThan(1.Seconds());
+
+        // The live shard has caught up, and the copy was never too far behind for minutes
+        status.Shards.Single().LiveGap.ShouldBe(0);
+        status.Shards.Single().EarlierGap.ShouldBeNull();
     }
 
     [Fact]

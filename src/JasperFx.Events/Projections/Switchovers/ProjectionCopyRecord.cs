@@ -280,6 +280,21 @@ public sealed record ProjectionCopyShard
     /// <summary>When the copy's agent is started again after it failed.</summary>
     public DateTimeOffset? NextTry { get; init; }
 
+    /// <summary>
+    ///     How far the live shard itself is behind the last event. Null when its agent doesn't run, and in the report of a
+    ///     node that doesn't write it.
+    /// </summary>
+    public long? LiveGap { get; init; }
+
+    /// <summary>
+    ///     How far the copy was behind at <see cref="EarlierGapAt" />, some minutes ago. Null until it has been too far
+    ///     behind for a switch for that long.
+    /// </summary>
+    public long? EarlierGap { get; init; }
+
+    /// <summary>When <see cref="EarlierGap" /> was measured, by the database's clock.</summary>
+    public DateTimeOffset? EarlierGapAt { get; init; }
+
     /// <summary>How many identities are done, in a copy that is built by identity.</summary>
     public long? IdentitiesDone { get; init; }
 
