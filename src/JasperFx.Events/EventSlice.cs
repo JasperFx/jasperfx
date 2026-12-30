@@ -366,29 +366,26 @@ public class EventSlice<TDoc, TId>: IComparer<IEvent>, IEventSlice<TDoc>
         _events.AddRange(events);
     }
 
-    // marten#6544: in front of the event at its position, the place it would have in a page of that event alone
-    internal void InsertUpstreamEvent(IEvent e, long position)
-    {
-        var index = _events.FindIndex(x => x.Sequence >= position);
-        if (index >= 0)
-        {
-            _events.Insert(index, e);
-            return;
-        }
-
-        _events.Add(e);
-        _upstreamEventsAtTheEnd++;
-    }
-
     // marten#6550: a grouping puts events without a sequence first
     internal void PlaceDeletions(IReadOnlyDictionary<Guid, long> places)
     {
-        var deletions = _events.Where(x => x.Data is ProjectionDeleted && places.ContainsKey(x.Id)).ToArray();
-        if (deletions.Length == 0) return;
+        var deletions = new List<(IEvent Event, long Position)>();
+        foreach (var @event in _events)
+        {
+            if (@event.Data is ProjectionDeleted && places.TryGetValue(@event.Id, out var position))
+                deletions.Add((@event, position));
+        }
 
-        _events.RemoveAll(x => deletions.Contains(x));
-        foreach (var deletion in deletions.OrderBy(x => places[x.Id])) InsertUpstreamEvent(deletion, places[deletion.Id]);
+        if (deletions.Count == 0) return;
+
+        var moved = deletions.Select(x => x.Event).ToHashSet(ReferenceEqualityComparer.Instance);
+        _events.RemoveAll(moved.Contains);
+        PlaceUpstreamEvents(deletions);
     }
+
+    // marten#6544: in front of the event at its position, the place it would have in a page of that event alone
+    internal void PlaceUpstreamEvents(IEnumerable<(IEvent Event, long Position)> placed)
+        => _upstreamEventsAtTheEnd += EventRange.Place(_events, placed);
 
     private int _upstreamEventsAtTheEnd;
 

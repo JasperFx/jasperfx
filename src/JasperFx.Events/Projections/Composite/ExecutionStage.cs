@@ -126,14 +126,9 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
         if (deletions.Count > 0)
         {
             var places = range.DeletionPlaces.ToDictionary();
-            foreach (var (@event, position) in deletions.OrderBy(x => x.Position))
-            {
-                var index = range.Events.FindIndex(x => x.Sequence >= position);
-                range.Events.Insert(index < 0 ? range.Events.Count : index, @event);
-                places[@event.Id] = position;
-            }
-
+            foreach (var (@event, position) in deletions) places[@event.Id] = position;
             range.DeletionPlaces = places;
+            EventRange.Place(range.Events, deletions);
         }
 
         if (brief.Count > 0) range.BriefDeletions = [.. range.BriefDeletions, .. brief];

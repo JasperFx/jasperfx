@@ -45,11 +45,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
 
                 if (own != null && own.Slices.TryFind(slice.Id, out var others) && others.Count > 0)
                 {
-                    foreach (var @event in slice.Events())
-                    {
-                        others.InsertUpstreamEvent(@event,
-                            positions.TryGetValue(@event.Id, out var known) ? known.Position : range.SequenceCeiling);
-                    }
+                    others.PlaceUpstreamEvents(slice.Events().Select(x =>
+                        (x, positions.TryGetValue(x.Id, out var known) ? known.Position : range.SequenceCeiling)));
                 }
                 else
                 {

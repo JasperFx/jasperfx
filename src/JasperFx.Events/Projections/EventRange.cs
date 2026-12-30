@@ -245,6 +245,24 @@ public class EventRange
     // marten#6550: the same for the documents that this member deleted
     internal Dictionary<(string TenantId, object Identity), long> DeletedAt { get; } = new();
 
+    // Each one goes in front of the first event at or behind its position. One pass, since a page can hold thousands of them.
+    // Returns how many ended up behind every event.
+    internal static int Place(List<IEvent> events, IEnumerable<(IEvent Event, long Position)> placed)
+    {
+        var waiting = new Queue<(IEvent Event, long Position)>(placed.OrderBy(x => x.Position));
+        var all = new List<IEvent>(events.Count + waiting.Count);
+        foreach (var @event in events)
+        {
+            while (waiting.TryPeek(out var next) && next.Position <= @event.Sequence) all.Add(waiting.Dequeue().Event);
+            all.Add(@event);
+        }
+
+        all.AddRange(waiting.Select(x => x.Event));
+        events.Clear();
+        events.AddRange(all);
+        return waiting.Count;
+    }
+
     internal void AddGroup(object group) => _groups.Add(group);
 
     // On the range of a composite, not on its members' clones
