@@ -103,6 +103,22 @@ public class LiftedStoreExceptionTests
     }
 
     [Fact]
+    public void event_deserialization_failure_records_the_tenant_on_its_dead_letter()
+    {
+        // As the ApplyEventException path does: the tenant the store read from the row that failed
+        var ex = new EventDeserializationFailureException(42, "trip_started", new Exception("boom"))
+        {
+            TenantId = "tenant2"
+        };
+
+        ex.ToDeadLetterEvent(new ShardName("Trip")).TenantId.ShouldBe("tenant2");
+
+        // A store that didn't read the tenant leaves it unknown
+        new EventDeserializationFailureException(42, "trip_started", new Exception("boom"))
+            .ToDeadLetterEvent(new ShardName("Trip")).TenantId.ShouldBeNull();
+    }
+
+    [Fact]
     public void non_existent_stream_names_the_id()
     {
         var id = Guid.NewGuid();

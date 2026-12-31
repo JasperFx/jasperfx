@@ -116,6 +116,9 @@ public class EventDeserializationFailureException : Exception, IEventFailureCont
             ExceptionType = GetType().FullNameInCode(),
             ProjectionName = name.Name,
             ShardName = name.ShardKey,
+            // As the ApplyEventException path does, so per-tenant dead letter counts see this one too. Null when
+            // the store didn't read the row's tenant.
+            TenantId = TenantId,
             // marten#6541: so a rebuild or rewind of one version leaves the dead letters of the others alone
             ProjectionVersion = DeadLetterEvent.VersionOf(name)
         };
