@@ -62,4 +62,10 @@ public record SubscriptionExecutionRequest(
     /// The agent marks it with the first page it finishes.
     /// </summary>
     internal LiveStart? LiveStart { get; init; }
+
+    /// <summary>
+    /// marten#6551: the stored mark up to which this start raises no side effects, cleared by the agent once it has
+    /// committed past it.
+    /// </summary>
+    internal SilentReplay? SilentReplay { get; init; }
 }

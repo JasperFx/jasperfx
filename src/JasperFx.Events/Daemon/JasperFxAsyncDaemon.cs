@@ -505,10 +505,10 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
                 request = request with { StartingHighWater = highWaterMark };
             }
 
-            if (mode == ShardExecutionMode.Continuous &&
-                findLiveStart(agent.Name.Identity, position.Floor, highWaterMark, isMarkKnown) is { } liveStart)
+            if (mode == ShardExecutionMode.Continuous && !followInRebuildMode && !agent.Name.IsCopy)
             {
-                request = request with { LiveStart = liveStart, DisableOptimizedReplay = true };
+                request = await silentReplayAsync(agent, request, position.Floor, highWaterMark, isMarkKnown)
+                    .ConfigureAwait(false);
             }
 
             // jasperfx#598/#610: the blue/green side-effect gate is now armed ON the agent instead of
@@ -572,10 +572,84 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         return true;
     }
 
+    // marten#6551: a shard that starts at 0 beside events, a composite above all, goes through them in a replay that raises
+    // no side effects. That is right for events older than the shard, and only for them. The first start stores the mark
+    // up to which that holds, 0 when there were no events, so every later start, in any process and on any node, knows:
+    // below the mark the shard runs with its side effects off until it reaches it (the blue/green gate), and a shard
+    // that started before there were events never takes the silent replay. The agent clears the mark once it has
+    // committed past it, so that a shard rewound to 0 later replays silently, as before. A store without event-range
+    // marks falls back to what this process knows (marten#6538).
+    private async Task<SubscriptionExecutionRequest> silentReplayAsync(ISubscriptionAgent agent,
+        SubscriptionExecutionRequest request, long floor, long highWaterMark, bool isMarkKnown)
+    {
+        if (agent is not SubscriptionAgent { HasOptimizedReplay: true }) return request;
+
+        var key = EventRangeMarks.SilentReplayKey(agent.Name);
+        var tenantId = agent.Name.TenantId;
+
+        long? stored;
+        try
+        {
+            stored = await Database.FetchEventRangeMarkAsync(key, tenantId, _cancellation.Token).ConfigureAwait(false);
+        }
+        catch (NotSupportedException)
+        {
+            return findLiveStart(agent.Name.Identity, floor, highWaterMark, isMarkKnown) is { } liveStart
+                ? request with { LiveStart = liveStart, DisableOptimizedReplay = true }
+                : request;
+        }
+
+        var firstStart = false;
+        if (stored == null)
+        {
+            // Past its start already: it ran before there were marks, or it has committed past its mark
+            if (floor > 0 || !isMarkKnown) return request;
+
+            stored = await Database.TrySetEventRangeMarkAsync(key, tenantId, highWaterMark, _cancellation.Token)
+                .ConfigureAwait(false);
+            firstStart = true;
+        }
+
+        var mark = stored.Value;
+        if (floor > 0 && floor >= mark)
+        {
+            await clearSilentReplayAsync(key, tenantId).ConfigureAwait(false);
+            return request;
+        }
+
+        request = request with { SilentReplay = new SilentReplay(mark, () => clearSilentReplayAsync(key, tenantId)) };
+
+        // Started before there were events: everything in the store came while it was meant to run
+        if (mark == 0) return request with { DisableOptimizedReplay = true };
+
+        // The first start replays as it always did. A later one only keeps its side effects off up to the mark, so the
+        // events that came after it raise theirs.
+        if (firstStart) return request;
+
+        Logger.LogInformation(
+            "Projection shard {Name} started beside events up to {Mark} and is at {Floor}. It runs with side effects suppressed until {Mark}",
+            agent.Name.Identity, mark, floor, mark);
+
+        return request with { SideEffectGateMark = Math.Max(request.SideEffectGateMark, mark) };
+    }
+
+    private async Task clearSilentReplayAsync(string key, string? tenantId)
+    {
+        try
+        {
+            await Database.SetEventRangeMarkAsync(key, tenantId, null, _cancellation.Token).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            // The next start finds the shard past the mark and clears it then
+            Logger.LogWarning(e, "Could not clear the silent replay mark {Key}", key);
+        }
+    }
+
     // marten#6538: a composite that starts at 0 beside events replays them without side effects. That is right for events
     // older than the composite, and wrong for the first page of one that was running already and paused or stopped on it.
     // This daemon knows the difference as long as it lives. After a restart of the process, or on another node, a shard
-    // at 0 beside events is taken for a new one, as before.
+    // at 0 beside events is taken for a new one, as before. Only for a store without event-range marks (marten#6551).
     private LiveStart? findLiveStart(string identity, long floor, long highWaterMark, bool isMarkKnown)
     {
         if (floor == 0)
