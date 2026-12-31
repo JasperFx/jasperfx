@@ -32,6 +32,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // marten#6538: both from the request of the last StartAsync
     private bool _disableOptimizedReplay;
     private LiveStart? _liveStart;
+    private SilentReplay? _silentReplay;
 
     // The continuous-startup optimized rebuild running off the command loop (#4721), for tests that wait on it
     internal Task? ReplayTask => _replayTask;
@@ -91,6 +92,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             });
         };
     }
+
+    // marten#6551: whether a start at 0 beside events goes through them in a replay, which raises no side effects
+    internal bool HasOptimizedReplay => _execution.TryBuildReplayExecutor(out _);
 
     // Exposed so tests can assert how the daemon composed this agent's loader (jasperfx#494)
     internal IEventLoader Loader => _loader;
@@ -391,6 +395,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
 
         _disableOptimizedReplay = request.DisableOptimizedReplay;
         _liveStart = request.LiveStart;
+        _silentReplay = request.SilentReplay;
 
         // jasperfx#598/#610: arm the blue/green side-effect gate BEFORE the Start command is posted, so the
         // very first page the command loop loads is already clamped to the gate mark and already suppressed.
@@ -731,6 +736,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     {
         var now = _timeProvider.GetUtcNow();
         _liveStart?.MarkSuccess(processedCeiling);
+        _silentReplay?.MarkSuccess(processedCeiling);
         await _commandBlock.PostAsync(Command.Completed(processedCeiling));
         await _tracker.PublishAsync(stamp(new ShardState(Name, processedCeiling)
         {

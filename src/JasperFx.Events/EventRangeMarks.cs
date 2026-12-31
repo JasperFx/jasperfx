@@ -42,6 +42,18 @@ public static class EventRangeMarks
     }
 
     /// <summary>
+    ///     marten#6551: the key of the mark up to which a shard that starts beside events raises no side effects:
+    ///     <c>silent-replay:{shard identity}</c>, stored with the shard's tenant. It is 0 for a shard that started
+    ///     before there were events. The daemon writes it on the shard's first start and clears it once the shard has
+    ///     committed past it. A store that deletes the event data deletes these marks with it.
+    /// </summary>
+    public static string SilentReplayKey(ShardName shard)
+    {
+        ArgumentNullException.ThrowIfNull(shard);
+        return $"silent-replay:{shard.Identity}";
+    }
+
+    /// <summary>
     ///     The key of the cursor that goes with a ceiling's key: <c>{key}:cursor</c>.
     /// </summary>
     public static string CursorKey(string markKey)
