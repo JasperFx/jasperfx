@@ -119,12 +119,10 @@ public abstract class SliceIndexCarryOverCompliance<TFixture, TOperations, TQuer
         await StopDaemonAsync();
     }
 
-    // A daemon that never starts its shards: a started one runs the new version from the start before the rebuild, in a
-    // store that is quick enough, and that version then groups the old events by today's data and takes nothing over
     private async Task<bool> rebuildGoesByIdentityAsync(string projection = Tally)
     {
-        await StopDaemonAsync();
-        using var daemon = await EventStore.BuildProjectionDaemonAsync();
+        var daemon = await StartDaemonAsync();
+        await daemon.StopAllAsync();
         await daemon.RebuildProjectionAsync(projection, _timeout, Cancellation);
 
         var shard = EventStore.RegisteredShardNames().Single(x => x.Name == projection);
