@@ -84,6 +84,41 @@ public class the_switchover_command : CopiedTrips
     }
 
     [Fact]
+    public async Task who_asks_and_until_when()
+    {
+        await StartNodeAndMoveAsync(2);
+        (await run("Trips", "--start", "--caller", "ann")).ShouldBeTrue();
+        await WaitUntilReadyAsync();
+
+        (await run("Trips", "--when-ready", "--until", "2001-01-01T00:00Z")).ShouldBeFalse();
+        theView.Results.Single().Problems.Single().Code.ShouldBe(ProjectionCopyCodes.DeadlinePassed);
+
+        var until = DateTimeOffset.UtcNow.AddHours(1);
+        (await run("Trips", "--when-ready", "--until", until.ToString("O"), "--caller", "bob")).ShouldBeTrue();
+        await WaitForStateAsync(ProjectionCopyState.Switched);
+
+        (await run("Trips", "--status")).ShouldBeTrue();
+        var status = theView.Statuses.Single();
+        status.StartedBy.ShouldBe("ann");
+        status.SwitchModeSetBy.ShouldBe("bob");
+        status.WhenReadyUntil.ShouldBe(until);
+        ProjectionSwitchoverView.DescribeMode(status).ShouldStartWith($"The nodes switch when everything is ready, until {until:u}. Set by bob");
+
+        // In one step with the start
+        (await run("Trips", "--drop-old", "--yes")).ShouldBeTrue();
+        await WaitForStateAsync(null);
+        (await run("Trips", "--start", "--when-ready", "--until", "2001-01-01T00:00Z")).ShouldBeFalse();
+        theView.Results.Single().Problems.Single().Code.ShouldBe(ProjectionCopyCodes.DeadlinePassed);
+        (await RecordAsync()).ShouldBeNull();
+
+        var later = DateTimeOffset.UtcNow.AddHours(2);
+        (await run("Trips", "--start", "--when-ready", "--until", later.ToString("O"))).ShouldBeTrue();
+        (await RecordAsync())!.WhenReadyUntil.ShouldBe(later);
+        await WaitForStateAsync(ProjectionCopyState.Switched);
+        (await RecordAsync())!.SwitchedBy.ShouldNotBeNull();
+    }
+
+    [Fact]
     public async Task giving_up_asks_first()
     {
         await StartNodeAndMoveAsync(2);
@@ -209,6 +244,9 @@ public class the_switchover_command : CopiedTrips
     [InlineData("--tenant doesn't apply", "Trips", "--start", "--tenant", "t1")]
     [InlineData("no database 'other'", "Trips", "--start", "--database", "other")]
     [InlineData("version 7", "Trips", "--start", "--version", "7")]
+    [InlineData("--until goes with --when-ready", "Trips", "--hold", "--until", "2030-01-01T00:00Z")]
+    [InlineData("--until goes with --when-ready", "Trips", "--start", "--until", "2030-01-01T00:00Z")]
+    [InlineData("is not a time", "Trips", "--when-ready", "--until", "tomorrow")]
     public async Task what_it_does_not_understand_changes_nothing(string reason, params string[] args)
     {
         (await run(args)).ShouldBeFalse();

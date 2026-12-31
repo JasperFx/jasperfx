@@ -36,6 +36,7 @@ internal static class ProjectionSwitch
             SwitchRequestedBy = null,
             ReadySince = null,
             SwitchedAt = now,
+            SwitchedBy = record.SwitchRequestedBy,
             // Every node ran this definition, so it wrote into both sets of tables last
             RetiredDefinition = record.Definition,
             LastAttempt = record.ToAttempt(now, true)
@@ -48,6 +49,7 @@ internal static class ProjectionSwitch
             Direction = record.Direction,
             RequestedAt = record.SwitchRequestedAt ?? now,
             EndedAt = now,
+            RequestedBy = record.SwitchRequestedBy,
             Switched = switched
         };
 

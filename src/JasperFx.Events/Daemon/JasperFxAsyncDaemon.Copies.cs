@@ -918,6 +918,21 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         homes[0].ConsideredAt = snapshot.Now;
 
         var storage = _store.ProjectionCopyStorageFor(Database);
+
+        // The time for a switch by itself is up. The limit stays in the record, to say why it is held.
+        if (record is { SwitchMode: ProjectionSwitchMode.WhenReady, WhenReadyUntil: { } until } && until <= snapshot.Now)
+        {
+            if (await storage.TryUpdateAsync(record with { SwitchMode = ProjectionSwitchMode.Held }, token)
+                    .ConfigureAwait(false))
+            {
+                Logger.LogInformation(
+                    "The switchover of projection {ProjectionName} in database {DatabaseIdentifier} waits for a person again: the nodes could switch by themselves only until {Until}",
+                    record.ProjectionName, Database.Identifier, until);
+            }
+
+            homes[0].ConsideredAt = default;
+            return CopyPolling.Active;
+        }
         var shards = await ProjectionCopyReadiness.ReadShardsAsync(Database, record, snapshot, token)
             .ConfigureAwait(false);
         var isReady = ProjectionCopyReadiness.NotReady(record, shards, snapshot.Now).Count == 0;
@@ -937,7 +952,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         if (!isReady) return CopyPolling.Active;
 
-        var isAutomatic = record.SwitchMode == ProjectionSwitchMode.WhenReady;
+        var isAutomatic = record.SwitchesByItselfAt(snapshot.Now);
         if (record.LastComparison == null || (isAutomatic && record.NeedsComparison(snapshot.Now)))
         {
             compareDocuments(storage, record);
@@ -960,7 +975,15 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var against = check.Ok ? check.Notices.Where(x => x.NeedsPerson).ToArray() : check.Problems.ToArray();
         if (against.Length == 0)
         {
-            await storage.TryUpdateAsync(record.Begin(snapshot.Now, CopyNode), token).ConfigureAwait(false);
+            // The checks took a while. The time limit is compared with the database's clock once more, and the write
+            // only goes through if nobody changed the record since: a person who holds it, or a later limit.
+            var latest = await fetchCopiesAsync(token).ConfigureAwait(false);
+            var current = latest.Find(record.ProjectionName, record.Version);
+            if (current?.Revision == record.Revision && current.SwitchesByItselfAt(latest.Now))
+            {
+                await storage.TryUpdateAsync(current.Begin(latest.Now, CopyNode), token).ConfigureAwait(false);
+            }
+
             return TimeSpan.Zero;
         }
 

@@ -106,6 +106,18 @@ public class when_a_copy_is_ready
             .ShouldBe("The copy is 10 events behind, and 9 is the most for a switch. It was 10 events behind 6 minutes ago, so it isn't catching up.");
 
     [Fact]
+    public async Task whether_it_catches_up_is_seen_by_the_node_that_runs_it()
+    {
+        // The rows say 10, and the node, whose copy has not seen its last commit yet, 12
+        var message = await gapMessageAsync(x => x with
+        {
+            CopyPosition = 38, EarlierGap = 11, EarlierGapAt = Now.AddMinutes(-5)
+        });
+        message.ShouldEndWith("It was 11 events behind 5 minutes ago, so it isn't catching up.");
+        (await readAsync()).Single(x => x.Tenant == "blue").IsCatchingUp.ShouldBe(false);
+    }
+
+    [Fact]
     public async Task a_copy_without_time_to_catch_up()
         => (await gapMessageAsync(x => x with { EarlierGap = 8, EarlierGapAt = Now.AddMinutes(-5), LiveGap = 4386 }))
             .ShouldEndWith("so it isn't catching up. The live shard itself is 4386 events behind the last one, so there is no time to spare for the copy. It catches up when fewer events are appended.");

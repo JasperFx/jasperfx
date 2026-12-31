@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using JasperFx.Core;
 using JasperFx.Events.Projections.Switchovers;
@@ -113,6 +114,19 @@ public class ProjectionSwitchoverController
         if (actions == 0) return $"Say what to do, with one of {Actions}.";
         if (actions > 1) return $"One action at a time. Use only one of {Actions}.";
 
+        if (input.UntilFlag.IsNotEmpty())
+        {
+            if (!input.WhenReadyFlag)
+            {
+                return "--until goes with --when-ready: it is the time until which the nodes may switch by themselves.";
+            }
+
+            if (until(input) == null)
+            {
+                return $"'{input.UntilFlag}' is not a time. Give it as 2027-01-04T06:00-06:00, or without the offset in this machine's time zone.";
+            }
+        }
+
         if (input.RemoveProtectionFlag && (input.ProjectionFlag.IsNotEmpty() || input.VersionFlag != null))
         {
             return "The protection is for all projections of a database, so --remove-protection takes no projection and no --version. Use --database to name one database.";
@@ -127,6 +141,11 @@ public class ProjectionSwitchoverController
             ? "A switchover is for all tenants of a database, so --tenant doesn't apply. Use --database to name one database."
             : null;
     }
+
+    private static DateTimeOffset? until(ProjectionInput input)
+        => DateTimeOffset.TryParse(input.UntilFlag, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var time)
+            ? time
+            : null;
 
     private static string? questionFor(ProjectionInput input)
     {
@@ -151,18 +170,20 @@ public class ProjectionSwitchoverController
         var database = input.DatabaseFlag.IsEmpty() ? null : input.DatabaseFlag;
         ProjectionSwitchMode? mode = input.WhenReadyFlag ? ProjectionSwitchMode.WhenReady
             : input.HoldFlag ? ProjectionSwitchMode.Held : null;
+        var caller = input.CallerFlag.IsEmpty() ? null : input.CallerFlag;
 
         return input switch
         {
             { StartFlag: true } => switchovers.StartAsync(name,
-                mode == null ? null : store.DefaultSwitchoverOptions.With(mode.Value), version, database, token),
-            { SwitchFlag: true } => switchovers.SwitchAsync(name, version, database, token),
-            { BackFlag: true } => switchovers.SwitchBackAsync(name, version, database, token),
+                store.DefaultSwitchoverOptions.With(mode ?? store.DefaultSwitchoverOptions.SwitchMode, caller, until(input)),
+                version, database, token),
+            { SwitchFlag: true } => switchovers.SwitchAsync(name, version, database, caller, token),
+            { BackFlag: true } => switchovers.SwitchBackAsync(name, version, database, caller, token),
             { AbandonFlag: true } => switchovers.AbandonAsync(name, version, database, token),
             { DropOldFlag: true } => switchovers.DropRetiredAsync(name, version, database, token),
             { AcceptFlag: true } => switchovers.AcceptDefinitionAsync(name, version, database, token),
             { CompareFlag: true } => switchovers.CompareDocumentsAsync(name, version, database, token),
-            _ => switchovers.SetSwitchModeAsync(name, mode!.Value, version, database, token)
+            _ => switchovers.SetSwitchModeAsync(name, mode!.Value, version, database, until(input), caller, token)
         };
     }
 
@@ -240,7 +261,11 @@ internal class ProjectionSwitchoverView : IProjectionSwitchoverView
             AnsiConsole.MarkupLine(
                 $"[bold]{Markup.Escape(status.ProjectionName)}[/] (version {status.Version}) in {Markup.Escape(status.Database)}: {Describe(status)}");
             AnsiConsole.MarkupLine(
-                $"  Started {status.StartedAt:u} by {Markup.Escape(status.StartedBy ?? "unknown")}. {(status.SwitchMode == ProjectionSwitchMode.Held ? "The switch waits for --switch." : "The nodes switch when everything is ready.")}");
+                $"  Started {status.StartedAt:u} by {Markup.Escape(status.StartedBy ?? "unknown")}. {Markup.Escape(DescribeMode(status))}");
+            if (status.SwitchedAt != null && status.SwitchedBy != null)
+            {
+                AnsiConsole.MarkupLine($"  Switched {status.SwitchedAt:u} as asked by {Markup.Escape(status.SwitchedBy)}.");
+            }
 
             if (status.State == ProjectionCopyState.Building) write("Not ready", status.NotReady, "yellow");
             write("Notice", status.Notices, "yellow");
@@ -269,6 +294,20 @@ internal class ProjectionSwitchoverView : IProjectionSwitchoverView
 
             AnsiConsole.WriteLine();
         }
+    }
+
+    internal static string DescribeMode(ProjectionSwitchoverStatus status)
+    {
+        var setBy = status.SwitchModeSetBy == null ? "" : $" Set by {status.SwitchModeSetBy} at {status.SwitchModeSetAt:u}.";
+        return status switch
+        {
+            { SwitchMode: ProjectionSwitchMode.WhenReady, WhenReadyUntil: { } until } =>
+                $"The nodes switch when everything is ready, until {until:u}.{setBy}",
+            { SwitchMode: ProjectionSwitchMode.WhenReady } => $"The nodes switch when everything is ready.{setBy}",
+            { WhenReadyUntil: { } passed } =>
+                $"The switch waits for --switch. The nodes could switch by themselves until {passed:u}.{setBy}",
+            _ => $"The switch waits for --switch.{setBy}"
+        };
     }
 
     internal static string Describe(ProjectionSwitchoverStatus status) => status switch

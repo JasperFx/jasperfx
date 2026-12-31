@@ -59,6 +59,8 @@ public sealed class ProjectionSwitchovers
             if (unsupportedReason(target) is { } unsupported) return failed(unsupported);
 
             var snapshot = await storage.FetchAsync(token).ConfigureAwait(false);
+            if (options.WhenReadyUntil <= snapshot.Now) return failed(deadlinePassed(options.WhenReadyUntil.Value, snapshot.Now));
+
             var record = new ProjectionCopyRecord
             {
                 ProjectionName = target.Name,
@@ -67,13 +69,16 @@ public sealed class ProjectionSwitchovers
                 State = ProjectionCopyState.Building,
                 Direction = ProjectionCopyDirection.Forward,
                 SwitchMode = options.SwitchMode,
+                WhenReadyUntil = options.WhenReadyUntil,
                 MaxGap = options.MaxGap,
                 CatchUpTimeout = options.CatchUpTimeout,
                 SwitchTimeout = options.SwitchTimeout,
                 CompareDocumentsAge = options.CompareDocumentsAge,
                 CompareDocumentsTimeout = options.CompareDocumentsTimeout,
                 StartedAt = snapshot.Now,
-                StartedBy = Caller,
+                StartedBy = by(options.Caller),
+                SwitchModeSetBy = by(options.Caller),
+                SwitchModeSetAt = snapshot.Now,
                 Definition = target.Definition?.ToJson(),
                 Members = target.Members
             };
@@ -163,32 +168,69 @@ public sealed class ProjectionSwitchovers
     ///     takes, let the copy catch up to exactly where they stopped, and exchange the tables. When anything is not
     ///     right the live shards go on as if nothing had happened, and the result has every reason.
     /// </summary>
+    /// <param name="caller">Who asks, for the status. The machine and process when null.</param>
     public Task<IReadOnlyList<ProjectionSwitchoverResult>> SwitchAsync(string projectionName, uint? version = null,
-        string? databaseIdentifier = null, CancellationToken token = default)
+        string? databaseIdentifier = null, string? caller = null, CancellationToken token = default)
     {
         var target = findProjection(projectionName, version);
         return forEachDatabaseAsync(target, databaseIdentifier,
-            (database, storage) => switchAsync(target, database, storage, token), token);
+            (database, storage) => switchAsync(target, database, storage, by(caller), token), token);
     }
 
     /// <summary>
-    ///     Who starts the switch from now on.
+    ///     Who starts the switch from now on. A switch that is under way goes on either way.
     /// </summary>
+    /// <param name="until">
+    ///     Only with <see cref="ProjectionSwitchMode.WhenReady" />: the nodes begin a switch by themselves only before this
+    ///     time, by the database's clock, and after it the mode is <see cref="ProjectionSwitchMode.Held" /> again. Null
+    ///     for no limit.
+    /// </param>
+    /// <param name="caller">Who asks, for the status. The machine and process when null.</param>
     public Task<IReadOnlyList<ProjectionSwitchoverResult>> SetSwitchModeAsync(string projectionName,
         ProjectionSwitchMode mode, uint? version = null, string? databaseIdentifier = null,
-        CancellationToken token = default)
-        => changeAsync(projectionName, version, databaseIdentifier,
-            (record, _, _) => record.State is ProjectionCopyState.Building or ProjectionCopyState.Switching
-                ? record with { SwitchMode = mode }
-                : null, token);
+        DateTimeOffset? until = null, string? caller = null, CancellationToken token = default)
+    {
+        if (until != null && mode != ProjectionSwitchMode.WhenReady)
+        {
+            throw new ArgumentException($"Only {nameof(ProjectionSwitchMode.WhenReady)} can have a time limit.",
+                nameof(until));
+        }
+
+        var target = findProjection(projectionName, version);
+        return forEachDatabaseAsync(target, databaseIdentifier, async (_, storage) =>
+        {
+            DateTimeOffset? passedAt = null;
+            var changed = await updateAsync(target, storage, (record, snapshot, _) =>
+            {
+                if (record.State is not (ProjectionCopyState.Building or ProjectionCopyState.Switching)) return null;
+                if (until <= snapshot.Now)
+                {
+                    passedAt = snapshot.Now;
+                    return record;
+                }
+
+                passedAt = null;
+                return record with
+                {
+                    SwitchMode = mode,
+                    WhenReadyUntil = until,
+                    SwitchModeSetBy = by(caller),
+                    SwitchModeSetAt = snapshot.Now
+                };
+            }, token).ConfigureAwait(false);
+
+            return passedAt is { } now ? failed(deadlinePassed(until!.Value, now)) : changed;
+        }, token);
+    }
 
     /// <summary>
     ///     Go back to the tables that a switch retired. They catch up first, with the code that is deployed now and
     ///     without side effects, and then the nodes switch by themselves. Waits for that, which can take long when the
     ///     switch was long ago. The nodes go on when the wait is cancelled.
     /// </summary>
+    /// <param name="caller">Who asks, for the status. The machine and process when null.</param>
     public Task<IReadOnlyList<ProjectionSwitchoverResult>> SwitchBackAsync(string projectionName, uint? version = null,
-        string? databaseIdentifier = null, CancellationToken token = default)
+        string? databaseIdentifier = null, string? caller = null, CancellationToken token = default)
     {
         var target = findProjection(projectionName, version);
         return forEachDatabaseAsync(target, databaseIdentifier, async (database, storage) =>
@@ -198,7 +240,17 @@ public sealed class ProjectionSwitchovers
                 target.WithMembers().Select(x => x.Name), token).ConfigureAwait(false);
             var begun = await updateAsync(target, storage, (record, snapshot, _) =>
             {
-                if (isGoingBack(record)) return record with { SwitchMode = ProjectionSwitchMode.WhenReady };
+                if (isGoingBack(record))
+                {
+                    return record with
+                    {
+                        SwitchMode = ProjectionSwitchMode.WhenReady,
+                        WhenReadyUntil = null,
+                        SwitchModeSetBy = by(caller),
+                        SwitchModeSetAt = snapshot.Now
+                    };
+                }
+
                 if (record is not { State: ProjectionCopyState.Switched, Direction: ProjectionCopyDirection.Forward })
                 {
                     return null;
@@ -215,8 +267,11 @@ public sealed class ProjectionSwitchovers
                     State = ProjectionCopyState.Building,
                     Direction = ProjectionCopyDirection.Back,
                     SwitchMode = ProjectionSwitchMode.WhenReady,
+                    WhenReadyUntil = null,
+                    SwitchModeSetBy = by(caller),
+                    SwitchModeSetAt = snapshot.Now,
                     StartedAt = snapshot.Now,
-                    StartedBy = Caller,
+                    StartedBy = by(caller),
                     ReadySince = null,
                     LastAttempt = null,
                     LastComparison = null,
@@ -384,8 +439,14 @@ public sealed class ProjectionSwitchovers
 
     private static string Caller => $"{System.Environment.MachineName}/{System.Environment.ProcessId}";
 
+    private static ProjectionCopyProblem deadlinePassed(DateTimeOffset until, DateTimeOffset now)
+        => new(ProjectionCopyCodes.DeadlinePassed,
+            $"{until:u} has passed already: it is {now:u} by the database's clock. Nothing was changed.");
+
+    private static string by(string? caller) => string.IsNullOrWhiteSpace(caller) ? Caller : caller.Trim();
+
     private async Task<Outcome> switchAsync(Target target, IEventDatabase database, IProjectionCopyStorage storage,
-        CancellationToken token)
+        string caller, CancellationToken token)
     {
         // Everything that can be known before the live shards are held
         var snapshot = await storage.FetchAsync(token).ConfigureAwait(false);
@@ -410,10 +471,10 @@ public sealed class ProjectionSwitchovers
                 return failed(wrongState(snapshot.Find(target.Name, target.Version) ?? record));
             }
 
-            return await switchAsync(target, database, storage, token).ConfigureAwait(false);
+            return await switchAsync(target, database, storage, caller, token).ConfigureAwait(false);
         }
 
-        var switching = record.Begin(snapshot.Now, Caller);
+        var switching = record.Begin(snapshot.Now, caller);
         if (!await storage.TryUpdateAsync(switching, token).ConfigureAwait(false))
         {
             // Often only ReadySince. Whoever changed it, the next look is a fresh one.
@@ -423,7 +484,7 @@ public sealed class ProjectionSwitchovers
                 return failed(now == null ? noCopy(target) : wrongState(now));
             }
 
-            return await switchAsync(target, database, storage, token).ConfigureAwait(false);
+            return await switchAsync(target, database, storage, caller, token).ConfigureAwait(false);
         }
 
         database.Tracker.MarkCopiesChanged();
@@ -486,16 +547,6 @@ public sealed class ProjectionSwitchovers
         }, token);
     }
 
-    private Task<IReadOnlyList<ProjectionSwitchoverResult>> changeAsync(string projectionName, uint? version,
-        string? databaseIdentifier,
-        Func<ProjectionCopyRecord, ProjectionCopySnapshot, Target, ProjectionCopyRecord?> change,
-        CancellationToken token)
-    {
-        var target = findProjection(projectionName, version);
-        return forEachDatabaseAsync(target, databaseIdentifier,
-            (_, storage) => updateAsync(target, storage, change, token), token);
-    }
-
     // The change is worked out again whenever somebody else changed the record in between
     private static async Task<Outcome> updateAsync(Target target, IProjectionCopyStorage storage,
         Func<ProjectionCopyRecord, ProjectionCopySnapshot, Target, ProjectionCopyRecord?> change,
@@ -541,6 +592,10 @@ public sealed class ProjectionSwitchovers
             StartedAt = record.StartedAt,
             StartedBy = record.StartedBy,
             SwitchedAt = record.SwitchedAt,
+            SwitchedBy = record.SwitchedBy,
+            SwitchModeSetBy = record.SwitchModeSetBy,
+            SwitchModeSetAt = record.SwitchModeSetAt,
+            WhenReadyUntil = record.WhenReadyUntil,
             LastAttempt = record.LastAttempt,
             LastComparison = record.LastComparison,
             Shards = shards,
