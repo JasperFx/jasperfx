@@ -118,6 +118,14 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         {
             var brief = new List<(EventSlice<TDoc, TId> Slice, IReadOnlyList<(IEvent Event, long Position)> Events)>();
             var deleted = new List<(EventSlice<TDoc, TId> Slice, IReadOnlyList<(IEvent Event, long Position)> Events)>();
+            var back = new List<(EventSlice<TDoc, TId> Slice, IReadOnlyList<(IEvent Event, long Position)> Events)>();
+            foreach (var slice in group.Slices.Where(x => x.Snapshot != null && x.Count > 0))
+            {
+                // marten#6552: it exists after the page, and may have been deleted and made again in it
+                var events = withPositions(slice.Events(), heard, range.DeletionPlaces);
+                if (events.Any(x => x.Position != events[0].Position)) back.Add((slice, events));
+            }
+
             foreach (var slice in group.Slices.Where(x => x.Snapshot == null && x.Count > 0))
             {
                 var events = withPositions(slice.Events(), heard, range.DeletionPlaces);
@@ -136,7 +144,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 }
             }
 
-            if (brief.Count == 0 && deleted.Count == 0) continue;
+            if (brief.Count == 0 && deleted.Count == 0 && back.Count == 0) continue;
 
             TQuerySession session = batch.SessionForTenant(group.TenantId);
             var storage = await batch.SessionForTenant(group.TenantId)
@@ -151,11 +159,27 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 }
             }
 
-            if (deleted.Count == 0) continue;
+            if (deleted.Count == 0 && back.Count == 0) continue;
 
             // As they were before this page. The fold may have changed the ones it had, and the batch isn't written yet.
-            var before = await storage.LoadManyAsync(deleted.Select(x => x.Slice.Id).ToArray(), cancellation)
+            var before = await storage.LoadManyAsync(deleted.Concat(back).Select(x => x.Slice.Id).ToArray(), cancellation)
                 .ConfigureAwait(false);
+
+            // marten#6552: a document that was deleted and made again in the page. The later stages get the deletion where
+            // its event stands and the update behind it, as they would with a page that ends between the two. Stored or
+            // not: a page that holds the whole story must give what pages that cut it give.
+            foreach (var (slice, events) in back)
+            {
+                var wasStored = before.TryGetValue(slice.Id, out var stored);
+                var life = await findLifeAsync(slice, events, wasStored ? stored : default).ConfigureAwait(false);
+                if (life is { ExistsSince: not null, DeletedAt: > 0 and var position })
+                {
+                    range.CameBack.Add(new DocumentThatCameBack(new ProjectionDeleted<TDoc, TId>(slice.Id, group.TenantId),
+                        group.TenantId, slice.Id!, position, wasStored, typeof(Updated<TDoc>)));
+                }
+            }
+
+            if (deleted.Count == 0) continue;
             foreach (var (slice, events) in deleted)
             {
                 if (!before.TryGetValue(slice.Id, out var snapshot)) continue;

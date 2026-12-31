@@ -372,7 +372,8 @@ public class EventSlice<TDoc, TId>: IComparer<IEvent>, IEventSlice<TDoc>
         var deletions = new List<(IEvent Event, long Position)>();
         foreach (var @event in _events)
         {
-            if (@event.Data is ProjectionDeleted && places.TryGetValue(@event.Id, out var position))
+            // marten#6552: and the update of a document that came back, which goes behind its deletion
+            if (@event.Data is ProjectionDeleted or IUpdatedEntity && places.TryGetValue(@event.Id, out var position))
                 deletions.Add((@event, position));
         }
 
@@ -380,12 +381,22 @@ public class EventSlice<TDoc, TId>: IComparer<IEvent>, IEventSlice<TDoc>
 
         var moved = deletions.Select(x => x.Event).ToHashSet(ReferenceEqualityComparer.Instance);
         _events.RemoveAll(moved.Contains);
+
         PlaceUpstreamEvents(deletions);
     }
 
     // marten#6544: in front of the event at its position, the place it would have in a page of that event alone
     internal void PlaceUpstreamEvents(IEnumerable<(IEvent Event, long Position)> placed)
-        => _upstreamEventsAtTheEnd += EventRange.Place(_events, placed);
+    {
+        var all = placed.ToArray();
+        _upstreamEventsAtTheEnd += EventRange.Place(_events, all, _placedAt);
+
+        // marten#6552: where those stand, so that what is placed later goes in front of or behind them
+        _placedAt ??= new Dictionary<IEvent, long>(ReferenceEqualityComparer.Instance);
+        foreach (var (@event, position) in all) _placedAt[@event] = position;
+    }
+
+    private Dictionary<IEvent, long>? _placedAt;
 
     private int _upstreamEventsAtTheEnd;
 
