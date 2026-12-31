@@ -61,6 +61,12 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
     internal bool KeepsUnchangedMembers => KeepUnchangedMembers && Stages.Count(x => x.Projections.Count > 0) <= 1;
 
     /// <summary>
+    /// jasperfx#1569: <see cref="KeepUnchangedMembers" /> is on and applies, because this composite has a single stage.
+    /// For a store's <see cref="IEventStore.KeepsUnchangedMembersOf" />, on a store whose rebuilds keep such members.
+    /// </summary>
+    public bool KeepUnchangedMembersApplies => KeepsUnchangedMembers;
+
+    /// <summary>
     /// jasperfx#684: the members a rebuild of this composite has to tear down, documents and progression rows both. That
     /// is every member, unless <see cref="KeepUnchangedMembers" /> applies, in which case a member whose progression row
     /// for its current version is ahead of the composite's own row is left out: it changed neither version nor code since

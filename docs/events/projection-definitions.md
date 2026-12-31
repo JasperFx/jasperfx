@@ -213,6 +213,106 @@ reports = await store.CompositeKeepReportsAsync(databaseIdentifier: null, token)
 
 An event store that doesn't record definitions throws a `NotSupportedException` from `CompositeKeepReportsAsync()`. One that keeps the documents of some projections outside its own tables overrides `CompositeKeepReports()` and passes the reason as `whyNot` to `CompositeKeepReport.ForAll()`.
 
+## For a monitoring tool <Badge type="tip" text="3.44" />
+
+A console such as CritterWatch reads the recorded definitions and the unfinished rebuilds by identity through
+`IEventStore` alone, without knowing the store. Each read has a property to ask first, which touches no database:
+
+| Ask first | Then read | A store that answers false |
+|---|---|---|
+| `TracksProjectionDefinitions` | `FetchRecordedProjectionDefinitionsAsync(databaseIdentifier, token)` | Show it as "not tracked". The read throws a `NotSupportedException` |
+| `SupportsRebuildByIdentity` | `FetchUnfinishedRebuildsByIdentityAsync(databaseIdentifier, token)` | It has no rebuilds by identity. The read throws a `NotSupportedException` |
+
+Pass `null` for every database of the store, or one `IEventDatabase.Identifier`. An identifier that no database has is
+refused with an `ArgumentException` that lists the others. Both only read.
+
+### The recorded definitions
+
+<!-- snippet: sample_fetch_recorded_projection_definitions -->
+<a id='snippet-sample_fetch_recorded_projection_definitions'></a>
+```cs
+if (events.TracksProjectionDefinitions)
+{
+    foreach (var recorded in await events.FetchRecordedProjectionDefinitionsAsync(null, Cancellation))
+    {
+        foreach (var definition in recorded.Definitions)
+        {
+            Console.WriteLine($"{recorded.DatabaseIdentifier} {definition.Name} v{definition.Version}: " +
+                              (definition.IsMixed ? definition.Change!.AnswerLabel : "unchanged"));
+
+            foreach (var member in definition.Members)
+            {
+                Console.WriteLine($"  {member.Name}: {member.Documents}");
+            }
+        }
+
+        // Registered here, and not started in that database since it began to record definitions
+        foreach (var key in recorded.NotRecorded) Console.WriteLine($"  not recorded: {key.Name} v{key.Version}");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/InMemoryEventStoreTests/monitoring_definitions_and_unfinished_rebuilds.cs#L69-L91' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_fetch_recorded_projection_definitions' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+You get one `DatabaseProjectionDefinitions` for each database:
+
+- `Definitions` holds a `RecordedProjectionDefinition` for each name and version the database has recorded: the
+  definitions `Clean`, `Current` and `History`, when each was stored, and `IsMixed`.
+- `NotRecorded` lists the projections of this build that the database has no definition of yet.
+
+For a mixed projection, `Change` says what changed, as values, so nobody has to read text:
+
+| Member | Meaning |
+|---|---|
+| `Answer`, `AnswerLabel` | What the change needs: `Nothing`, `Unknown`, `BackfillMember`, `Refold` or `NewVersion`, and its label |
+| `Caveat` | The answer, why, and how far to trust it |
+| `Recommendation` | What to do about it, in one line |
+| `Changes` | Each component that differs, with its key, its values before and after, and what it needs |
+| `Notes`, `CodeCompared` | What was not compared, and why |
+| `Members` | For a composite, the same for each member that changed |
+
+For a composite, `Members` has an entry for each member: whether its definition changed since the composite's
+documents were last fully built (`IsMixed`), and what became of its documents when the composite got the version it
+has (`Documents`):
+
+| `Documents` | Meaning |
+|---|---|
+| `New` | The database has no earlier version of the composite, or the member wasn't in it |
+| `Rebuilt` | The member was rebuilt with the composite |
+| `Kept` | The member is the same as in the earlier version, and the store let it keep its documents |
+
+`Kept` is told from the recorded definitions and from `IEventStore.KeepsUnchangedMembersOf(composite)`, nothing looks
+at the tables. A store that rebuilds every member with its composite, as Marten 10.8 does, reports every member as
+`Rebuilt`.
+
+### Unfinished rebuilds by identity
+
+<!-- snippet: sample_fetch_unfinished_rebuilds_by_identity -->
+<a id='snippet-sample_fetch_unfinished_rebuilds_by_identity'></a>
+```cs
+if (events.SupportsRebuildByIdentity)
+{
+    foreach (var rebuild in await events.FetchUnfinishedRebuildsByIdentityAsync(null, Cancellation))
+    {
+        Console.WriteLine($"{rebuild.DatabaseIdentifier} {rebuild.ProjectionName} v{rebuild.Version} " +
+                          $"({rebuild.IdentitySource}): {rebuild.Status.State}, " +
+                          $"{rebuild.Status.Completed} of {rebuild.Status.Total} done, {rebuild.Status.Failed} failed");
+    }
+}
+```
+<sup><a href='https://github.com/JasperFx/jasperfx/blob/master/src/InMemoryEventStoreTests/monitoring_definitions_and_unfinished_rebuilds.cs#L172-L184' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_fetch_unfinished_rebuilds_by_identity' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
+Each `UnfinishedRebuildByIdentity` is one projection that started a rebuild by identity and didn't finish it, abandoned
+ones included. It has the database, the projection's name and version, the tenant of the shard under tenant-partitioned
+events, the composite it is a member of, and how it finds the events of an identity (`IdentitySource`, null when no
+projection of this build has that name). `Status` is how far it is: its state, how many identities were queued, done
+and failed, when it started and when its last page was written, for all tenants together.
+`IEventDatabase.ReadRebuildByIdentityPlansAsync(shard)` has each tenant's.
+
+A shard with an unfinished rebuild doesn't start until the rebuild is resumed or started again. See
+[rebuilding by identity](/events/rebuilding-by-identity).
+
 ## The lock file
 
 The file is JSON, written the same way on every machine: keys in order, one component per line, line feeds.
@@ -407,6 +507,14 @@ var toStore = evaluation.ToStore;
 - When the comparison answers `Unknown`, nothing says that the documents are a mix. `ToStore` then holds the running definition as the clean one. Report it once, and don't refuse the projection for it.
 - After a change without a version bump the documents are a mix of two definitions (`IsMixed`). That stays so until a rebuild of the projection finishes or somebody accepts it, and the store then calls `Accept()`.
 - `Superseded` means this node runs a definition that another node has already replaced. It is reported and nothing is refused.
+
+**For a monitoring tool.** A store that records definitions answers `TracksProjectionDefinitions` with true, and its
+databases implement `IEventDatabase.ReadRecordedProjectionDefinitionsAsync()`, without the members:
+`FetchRecordedProjectionDefinitionsAsync()` fills them in with `RecordedProjectionDefinition.WithMembers()`. A store
+that lets unchanged members of a composite keep their documents overrides `KeepsUnchangedMembersOf()`. For the rebuilds,
+the databases implement `IEventDatabase.ReadUnfinishedRebuildsByIdentityAsync()`, one status for each shard that isn't
+completed, by the rules of `RebuildByIdentityStatus.RollUp()`. A store built on `IEventStore<TOperations, TQuerySession>`
+gets the identity source and the composite of each from its shards. Neither read may create or migrate anything.
 
 **The daemon's steps.** Three members let a store act at the right moments. All have a default, so a store that doesn't track definitions implements none of them.
 
