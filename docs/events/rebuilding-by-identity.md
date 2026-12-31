@@ -227,7 +227,7 @@ Always with a reason that names the member, before anything is removed:
 - A member declares that it reads documents of its own type, of its own stage or of a later stage.
 - A member uses documents of an earlier stage and doesn't declare `UpstreamStateIsEnough`.
 - `KeepUnchangedMembers` is on.
-- The stages were registered in another order than that of their numbers, such as stage 3 before stage 2. They run in the order of registration, and the daemon logs a warning.
+- The stages were registered in another order than that of their numbers, such as stage 3 before stage 2. They run in the order of registration, and the daemon logs a warning. Since 3.45, `composite.RunStagesInNumberOrder = true` runs them in the order of their numbers instead, and that is no reason to go by sequence any more. It's off by default and becomes the default in the next major version.
 
 ### When a declaration is wrong
 

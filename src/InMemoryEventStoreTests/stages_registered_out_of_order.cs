@@ -1,6 +1,7 @@
 using JasperFx.Events.Daemon;
 using JasperFx.Events.InMemory;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Definitions;
 using Microsoft.Extensions.Logging;
 using Shouldly;
 
@@ -8,7 +9,8 @@ namespace InMemoryEventStoreTests;
 
 /// <summary>
 /// jasperfx#1573: a composite runs its stages in the order they were registered in. An application may count on that, so it
-/// stays until the next major version, with a warning, and such a composite isn't rebuilt by identity.
+/// stays until the next major version, with a warning, and such a composite isn't rebuilt by identity. jasperfx#1580:
+/// unless it runs them in the order of their numbers with RunStagesInNumberOrder.
 /// </summary>
 public class stages_registered_out_of_order : IAsyncLifetime
 {
@@ -117,6 +119,75 @@ public class stages_registered_out_of_order : IAsyncLifetime
         await theDaemon.RebuildProjectionAsync("Shop", Timeout, Cancellation);
 
         (await theCustomerAsync()).Orders[theOrder].ShouldBe(10);
+    }
+
+    // jasperfx#1580: the stages run in the order of their numbers, the default of the next major version
+    [Fact]
+    public async Task with_run_stages_in_number_order_the_lower_stage_runs_first()
+    {
+        ordersFirst.RunStagesInNumberOrder = true;
+        await runAsync(ordersFirst);
+
+        var customer = await theCustomerAsync();
+        customer.Name.ShouldBe("One");
+        customer.Orders.ShouldBeEmpty();
+        ordersFirst.StagesRunOutOfOrder().ShouldBeNull();
+        theLog.Warnings.ShouldNotContain(x => x.Contains("order of their numbers"));
+    }
+
+    [Fact]
+    public async Task with_run_stages_in_number_order_the_order_is_no_reason_to_rebuild_by_sequence()
+    {
+        ordersFirst.RunStagesInNumberOrder = true;
+        await runAsync(ordersFirst);
+
+        var decision = RebuildStrategyDecision.For(ordersFirst.Options, ordersFirst, theStore);
+        decision.FellBack.ShouldBeFalse(decision.Reason);
+        decision.Effective.ShouldBe(RebuildStrategy.ByIdentity);
+
+        await theDaemon.RebuildProjectionAsync("Shop", Timeout, Cancellation);
+        (await theCustomerAsync()).Orders.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void the_setting_can_be_turned_off_again_before_the_composite_runs()
+    {
+        ordersFirst.RunStagesInNumberOrder = true;
+        ordersFirst.RunStagesInNumberOrder = false;
+
+        ordersFirst.StagesRunOutOfOrder().ShouldBe([3, 2]);
+    }
+
+    [Fact]
+    public void a_stage_registered_after_the_setting_goes_in_its_place()
+    {
+        var composite = new InMemoryComposite("Shop") { RunStagesInNumberOrder = true };
+        composite.With(new CbOrderProjection(), 3).With(new CbCustomerProjection(), 2);
+
+        composite.StagesRunOutOfOrder().ShouldBeNull();
+    }
+
+    // The definition notices a change of the order, and only that
+    [Fact]
+    public void the_definition_says_when_the_setting_changes_the_order()
+    {
+        var before = ProjectionDefinition.For(ordersFirst);
+        before.Components.ShouldNotContainKey(DefinitionKeys.CompositeStageOrder);
+
+        ordersFirst.RunStagesInNumberOrder = true;
+        var after = ProjectionDefinition.For(ordersFirst);
+        after.Components[DefinitionKeys.CompositeStageOrder].ShouldBe("numbers");
+        after.ShouldNotBe(before);
+    }
+
+    [Fact]
+    public void the_definition_of_a_composite_registered_in_order_stays_the_same()
+    {
+        var before = ProjectionDefinition.For(customersFirst);
+
+        customersFirst.RunStagesInNumberOrder = true;
+
+        ProjectionDefinition.For(customersFirst).ShouldBe(before);
     }
 
     private class WarningLog : ILogger

@@ -213,13 +213,53 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
         {
             // The stages run in the order of this list, so in the order of registration. That is not the order of their
             // numbers when a higher one was registered first, and an application may count on it. It stays that way until
-            // the next major version, with a warning (jasperfx#1573).
+            // the next major version, with a warning (jasperfx#1573), unless RunStagesInNumberOrder says otherwise
+            // (jasperfx#1580).
             stage = new ProjectionStage<TOperations, TQuerySession>(stageNumber);
             Stages.Add(stage);
+            _registeredStages.Add(stageNumber);
+            if (_runStagesInNumberOrder) sortStages();
         }
 
         return stage;
     }
+
+    // The numbers of the stages in the order they were registered in, stage 1 first
+    private readonly List<int> _registeredStages = [1];
+    private bool _runStagesInNumberOrder;
+
+    /// <summary>
+    /// jasperfx#1580: run the stages in the order of their numbers, and not in the order they were registered in. Off by
+    /// default, so a composite whose stages were registered out of order runs as it always did. In the next major version
+    /// this becomes the default.
+    /// </summary>
+    /// <remarks>
+    /// Turning it on changes the results of a composite with three or more stages where a higher number was registered
+    /// before a lower one: the lower stage no longer gets the documents of the higher one. Its definition says so, so a
+    /// store that tracks definitions sees the change. Then rebuild the composite.
+    /// </remarks>
+    public bool RunStagesInNumberOrder
+    {
+        get => _runStagesInNumberOrder;
+        set
+        {
+            _runStagesInNumberOrder = value;
+            sortStages();
+        }
+    }
+
+    private void sortStages()
+    {
+        var sorted = _runStagesInNumberOrder
+            ? Stages.OrderBy(x => x.Order).ToArray()
+            : Stages.OrderBy(x => _registeredStages.IndexOf(x.Order)).ToArray();
+        Stages.Clear();
+        Stages.AddRange(sorted);
+    }
+
+    // jasperfx#1580: the stages with members, in the order they were registered in
+    private IEnumerable<int> registeredStagesWithMembers()
+        => _registeredStages.Where(x => Stages.Any(stage => stage.Order == x && stage.Projections.Count > 0));
 
     bool IProjectionSource<TOperations, TQuerySession>.TryBuildReplayExecutor(IEventStore<TOperations, TQuerySession> store, IEventDatabase database, [NotNullWhen(true)] out IReplayExecutor? executor)
     {
@@ -278,6 +318,13 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
             {
                 builder.Member(Definitions.ProjectionDefinition.For(member));
             }
+        }
+
+        // jasperfx#1580: only when it changes what runs first, so nothing changes for a composite registered in order
+        var registered = registeredStagesWithMembers().ToArray();
+        if (_runStagesInNumberOrder && !registered.SequenceEqual(registered.Order()))
+        {
+            builder.Set(Definitions.DefinitionKeys.CompositeStageOrder, "numbers");
         }
 
         // Always, also when it isn't limited: a definition without it was recorded before this was part of one

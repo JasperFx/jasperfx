@@ -382,6 +382,13 @@ public static class DefinitionKeys
     public const string CompositeStage = "composite.stage:";
 
     /// <summary>
+    /// jasperfx#1580: <c>numbers</c> when a composite runs its stages in the order of their numbers
+    /// (<c>RunStagesInNumberOrder</c>) and they were registered in another order. Not there otherwise, when the order is
+    /// the order of registration as before.
+    /// </summary>
+    public const string CompositeStageOrder = "composite.stageOrder";
+
+    /// <summary>
     /// The document types of other members that the projection says it reads
     /// (<see cref="AsyncOptions.ReadsDocumentsOf{T}" />), or <c>none</c>
     /// (<see cref="AsyncOptions.ReadsNoOtherMember" />). Not there when it says nothing.
