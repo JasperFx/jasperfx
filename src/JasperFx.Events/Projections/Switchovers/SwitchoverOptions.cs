@@ -24,6 +24,13 @@ public sealed class SwitchoverOptions
     public string? Caller { get; set; }
 
     /// <summary>
+    ///     Only with <see cref="ProjectionSwitchMode.WhenReady" />: the nodes begin a switch by themselves only before this
+    ///     time, by the database's clock, and after it the switch waits for a person. Null for no limit. A time that has
+    ///     passed when the switchover starts is refused.
+    /// </summary>
+    public DateTimeOffset? WhenReadyUntil { get; set; }
+
+    /// <summary>
     ///     The most events a shard of the copy may be behind its live shard when a switch begins. Counts events, not
     ///     time. Default 1,000.
     /// </summary>
@@ -54,11 +61,12 @@ public sealed class SwitchoverOptions
     public TimeSpan CompareDocumentsTimeout { get; set; } = DefaultCompareDocumentsTimeout;
 
     // A store may hand out its own instance as the default
-    internal SwitchoverOptions With(ProjectionSwitchMode mode, string? caller = null)
+    internal SwitchoverOptions With(ProjectionSwitchMode mode, string? caller = null, DateTimeOffset? whenReadyUntil = null)
     {
         var options = (SwitchoverOptions)MemberwiseClone();
         options.SwitchMode = mode;
         if (caller != null) options.Caller = caller;
+        if (whenReadyUntil != null) options.WhenReadyUntil = whenReadyUntil;
         return options;
     }
 
@@ -68,6 +76,12 @@ public sealed class SwitchoverOptions
         {
             throw new ArgumentOutOfRangeException(nameof(CompareDocumentsTimeout), CompareDocumentsTimeout,
                 "The time has to be positive.");
+        }
+
+        if (WhenReadyUntil != null && SwitchMode != ProjectionSwitchMode.WhenReady)
+        {
+            throw new ArgumentException($"Only {nameof(ProjectionSwitchMode.WhenReady)} can have a time limit.",
+                nameof(WhenReadyUntil));
         }
 
         if (MaxGap < 0) throw new ArgumentOutOfRangeException(nameof(MaxGap), MaxGap, "The gap can't be negative.");

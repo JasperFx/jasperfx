@@ -103,6 +103,19 @@ public class the_switchover_command : CopiedTrips
         status.SwitchModeSetBy.ShouldBe("bob");
         status.WhenReadyUntil.ShouldBe(until);
         ProjectionSwitchoverView.DescribeMode(status).ShouldStartWith($"The nodes switch when everything is ready, until {until:u}. Set by bob");
+
+        // In one step with the start
+        (await run("Trips", "--drop-old", "--yes")).ShouldBeTrue();
+        await WaitForStateAsync(null);
+        (await run("Trips", "--start", "--when-ready", "--until", "2001-01-01T00:00Z")).ShouldBeFalse();
+        theView.Results.Single().Problems.Single().Code.ShouldBe(ProjectionCopyCodes.DeadlinePassed);
+        (await RecordAsync()).ShouldBeNull();
+
+        var later = DateTimeOffset.UtcNow.AddHours(2);
+        (await run("Trips", "--start", "--when-ready", "--until", later.ToString("O"))).ShouldBeTrue();
+        (await RecordAsync())!.WhenReadyUntil.ShouldBe(later);
+        await WaitForStateAsync(ProjectionCopyState.Switched);
+        (await RecordAsync())!.SwitchedBy.ShouldNotBeNull();
     }
 
     [Fact]
@@ -232,7 +245,7 @@ public class the_switchover_command : CopiedTrips
     [InlineData("no database 'other'", "Trips", "--start", "--database", "other")]
     [InlineData("version 7", "Trips", "--start", "--version", "7")]
     [InlineData("--until goes with --when-ready", "Trips", "--hold", "--until", "2030-01-01T00:00Z")]
-    [InlineData("--until goes with --when-ready", "Trips", "--start", "--when-ready", "--until", "2030-01-01T00:00Z")]
+    [InlineData("--until goes with --when-ready", "Trips", "--start", "--until", "2030-01-01T00:00Z")]
     [InlineData("is not a time", "Trips", "--when-ready", "--until", "tomorrow")]
     public async Task what_it_does_not_understand_changes_nothing(string reason, params string[] args)
     {

@@ -183,7 +183,7 @@ public class ProjectionInput: NetCoreInput
     [FlagAlias("hold", longAliasOnly: true)]
     public bool HoldFlag { get; set; }
 
-    [Description("With the switchover action and --when-ready, without --start: the nodes switch by themselves only until this time, then the switch waits for --switch again. With an offset, as 2027-01-04T06:00-06:00, or in this machine's time zone")]
+    [Description("With the switchover action and --when-ready, with --start or by itself: the nodes switch by themselves only until this time, then the switch waits for --switch again. With an offset, as 2027-01-04T06:00-06:00, or in this machine's time zone")]
     [FlagAlias("until", longAliasOnly: true)]
     public string? UntilFlag { get; set; }
 

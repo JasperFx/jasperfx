@@ -59,6 +59,8 @@ public sealed class ProjectionSwitchovers
             if (unsupportedReason(target) is { } unsupported) return failed(unsupported);
 
             var snapshot = await storage.FetchAsync(token).ConfigureAwait(false);
+            if (options.WhenReadyUntil <= snapshot.Now) return failed(deadlinePassed(options.WhenReadyUntil.Value, snapshot.Now));
+
             var record = new ProjectionCopyRecord
             {
                 ProjectionName = target.Name,
@@ -67,6 +69,7 @@ public sealed class ProjectionSwitchovers
                 State = ProjectionCopyState.Building,
                 Direction = ProjectionCopyDirection.Forward,
                 SwitchMode = options.SwitchMode,
+                WhenReadyUntil = options.WhenReadyUntil,
                 MaxGap = options.MaxGap,
                 CatchUpTimeout = options.CatchUpTimeout,
                 SwitchTimeout = options.SwitchTimeout,
@@ -216,10 +219,7 @@ public sealed class ProjectionSwitchovers
                 };
             }, token).ConfigureAwait(false);
 
-            return passedAt is { } now
-                ? failed(new ProjectionCopyProblem(ProjectionCopyCodes.DeadlinePassed,
-                    $"{until:u} has passed already: it is {now:u} by the database's clock. Nothing was changed."))
-                : changed;
+            return passedAt is { } now ? failed(deadlinePassed(until!.Value, now)) : changed;
         }, token);
     }
 
@@ -438,6 +438,10 @@ public sealed class ProjectionSwitchovers
     }
 
     private static string Caller => $"{System.Environment.MachineName}/{System.Environment.ProcessId}";
+
+    private static ProjectionCopyProblem deadlinePassed(DateTimeOffset until, DateTimeOffset now)
+        => new(ProjectionCopyCodes.DeadlinePassed,
+            $"{until:u} has passed already: it is {now:u} by the database's clock. Nothing was changed.");
 
     private static string by(string? caller) => string.IsNullOrWhiteSpace(caller) ? Caller : caller.Trim();
 

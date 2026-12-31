@@ -54,7 +54,7 @@ dotnet run -- projections switchover Trip --drop-old
 | `--back` | Goes back to the old tables, and waits for the outcome | `SwitchBackAsync()` |
 | `--when-ready` | The nodes switch by themselves as soon as the copy is ready. With `--start`, or by itself later | `SetSwitchModeAsync()` |
 | `--hold` | The switch waits for `--switch`. With `--start`, or by itself later | `SetSwitchModeAsync()` |
-| `--until <time>` | With `--when-ready`, without `--start`: the nodes switch by themselves only until then | `SetSwitchModeAsync(until:)` |
+| `--until <time>` | With `--when-ready`, with `--start` or by itself: the nodes switch by themselves only until then | `SwitchoverOptions.WhenReadyUntil`, `SetSwitchModeAsync(until:)` |
 | `--caller <name>` | Who asks, for the status. With any action that changes something | `caller:`, `SwitchoverOptions.Caller` |
 | `--compare` | Compares the documents of the copy with the live ones | `CompareDocumentsAsync()` |
 | `--accept` | Goes on with the code of this build | `AcceptDefinitionAsync()` |
@@ -93,11 +93,22 @@ await switchovers.SetSwitchModeAsync("Trip", ProjectionSwitchMode.WhenReady,
     until: new DateTimeOffset(2027, 1, 4, 6, 0, 0, TimeSpan.FromHours(-6)));
 ```
 
+Or in one step with the start:
+
+```cs
+await switchovers.StartAsync("Trip", new SwitchoverOptions
+{
+    SwitchMode = ProjectionSwitchMode.WhenReady,
+    WhenReadyUntil = new DateTimeOffset(2027, 1, 4, 6, 0, 0, TimeSpan.FromHours(-6))
+});
+```
+
 ```bash
+dotnet run -- projections switchover Trip --start --when-ready --until 2027-01-04T06:00-06:00
 dotnet run -- projections switchover Trip --when-ready --until 2027-01-04T06:00-06:00
 ```
 
-The time is compared with the database's clock, not with the clock of the machine, right before a node begins the switch. After it the nodes set the mode back to `Held`, and the status still shows the time, so you can see why nothing happened. A switch that began before the time goes on. A time that has passed already is refused with `deadline-passed`, and only `WhenReady` takes a time.
+The time is compared with the database's clock, not with the clock of the machine, right before a node begins the switch. A switch that starts in the last moment before the time can still go ahead. After it the nodes set the mode back to `Held`, and the status still shows the time, so you can see why nothing happened. A switch that began before the time goes on. A time that has passed already is refused with `deadline-passed`, and only `WhenReady` takes a time.
 
 ### Changing it during a switch
 
@@ -148,6 +159,7 @@ These are on `SwitchoverOptions`, which `StartAsync()` takes.
 |---|---|---|
 | `SwitchMode` | `Held` | Who switches, see above |
 | `Caller` | the machine and process | Who starts the switchover, for the status |
+| `WhenReadyUntil` | none | With `WhenReady`: the nodes switch by themselves only until then, see [Only until a certain time](#only-until-a-certain-time) |
 | `MaxGap` | 1,000 | The most **events** (not seconds) a shard of the copy may be behind when a switch begins |
 | `CatchUpTimeout` | 30 seconds | How long the live projection may be held until the copy has caught up |
 | `SwitchTimeout` | 60 seconds | How long the store's part of the switch may take after that |

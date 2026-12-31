@@ -118,6 +118,56 @@ public class who_switches_and_until_when : CopiedTrips
     }
 
     [Fact]
+    public async Task a_start_with_a_time_limit()
+    {
+        await StartNodeAndMoveAsync(4);
+
+        // The time has passed by the start: nothing is created
+        var refused = (await TheCopies.StartAsync(TheName, new SwitchoverOptions
+        {
+            SwitchMode = ProjectionSwitchMode.WhenReady, WhenReadyUntil = DateTimeOffset.UtcNow.AddMinutes(-1)
+        })).Single();
+        refused.Succeeded.ShouldBeFalse();
+        refused.Problems.Single().Code.ShouldBe(ProjectionCopyCodes.DeadlinePassed);
+        (await RecordAsync()).ShouldBeNull();
+
+        await Should.ThrowAsync<ArgumentException>(() => TheCopies.StartAsync(TheName,
+            new SwitchoverOptions { WhenReadyUntil = DateTimeOffset.UtcNow.AddHours(1) }));
+
+        var until = DateTimeOffset.UtcNow.AddHours(1);
+        await StartCopyAsync(x =>
+        {
+            x.SwitchMode = ProjectionSwitchMode.WhenReady;
+            x.WhenReadyUntil = until;
+            x.Caller = "gina";
+        });
+        (await RecordAsync())!.WhenReadyUntil.ShouldBe(until);
+        await WaitForStateAsync(ProjectionCopyState.Switched);
+        (await RecordAsync())!.SwitchModeSetBy.ShouldBe("gina");
+        await AssertEveryEventCountedOnceAsync();
+    }
+
+    [Fact]
+    public async Task a_start_whose_time_runs_out_before_it_is_ready()
+    {
+        await StartNodeAndMoveAsync(4);
+        holdTheCopy();
+        var until = DateTimeOffset.UtcNow.AddSeconds(1);
+        await StartCopyAsync(x =>
+        {
+            x.SwitchMode = ProjectionSwitchMode.WhenReady;
+            x.WhenReadyUntil = until;
+        });
+
+        await WaitForAsync(async () => (await RecordAsync())!.SwitchMode == ProjectionSwitchMode.Held,
+            "a node sets the mode back");
+        releaseTheCopy();
+        await WaitUntilReadyAsync();
+        await Task.Delay(500);
+        (await RecordAsync())!.State.ShouldBe(ProjectionCopyState.Building);
+    }
+
+    [Fact]
     public async Task a_time_that_has_passed_is_refused()
     {
         await aReadyCopyAsync();

@@ -116,9 +116,9 @@ public class ProjectionSwitchoverController
 
         if (input.UntilFlag.IsNotEmpty())
         {
-            if (!input.WhenReadyFlag || input.StartFlag)
+            if (!input.WhenReadyFlag)
             {
-                return "--until goes with --when-ready, without --start. Start the switchover first, then give the time with --when-ready --until.";
+                return "--until goes with --when-ready: it is the time until which the nodes may switch by themselves.";
             }
 
             if (until(input) == null)
@@ -175,8 +175,8 @@ public class ProjectionSwitchoverController
         return input switch
         {
             { StartFlag: true } => switchovers.StartAsync(name,
-                store.DefaultSwitchoverOptions.With(mode ?? store.DefaultSwitchoverOptions.SwitchMode, caller), version,
-                database, token),
+                store.DefaultSwitchoverOptions.With(mode ?? store.DefaultSwitchoverOptions.SwitchMode, caller, until(input)),
+                version, database, token),
             { SwitchFlag: true } => switchovers.SwitchAsync(name, version, database, caller, token),
             { BackFlag: true } => switchovers.SwitchBackAsync(name, version, database, caller, token),
             { AbandonFlag: true } => switchovers.AbandonAsync(name, version, database, token),
