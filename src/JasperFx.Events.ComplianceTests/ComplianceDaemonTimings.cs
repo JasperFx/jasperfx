@@ -36,6 +36,14 @@ public static class ComplianceDaemonTimings
         settings.ShardHeartbeatInterval = ShardHeartbeatInterval;
         settings.SlowPollingTime = SlowPollingTime;
         settings.FastPollingTime = FastPollingTime;
+
+        // jasperfx#1572: a copy is polled for many times in one fact
+        settings.SwitchoverPolling.Idle = TimeSpan.FromMilliseconds(250);
+        settings.SwitchoverPolling.Active = TimeSpan.FromMilliseconds(100);
+        settings.SwitchoverPolling.Switching = TimeSpan.FromMilliseconds(50);
+        settings.SwitchoverPolling.Report = TimeSpan.FromSeconds(1);
+        settings.SwitchoverPolling.FirstRetry = TimeSpan.FromMilliseconds(200);
+        settings.SwitchoverPolling.LongestRetry = TimeSpan.FromSeconds(1);
     }
 
     /// <summary>

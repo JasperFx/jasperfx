@@ -1,4 +1,4 @@
-using JasperFx.Core;
+using JasperFx.CommandLine.Internal.Conversion;
 
 namespace JasperFx.CommandLine.Parsing.Generated;
 
@@ -54,7 +54,7 @@ public sealed class GeneratedFlag<T> : ITokenHandler
             // Enum.GetNames would throw "Type provided must be an Enum". Resolve the underlying
             // enum type first. See jasperfx#441 (NetCoreInput.LogLevelFlag is LogLevel?).
             var enumType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
-            var enumValues = Enum.GetNames(enumType).Join("|");
+            var enumValues = EnumerationConversion.Describe(enumType);
             return $"[{_aliases} {enumValues}]";
         }
 

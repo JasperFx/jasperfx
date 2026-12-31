@@ -39,6 +39,21 @@ public interface ISubscriptionExecution: IAsyncDisposable
     Task CompactCachesAsync() => Task.CompletedTask;
 
     /// <summary>
+    /// The batch this composite member built its last range into was thrown away, and the range is built again. Whatever
+    /// the build left in memory, such as folded aggregates in a cache, was never committed and has to go.
+    /// </summary>
+    internal void AbandonBuild()
+    {
+    }
+
+    /// <summary>
+    /// marten#6003: on the shard's heartbeat, delete the slice index rows that nothing needs any more. A composite passes
+    /// it on to its members (jasperfx#1571).
+    /// </summary>
+    internal Task MaintainSliceIndexAsync(long committed, CancellationToken token)
+        => TryGetParkingHost(out var host) ? host.MaintainSliceIndexAsync(committed, token) : Task.CompletedTask;
+
+    /// <summary>
     /// jasperfx#1201: the per-identity rebuilder behind this execution. Only a single-stream aggregation's
     /// execution has one.
     /// </summary>

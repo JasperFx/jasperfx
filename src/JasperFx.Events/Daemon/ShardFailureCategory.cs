@@ -56,5 +56,12 @@ public enum ShardFailureCategory
     /// failure is the projection's rather than the data's. Replay or discard parked identities, raise the cap, or fix
     /// the projection, then restart the shard. See <see cref="ParkedLimitReachedException" />.
     /// </summary>
-    ParkedLimitReached
+    ParkedLimitReached,
+
+    /// <summary>
+    /// jasperfx#1572: the projection's tables were switched while this agent ran. It missed the pause, and the store
+    /// refused its next batch, so nothing was written. Its cached aggregates were folded before the switch. The daemon
+    /// drops the agent and starts the shard again by itself, from the stored position. Nobody has to do anything.
+    /// </summary>
+    StorageSwitched
 }

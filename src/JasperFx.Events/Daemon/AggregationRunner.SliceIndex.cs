@@ -46,7 +46,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     // Before the binding and the parked filter take anything out of the page
     private List<SliceIndexEntry>? collectSliceIndex(EventRange range)
     {
-        if (!writesSliceIndex || range.BatchBehavior != BatchBehavior.Individual) return null;
+        // jasperfx#1572: a copy of the projection doesn't touch the index, which belongs to the one that is live
+        if (!writesSliceIndex || range.ShardName.IsCopy) return null;
 
         var entries = new List<SliceIndexEntry>();
         foreach (var group in range.Groups.OfType<SliceGroup<TDoc, TId>>())
@@ -60,6 +61,11 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 foreach (var @event in slice.Events())
                 {
                     if (previous == @event.Sequence) continue;
+
+                    // jasperfx#1571: what an earlier stage of a composite, or an enrichment, put into the slice is no
+                    // stored event. A replay gets it from the document it is about.
+                    if (@event.Sequence <= 0) continue;
+
                     previous = @event.Sequence;
                     entries.Add(new SliceIndexEntry(group.TenantId, identity, @event.Sequence));
                 }
@@ -79,15 +85,79 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             distinct));
     }
 
+    private bool _sliceIndexChecked;
+
     // At the first continuous build: where the index starts. A projection that turns the index on for existing data
-    // starts it at the shard's position, so every identity parked from now on finds its rows.
+    // starts it at the shard's position, so every identity parked from now on finds its rows. One that starts from
+    // nothing writes every row again, so what an earlier run left goes. A composite with a new version does that to the
+    // members whose own version is the same.
     private async Task ensureSliceIndexStartAsync(ShardName shard, long position, CancellationToken token)
     {
-        if (!writesSliceIndex || _sliceIndexStart.HasValue) return;
+        if (_sliceIndexChecked) return;
 
-        _sliceIndexStart = await _database
-            .TrySetEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, position, token)
-            .ConfigureAwait(false);
+        if (Projection.Scope != AggregationScope.MultiStream || identityProjection == null ||
+            !_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex))
+        {
+            _sliceIndexChecked = true;
+            return;
+        }
+
+        if (shard.IsCopy) return;
+
+        if (!writesSliceIndex)
+        {
+            await SliceIndexMarks.InterruptAsync(_database, shard, token).ConfigureAwait(false);
+            _sliceIndexChecked = true;
+            return;
+        }
+
+        var key = SliceIndexMarks.KeyFor(shard);
+        var start = await _database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
+        var groupingKey = SliceIndexMarks.GroupingKeyFor(shard);
+        var grouping = identityProjection.TryGetGroupingCode(out var hash, out _) ? hash : 0;
+
+        if (position <= 0 || start is null or SliceIndexMarks.Interrupted)
+        {
+            if (position <= 0 && start != null)
+            {
+                await _database.PruneSliceIndexAsync(new SliceIndexPruneRequest
+                {
+                    ProjectionName = shard.Name,
+                    ProjectionVersion = shard.Version,
+                    TenantId = shard.TenantId,
+                    DeleteThrough = long.MaxValue,
+                    OlderThan = DateTimeOffset.MaxValue
+                }, token).ConfigureAwait(false);
+            }
+
+            // After an interruption the rows from before it are still there, so the index only counts as written by
+            // today's grouping if those were too
+            if (position > 0 && start != null &&
+                await _database.FetchEventRangeMarkAsync(groupingKey, shard.TenantId, token).ConfigureAwait(false) !=
+                grouping)
+            {
+                grouping = 0;
+            }
+
+            await _database.SetEventRangeMarkAsync(groupingKey, shard.TenantId, grouping, token).ConfigureAwait(false);
+
+            start = Math.Max(position, 0);
+            await _database.SetEventRangeMarkAsync(key, shard.TenantId, start, token).ConfigureAwait(false);
+        }
+        else
+        {
+            // Rows of another grouping, or of one from before this was recorded, stay next to the new ones. Only a
+            // rebuild that writes the whole index again changes that.
+            var writtenBy = await _database.FetchEventRangeMarkAsync(groupingKey, shard.TenantId, token)
+                .ConfigureAwait(false);
+            if (writtenBy != grouping && writtenBy != 0)
+            {
+                await _database.SetEventRangeMarkAsync(groupingKey, shard.TenantId, 0, token).ConfigureAwait(false);
+            }
+        }
+
+        _sliceIndexStart = start;
+        _sliceIndexChecked = true;
 
         if (_sliceIndexStart > 0)
         {
@@ -99,7 +169,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
 
     private async Task<long?> sliceIndexStartAsync(ShardName shard, CancellationToken token)
     {
-        if (_sliceIndexStart.HasValue) return _sliceIndexStart;
+        // One that starts later may have been filled since (jasperfx#1571)
+        if (_sliceIndexStart is 0) return 0;
 
         return _sliceIndexStart = await _database
             .FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, token)
@@ -116,7 +187,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         if (options.Retention.Window is not { } window) return;
 
         var shard = _parkingShard;
-        if (shard == null || committed <= 0) return;
+        if (shard == null || shard.IsCopy || committed <= 0) return;
 
         var now = _store.TimeProvider.GetUtcNow();
         if (now - _lastSliceIndexPrune < options.PruneInterval) return;
@@ -147,7 +218,10 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                 OlderThan = now - window
             }, token).ConfigureAwait(false);
 
-            if (deleted is { } through && through > (_sliceIndexStart ?? 0))
+            // Read again, because another process may have filled the index since (jasperfx#1571)
+            if (deleted is { } through && through > (await _database
+                    .FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, token)
+                    .ConfigureAwait(false) ?? 0))
             {
                 await _database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, through, token)
                     .ConfigureAwait(false);
@@ -164,6 +238,61 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         finally
         {
             Interlocked.Exchange(ref _pruningSliceIndex, 0);
+        }
+    }
+
+    // jasperfx#1571: the rows of the events up to the ceiling that have none, before a rebuild reads the index. There are
+    // the events the shard had not got to yet, one that was skipped because it failed, and one that was committed after
+    // the shard had gone past it. A rebuild by sequence applies all of those, so this one has to know about them. An
+    // event the grouping gives to nobody never has a row, and is grouped again each time.
+    internal async Task<long> FillSliceIndexAsync(ISubscriptionAgent agent, ShardName shard, EventFilterable filter,
+        long ceiling, ErrorHandlingOptions errors, CancellationToken token, Func<Task>? beforeWriting = null)
+    {
+        var limit = Math.Max(Projection.Options.BatchSize, 1);
+        var filled = 0L;
+        var after = 0L;
+
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+
+            var events = await _store.LoadEventsForIdentityAsync(_database,
+                new IdentityEventLoadRequest(IdentityEventSource.MissingFromSliceIndex, shard.TenantId, null, after,
+                    ceiling, limit)
+                {
+                    ProjectionName = shard.Name,
+                    ProjectionVersion = shard.Version,
+                    EventTypes = filter.IncludedEventTypes.ToArray(),
+                    StreamType = filter.StreamType,
+                    IncludeArchivedEvents = filter.IncludeArchivedEvents,
+                    IncludeTags = filter.IncludeEventTags || identityProjection!.IncludeEventTags,
+                    SkipSerializationErrors = errors.SkipSerializationErrors
+                }, token).ConfigureAwait(false);
+            if (events.Count == 0) return filled;
+
+            after = events[^1].Sequence;
+
+            var range = new EventRange(shard, 0, ceiling, agent)
+            {
+                // jasperfx#1573: a grouping that looks something up in a document that isn't finished is stopped
+                Events = events.ToList(), WritesProgression = false,
+                ReadGuard = CompositeMember == null ? null : CompositeMember.NewView().AssertFinished
+            };
+            await using var batch = await _store.StartProjectionBatchAsync(range, _database, ShardExecutionMode.Rebuild,
+                Projection.Options, token).ConfigureAwait(false);
+
+            await range.SliceAsync(identityProjection!.BuildSlicer(
+                batch.SessionForTenant(shard.TenantId ?? StorageConstants.DefaultTenantId))).ConfigureAwait(false);
+            CompositeMember?.RefusedReads.ThrowIfAny();
+
+            var entries = collectSliceIndex(range);
+            if (entries is not { Count: > 0 }) continue;
+
+            if (beforeWriting != null) await beforeWriting().ConfigureAwait(false);
+            writeSliceIndex(batch, shard, entries);
+            await batch.ExecuteAsync(token).ConfigureAwait(false);
+
+            filled += entries.Select(x => x.Sequence).Distinct().Count();
         }
     }
 }

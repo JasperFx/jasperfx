@@ -10,7 +10,7 @@ namespace JasperFx.Events.Aggregation;
     Justification = "Class-level: inherits aggregation method discovery from JasperFxAggregationProjectionBase; reflective handler lookup propagates RUC. Aggregate/Id types preserved by registration.")]
 [UnconditionalSuppressMessage("Trimming", "IL2087:DynamicallyAccessedMembers",
     Justification = "Class-level: generic method parameter receives Type values obtained reflectively via inherited helpers. TDoc/TId preserved at registration.")]
-public abstract class JasperFxMultiStreamProjectionBase<TDoc, TId, TOperations, TQuerySession> :
+public abstract partial class JasperFxMultiStreamProjectionBase<TDoc, TId, TOperations, TQuerySession> :
     JasperFxAggregationProjectionBase<TDoc, TId, TOperations, TQuerySession>, IInlineProjection<TOperations>,
     ITagGroupedProjection
     where TOperations : TQuerySession, IStorageOperations where TDoc : notnull where TId : notnull
@@ -268,13 +268,15 @@ public abstract class JasperFxMultiStreamProjectionBase<TDoc, TId, TOperations, 
             if (TenancyGrouping == TenancyGrouping.AcrossTenants)
             {
                 return IdentityAccess.ScanOnly(
-                    "Grouping across tenants puts every tenant's events in one identity, so its events can't be read by stream or tag. Turn on the slice index with UseSliceIndex().");
+                    "Grouping across tenants puts every tenant's events in one identity, so its events can't be read by stream or tag. Turn on the slice index with UseSliceIndex().")
+                    with { NeedsSliceIndex = true };
             }
 
             if (_customSlicer != null)
             {
                 return IdentityAccess.ScanOnly(
-                    $"The custom slicer {_customSlicer.GetType().FullNameInCode()} can't be inverted to find one identity's events. Turn on the slice index with UseSliceIndex().");
+                    $"The custom slicer {_customSlicer.GetType().FullNameInCode()} can't be inverted to find one identity's events. Turn on the slice index with UseSliceIndex().")
+                    with { NeedsSliceIndex = true };
             }
 
             return _defaultSlicer.IdentityAccess;

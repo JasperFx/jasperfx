@@ -92,8 +92,8 @@ public class AsyncOptions
     /// is disabled) so async projection behavior matches re-fetching committed state from the
     /// database on every batch. Set to a positive number to opt into the cache for
     /// cache-friendly/rebuild-heavy workloads; with the cache on, entries are only populated
-    /// after the owning batch commits, so a failed/retried batch cannot double-apply
-    /// (see marten#4730).
+    /// after the owning batch commits, and what a failed build folded is dropped, so a
+    /// failed/retried batch cannot double-apply (see marten#4730 and jasperfx#1579).
     /// Unlike the shard settings, this one is read from each member of a composite projection, not from
     /// the composite.
     /// </summary>
@@ -106,7 +106,9 @@ public class AsyncOptions
     /// rebuild reaches its target ceiling. This guarantees exactly one write per aggregate per flush window,
     /// which is the prerequisite for INSERT-only (binary COPY) rebuild batches. 0 (the default) keeps the
     /// flush-per-page behavior and is a complete no-op. Applies to Individual (non-composite) aggregation
-    /// batches only; composite projections are excluded in v1.
+    /// batches only; composite projections are excluded in v1. A rebuild that skips failing events
+    /// (<c>RebuildErrors.SkipApplyErrors</c>) also writes per page: skipping an event builds its page again, which it
+    /// can't do on top of what is only in memory (jasperfx#1579).
     /// </summary>
     public int RebuildFlushThreshold { get; set; } = 0;
 
@@ -117,6 +119,97 @@ public class AsyncOptions
     /// to the shard, so on a member of a composite projection it has no effect.
     /// </summary>
     public RebuildStrategy? RebuildStrategy { get; set; }
+
+    /// <summary>
+    /// jasperfx#1573: a promise about a member of a composite projection that uses the documents of earlier stages. It
+    /// is enough for this projection to see each of those documents once, in its final state
+    /// (<see cref="Updated{T}" />), and for one that was deleted it is enough to know that it was deleted
+    /// (<see cref="ProjectionDeleted{TDoc,TId}" />). Nothing can check this promise. The default is false, which means
+    /// that the composite is rebuilt by sequence, and that is always right. It is for the developer who knows the data to
+    /// decide: an AI assistant asks, and never sets it by itself.
+    /// </summary>
+    /// <remarks>
+    /// A rebuild of the composite by identity finishes one stage before it begins the next, so a later stage never sees
+    /// how an earlier document got to where it is, nor what a deleted one said. That is fine for a projection that copies
+    /// from the documents it is given or adds them up, and removes its own data when one of them goes away. It is wrong
+    /// for one that counts the changes, keeps a history of them, or keeps what it was told about a document after that
+    /// document is gone, such as a customer that keeps an order's total after the order was deleted: in a rebuild by
+    /// identity that total was never there. Of a document that was deleted more than once, or that exists again, only the
+    /// last deletion is known, so it is wrong as well for one that counts deletions or keeps something across one. It is
+    /// also wrong for one that reads documents of its own stage or a later one, whether in <c>EnrichEventsAsync()</c>, in a handler or in a custom grouping. Without the statement a
+    /// composite with such a member is rebuilt by sequence, and the reason names the member. It is part of the
+    /// projection's definition (jasperfx#1575).
+    /// </remarks>
+    public bool UpstreamStateIsEnough { get; set; }
+
+    /// <summary>
+    /// jasperfx#1573: a promise about a member of a composite projection that takes documents of an earlier stage. Each
+    /// of its documents comes from exactly one of those, such as one invoice for one order. Nothing can check this
+    /// promise in full. The default is false. It is for the developer who knows the data to decide: an AI assistant asks, and
+    /// never sets it by itself.
+    /// </summary>
+    /// <remarks>
+    /// It is only used by <see cref="IProjectionDaemon.RebuildIdentityAsync(string, string?, object, CancellationToken)" />.
+    /// After one document of the earlier stage was rebuilt, this member's document is made again from its own events and
+    /// that one document. If others went into it as well, as with a customer that adds up all of its orders, they would be
+    /// missing from it afterwards. Without the promise the request is refused, and the reason names this member. The member
+    /// needs <see cref="UpstreamStateIsEnough" /> too. A rebuild of the whole composite doesn't look at it, and it isn't part of the projection's
+    /// definition, because it changes no document.
+    /// </remarks>
+    public bool HasOneUpstreamDocument { get; set; }
+
+    private readonly List<Type> _documentsRead = new();
+    private bool _readsNoOtherMember;
+
+    /// <summary>
+    /// jasperfx#1573, marten#5247: a statement about a member of a composite projection. It reads the documents of type
+    /// <typeparamref name="T" />, which another member writes, however it does that: <c>EnrichWith&lt;T&gt;()</c>, a load
+    /// or a query in <c>EnrichEventsAsync()</c>, in a handler, in a custom grouping, or in a helper that one of them
+    /// calls. Say it once for each type. A type that a grouping rule names, such as in
+    /// <c>Identity&lt;Updated&lt;T&gt;&gt;()</c>, is known without it.
+    /// </summary>
+    /// <remarks>
+    /// The library can't see what a projection does with a session it is given. A member that is given one and says
+    /// neither this nor <see cref="ReadsNoOtherMember" /> could read any other member, so its composite is rebuilt by
+    /// sequence, and the reason names the member. Part of the projection's definition (jasperfx#1575).
+    /// </remarks>
+    public AsyncOptions ReadsDocumentsOf<T>()
+    {
+        if (_readsNoOtherMember)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(ReadsDocumentsOf)}<{typeof(T).Name}>() contradicts {nameof(ReadsNoOtherMember)}(), which was called before.");
+        }
+
+        if (!_documentsRead.Contains(typeof(T))) _documentsRead.Add(typeof(T));
+        return this;
+    }
+
+    /// <summary>
+    /// jasperfx#1573, marten#5247: a statement about a member of a composite projection that is given a session, for its
+    /// enrichment or a custom grouping. Whatever it reads with it, no member of the composite writes, itself included.
+    /// See <see cref="ReadsDocumentsOf{T}" />.
+    /// </summary>
+    public AsyncOptions ReadsNoOtherMember()
+    {
+        if (_documentsRead.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(ReadsNoOtherMember)}() contradicts {nameof(ReadsDocumentsOf)}<{_documentsRead[0].Name}>(), which was called before.");
+        }
+
+        _readsNoOtherMember = true;
+        return this;
+    }
+
+    /// <summary>The document types of <see cref="ReadsDocumentsOf{T}" />.</summary>
+    public IReadOnlyList<Type> DocumentsRead => _documentsRead;
+
+    /// <summary>
+    /// Did the projection say what it reads of other members, with <see cref="ReadsDocumentsOf{T}" /> or
+    /// <see cref="ReadsNoOtherMember" />?
+    /// </summary>
+    public bool SaysWhatItReads => _readsNoOtherMember || _documentsRead.Count > 0;
 
     /// <summary>
     /// jasperfx#1321: how many identities a <see cref="Projections.RebuildStrategy.ByIdentity" /> rebuild loads, folds
@@ -203,6 +296,19 @@ public class AsyncOptions
 
         var options = UseSliceIndex();
         options.Retention = retention;
+        return options;
+    }
+
+    /// <summary>
+    /// marten#6003: keep a slice index for this multi-stream projection, with these settings. See
+    /// <see cref="UseSliceIndex()" />.
+    /// </summary>
+    public SliceIndexOptions UseSliceIndex(Action<SliceIndexOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+
+        var options = UseSliceIndex();
+        configure(options);
         return options;
     }
 

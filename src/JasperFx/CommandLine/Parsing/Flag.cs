@@ -55,7 +55,7 @@ public class Flag : TokenHandlerBase
 
         if (_member.GetMemberType()!.GetTypeInfo().IsEnum)
         {
-            var enumValues = Enum.GetNames(_member.GetMemberType()!).Join("|");
+            var enumValues = EnumerationConversion.Describe(_member.GetMemberType()!);
             return $"[{flagAliases} {enumValues}]";
         }
 

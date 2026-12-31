@@ -23,6 +23,14 @@ public sealed class InMemoryEventDatabase : IEventDatabase
     internal InMemoryEventDatabase(InMemoryDocumentStore store)
     {
         _store = store;
+        _marks = new();
+    }
+
+    // The same database as another deployment of the application has it
+    internal InMemoryEventDatabase(InMemoryDocumentStore store, InMemoryEventDatabase same)
+    {
+        _store = store;
+        _marks = same._marks;
     }
 
     /// <inheritdoc />
@@ -75,6 +83,15 @@ public sealed class InMemoryEventDatabase : IEventDatabase
     /// <inheritdoc />
     public Task<IReadOnlyList<ShardState>> AllProjectionProgress(CancellationToken token = default)
         => Task.FromResult(_store.AllProgression());
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ProjectionPosition>> FetchProjectionPositionsAsync(string projectionName,
+        CancellationToken token = default)
+        => Task.FromResult(_store.PositionsOf(projectionName));
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DeadLetterShardCount>> FetchDeadLetterCountsAsync(CancellationToken token = default)
+        => Task.FromResult(_store.DeadLetterCounts());
 
     /// <inheritdoc />
     public Task<long> FetchHighestEventSequenceNumber(CancellationToken token)
@@ -135,7 +152,7 @@ public sealed class InMemoryEventDatabase : IEventDatabase
 
     // jasperfx#1215 / #1222: event-range marks, keyed by a string and the tenant. Like the floors, they outlive Clear()
     // and rebuild teardown.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Key, string Tenant), long> _marks = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Key, string Tenant), long> _marks;
 
     private static (string, string) markKey(string key, string? tenantId)
     {
@@ -151,6 +168,10 @@ public sealed class InMemoryEventDatabase : IEventDatabase
     public Task<long> TrySetEventRangeMarkAsync(string key, string? tenantId, long mark,
         CancellationToken token = default)
         => Task.FromResult(_marks.GetOrAdd(markKey(key, tenantId), mark));
+
+    /// <inheritdoc />
+    public Task DeleteProjectionProgressByShardNameAsync(string shardIdentity, CancellationToken token = default)
+        => _store.DeleteProgressionRowAsync(shardIdentity, token);
 
     /// <inheritdoc />
     public Task SetEventRangeMarkAsync(string key, string? tenantId, long? mark, CancellationToken token = default)
@@ -170,6 +191,18 @@ public sealed class InMemoryEventDatabase : IEventDatabase
     /// <inheritdoc />
     public Task<long?> PruneSliceIndexAsync(SliceIndexPruneRequest request, CancellationToken token = default)
         => _store.PruneSliceIndexAsync(request, token);
+
+    /// <inheritdoc />
+    public bool SupportsCopyingSliceIndex => true;
+
+    /// <inheritdoc />
+    public Task<long?> CopySliceIndexAsync(SliceIndexCopyRequest request, CancellationToken token = default)
+        => _store.CopySliceIndexAsync(request,
+            () => _marks.TryGetValue(
+                markKey(SliceIndexMarks.GroupingKeyFor(request.ProjectionName, request.FromVersion), request.TenantId),
+                out var grouping)
+                ? grouping
+                : null, token);
 
     /// <inheritdoc />
     public Task StoreDeadLetterEventAsync(object storage, DeadLetterEvent deadLetterEvent, CancellationToken token)
@@ -199,6 +232,16 @@ public sealed class InMemoryEventDatabase : IEventDatabase
         CancellationToken token = default)
         => Task.FromResult<IReadOnlyList<RebuildByIdentityStatus>>(
             _store.RebuildPlansFor(shard).Select(x => x.Status).ToArray());
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<RebuildByIdentityStatus>> ReadUnfinishedRebuildsByIdentityAsync(
+        CancellationToken token = default)
+        => Task.FromResult(_store.UnfinishedRebuildPlans());
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<JasperFx.Events.Projections.Definitions.RecordedProjectionDefinition>> ReadRecordedProjectionDefinitionsAsync(
+        CancellationToken token = default)
+        => Task.FromResult(_store.RecordedDefinitionsIn(Identifier));
 
     // ---- marten#6003: parked identities ----
 

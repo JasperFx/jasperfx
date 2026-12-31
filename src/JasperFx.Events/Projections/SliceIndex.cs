@@ -83,6 +83,36 @@ public sealed class SliceIndexOptions
     /// </summary>
     public TimeSpan PruneInterval { get; set; } = TimeSpan.FromHours(1);
 
+    /// <summary>
+    /// jasperfx#1571: take the previous version's slice index along. See <see cref="CarryOverFromPreviousVersion" />.
+    /// Defaults to false.
+    /// </summary>
+    public bool CarriesOverFromPreviousVersion { get; set; }
+
+    /// <summary>
+    /// jasperfx#1571: a new version of the projection takes the slice index of the version before it along, so that its
+    /// first rebuild can go by identity. Without it, that rebuild goes by sequence and writes the index from the first
+    /// event. Off by default.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The rows are copied at the start of the new version's first rebuild with <see cref="RebuildStrategy.ByIdentity" />,
+    /// not when the application starts. The old version can go on running meanwhile. A copy that is interrupted carries on
+    /// where it stopped.
+    /// </para>
+    /// <para>
+    /// Nothing is copied when the old index isn't complete, or when anything that decides who gets an event is different
+    /// in the new version, or when the projection class reads its own version. The rebuild then goes by sequence and says
+    /// why. A grouping helper in a class of its own can't
+    /// be seen: don't turn this on for a version that changed one.
+    /// </para>
+    /// </remarks>
+    public SliceIndexOptions CarryOverFromPreviousVersion()
+    {
+        CarriesOverFromPreviousVersion = true;
+        return this;
+    }
+
     /// <summary>Keep every row (<see cref="SliceIndexRetention.Full" />).</summary>
     public SliceIndexOptions KeepEverything()
     {
@@ -164,6 +194,39 @@ public sealed record SliceIndexPruneRequest
 }
 
 /// <summary>
+/// jasperfx#1571: copy slice index rows from one version of a projection to another, in the same database
+/// (<see cref="IEventDatabase.CopySliceIndexAsync" />).
+/// </summary>
+public sealed record SliceIndexCopyRequest
+{
+    public required string ProjectionName { get; init; }
+
+    /// <summary>The version whose rows are read.</summary>
+    public required uint FromVersion { get; init; }
+
+    /// <summary>The version that gets them.</summary>
+    public required uint ToVersion { get; init; }
+
+    /// <summary>The tenant of a tenant-partitioned shard, whose rows are the only ones to copy. Null for all.</summary>
+    public string? TenantId { get; init; }
+
+    /// <summary>
+    /// The mark under <see cref="SliceIndexMarks.GroupingKeyFor(string, uint)" /> of <see cref="FromVersion" /> that the
+    /// rows are copied under.
+    /// </summary>
+    public required long Grouping { get; init; }
+
+    /// <summary>Copy only rows above this sequence.</summary>
+    public required long AfterSequence { get; init; }
+
+    /// <summary>Copy only rows at or below this sequence.</summary>
+    public required long Ceiling { get; init; }
+
+    /// <summary>About how many rows to copy. An event's rows are never divided.</summary>
+    public required int Limit { get; init; }
+}
+
+/// <summary>
 /// marten#6003: where a projection's slice index starts. The index holds every row above its mark, which is an
 /// event-range mark (<see cref="IEventDatabase.FetchEventRangeMarkAsync" />) under <see cref="KeyFor" />.
 /// </summary>
@@ -174,4 +237,51 @@ public static class SliceIndexMarks
 
     /// <summary>The event-range mark key of the slice index a shard writes.</summary>
     public static string KeyFor(ShardName shard) => KeyFor(shard.Name, shard.Version);
+
+    /// <summary>
+    /// jasperfx#1571: the event-range mark key of the grouping that wrote one projection version's slice index. Its mark
+    /// is a hash and not a sequence, and 0 for an index whose rows are not all known to come from one grouping. A rebuild
+    /// by identity only trusts an index that the projection's current grouping wrote.
+    /// </summary>
+    public static string GroupingKeyFor(string projectionName, uint version)
+        => $"slice-index-grouping:{projectionName}:{version}";
+
+    /// <summary>The event-range mark key of the grouping that wrote a shard's slice index.</summary>
+    public static string GroupingKeyFor(ShardName shard) => GroupingKeyFor(shard.Name, shard.Version);
+
+    /// <summary>
+    /// jasperfx#1571: the start of an index that stopped being written, because the projection ran without
+    /// <see cref="AsyncOptions.UseSliceIndex()" />. No row stands for anything any more.
+    /// </summary>
+    public const long Interrupted = long.MaxValue;
+
+    /// <summary>
+    /// jasperfx#1571: the event-range mark key of how far a version got with taking the index of the version before it
+    /// along. Until the rebuild that uses it starts, the index itself counts as <see cref="Interrupted" />.
+    /// </summary>
+    public static string CarryOverKeyFor(string projectionName, uint version)
+        => $"slice-index-carried:{projectionName}:{version}";
+
+    internal static string CarryOverKeyFor(ShardName shard) => CarryOverKeyFor(shard.Name, shard.Version);
+
+    /// <summary>
+    /// The projection runs or is rebuilt without writing its slice index. If it had one before, there are events without
+    /// rows from here on, whatever the index holds.
+    /// </summary>
+    internal static async Task InterruptAsync(IEventDatabase database, ShardName shard, CancellationToken token)
+    {
+        var key = KeyFor(shard);
+        try
+        {
+            var start = await database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
+            if (start is null or Interrupted) return;
+        }
+        catch (NotSupportedException)
+        {
+            // A store without event-range marks can't have started an index, and nobody asked for one
+            return;
+        }
+
+        await database.SetEventRangeMarkAsync(key, shard.TenantId, Interrupted, token).ConfigureAwait(false);
+    }
 }

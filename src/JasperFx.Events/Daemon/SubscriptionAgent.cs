@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using JasperFx.Blocks;
 using JasperFx.Core;
@@ -27,6 +28,11 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // command channel and continuous loading cannot race the rebuild over the same events.
     private bool _replaying;
     private Task? _replayTask;
+
+    // marten#6538: both from the request of the last StartAsync
+    private bool _disableOptimizedReplay;
+    private LiveStart? _liveStart;
+    private SilentReplay? _silentReplay;
 
     // The continuous-startup optimized rebuild running off the command loop (#4721), for tests that wait on it
     internal Task? ReplayTask => _replayTask;
@@ -86,6 +92,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             });
         };
     }
+
+    // marten#6551: whether a start at 0 beside events goes through them in a replay, which raises no side effects
+    internal bool HasOptimizedReplay => _execution.TryBuildReplayExecutor(out _);
 
     // Exposed so tests can assert how the daemon composed this agent's loader (jasperfx#494)
     internal IEventLoader Loader => _loader;
@@ -175,6 +184,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
 
     public ErrorHandlingOptions ErrorOptions { get; private set; } = new();
 
+    /// <inheritdoc />
+    public long StorageGeneration { get; internal set; }
+
     public async Task ReportCriticalFailureAsync(Exception ex, long lastProcessed)
     {
         await ReportCriticalFailureAsync(ex).ConfigureAwait(false);
@@ -210,12 +222,21 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             // row, while an external supervisor (Wolverine's EventSubscriptionAgent) polls the live agent.
             // PauseReason keeps carrying the full exception text it always did.
             var failure = ShardFailure.For(ex, _timeProvider.GetUtcNow(), wasStopping);
+
+            // jasperfx#1572: the store refuses the batch of an agent that missed a switch of the projection's tables the
+            // way it refuses a second agent's. Only the first is nobody's mistake, and the daemon starts it again.
+            if (failure.Category == ShardFailureCategory.ProgressionOutOfOrder &&
+                await _runtime.WasStorageSwitchedAsync(Name, StorageGeneration).ConfigureAwait(false))
+            {
+                failure = failure with { Category = ShardFailureCategory.StorageSwitched };
+            }
+
             Failure = failure;
 
             // jasperfx#1501: decided by the classified category rather than the exception's type, so a progression
             // conflict that reaches here wrapped, or as a store's duplicate key on the progression row's first insert,
             // stops the shard as a bare ProgressionProgressOutOfOrderException always has
-            if (failure.Category == ShardFailureCategory.ProgressionOutOfOrder)
+            if (failure.Category is ShardFailureCategory.ProgressionOutOfOrder or ShardFailureCategory.StorageSwitched)
             {
                 PausedTime = null;
                 Status = AgentStatus.Stopped;
@@ -364,12 +385,17 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         _execution.Mode = request.Mode;
         ErrorOptions = request.ErrorHandling;
         _runtime = request.Runtime;
+        StorageGeneration = request.StorageGeneration;
         bindLoadGovernor();
 
         // jasperfx#565: a fresh start supersedes whatever paused this agent last. Clearing it here (rather
         // than leaving the last reason hanging around) is what keeps a supervisor from alerting on a
         // failure the operator already recovered from.
         Failure = null;
+
+        _disableOptimizedReplay = request.DisableOptimizedReplay;
+        _liveStart = request.LiveStart;
+        _silentReplay = request.SilentReplay;
 
         // jasperfx#598/#610: arm the blue/green side-effect gate BEFORE the Start command is posted, so the
         // very first page the command loop loads is already clamped to the gate mark and already suppressed.
@@ -456,6 +482,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // jasperfx#1321: only set, and only published, while this agent replays
     private RebuildStrategyDecision? _rebuildStrategy;
     private volatile RebuildByIdentityStatus? _rebuildProgress;
+
+    // jasperfx#1572: for the report on a copy that is built by identity, whose tracker nobody reads
+    internal RebuildByIdentityStatus? RebuildProgress => _rebuildProgress;
 
     public async ValueTask MarkRebuildProgressAsync(RebuildByIdentityStatus progress)
     {
@@ -570,6 +599,23 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         }
     }
 
+    private bool tryBuildReplayExecutor(SubscriptionExecutionRequest request,
+        [NotNullWhen(true)] out IReplayExecutor? executor)
+    {
+        executor = null;
+        if (request.DisableOptimizedReplay || !_execution.TryBuildReplayExecutor(out executor)) return false;
+
+        // jasperfx#1571: by identity only when the daemon decided so. It knows what the projection can't, such as a slice
+        // index that isn't complete, and it only hands over a ceiling when it did.
+        if (executor is IRebuildsByIdentity byIdentity &&
+            request.RebuildStrategy is not { Effective: RebuildStrategy.ByIdentity })
+        {
+            executor = byIdentity.BySequence;
+        }
+
+        return executor != null;
+    }
+
     public async Task ReplayAsync(SubscriptionExecutionRequest request, long highWaterMark, TimeSpan timeout)
     {
         Mode = ShardExecutionMode.Rebuild;
@@ -577,6 +623,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         _execution.Mode = ShardExecutionMode.Rebuild;
         ErrorOptions = request.ErrorHandling;
         _runtime = request.Runtime;
+        StorageGeneration = request.StorageGeneration;
         bindLoadGovernor();
         Failure = null; // jasperfx#565: see StartAsync
         LastCommitted = request.Floor; // Force it to start here!
@@ -586,7 +633,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
 
         try
         {
-            if (!request.DisableOptimizedReplay && _execution.TryBuildReplayExecutor(out var executor))
+            if (tryBuildReplayExecutor(request, out var executor))
             {
                 _logger.LogInformation("Starting optimized rebuild for projection/subscription {ShardName}",
                     Name.Identity);
@@ -688,6 +735,8 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     public async ValueTask MarkSuccessAsync(long processedCeiling)
     {
         var now = _timeProvider.GetUtcNow();
+        _liveStart?.MarkSuccess(processedCeiling);
+        _silentReplay?.MarkSuccess(processedCeiling);
         await _commandBlock.PostAsync(Command.Completed(processedCeiling));
         await _tracker.PublishAsync(stamp(new ShardState(Name, processedCeiling)
         {
@@ -793,8 +842,11 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
                 // execution with nothing left to suppress. Before #598 this could not happen because
                 // the warm-up had already pushed committed progression to the mark before Continuous
                 // ever started.
-                if (Mode != ShardExecutionMode.Rebuild && !_sideEffectsSuppressed && LastCommitted == 0 &&
-                    HighWaterMark > 0 && _execution.TryBuildReplayExecutor(out var executor))
+                //
+                // marten#6538: a shard that was running before the first event arrived, and paused or stopped before
+                // it finished a page, is at 0 as well. The replay would swallow the side effects it owes.
+                if (Mode != ShardExecutionMode.Rebuild && !_sideEffectsSuppressed && !_disableOptimizedReplay &&
+                    LastCommitted == 0 && HighWaterMark > 0 && _execution.TryBuildReplayExecutor(out var executor))
                 {
                     _logger.LogInformation("Starting optimized rebuild for projection/subscription {ShardName}",
                         Name.Identity);
@@ -1242,7 +1294,6 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     {
         if (_disposed || _cancellation.IsCancellationRequested) return;
         if (Status != AgentStatus.Running || Mode != ShardExecutionMode.Continuous) return;
-        if (!_execution.TryGetParkingHost(out var host)) return;
         if (Interlocked.CompareExchange(ref _maintainingSliceIndex, 1, 0) != 0) return;
 
         var committed = LastCommitted;
@@ -1250,7 +1301,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         {
             try
             {
-                await host.MaintainSliceIndexAsync(committed, _cancellation.Token).ConfigureAwait(false);
+                await _execution.MaintainSliceIndexAsync(committed, _cancellation.Token).ConfigureAwait(false);
             }
             catch (Exception e)
             {
@@ -1395,17 +1446,14 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var ticket = new IdentityRebuildTicket(Name.Name, request);
+        var ticket = new IdentityRebuildTicket(request.Member ?? Name.Name, request);
 
         if (!_execution.TryGetIdentityRebuilder(out var rebuilder))
         {
             throw ticket.Refusal(IdentityRebuildRefusal.NotASingleStreamProjection);
         }
 
-        if (rebuilder.CanRebuildIdentities is { } refusal)
-        {
-            throw ticket.Refusal(refusal);
-        }
+        if (rebuilder.Refuse(ticket) is { } refusal) throw refusal;
 
         // A shard that stops before its command loop takes the ticket would otherwise leave it waiting forever
         await using var stopped = _cancellation.Token.Register(() =>
@@ -1471,9 +1519,10 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         {
             refusal = IdentityRebuildRefusal.NotASingleStreamProjection;
         }
-        else if (rebuilder.CanRebuildIdentities is { } why)
+        else if (rebuilder.Refuse(ticket) is { } why)
         {
-            refusal = why;
+            ticket.TryFault(why);
+            return;
         }
         else
         {

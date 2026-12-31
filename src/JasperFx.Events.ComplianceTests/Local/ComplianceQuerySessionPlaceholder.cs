@@ -28,4 +28,9 @@ public interface IPlaceholderQuerySession
     /// inside <c>EnrichEventsAsync</c>.
     /// </summary>
     Task<T?> LoadAsync<T>(Guid id, CancellationToken token = default) where T : class;
+
+    /// <summary>
+    /// Called by a member of the composite rebuild suite that reads a document it didn't declare (jasperfx#1573).
+    /// </summary>
+    Task<T?> LoadAsync<T>(string id, CancellationToken token = default) where T : class;
 }

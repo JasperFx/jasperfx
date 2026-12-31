@@ -1,7 +1,9 @@
 using JasperFx.Events;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.ContainerScoped;
 using JasperFx.Events.Projections.Definitions;
 using JasperFx.Events.Subscriptions;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Shouldly;
 
@@ -101,8 +103,8 @@ public class ProjectionDefinitionBuildingTests
         definition.Components.Keys.ShouldContain($"code:{Ns}DefOrderSummaryProjection:Apply(DefOrderShipped, DefOrderSummary)");
         definition.Components.Keys.ShouldContain($"code:{Ns}DefOrderSummaryProjection:class");
 
-        // The document declares no handler, so it has no code and that is not a gap
-        definition.Components.Keys.ShouldNotContain(x => x.StartsWith($"code:{Ns}DefOrderSummary:"));
+        // The document declares no handler, and its class can have code that a handler uses
+        definition.Components.Keys.ShouldContain($"code:{Ns}DefOrderSummary:class");
     }
 
     [Fact]
@@ -131,6 +133,67 @@ public class ProjectionDefinitionBuildingTests
         definition.Components.Keys.ShouldContain($"code:{Ns}DefAuditProjection:Project(DefOrderPlaced, FakeOperations)");
         definition.Components.Keys.ShouldContain($"code:{Ns}DefAuditProjection:class");
         definition.Code.ShouldBe(ProjectionCodeVisibility.Visible);
+    }
+
+    // marten#6532: resolved from a scope for every page. What it handles, and its code, are the projection's own
+    [Fact]
+    public void an_event_projection_with_scoped_services()
+    {
+        using var services = new ServiceCollection().AddScoped<DefAuditProjection>().BuildServiceProvider();
+        var wrapper = new ScopedProjectionWrapper<DefAuditProjection, FakeOperations, FakeSession>(services);
+        var direct = ProjectionDefinition.For(DefinitionFixtures.Validated(new DefAuditProjection()));
+
+        var definition = ProjectionDefinition.For(wrapper);
+
+        definition.Code.ShouldBe(ProjectionCodeVisibility.Visible);
+        definition.Components.ShouldBe(direct.Components, ignoreOrder: true);
+    }
+
+    [Fact]
+    public void an_explicit_projection_with_scoped_services_still_says_its_code_is_not_visible()
+    {
+        using var services = new ServiceCollection().AddScoped<DefExplicitProjection>().BuildServiceProvider();
+        var wrapper = new ScopedProjectionWrapper<DefExplicitProjection, FakeOperations, FakeSession>(services);
+
+        var definition = ProjectionDefinition.For(wrapper);
+
+        definition.Code.ShouldBe(ProjectionCodeVisibility.NotVisible);
+        definition.CodeNotes.Single().ShouldBe(
+            $"{Ns}DefExplicitProjection is not an aggregation or event projection the source generator hashes");
+    }
+
+    // Whoever keeps something from an earlier version by the hashes has to ask this too
+    [Fact]
+    public void says_whether_the_projection_reads_its_version()
+    {
+        ProjectionDefinition.For(DefinitionFixtures.Validated(new DefAuditProjection())).ReadsVersion.ShouldBe(false);
+        ProjectionDefinition.For(DefinitionFixtures.Validated(new DefVersionedAuditProjection())).ReadsVersion.ShouldBe(true);
+
+        // No class of its own, so nothing can read it
+        ProjectionDefinition.For(DefinitionFixtures.SelfAggregating()).ReadsVersion.ShouldBe(false);
+
+        // It can't be seen
+        ProjectionDefinition.For(new ProjectionWrapper<FakeOperations, FakeSession>(new DefExplicitProjection(), ProjectionLifecycle.Async))
+            .ReadsVersion.ShouldBe(true);
+
+        var composite = DefinitionFixtures.Composite();
+        ProjectionDefinition.For(composite).ReadsVersion.ShouldBe(false);
+        composite.StageFor(1).Add(DefinitionFixtures.Validated(new DefVersionedAuditProjection()));
+        ProjectionDefinition.For(composite).ReadsVersion.ShouldBe(true);
+    }
+
+    [Fact]
+    public void whether_it_reads_its_version_is_not_part_of_the_definition()
+    {
+        var definition = ProjectionDefinition.For(DefinitionFixtures.Validated(new DefVersionedAuditProjection()));
+
+        definition.ToJson().ShouldNotContain("readsVersion", Case.Insensitive);
+
+        var recorded = new ProjectionDefinition(definition.Name, definition.Version, definition.Scheme, definition.Code,
+            definition.CodeNotes, definition.Components);
+        recorded.ReadsVersion.ShouldBeNull();
+        recorded.ShouldBe(definition);
+        ProjectionDefinitionComparison.Compare(recorded, definition).Status.ShouldBe(ProjectionDefinitionStatus.Same);
     }
 
     [Fact]

@@ -39,8 +39,7 @@ namespace JasperFx.Events.InMemory;
 /// </remarks>
 public partial class InMemoryDocumentStore : IDocumentSessionFactory<InMemoryDocumentSession, InMemoryDocumentSession>
 {
-    private readonly ConcurrentDictionary<(Type Type, string Tenant), ConcurrentDictionary<object, object>>
-        _documents = new();
+    private readonly InMemoryRows<(Type Type, string Tenant), ConcurrentDictionary<object, object>> _documents = new();
 
     /// <summary>
     /// The post-commit listeners this store raises — the reference implementation of jasperfx#679.
@@ -131,11 +130,18 @@ public partial class InMemoryDocumentStore : IDocumentSessionFactory<InMemoryDoc
         _events.Clear();
         _progression.Clear();
 
+        // jasperfx#1572
+        _generations.Clear();
+        _copies.Clear();
+
         // marten#6003
         _parked.Clear();
         _deadLetters.Clear();
         _unreadable.Clear();
         _rebuildPlans.Clear();
+        _rebuildOutputs.Clear();
+        _rebuildInputs.Clear();
+        _sliceIndex.Clear();
     }
 
     // jasperfx#963. One commit at a time, so two sessions' units of work never interleave, and a
@@ -438,6 +444,9 @@ public partial class InMemoryDocumentSession : IInMemoryDocumentSession, IMetada
     // writes here, from the daemon's concurrent slices, and the batch drains them into its commit.
     internal bool QueuesProjectionWrites { get; init; }
 
+    // jasperfx#1573: asked before this session reads documents, on the sessions of a page of a composite's rebuild
+    internal Action<Type>? ReadGuard { get; init; }
+
     private readonly object _projectionWriteLock = new();
 
     /// <summary>A change applied inside this session's next commit (jasperfx#1343: <c>AssignTagWhere</c>).</summary>
@@ -564,14 +573,21 @@ public partial class InMemoryDocumentSession : IInMemoryDocumentSession, IMetada
         => Task.FromResult(load<T>(id));
 
     private T? load<T>(object id) where T : notnull
-        => _store.StorageFor(typeof(T), _tenantId).TryGetValue(id, out var found)
-           && found is T
-           && !_store.IsDeleted(typeof(T), _store.ScopeFor(typeof(T), _tenantId), id)
+    {
+        ReadGuard?.Invoke(typeof(T));
+
+        return _store.StorageFor(typeof(T), _tenantId).TryGetValue(id, out var found)
+               && found is T
+               && !_store.IsDeleted(typeof(T), _store.ScopeFor(typeof(T), _tenantId), id)
             ? _store.Hydrate(InMemoryDocumentStore.Copy<T>(found), typeof(T), _store.ScopeFor(typeof(T), _tenantId), id)
             : default;
+    }
 
     public IQueryable<T> Query<T>() where T : notnull
-        => InMemoryDocumentQueryable<T>.Wrap(_store.SnapshotOf<T>(_tenantId).AsQueryable());
+    {
+        ReadGuard?.Invoke(typeof(T));
+        return InMemoryDocumentQueryable<T>.Wrap(_store.SnapshotOf<T>(_tenantId).AsQueryable());
+    }
 
     public void Store<T>(params T[] entities) where T : notnull
     {

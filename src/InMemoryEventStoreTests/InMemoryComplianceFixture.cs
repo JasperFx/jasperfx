@@ -4,6 +4,7 @@ using JasperFx.Events.Daemon;
 using JasperFx.Events.InMemory;
 using JasperFx.Events.InMemory.Projections;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 using JasperFx.Events.Tags;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
@@ -52,6 +53,8 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
         // jasperfx#1222: a backfill declaration is refused unless a job host manages the store
         store.Events.HasJobHost = config.HasJobHost;
+
+        store.SupportsProjectionSwitchovers = config.ProjectionSwitchovers;
 
         // marten#6412: the TagValue conflict scope axis
         store.DcbConflictsIgnoreEventTypes = config.DcbConflictScope == ComplianceDcbConflictScope.TagValue;
@@ -126,6 +129,8 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     public override bool SupportsAsyncDaemon => false;
 
     public override bool SupportsProjectionFloors => true;
+
+    public override bool SupportsSliceIndexOnCompositeMembers => true;
 
     public override bool SupportsPendingEventAges => true;
 
@@ -227,8 +232,21 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
     // jasperfx#1570: and for tag values
     public override bool SupportsRebuildByIdentityFromTags => true;
 
+    public override bool SupportsRebuildByIdentityFromSliceIndex => true;
+
+    public override bool SupportsRebuildByIdentityOfComposites => true;
+
+    public override bool SupportsIdentityRebuildInComposites => true;
+
     // marten#6005: and for a projection in several shards
     public override bool SupportsShardCount => true;
+
+    // jasperfx#1572: and for a projection's copy, with the messages it publishes and with composites
+    public override bool SupportsProjectionSwitchovers => true;
+
+    public override bool SupportsMessageOutbox => true;
+
+    public override bool SupportsAddingProjectionsToComposites => true;
 
     // This store keeps a plan's queue as the tickets still pending, and takes a finished one out
     public override Task<long> CountRebuildQueueRowsAsync(ShardName shard, CancellationToken token)
@@ -326,6 +344,28 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
         public void Snapshot<TDoc>(SnapshotLifecycle lifecycle) where TDoc : notnull
             => store.Projections.Snapshot<TDoc>(lifecycle);
 
+        // jasperfx#1571. The store has no composite class of its own, so the shared one is all there is
+        public void AddCompositeProjection(string name, Action<IComplianceCompositeBuilder> configure)
+        {
+            var composite = new InMemoryComposite(name);
+            configure(new CompositeBuilder(composite));
+            store.Projections.Add(composite, ProjectionLifecycle.Async);
+        }
+
+        private sealed class CompositeBuilder(InMemoryComposite composite) : IComplianceCompositeBuilder
+        {
+            // jasperfx#1572's switchover suite: lost in the merge of both sides at 62f8d1ec
+            public void Snapshot<TDoc>(int stageNumber) where TDoc : notnull
+                => composite.With((ProjectionBase)InMemoryAggregateIdentity.CreateLiveProjection<TDoc>(
+                    InMemoryAggregateIdentity.ResolveIdType(typeof(TDoc), StreamIdentity.AsGuid)), stageNumber);
+
+            public void Add(ProjectionBase projection, int stageNumber) => composite.With(projection, stageNumber);
+
+            public AsyncOptions Options => composite.Options;
+
+            public void KeepUnchangedMembers() => composite.KeepUnchangedMembers = true;
+        }
+
         // jasperfx#1420: the store's own class, bare, so the document folds itself
         public void AddSingleTagProjection<TDoc, TTag, TId>(ProjectionLifecycle lifecycle)
             where TDoc : notnull where TTag : notnull where TId : notnull
@@ -351,6 +391,8 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
         public void AddProjection(ProjectionBase projection, ProjectionLifecycle lifecycle)
             => store.Projections.Add(projection, lifecycle);
+
+        public void UseMessageOutbox(RecordingMessageOutbox outbox) => store.MessageOutbox = outbox;
 
         public void Subscribe(ComplianceSubscription subscription) => throw notSupported("Subscriptions");
 

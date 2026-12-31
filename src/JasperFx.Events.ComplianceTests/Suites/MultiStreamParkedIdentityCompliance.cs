@@ -829,8 +829,12 @@ public abstract class MultiStreamParkedIdentityCompliance<TFixture, TOperations,
         var parked = Guid.NewGuid();
         await tickAsync(parked);
         await tickAsync(parked);
+        await StartDaemonAsync();
+        await WaitForNonStaleProjectionDataAsync(_timeout);
+        await StopDaemonAsync();
 
-        // As if the index were turned on for a projection that already ran over these events
+        // As if the index were turned on for a projection that already ran over these events. It has to have run: one that
+        // starts from nothing writes its index from the first event, whatever a mark says.
         var existing = await database.FetchHighestEventSequenceNumber(Cancellation);
         await database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(projectionName, 1), null, existing, Cancellation);
 

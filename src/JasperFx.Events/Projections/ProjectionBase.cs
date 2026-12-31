@@ -46,7 +46,24 @@ public abstract class ProjectionBase : EventFilterable, IHasLogger
     /// Specify that this projection is a non 1 version of the original projection definition to opt
     /// into any JasperFx Event Store's parallel blue/green deployment of this projection.
     /// </summary>
-    public uint Version { get; set; } = 1;
+    public uint Version
+    {
+        get => _version;
+        set
+        {
+            _version = value;
+            if (_ownVersion.HasValue) _ownVersion = value;
+        }
+    }
+
+    private uint _version = 1;
+    private uint? _ownVersion;
+
+    /// <summary>
+    /// marten#5247: the version this projection was given itself, when <see cref="OverwriteVersion" /> replaced it with
+    /// the one of its composite. Null when nothing did.
+    /// </summary>
+    internal uint? OwnVersion => _ownVersion;
 
     /// <summary>
     /// jasperfx#480, for blue/green projection deploys. When a new version of this projection
@@ -63,7 +80,9 @@ public abstract class ProjectionBase : EventFilterable, IHasLogger
 
     public void OverwriteVersion(uint version)
     {
-        Version = version;
+        // Not through the property, which takes a version as the projection's own. A store may do this more than once
+        _ownVersion ??= _version;
+        _version = version;
     }
 
     /// <summary>

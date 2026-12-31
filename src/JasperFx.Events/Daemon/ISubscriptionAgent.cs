@@ -97,6 +97,12 @@ public interface ISubscriptionAgent : ISubscriptionController
     bool SideEffectsSuppressed => false;
 
     /// <summary>
+    /// jasperfx#1572: the storage generation of the shard's progression row, read once, before the agent started.
+    /// It never changes while the agent lives. See <see cref="Projections.EventRange.StorageGeneration" />.
+    /// </summary>
+    long StorageGeneration => 0;
+
+    /// <summary>
     /// marten#6003: how many identities this agent's shard holds parked. Zero for an agent that doesn't park. A
     /// health check reports a shard with parked identities as degraded. A wrapper around a live inner agent should
     /// delegate this the same way it delegates <see cref="Status"/>.

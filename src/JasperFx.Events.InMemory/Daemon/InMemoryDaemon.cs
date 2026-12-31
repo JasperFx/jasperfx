@@ -79,7 +79,7 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
     IProjectionBatch<IInMemoryDocumentSession, IInMemoryQuerySession>
 {
     private readonly InMemoryDocumentStore _store;
-    private readonly List<(ShardName Shard, long Floor, long Ceiling)> _progress = new();
+    private readonly List<(ShardName Shard, long Floor, long Ceiling, long Generation)> _progress = new();
 
     // marten#6003: applied in the commit, with the documents and the progression
     private readonly List<ParkedIdentity> _parks = new();
@@ -91,15 +91,22 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
     // jasperfx#1321: the identities this page of a rebuild finishes
     private readonly List<(RebuildByIdentityPlan Plan, IReadOnlyList<RebuildIdentityOutcome> Outcomes)> _rebuilt = new();
 
-    internal InMemoryProjectionBatch(InMemoryDocumentStore store, ShardExecutionMode mode) : base(mode)
+    // jasperfx#1573: the outputs of a composite member's page
+    private readonly List<(RebuildByIdentityPlan Plan, IReadOnlyList<RebuildOutput> Outputs)> _outputs = new();
+
+    private readonly Action<Type>? _readGuard;
+
+    internal InMemoryProjectionBatch(InMemoryDocumentStore store, ShardExecutionMode mode,
+        Action<Type>? readGuard = null) : base(mode)
     {
         _store = store;
+        _readGuard = readGuard;
     }
 
-    protected override IMessageOutbox Outbox { get; } = new NoOutbox();
+    protected override IMessageOutbox Outbox => _store.MessageOutbox ?? NoOutbox.Instance;
 
     protected override InMemoryDocumentSession OpenSessionForTenant(string tenantId)
-        => _store.ProjectionBatchSession(tenantId);
+        => _store.ProjectionBatchSession(tenantId, _readGuard);
 
     IInMemoryDocumentSession IProjectionBatch<IInMemoryDocumentSession, IInMemoryQuerySession>.SessionForTenant(
         string tenantId) => SessionForTenant(tenantId);
@@ -111,7 +118,7 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
 
         lock (_progress)
         {
-            _progress.Add((range.ShardName, range.SequenceFloor, range.SequenceCeiling));
+            _progress.Add((range.ShardName, range.SequenceFloor, range.SequenceCeiling, range.StorageGeneration));
         }
 
         return ValueTask.CompletedTask;
@@ -140,6 +147,11 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
         lock (_parks) _rebuilt.Add((plan, outcomes));
     }
 
+    internal void WriteRebuildOutputs(RebuildByIdentityPlan plan, IReadOnlyList<RebuildOutput> outputs)
+    {
+        lock (_parks) _outputs.Add((plan, outputs));
+    }
+
     protected override Task ExecuteOperationsInTransactionAsync(Func<CancellationToken, Task> beforeCommit,
         CancellationToken token)
     {
@@ -148,14 +160,21 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
         return _store.CommitAtomicallyAsync(async set =>
         {
             // First, so a shard that moved underneath this batch fails it before anything is written
-            foreach (var (shard, floor, ceiling) in _progress)
+            foreach (var (shard, floor, ceiling, generation) in _progress)
             {
+                // jasperfx#1572
+                _store.AssertGeneration(shard, generation);
                 _store.AdvanceProgression(shard, floor, ceiling, set);
             }
 
             foreach (var (plan, outcomes) in _rebuilt)
             {
                 _store.CompleteRebuildIdentities(plan, outcomes, set);
+            }
+
+            foreach (var (plan, outputs) in _outputs)
+            {
+                _store.WriteRebuildOutputs(plan, outputs, set);
             }
 
             foreach (var session in Sessions)
@@ -184,19 +203,23 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
     }
 
     // jasperfx#1258: the store's after-commit hooks, which this store only has for tests
-    protected override Task AfterCommitAsync()
+    protected override async Task AfterCommitAsync()
     {
+        if (_store.CopyBatchCommittedHook is { } copy) await copy().ConfigureAwait(false);
+
         var hook = _store.ProjectionBatchCommitted;
-        if (hook == null) return Task.CompletedTask;
+        if (hook == null) return;
 
         ParkedIdentity[] parks;
         lock (_parks) parks = _parks.ToArray();
 
-        return hook(parks);
+        await hook(parks).ConfigureAwait(false);
     }
 
     private sealed class NoOutbox : IMessageOutbox
     {
+        public static readonly NoOutbox Instance = new();
+
         public ValueTask<IMessageBatch> CreateBatch(IDocumentSessionOperations session)
             => throw InMemoryEventRegistry.NotSupported("Publishing messages from async projections");
     }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using JasperFx.CommandLine.Internal.Conversion;
 using JasperFx.Core;
 
 namespace JasperFx.CommandLine.Parsing.Generated;
@@ -54,7 +55,7 @@ public sealed class GeneratedArgument<T> : Argument
     {
         if (_isEnum)
         {
-            return Enum.GetNames(typeof(T)).Join("|");
+            return EnumerationConversion.Describe(Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T));
         }
 
         return $"<{MemberName.ToLowerInvariant()}>";

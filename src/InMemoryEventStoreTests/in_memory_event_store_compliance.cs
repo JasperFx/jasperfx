@@ -123,9 +123,27 @@ public class rebuild_by_identity_compliance
 public class rebuild_by_identity_from_tag_compliance
     : RebuildByIdentityFromTagCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
+// jasperfx#1571: the same where the slice index is the list of identities
+public class in_memory_rebuild_by_identity_from_slice_index_compliance
+    : RebuildByIdentityFromSliceIndexCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+// jasperfx#1573: and a whole composite, stage by stage
+public class in_memory_composite_rebuild_by_identity_compliance
+    : CompositeRebuildByIdentityCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class in_memory_composite_identity_rebuild_compliance
+    : CompositeIdentityRebuildCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
 // marten#6005: one projection as several shards
 public class shard_count_compliance
     : ShardCountCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+// jasperfx#1572: the reference store for a projection's copy and the switch to it
+public class projection_copy_storage_compliance
+    : ProjectionCopyStorageCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class projection_switchover_compliance
+    : ProjectionSwitchoverCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
 // jasperfx#1215 / #1222: the reference store for the event-range marks, the stored-event rewrite and the backfill
 public class event_range_mark_compliance
@@ -149,6 +167,9 @@ public class parked_identity_compliance
 // slice index -- and for rebuilding one by scan
 public class multi_stream_parked_identity_compliance
     : MultiStreamParkedIdentityCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
+
+public class in_memory_composite_slice_index_compliance
+    : CompositeSliceIndexCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;
 
 // jasperfx#1342 / #1343: the reference store for the store-neutral DCB surface -- tag queries, boundaries and their
 // consistency check, AssignTagWhere, tag rules, [DcbTag] and IdentityFromTag grouping
@@ -203,7 +224,8 @@ public class single_tag_projection_compliance
 
 // jasperfx#1472: the new event suites a prototyping store can run. Not StreamIdentityGuardCompliance (it compacts,
 // which this store does not do), EventTypeMappingCompliance (a "new build" is a new store, and this one keeps its
-// events in the store instance, so they would be gone) or ProjectionValidationCompliance (this store never runs the
+// events in the store instance, so they would be gone; SliceIndexCarryOverCompliance is one more of that kind, and
+// a_new_version_takes_the_slice_index_along covers it here) or ProjectionValidationCompliance (this store never runs the
 // projection graph's validation, so it refuses nothing at build time).
 public class event_append_compliance
     : EventAppendCompliance<InMemoryComplianceFixture, IInMemoryDocumentSession, IInMemoryQuerySession>;

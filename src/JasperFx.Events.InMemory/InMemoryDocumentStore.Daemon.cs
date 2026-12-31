@@ -1,6 +1,8 @@
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Daemon;
+using JasperFx.Events.InMemory.Projections;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 
 namespace JasperFx.Events.InMemory;
 
@@ -13,8 +15,8 @@ public partial class InMemoryDocumentStore
     // Guarded by the commit gate like the events: written inside a commit, or under the gate taken for writing
     private readonly Dictionary<string, (long Sequence, DateTimeOffset LastUpdated)> _progression = new();
 
-    internal InMemoryDocumentSession ProjectionBatchSession(string tenantId)
-        => new(this, tenantId) { QueuesProjectionWrites = true };
+    internal InMemoryDocumentSession ProjectionBatchSession(string tenantId, Action<Type>? readGuard = null)
+        => new(this, tenantId) { QueuesProjectionWrites = true, ReadGuard = readGuard };
 
     internal long ProgressionFor(string shardIdentity)
     {
@@ -28,8 +30,25 @@ public partial class InMemoryDocumentStore
     {
         using (EnterReadGate())
         {
+            // jasperfx#1572: the rows of a copy, or of retired documents, are nobody's to wait for
             return _progression
+                .Where(x => !ShardName.TryParse(x.Key, out var name) || !name!.IsCopy)
                 .Select(x => new ShardState(x.Key, x.Value.Sequence) { LastUpdated = x.Value.LastUpdated })
+                .ToList();
+        }
+    }
+
+    // jasperfx#1572: by the name of the projection, or of its copy
+    internal IReadOnlyList<ProjectionPosition> PositionsOf(string projectionName)
+    {
+        using (EnterReadGate())
+        {
+            return _progression
+                .Select(x => ShardName.TryParse(x.Key, out var name) &&
+                             name!.Name.Equals(projectionName, StringComparison.OrdinalIgnoreCase)
+                    ? new ProjectionPosition(name, x.Value.Sequence)
+                    : null)
+                .OfType<ProjectionPosition>()
                 .ToList();
         }
     }
@@ -73,33 +92,58 @@ public partial class InMemoryDocumentStore
     }
 
     internal Task SetProgressionAsync(string shardIdentity, long sequence, CancellationToken token)
-        => CommitAtomicallyAsync(changes =>
-        {
-            var existed = _progression.TryGetValue(shardIdentity, out var previous);
-            _progression[shardIdentity] = (sequence, Events.TimeProvider.GetUtcNow());
-            changes.OnUndo(() =>
-            {
-                if (existed) _progression[shardIdentity] = previous;
-                else _progression.Remove(shardIdentity);
-            });
+    {
+        // jasperfx#1571: a composite's members move with it
+        IReadOnlyList<ShardName> members =
+            ShardName.TryParse(shardIdentity, out var shard) &&
+            Projections.TryFindProjection(shard!.Name, out var source) &&
+            source is CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> composite
+                ? composite.ConstituentShardNames(shard)
+                : [];
 
-            // marten#6003: an identity parked above the new floor is parked again when the shard gets there, and the
-            // slice index rows above it are written again
-            removeParkedRowsAtOrAbove(shardIdentity, sequence);
-            removeSliceIndexAbove(shardIdentity, sequence);
+        return CommitAtomicallyAsync(changes =>
+        {
+            foreach (var identity in members.Select(x => x.Identity).Prepend(shardIdentity))
+            {
+                var existed = _progression.TryGetValue(identity, out var previous);
+                if (!existed && identity != shardIdentity) continue;
+
+                _progression[identity] = (sequence, Events.TimeProvider.GetUtcNow());
+                changes.OnUndo(() =>
+                {
+                    if (existed) _progression[identity] = previous;
+                    else _progression.Remove(identity);
+                });
+
+                // marten#6003: an identity parked above the new floor is parked again when the shard gets there, and the
+                // slice index rows above it are written again
+                removeParkedRowsAtOrAbove(identity, sequence);
+                removeSliceIndexAbove(identity, sequence);
+            }
 
             return Task.CompletedTask;
         }, new InMemoryChangeSet(), token);
+    }
 
     internal Task DeleteProgressionAsync(string subscriptionName, CancellationToken token)
         => CommitAtomicallyAsync(_ =>
         {
-            removeProgressionRowsFor(subscriptionName);
+            removeProgressionRowsFor(subscriptionName,
+                Projections.TryFindProjection(subscriptionName, out var source) ? source!.Version : null);
+            return Task.CompletedTask;
+        }, new InMemoryChangeSet(), token);
+
+    // One row, whether or not a projection of that name is still registered
+    internal Task DeleteProgressionRowAsync(string shardIdentity, CancellationToken token)
+        => CommitAtomicallyAsync(_ =>
+        {
+            _progression.Remove(shardIdentity);
             return Task.CompletedTask;
         }, new InMemoryChangeSet(), token);
 
     // A rebuild starts from no progression and none of the projection's documents
-    internal Task TeardownProjectionAsync(string projectionName, CancellationToken token)
+    internal async Task TeardownProjectionAsync(IEventDatabase database, string projectionName, CancellationToken token,
+        bool keepSliceIndex = false)
     {
         var found = Projections.TryFindProjection(projectionName, out var source);
 
@@ -107,14 +151,29 @@ public partial class InMemoryDocumentStore
         var published = found && source!.Options.TeardownDataOnRebuild ? source.PublishedTypes().ToArray() : [];
         uint? version = found ? source!.Version : null;
 
-        return CommitAtomicallyAsync(_ =>
+        // A composite's members have progress, documents and an index of their own, and some may be kept (jasperfx#684)
+        IReadOnlyList<ProjectionBase> members = [];
+        if (source is CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> composite)
         {
-            removeProgressionRowsFor(projectionName);
+            members = (await composite.MembersToTearDownAsync(database, null, token).ConfigureAwait(false))
+                .Cast<ProjectionBase>().ToArray();
+            if (published.Length > 0) published = members.SelectMany(x => x.PublishedTypes()).Distinct().ToArray();
+        }
+
+        await CommitAtomicallyAsync(_ =>
+        {
+            removeProgressionRowsFor(projectionName, version);
 
             // marten#6003: a rebuild re-folds every identity, so nothing stays parked, and it writes the slice index
             // again from its start
-            removeParkedRowsFor(projectionName);
-            removeSliceIndexFor(projectionName, version);
+            removeParkedRowsFor(projectionName, version);
+            if (!keepSliceIndex) removeSliceIndexFor(projectionName, version);
+
+            foreach (var member in members)
+            {
+                removeProgressionRowsFor(member.Name, member.Version);
+                if (!keepSliceIndex) removeSliceIndexFor(member.Name, member.Version);
+            }
 
             foreach (var type in published)
             {
@@ -131,16 +190,18 @@ public partial class InMemoryDocumentStore
             }
 
             return Task.CompletedTask;
-        }, new InMemoryChangeSet(), token);
+        }, new InMemoryChangeSet(), token).ConfigureAwait(false);
     }
 
-    private void removeProgressionRowsFor(string name)
+    // Another version may run beside this one, and a rebuild leaves its progress alone (jasperfx#1571)
+    private void removeProgressionRowsFor(string name, uint? version)
     {
-        foreach (var key in _progression.Keys.Where(x => x == name || x.StartsWith(name + ":", StringComparison.Ordinal))
-                     .ToArray())
-        {
-            _progression.Remove(key);
-        }
+        foreach (var key in _progression.Keys.Where(isOne).ToArray()) _progression.Remove(key);
+
+        bool isOne(string key)
+            => ShardName.TryParse(key, out var shard) && shard!.Name == name
+                ? version == null || isSameVersion(shard.Version, version.Value)
+                : key == name || key.StartsWith(name + ":", StringComparison.Ordinal);
     }
 
     internal IReadOnlyList<IEvent> EventsForShard(long floor, long ceiling, int limit, EventFilterable filtering,

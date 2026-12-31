@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
 namespace JasperFx.Events.Projections.Definitions;
@@ -41,9 +42,14 @@ public sealed class ProjectionDefinitionBuilder
     private readonly SortedDictionary<string, string> _components = new(StringComparer.Ordinal);
     private readonly SortedDictionary<string, SortedSet<string>> _sets = new(StringComparer.Ordinal);
     private readonly List<string> _codeNotes = new();
+    private readonly List<string> _documentNotes = new();
     private readonly List<ProjectionDefinition> _members = new();
     private readonly HashSet<Type> _codeRead = new();
+    private readonly Dictionary<string, int> _codeSchemes = new(StringComparer.Ordinal);
     private int _scheme;
+
+    // Until the class of the projection was looked at, it can't be told
+    private bool? _readsVersion;
 
     internal ProjectionDefinitionBuilder(string name, uint version)
     {
@@ -192,8 +198,12 @@ public sealed class ProjectionDefinitionBuilder
     /// </summary>
     public ProjectionDefinitionBuilder CodeOfProjection(Type projectionType)
     {
+        _readsVersion ??= false;
+
         for (var type = projectionType; type != null && type != typeof(object) && !ProjectionDefinition.IsFrameworkAssembly(type.Assembly); type = type.BaseType)
         {
+            if (ProjectionCodeHashes.ClassOf(type) is not { Scheme: >= 2, ReadsVersion: false }) _readsVersion = true;
+
             if (!readCode(type))
             {
                 CodeNotVisible(
@@ -205,9 +215,9 @@ public sealed class ProjectionDefinitionBuilder
     }
 
     /// <summary>
-    /// Read the code hashes of an aggregate or document type and its base classes. A type that declares no
-    /// conventional handler has no code to see. One that declares handlers the source generator did not hash is
-    /// recorded as not visible.
+    /// Read the code hashes of an aggregate or document type and its base classes. One that declares handlers, or other
+    /// code that its signatures show, and that the source generator did not hash is recorded as not visible. A type with
+    /// nothing but properties has no code to see.
     /// </summary>
     public ProjectionDefinitionBuilder CodeOfAggregate(Type aggregateType)
     {
@@ -222,9 +232,31 @@ public sealed class ProjectionDefinitionBuilder
                 CodeNotVisible(
                     $"the handlers on {DefinitionTypeNames.For(type)} were not seen by the source generator ({describeAssembly(type.Assembly)})");
             }
+            else if (declaresCode(type))
+            {
+                _documentNotes.Add(
+                    $"the code of the document class {DefinitionTypeNames.For(type)} was not seen by the source generator, which finds a document in the project of its projection");
+            }
         }
 
         return this;
+    }
+
+    // jasperfx#1571: the code of a grouper, or of the class a grouping delegate was written in. Nested in the projection
+    // class (a closure is) it is part of that class's hash.
+    internal void CodeOfGrouping(Type? type, Type projectionType)
+    {
+        for (var outer = type; outer != null; outer = outer.DeclaringType)
+        {
+            var definition = outer.IsGenericType ? outer.GetGenericTypeDefinition() : outer;
+            if (_codeRead.Contains(definition)) return;
+        }
+
+        if (type != null && readCode(type)) return;
+
+        CodeNotVisible(type == null
+            ? "a grouping rule was built at runtime"
+            : $"{DefinitionTypeNames.For(type)}, which takes part in the grouping of {DefinitionTypeNames.For(projectionType)}, was not seen by the source generator");
     }
 
     /// <summary>Say that a part of the projection's code is not in the definition, and why.</summary>
@@ -239,13 +271,27 @@ public sealed class ProjectionDefinitionBuilder
         foreach (var pair in _sets) _components[pair.Key] = string.Join(",", pair.Value);
 
         var hasCode = _components.Keys.Any(DefinitionKeys.IsCode);
+
+        // When nothing at all was hashed, the notes say so already
+        if (hasCode) foreach (var note in _documentNotes) CodeNotVisible(note);
+
+        // An assembly that was built with an earlier source generator. Its hashes say so themselves, because the definition
+        // has one scheme for all of them
+        foreach (var (key, scheme) in _codeSchemes)
+        {
+            if (scheme != _scheme) _components[key] = $"{scheme}:{_components[key]}";
+        }
+
         var visibility = _codeNotes.Count == 0
             ? ProjectionCodeVisibility.Visible
             : hasCode
                 ? ProjectionCodeVisibility.Partial
                 : ProjectionCodeVisibility.NotVisible;
 
-        return new ProjectionDefinition(Name, Version, hasCode ? _scheme : 0, visibility, _codeNotes, _components, _members);
+        return new ProjectionDefinition(Name, Version, hasCode ? _scheme : 0, visibility, _codeNotes, _components, _members)
+        {
+            ReadsVersion = _members.Count > 0 ? _members.Any(x => x.ReadsVersion != false) : _readsVersion ?? true
+        };
     }
 
     private bool readCode(Type type)
@@ -257,7 +303,9 @@ public sealed class ProjectionDefinitionBuilder
         var owner = DefinitionTypeNames.For(type);
         foreach (var hash in hashes)
         {
-            _components[DefinitionKeys.Code + owner + ":" + hash.Component] = hash.Hash;
+            var key = DefinitionKeys.Code + owner + ":" + hash.Component;
+            _components[key] = hash.Hash;
+            _codeSchemes[key] = hash.Scheme;
             if (hash.Scheme > _scheme) _scheme = hash.Scheme;
         }
 
@@ -272,6 +320,21 @@ public sealed class ProjectionDefinitionBuilder
         }
 
         return false;
+    }
+
+    // Methods, computed properties and constructors that somebody wrote, by their signatures. What the compiler writes for
+    // a property or a record is marked. The initializer of a property can't be seen this way.
+    private static bool declaresCode(Type type)
+    {
+        const BindingFlags declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                                      BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+        var methods = type.GetMethods(declared);
+        if (methods.Any(x => !x.IsAbstract && !x.IsDefined(typeof(CompilerGeneratedAttribute), false))) return true;
+
+        // The constructor of a positional record isn't marked
+        return methods.All(x => x.Name != "<Clone>$") &&
+               type.GetConstructors(declared).Any(x => x.GetParameters().Length > 0);
     }
 
     private static string describeAssembly(Assembly assembly)
@@ -422,6 +485,12 @@ public static partial class DefinitionTypeNames
 internal static class ProjectionCodeHashes
 {
     private static readonly ConcurrentDictionary<Assembly, Dictionary<string, List<ProjectionCodeHashAttribute>>> _byAssembly = new();
+
+    /// <summary>The one for the rest of the class, or null when the source generator didn't see the type.</summary>
+    public static ProjectionCodeHashAttribute? ClassOf(Type type)
+    {
+        return For(type).FirstOrDefault(x => x.Component == ProjectionCodeHashAttribute.ClassComponent);
+    }
 
     public static IReadOnlyList<ProjectionCodeHashAttribute> For(Type type)
     {

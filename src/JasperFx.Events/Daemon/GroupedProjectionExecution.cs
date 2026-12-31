@@ -1,8 +1,10 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using JasperFx.Blocks;
 using JasperFx.Core;
 using JasperFx.Events.Aggregation;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 using Microsoft.Extensions.Logging;
 
 namespace JasperFx.Events.Daemon;
@@ -164,6 +166,8 @@ public class GroupedProjectionExecution : ISubscriptionExecution
 
     public Task CompactCachesAsync() => _runner.CompactCachesAsync();
 
+    void ISubscriptionExecution.AbandonBuild() => _runner.AbandonBuild();
+
     // jasperfx#1201
     bool ISubscriptionExecution.TryGetIdentityRebuilder([NotNullWhen(true)] out IIdentityRebuilder? rebuilder)
     {
@@ -268,7 +272,8 @@ public class GroupedProjectionExecution : ISubscriptionExecution
             var options = _runner.ErrorHandlingOptions(Mode);
 
             // CANNOT dispose the batch with using declaration here in the case of Composite batches
-            batch = options.SkipApplyErrors
+            // A composite member leaves skipping to the composite.
+            batch = options.SkipApplyErrors && range.BatchBehavior == BatchBehavior.Individual
                 ? await buildBatchWithSkipping(range, _cancellation.Token).ConfigureAwait(false)
                 : await buildBatchResilientlyAsync(range, _cancellation.Token).ConfigureAwait(false);
 
@@ -329,6 +334,19 @@ public class GroupedProjectionExecution : ISubscriptionExecution
                     "Discarding a failure while processing events for {Name} because the shard is being stopped, but the exception does not look like a cancellation side effect",
                     ShardName.Identity);
             }
+        }
+        // jasperfx#1573: the composite builds the batch again without the request
+        catch (CompositeRepairException e) when (range.BatchBehavior == BatchBehavior.Composite)
+        {
+            activity?.AddException(e);
+            throw;
+        }
+        catch (Exception e) when (range.BatchBehavior == BatchBehavior.Composite &&
+                                  _runner.ErrorHandlingOptions(Mode).SkipApplyErrors &&
+                                  CompositeMemberApplyException.For(ShardName, e) != null)
+        {
+            activity?.AddException(e);
+            throw CompositeMemberApplyException.For(ShardName, e)!;
         }
         catch (Exception e)
         {
@@ -438,9 +456,11 @@ public class GroupedProjectionExecution : ISubscriptionExecution
             // rather than being dead-lettered -- otherwise every following event would be skipped the same way.
             // jasperfx#1256: and only a failure that has an event to skip goes round again. Without one, nothing
             // changes from one build to the next, so this went round for good on a transient failure; the store's
-            // resilience pipeline has already built it again as often as it is going to.
+            // resilience pipeline has already built it again as often as it is going to. The same goes for a failure on
+            // a document that was added to the slice while enriching it: that is no event of the page.
             catch (AggregateException a) when (!a.InnerExceptions.Any(ProjectionExceptions.IsSystemicDatabaseFailure) &&
-                                               a.InnerExceptions.Any(x => x is ApplyEventException))
+                                               a.InnerExceptions.OfType<ApplyEventException>()
+                                                   .Any(x => isInPage(range, x)))
             {
                 var applyErrors = a.InnerExceptions.OfType<ApplyEventException>().ToArray();
                 foreach (var error in applyErrors)
@@ -451,7 +471,8 @@ public class GroupedProjectionExecution : ISubscriptionExecution
                         .ConfigureAwait(false);
                 }
             }
-            catch (ApplyEventException e) when (!ProjectionExceptions.IsSystemicDatabaseFailure(e))
+            catch (ApplyEventException e) when (!ProjectionExceptions.IsSystemicDatabaseFailure(e) &&
+                                               isInPage(range, e))
             {
                 await range.SkipEventSequence(e.Event.Sequence).ConfigureAwait(false);
                 await range.Agent.RecordDeadLetterEventAsync(new DeadLetterEvent(e.Event, range.ShardName, e))
@@ -462,12 +483,18 @@ public class GroupedProjectionExecution : ISubscriptionExecution
         return batch!;
     }
 
+    private static bool isInPage(EventRange range, ApplyEventException failure)
+        => range.Events.Any(x => x.Sequence == failure.Event.Sequence);
+
     // jasperfx#1256: a build that fails transiently is built again for as long as the store's pipeline retries
     private Task<IProjectionBatch> buildBatchResilientlyAsync(EventRange range, CancellationToken cancellationToken)
     {
         var attempts = 0;
+        ExceptionDispatchInfo? failure = null;
         return ResilientBatchBuild.BuildAsync(_runner.ResiliencePipeline, range, async token =>
         {
+            if (failure != null && !_runner.CanBuildAgain) failure.Throw();
+
             // A failed build leaves its state on the page's slices: the aggregate it folded, the events and messages
             // its side effects raised. Building again starts from fresh slices, the way skipping an event does.
             if (attempts++ > 0 && _runner.SliceBehavior == SliceBehavior.Preprocess)
@@ -475,7 +502,15 @@ public class GroupedProjectionExecution : ISubscriptionExecution
                 await range.SliceAsync(_runner.Slicer).ConfigureAwait(false);
             }
 
-            return await buildBatchAsync(range, token).ConfigureAwait(false);
+            try
+            {
+                return await buildBatchAsync(range, token).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                failure = ExceptionDispatchInfo.Capture(e);
+                throw;
+            }
         }, cancellationToken);
     }
 

@@ -43,7 +43,13 @@ public class ProjectionStage<TOperations, TQuerySession>(int order)
         // When the composite is caught up/rebuilt for a single tenant the parent ShardName carries
         // that tenant id; dropping it here (a bare store-global constructor) was the marten#4679
         // root cause -- every per-tenant member wrote the same store-global progression row.
-        return ShardName.Compose(projection.Name, tenantId: parent.TenantId, version: projection.Version)
+        var name = ShardName.Compose(projection.Name, tenantId: parent.TenantId, version: projection.Version);
+
+        // jasperfx#1572: the members of a composite's copy have rows of their own, too. With the live names the copy
+        // would write the progress of the live members.
+        if (parent.IsCopy) name = name.ForCopy();
+
+        return name
             // Tag the member with its composite parent name + stage ordinal so monitors can
             // group a composite drill-in by stage. Metadata only — Identity is unchanged.
             .ForCompositeStage((uint)Order, parent.Name);

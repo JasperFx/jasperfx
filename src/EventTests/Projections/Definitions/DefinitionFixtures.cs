@@ -104,6 +104,15 @@ public partial class DefAuditProjection : EventProjection
     }
 }
 
+public partial class DefVersionedAuditProjection : EventProjection
+{
+    public string Table => Version > 1 ? "audit_next" : "audit";
+
+    public void Project(DefOrderPlaced e, FakeOperations operations)
+    {
+    }
+}
+
 // An explicit projection: nothing the source generator hashes
 public class DefExplicitProjection : IJasperFxProjection<FakeOperations>
 {

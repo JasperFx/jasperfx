@@ -2,6 +2,7 @@ using JasperFx.Events.Tags;
 using System.Diagnostics.CodeAnalysis;
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 
 namespace JasperFx.Events.Grouping;
 
@@ -90,6 +91,15 @@ internal sealed class IdentityRuleLog
 {
     private readonly List<(IdentityAccessClass Class, string Rule)> _rules = new();
 
+    // jasperfx#1573: the places in _rules of the rules for what other members of a composite hand over
+    private readonly List<int> _upstream = new();
+
+    /// <summary>Does any rule only take what other members of a composite hand over, such as <c>Updated&lt;T&gt;</c>?</summary>
+    public bool HasUpstreamRules => _upstream.Count > 0;
+
+    /// <summary>Do all of them?</summary>
+    public bool HasOnlyUpstreamRules => _upstream.Count > 0 && _upstream.Count == _rules.Count;
+
     // jasperfx#1264: the scan-only rules that are Identity()/Identities() delegates, as opposed to custom groupings
     private int _delegates;
     private readonly List<Type> _tagTypes = new();
@@ -108,6 +118,16 @@ internal sealed class IdentityRuleLog
     /// <summary>Every rule by kind (<c>Identity</c>, <c>IdentityFromStream</c>, ...) and subject type.</summary>
     public IReadOnlyList<(string Kind, Type? Subject)> Declared => _declared;
 
+    // jasperfx#1571: the types whose code decides who gets an event: a grouper, or the class a delegate was written in.
+    // Null for a delegate that no class declares.
+    private readonly List<Type?> _code = new();
+
+    /// <summary>The types that hold the code of the grouping rules.</summary>
+    public IReadOnlyList<Type?> Code => _code;
+
+    /// <summary>A delegate that takes part in the grouping: an identity, a grouping or a fan-out.</summary>
+    public void WrittenIn(Delegate code) => _code.Add(code.Method.DeclaringType);
+
     public void Stream(Type eventType)
     {
         _rules.Add((IdentityAccessClass.Stream, $"IdentityFromStream<{eventType.ShortNameInCode()}>()"));
@@ -124,6 +144,7 @@ internal sealed class IdentityRuleLog
     /// <summary>An <c>Identity</c> or <c>Identities</c> delegate over <paramref name="eventType" />.</summary>
     public void Delegate(string kind, Type eventType)
     {
+        if (UpstreamTypes.Is(eventType)) _upstream.Add(_rules.Count);
         _rules.Add((IdentityAccessClass.ScanOnly, $"{kind}<{eventType.ShortNameInCode()}>(...)"));
         _delegates++;
         _declared.Add((kind, eventType));
@@ -134,32 +155,40 @@ internal sealed class IdentityRuleLog
     {
         _rules.Add((IdentityAccessClass.ScanOnly, rule));
         _declared.Add(("CustomGrouping", grouperType));
+        if (grouperType != null) _code.Add(grouperType);
     }
 
-    public IdentityAccess Classify()
+    public IdentityAccess Classify() => classify(_rules, _delegates);
+
+    /// <summary>jasperfx#1573: the same for the stored events alone.</summary>
+    public IdentityAccess ClassifyStored()
+        => classify(_rules.Where((_, i) => !_upstream.Contains(i)).ToList(), _delegates - _upstream.Count);
+
+    private static IdentityAccess classify(IReadOnlyList<(IdentityAccessClass Class, string Rule)> rules, int delegates)
     {
-        if (_rules.Count == 0)
+        if (rules.Count == 0)
         {
             return IdentityAccess.ScanOnly("The projection has no grouping rules this slicer can see.");
         }
 
-        var scanOnly = _rules.Where(x => x.Class == IdentityAccessClass.ScanOnly).Select(x => x.Rule).ToArray();
+        var scanOnly = rules.Where(x => x.Class == IdentityAccessClass.ScanOnly).Select(x => x.Rule).ToArray();
         if (scanOnly.Length > 0)
         {
             // jasperfx#1264: "X is a delegate, which", "X and Y are delegates, which", "X, Y and Z are delegates, which"
             var subject = sentenceList(scanOnly);
-            var what = _delegates != scanOnly.Length ? subject
+            var what = delegates != scanOnly.Length ? subject
                 : scanOnly.Length == 1 ? $"{subject} is a delegate, which"
                 : $"{subject} are delegates, which";
 
             return IdentityAccess.ScanOnly(
-                $"{char.ToUpperInvariant(what[0])}{what[1..]} can't be inverted to find one identity's events. Declare the grouping with IdentityFromStream<TEvent>() or IdentityFromTag<TTag>() instead, or turn on the slice index with UseSliceIndex().");
+                $"{char.ToUpperInvariant(what[0])}{what[1..]} can't be inverted to find one identity's events. Declare the grouping with IdentityFromStream<TEvent>() or IdentityFromTag<TTag>() instead, or turn on the slice index with UseSliceIndex().")
+                with { NeedsSliceIndex = true };
         }
 
-        var rules = string.Join(", ", _rules.Select(x => x.Rule));
-        return _rules.Any(x => x.Class == IdentityAccessClass.Tag)
-            ? new IdentityAccess(IdentityAccessClass.Tag, $"Every grouping rule is declared by stream or by tag: {rules}.")
-            : new IdentityAccess(IdentityAccessClass.Stream, $"Every grouping rule is declared by stream: {rules}.");
+        var declared = string.Join(", ", rules.Select(x => x.Rule));
+        return rules.Any(x => x.Class == IdentityAccessClass.Tag)
+            ? new IdentityAccess(IdentityAccessClass.Tag, $"Every grouping rule is declared by stream or by tag: {declared}.")
+            : new IdentityAccess(IdentityAccessClass.Stream, $"Every grouping rule is declared by stream: {declared}.");
     }
 
     // "A", "A and B", "A, B and C"

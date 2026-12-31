@@ -380,6 +380,37 @@ public class ShardFailureTests
             .ShouldBeFalse();
     }
 
+    [Fact]
+    public void a_dead_letter_records_the_version_of_its_projection()
+    {
+        // marten#6541: two versions of one projection run side by side under the same name, and a store
+        // rebuilds or rewinds one of them without deleting what the other skipped
+        var @event = anEvent(88);
+        var applyError = new ApplyEventException(@event, new Exception("boom"));
+
+        new DeadLetterEvent(@event, new ShardName("Trip"), applyError).ProjectionVersion.ShouldBe(1);
+        new DeadLetterEvent(@event, new ShardName("Trip", "All", 0), applyError).ProjectionVersion.ShouldBe(1);
+        new DeadLetterEvent(@event, new ShardName("Trip", "All", 2), applyError).ProjectionVersion.ShouldBe(2);
+    }
+
+    [Fact]
+    public void a_dead_letter_of_another_version_is_not_a_match()
+    {
+        var version1 = new ShardName("Trip");
+        var version2 = new ShardName("Trip", "All", 2);
+        var @event = anEvent(88);
+        var applyError = new ApplyEventException(@event, new Exception("boom"));
+        var failure = ShardFailure.For(applyError, Now);
+
+        var deadLetter = new DeadLetterEvent(@event, version1, applyError);
+        deadLetter.DescribesSameFailureAs(version1, failure).ShouldBeTrue();
+        deadLetter.DescribesSameFailureAs(version2, failure).ShouldBeFalse();
+
+        // A dead letter written before the version was recorded belongs to no version in particular
+        deadLetter.ProjectionVersion = null;
+        deadLetter.DescribesSameFailureAs(version2, failure).ShouldBeTrue();
+    }
+
     #endregion
 
     // Stands in for a store-owned exception (Marten's EventDeserializationFailureException,

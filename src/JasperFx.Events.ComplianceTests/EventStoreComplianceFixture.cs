@@ -926,6 +926,14 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     /// </remarks>
     public virtual bool SupportsKeepingUnchangedCompositeMembers => false;
 
+    /// <summary>
+    /// True in a store that keeps a slice index for each member of a composite that turns one on: it creates their
+    /// storage, and a teardown or rewind of the composite takes their rows along (jasperfx#1571). Also needs
+    /// <see cref="IComplianceCompositeBuilder.Add"/>. Gates
+    /// <see cref="CompositeSliceIndexCompliance{TFixture,TOperations,TQuerySession}"/>.
+    /// </summary>
+    public virtual bool SupportsSliceIndexOnCompositeMembers => false;
+
     /// True in a store whose <see cref="IEventDatabase.AllProjectionProgress(System.Threading.CancellationToken)" />
     /// populates <see cref="Projections.ShardState.LastUpdated" /> from the progression row's own
     /// <c>last_updated</c> column. Gates the two liveness facts of
@@ -1311,6 +1319,43 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsRebuildByIdentityFromTags => false;
 
     /// <summary>
+    /// True in a store that also rebuilds a projection with <c>UseSliceIndex(SliceIndexRetention.Full)</c> one identity
+    /// at a time from that index (jasperfx#1571): it answers true for
+    /// <see cref="IdentityAccessClass.SliceIndex" /> in <see cref="IEventStore.SupportsRebuildByIdentityFor" />, reads
+    /// <see cref="IdentityEventSource.MissingFromSliceIndex" /> and implements <c>TeardownKeepingSliceIndexAsync</c>.
+    /// Needs <see cref="SupportsRebuildByIdentity" />. Gates
+    /// <see cref="RebuildByIdentityFromSliceIndexCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsRebuildByIdentityFromSliceIndex => false;
+
+    /// <summary>
+    /// True in a store where a new version of a projection can take the slice index of the version before it along
+    /// (jasperfx#1571): <see cref="IEventDatabase.SupportsCopyingSliceIndex" /> and
+    /// <see cref="IEventDatabase.CopySliceIndexAsync" />. Its data outlives the store object, because the suite deploys
+    /// the new version as a second store configuration. Needs <see cref="SupportsRebuildByIdentityFromSliceIndex" />.
+    /// Gates <see cref="SliceIndexCarryOverCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsCarryingOverSliceIndexes => false;
+
+    /// <summary>
+    /// True in a store that rebuilds a whole composite projection by identity (jasperfx#1573): it answers true for
+    /// <see cref="IEventStore.SupportsRebuildByIdentityOfComposites" /> and calls <c>EventRange.ReadGuard</c>. Its
+    /// <see cref="IComplianceCompositeBuilder" /> implements <c>Options</c> and <c>Add</c>. Needs
+    /// <see cref="SupportsRebuildByIdentityFromSliceIndex" />. Gates
+    /// <see cref="CompositeRebuildByIdentityCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsRebuildByIdentityOfComposites => false;
+
+    /// <summary>
+    /// True in a store that rebuilds one document of a composite's member while the composite runs (jasperfx#1573): it
+    /// answers true for <c>IEventStore&lt;,&gt;.SupportsIdentityRebuildInComposites</c>. Its
+    /// <see cref="IComplianceCompositeBuilder" /> implements <c>Add</c>. Needs <see cref="SupportsIdentityRebuild" />
+    /// and <see cref="SupportsSliceIndexOnCompositeMembers" />. Gates
+    /// <see cref="CompositeIdentityRebuildCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsIdentityRebuildInComposites => false;
+
+    /// <summary>
     /// True in a store that can run one projection as several shards, each with a range of the streams
     /// (<see cref="AsyncOptions.ShardCount" />, marten#6005): its loader reads only the streams of a shard whose key is
     /// a <see cref="SliceRange" />, its projection registry has no <c>ShardCountRefusal</c>, and the teardown of a
@@ -1318,6 +1363,15 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     /// <see cref="ShardCountCompliance{TFixture,TOperations,TQuerySession}" />.
     /// </summary>
     public virtual bool SupportsShardCount => false;
+
+    /// <summary>
+    /// True in a store that can build a projection a second time beside its live tables and switch to them
+    /// (jasperfx#1572): <see cref="IEventStore.SupportsProjectionSwitchovers" /> once
+    /// <see cref="ComplianceStoreConfig.ProjectionSwitchovers" /> turned it on, <see cref="IEventStore.ProjectionCopyStorageFor" />,
+    /// <c>StoreForCopy</c>, and progression reads without the rows of a copy. Its fixture runs the async daemon. Gates
+    /// <see cref="ProjectionSwitchoverCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsProjectionSwitchovers => false;
 
     /// <summary>
     /// jasperfx#1321: how many rows the queues of a shard's rebuild by identity hold, over the plan of every tenant

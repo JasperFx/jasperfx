@@ -7,6 +7,7 @@ using JasperFx.Events.Daemon.HighWater;
 using JasperFx.Events.Descriptors;
 using JasperFx.Events.Projections;
 using JasperFx.Events.Projections.Composite;
+using JasperFx.Events.Projections.Switchovers;
 using Microsoft.Extensions.Logging;
 using Polly;
 
@@ -90,7 +91,7 @@ public interface IEventStore
     /// <remarks>
     ///     <para>
     ///     It touches no database, and nothing is computed until it is called, so a store that does not track
-    ///     definitions pays nothing. The check that runs in CI (<c>projections fingerprint</c>) is built on it.
+    ///     definitions pays nothing. The check that runs in CI (<c>projections definitions</c>) is built on it.
     ///     </para>
     ///     <para>
     ///     A store built on <see cref="IEventStore{TOperations,TQuerySession}" /> answers from its async shards
@@ -105,10 +106,46 @@ public interface IEventStore
             $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(ProjectionDefinitions)} (jasperfx#1575).");
 
     /// <summary>
+    ///     marten#5247: for every composite projection registered with this store, which of its members could keep their
+    ///     documents under a new version of it, and why the others couldn't. The build is compared with
+    ///     <paramref name="earlier" />, the definitions of a lock file for example, so it can be read before the build is
+    ///     deployed. A composite without an earlier definition has no report.
+    /// </summary>
+    /// <remarks>
+    ///     It only reports, and touches no database: a new version of a composite still rebuilds every member. A store
+    ///     built on <see cref="IEventStore{TOperations,TQuerySession}" /> answers without changing anything. One that keeps
+    ///     the documents of some members anywhere but in tables of its own overrides this, to say so.
+    /// </remarks>
+    /// <param name="earlier">Definitions of this store's projections at earlier versions.</param>
+    /// <exception cref="NotSupportedException">From the default implementation, on a store that implements only this interface.</exception>
+    IReadOnlyList<Projections.Definitions.CompositeKeepReport> CompositeKeepReports(
+        IEnumerable<Projections.Definitions.ProjectionDefinition> earlier)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not implement {nameof(IEventStore)}.{nameof(CompositeKeepReports)} (marten#5247).");
+
+    /// <summary>
+    ///     marten#5247: the same reports as <see cref="CompositeKeepReports" />, against what each database of the store has
+    ///     recorded for the versions it ran before.
+    /// </summary>
+    /// <param name="databaseIdentifier">
+    ///     One database, as <see cref="IEventDatabase.Identifier" />, or null for every database of the store.
+    /// </param>
+    /// <param name="token">Cancels the reads.</param>
+    /// <remarks>It reads the recorded definitions and writes nothing.</remarks>
+    /// <exception cref="NotSupportedException">
+    ///     From the default implementation, on a store that does not track projection definitions, or has the
+    ///     tracking turned off.
+    /// </exception>
+    Task<IReadOnlyList<Projections.Definitions.CompositeKeepReport>> CompositeKeepReportsAsync(string? databaseIdentifier,
+        CancellationToken token)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not track projection definitions, so there is no earlier definition to compare with. Compare with a lock file instead (marten#5247).");
+
+    /// <summary>
     ///     marten#6006: for a store that tracks projection definitions, take the definition a projection runs
     ///     under now as the one its documents were built under. It ends the "mixed" state that a change without
     ///     a version bump leaves, without a rebuild: the caller says that the documents are right as they are.
-    ///     <c>projections fingerprint --accept</c> calls it.
+    ///     <c>projections definitions --accept</c> calls it.
     /// </summary>
     /// <param name="projectionName">The projection, by its registered name.</param>
     /// <param name="databaseIdentifier">
@@ -127,6 +164,114 @@ public interface IEventStore
     Task AcceptProjectionDefinitionAsync(string projectionName, string? databaseIdentifier, CancellationToken token)
         => throw new NotSupportedException(
             $"{GetType().FullName} does not track projection definitions, so there is nothing to accept for projection '{projectionName}' (marten#6006).");
+
+    /// <summary>
+    ///     jasperfx#1569: does this store record the definitions of its projections in its databases, so that
+    ///     <see cref="FetchRecordedProjectionDefinitionsAsync" /> has something to read? Cheap, and touches no database:
+    ///     a monitoring tool asks it first, and shows a store that answers false as "not tracked".
+    /// </summary>
+    bool TracksProjectionDefinitions => false;
+
+    /// <summary>
+    ///     jasperfx#1569: does this store let the members of the named composite projection that didn't change keep their
+    ///     documents when the composite gets a new version? False for a store that rebuilds every member with its
+    ///     composite. Decides <see cref="Projections.Definitions.MemberDocuments.Kept" />.
+    /// </summary>
+    /// <param name="compositeName">The composite projection, by its registered name.</param>
+    bool KeepsUnchangedMembersOf(string compositeName) => false;
+
+    /// <summary>
+    ///     jasperfx#1569: what each database of the store has recorded about the definitions of its projections, with the
+    ///     mixed state of each and, for a composite, what became of each member's documents. For a monitoring tool that
+    ///     doesn't know the store. It reads and writes nothing else.
+    /// </summary>
+    /// <param name="databaseIdentifier">
+    ///     One database, as <see cref="IEventDatabase.Identifier" />, or null for every database of the store.
+    /// </param>
+    /// <param name="token">Cancels the reads.</param>
+    /// <remarks>Ask <see cref="TracksProjectionDefinitions" /> first.</remarks>
+    /// <exception cref="NotSupportedException">On a store whose <see cref="TracksProjectionDefinitions" /> is false.</exception>
+    /// <exception cref="ArgumentException">No database of the store has that identifier.</exception>
+    async Task<IReadOnlyList<Projections.Definitions.DatabaseProjectionDefinitions>> FetchRecordedProjectionDefinitionsAsync(
+        string? databaseIdentifier, CancellationToken token)
+    {
+        if (!TracksProjectionDefinitions)
+        {
+            throw new NotSupportedException(
+                $"{GetType().FullName} does not track projection definitions. Ask {nameof(TracksProjectionDefinitions)} first (jasperfx#1569).");
+        }
+
+        var registered = ProjectionDefinitions()
+            .Select(x => new Projections.Definitions.ProjectionDefinitionKey(x.Name, x.Version)).Distinct().ToArray();
+
+        var results = new List<Projections.Definitions.DatabaseProjectionDefinitions>();
+        foreach (var database in await databasesNamedAsync(databaseIdentifier).ConfigureAwait(false))
+        {
+            var rows = Projections.Definitions.RecordedProjectionDefinition.WithMembers(
+                await database.ReadRecordedProjectionDefinitionsAsync(token).ConfigureAwait(false), KeepsUnchangedMembersOf);
+
+            var notRecorded = registered.Where(key => !rows.Any(x => x.Name == key.Name && x.Version == key.Version))
+                .ToArray();
+            results.Add(new Projections.Definitions.DatabaseProjectionDefinitions(database.Identifier, rows, notRecorded));
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    ///     jasperfx#1569: every rebuild by identity in the store's databases that started and did not finish, abandoned
+    ///     ones included: projection, version, tenant, how it finds identities, and how far it is. For a monitoring tool
+    ///     that doesn't know the store. It only reads.
+    /// </summary>
+    /// <param name="databaseIdentifier">
+    ///     One database, as <see cref="IEventDatabase.Identifier" />, or null for every database of the store.
+    /// </param>
+    /// <param name="token">Cancels the reads.</param>
+    /// <remarks>Ask <see cref="SupportsRebuildByIdentity" /> first.</remarks>
+    /// <exception cref="NotSupportedException">On a store whose <see cref="SupportsRebuildByIdentity" /> is false.</exception>
+    /// <exception cref="ArgumentException">No database of the store has that identifier.</exception>
+    async Task<IReadOnlyList<Daemon.UnfinishedRebuildByIdentity>> FetchUnfinishedRebuildsByIdentityAsync(
+        string? databaseIdentifier, CancellationToken token)
+    {
+        if (!SupportsRebuildByIdentity)
+        {
+            throw new NotSupportedException(
+                $"{GetType().FullName} does not rebuild projections by identity. Ask {nameof(SupportsRebuildByIdentity)} first (jasperfx#1569).");
+        }
+
+        var results = new List<Daemon.UnfinishedRebuildByIdentity>();
+        foreach (var database in await databasesNamedAsync(databaseIdentifier).ConfigureAwait(false))
+        {
+            foreach (var status in await database.ReadUnfinishedRebuildsByIdentityAsync(token).ConfigureAwait(false))
+            {
+                var (identitySource, composite) = DescribeRebuiltProjection(status.Shard.Name);
+                results.Add(new Daemon.UnfinishedRebuildByIdentity(database.Identifier, status.Shard.Name,
+                    status.Shard.Version, status.Shard.TenantId, composite, identitySource, status));
+            }
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    ///     jasperfx#1569: for <see cref="FetchUnfinishedRebuildsByIdentityAsync" />, how the registered projection of that
+    ///     name finds its identities, and the composite it is a member of. Nulls when the store can't tell.
+    /// </summary>
+    (IdentityAccessClass? IdentitySource, string? CompositeName) DescribeRebuiltProjection(string projectionName)
+        => (null, null);
+
+    private async Task<IReadOnlyList<IEventDatabase>> databasesNamedAsync(string? databaseIdentifier)
+    {
+        var databases = await AllDatabases().ConfigureAwait(false);
+        if (databaseIdentifier == null) return databases;
+
+        var named = databases.Where(x => x.Identifier == databaseIdentifier).ToArray();
+        return named.Length > 0
+            ? named
+            : throw new ArgumentException(
+                $"No database of this store is named '{databaseIdentifier}'. Its databases are {string.Join(", ", databases.Select(x => x.Identifier))}.",
+                nameof(databaseIdentifier));
+    }
 
     /// <summary>
     ///     jasperfx#420 — the configured default cap on how many projection rebuild cells may run
@@ -158,11 +303,20 @@ public interface IEventStore
     ///     <see cref="Projections.IdentityAccessClass.Stream" />), and false for everything else. A store whose
     ///     <see cref="RebuildByIdentitySourceFor" /> also queues tag values answers true for
     ///     <see cref="Projections.IdentityAccessClass.Tag" />. A projection whose class the store doesn't support is
-    ///     rebuilt by sequence, with the reason on <see cref="Projections.RebuildStrategyDecision.Reason" />. The
-    ///     other classes are rebuilt by sequence in this version, whatever a store answers for them.
+    ///     rebuilt by sequence, with the reason on <see cref="Projections.RebuildStrategyDecision.Reason" />. A store that
+    ///     answers true for <see cref="Projections.IdentityAccessClass.SliceIndex" /> (jasperfx#1571) queues the
+    ///     identities its slice index lists, reads <see cref="Projections.IdentityEventSource.MissingFromSliceIndex" />,
+    ///     and implements <c>TeardownKeepingSliceIndexAsync</c>.
     /// </summary>
     bool SupportsRebuildByIdentityFor(IdentityAccessClass access)
         => SupportsRebuildByIdentity && access is IdentityAccessClass.SingleStream or IdentityAccessClass.Stream;
+
+    /// <summary>
+    ///     jasperfx#1573: can this store rebuild a whole composite projection by identity? Its
+    ///     <see cref="RebuildByIdentitySourceFor" /> then implements the composite part of
+    ///     <see cref="Daemon.IRebuildByIdentitySource" />. False by default, which rebuilds every composite by sequence.
+    /// </summary>
+    bool SupportsRebuildByIdentityOfComposites => false;
 
     /// <summary>
     ///     jasperfx#1321: the strategy of a projection that sets none. A store that supports rebuilding by identity
@@ -339,6 +493,26 @@ public interface IEventStore
     ///     cannot store rollouts; its projection graph refuses such a version at startup.
     /// </summary>
     ProjectionRollouts? ProjectionRollouts => null;
+
+    /// <summary>
+    ///     jasperfx#1572: can this store build a second set of a projection's tables beside the live ones and switch to
+    ///     it? False unless the store implements it and the application turned it on. Then a daemon asks
+    ///     <see cref="ProjectionCopyStorageFor" /> on a timer (<see cref="SwitchoverPolling" />).
+    /// </summary>
+    bool SupportsProjectionSwitchovers => false;
+
+    /// <summary>
+    ///     jasperfx#1572: what the switchovers of one database are stored with. Only with <see cref="SupportsProjectionSwitchovers" />. Applications use
+    ///     <see cref="ProjectionSwitchoversExtensions.ProjectionSwitchovers" />.
+    /// </summary>
+    IProjectionCopyStorage ProjectionCopyStorageFor(IEventDatabase database)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} has no projection switchovers (jasperfx#1572).");
+
+    /// <summary>
+    ///     jasperfx#1572: what a switchover gets when whoever starts it says nothing else.
+    /// </summary>
+    SwitchoverOptions DefaultSwitchoverOptions => new();
 
     /// <summary>
     ///     How far behind every registered projection/subscription cell is, on every database of this store:
@@ -1536,15 +1710,72 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
         => Task.CompletedTask;
 
     /// <summary>
+    ///     jasperfx#1572: the store that the agents of a copy are built with. Whatever a projection reads or writes
+    ///     through it goes to the tables that are not live; everything else is this store's. Its
+    ///     <see cref="ErrorHandlingOptions(ShardExecutionMode)" /> answers
+    ///     <see cref="Daemon.ErrorHandlingOptions.ForCopy" /> of the continuous settings for every mode.
+    /// </summary>
+    /// <remarks>
+    ///     The shards it is asked to run have the copy's name (<see cref="ShardName.IsCopy" />), and
+    ///     <see cref="ShardName.ForLive" /> is the registered one. Their batches are always
+    ///     <see cref="ShardExecutionMode.Rebuild" />, so they raise no side effects. They must not write anything that
+    ///     the live shard shares.
+    /// </remarks>
+    IEventStore<TOperations, TQuerySession> StoreForCopy(IEventDatabase database, ProjectionCopyRecord copy)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} has no projection switchovers (jasperfx#1572).");
+
+    /// <summary>
     ///     jasperfx#1575: satisfies the non-generic <see cref="IEventStore.ProjectionDefinitions" /> from
     ///     <see cref="AllShards" />, which holds every async projection. Inline projections are not in it: a
     ///     store that has them overrides the member from its projection graph.
     /// </summary>
+    /// <summary>
+    ///     jasperfx#1569: satisfies <see cref="IEventStore.DescribeRebuiltProjection" /> from <see cref="AllShards" />,
+    ///     members of composites included.
+    /// </summary>
+    (IdentityAccessClass? IdentitySource, string? CompositeName) IEventStore.DescribeRebuiltProjection(string projectionName)
+    {
+        foreach (var source in AllShards().Select(x => x.Factory).Distinct())
+        {
+            if (source is Subscriptions.ISubscriptionSource { Name: var name } && name == projectionName)
+            {
+                return ((source as IHasIdentityAccess)?.IdentityAccess.Class, null);
+            }
+
+            if (source is CompositeProjection<TOperations, TQuerySession> composite)
+            {
+                foreach (var member in composite.AllProjections())
+                {
+                    if (member.Name == projectionName)
+                    {
+                        return ((member as IHasIdentityAccess)?.IdentityAccess.Class, composite.Name);
+                    }
+                }
+            }
+        }
+
+        return (null, null);
+    }
+
     IReadOnlyList<Projections.Definitions.ProjectionDefinition> IEventStore.ProjectionDefinitions()
     {
         return Projections.Definitions.ProjectionDefinition.ForAll(AllShards()
             .Select(shard => shard.Factory)
             .OfType<Subscriptions.ISubscriptionSource>());
+    }
+
+    /// <summary>
+    ///     marten#5247: satisfies the non-generic <see cref="IEventStore.CompositeKeepReports" /> from
+    ///     <see cref="AllShards" />. A composite projection is always async, so none is missing there.
+    /// </summary>
+    IReadOnlyList<Projections.Definitions.CompositeKeepReport> IEventStore.CompositeKeepReports(
+        IEnumerable<Projections.Definitions.ProjectionDefinition> earlier)
+    {
+        var store = Subject.ToString();
+        return Projections.Definitions.CompositeKeepReport.ForAll(AllShards().Select(shard => shard.Factory)
+                .OfType<Subscriptions.ISubscriptionSource>(), earlier)
+            .Select(x => x with { Store = store }).ToArray();
     }
 
     /// <summary>
@@ -1609,6 +1840,22 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     Task TeardownExistingProjectionStateAsync(IEventDatabase database, string subscriptionName,
         CancellationToken token);
     
+    /// <summary>
+    /// jasperfx#1571: what happens before a rebuild, <see cref="TeardownExistingProjectionStateAsync" /> or for one
+    /// tenant <see cref="DeleteProjectionProgressAsync(IEventDatabase,string,string?,CancellationToken)" />, except that
+    /// the projection's slice index stays: the rebuild that follows reads the identities and their events from it.
+    /// Called only for a store that answers true to <see cref="IEventStore.SupportsRebuildByIdentityFor" /> for
+    /// <see cref="IdentityAccessClass.SliceIndex" />.
+    /// </summary>
+    /// <param name="database"></param>
+    /// <param name="subscriptionName"></param>
+    /// <param name="tenantId">The tenant whose shards are rebuilt, or null for all of the projection</param>
+    /// <param name="token"></param>
+    Task TeardownKeepingSliceIndexAsync(IEventDatabase database, string subscriptionName, string? tenantId,
+        CancellationToken token)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not rebuild a projection from its slice index (jasperfx#1571).");
+
     /// <summary>
     /// Delete *only* any persisted projection progress data
     /// </summary>
@@ -1688,6 +1935,13 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     /// progression for an empty range <c>(C, C]</c>, which is how an idle shard carries a rebuild.
     /// </summary>
     bool SupportsIdentityRebuild => false;
+
+    /// <summary>
+    /// jasperfx#1573: can this store rebuild one document of a composite's member while the composite runs? It then
+    /// implements everything <see cref="SupportsIdentityRebuild" /> asks for in the batch of a composite too, and reads a
+    /// member's events with <see cref="LoadEventsForIdentityAsync" />. False by default, which refuses the request.
+    /// </summary>
+    bool SupportsIdentityRebuildInComposites => false;
 
     /// <summary>
     /// marten#6003: can this store park a failing identity of an async projection? A store that answers true
