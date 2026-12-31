@@ -100,12 +100,32 @@ public class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : IGrouped
 
         var batch = range.ActiveBatch as IProjectionBatch<TOperations, TQuerySession> ?? await _store.StartProjectionBatchAsync(range, _database, mode, Projection.Options, cancellation);
 
+        try
+        {
+            await buildIntoAsync(batch, range, applyMode, cancellation).ConfigureAwait(false);
+        }
+        catch
+        {
+            AbandonBuild();
+            throw;
+        }
+
+        return batch;
+    }
+
+    private async Task buildIntoAsync(IProjectionBatch<TOperations, TQuerySession> batch, EventRange range,
+        ShardExecutionMode applyMode, CancellationToken cancellation)
+    {
         if (SliceBehavior == SliceBehavior.JustInTime)
         {
             // TODO -- instrument this maybe?
             // This will need to pass in the database somehow for slicers that use a Marten database
             await range.SliceAsync(Slicer);
         }
+
+        // Kept for AbandonBuild
+        _lastBuild = range.Groups.OfType<SliceGroup<TDoc, TId>>()
+            .Select(x => (x.TenantId, (IReadOnlyList<TId>)x.Slices.Select(slice => slice.Id).ToArray())).ToArray();
 
         // Concurrent because it has two writers: the block's OnError, invoked from the block's own
         // threads, and the jasperfx#683 inline path below, invoked from this one. The block runs in the
@@ -184,8 +204,20 @@ public class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : IGrouped
         // entities without them being evicted out from under it. See JasperFx/marten#4329.
 
         await Projection.EndBatchAsync();
+    }
 
-        return batch;
+    // The identities the last build folded, by tenant
+    private (string TenantId, IReadOnlyList<TId> Identities)[] _lastBuild = [];
+
+    public void AbandonBuild()
+    {
+        foreach (var (tenantId, identities) in _lastBuild)
+        {
+            var cache = CacheFor(tenantId);
+            foreach (var identity in identities) cache.TryRemove(identity);
+        }
+
+        _lastBuild = [];
     }
 
     public Task CompactCachesAsync()
@@ -564,7 +596,10 @@ public class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : IGrouped
     public bool DefersRebuildWrites(ShardExecutionMode mode, EventRange range)
         => mode == ShardExecutionMode.Rebuild
            && range.BatchBehavior == BatchBehavior.Individual
-           && rebuildFlushThreshold > 0;
+           && rebuildFlushThreshold > 0
+           // Skipping a failing event builds the page again, and what the pages before it buffered is only in memory,
+           // where the failed build has folded onto it
+           && _store.ErrorHandlingOptions(mode) is not { SkipApplyErrors: true };
 
     // jasperfx#525
     public int DeferredWriteCount
