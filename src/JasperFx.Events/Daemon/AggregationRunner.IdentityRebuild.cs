@@ -258,10 +258,10 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             var parkedRow = tryFindParked(tenantId, id);
             var skipFailing = entries.Any(x => x.Ticket.Request.SkipFailingEvents);
 
-            // Side effects for the events of a parked identity above its resume point, which never ran them: once,
-            // in this batch, and not inside the blue/green gate's warm-up
-            var firesSideEffects = parkedRow != null && mode == ShardExecutionMode.Continuous &&
-                                   !range.Agent.SideEffectsSuppressed;
+            // Historical events are folded silently. The bound page owns its new events, or everything past
+            // the resume point for a parked identity.
+            var firesSideEffects = mode == ShardExecutionMode.Continuous && !range.Agent.SideEffectsSuppressed;
+            var silentThrough = parkedRow?.ResumeAfter ?? (firesSideEffects ? range.SequenceFloor : (long?)null);
 
             // marten#6003: a multi-stream identity takes its slice of this page from the page's own grouping, where
             // the slice index rows of the page are not committed yet
@@ -286,8 +286,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             {
                 refold = entries[0].Multi
                     ? await refoldIdentityAsync(entries[0], operations, storage, range.SequenceFloor, pageEvents!,
-                        parkedRow, skipFailing, cancellation).ConfigureAwait(false)
-                    : await refoldAsync(entries[0], operations, storage, ceiling, parkedRow?.ResumeAfter,
+                        parkedRow, silentThrough, skipFailing, cancellation).ConfigureAwait(false)
+                    : await refoldAsync(entries[0], operations, storage, ceiling, silentThrough,
                         skipFailing, cancellation).ConfigureAwait(false);
 
                 if (firesSideEffects && refold.SideEffectSlice is { } raising)
@@ -482,8 +482,8 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         }
     }
 
-    // marten#6003: for a parked identity, fold the events up to its resume point silently and the rest in a slice of
-    // their own, whose side effects the bound batch fires. Everything else folds in one go, with none.
+    // Fold through the batch floor or the parked identity's resume point silently. Events after that point
+    // have a slice of their own for the side effects the bound batch owes.
     private async Task<RefoldResult> foldSplitAsync(PendingRebuild entry, TDoc? snapshot, IEvent? lastPrefolded,
         bool foldedAnything, IReadOnlyList<IEvent> events, long? silentThrough, TOperations operations,
         IProjectionStorage<TDoc, TId> storage, CancellationToken cancellation)
@@ -713,7 +713,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
         // The slice the fold ran over
         public EventSlice<TDoc, TId>? Slice { get; init; }
 
-        // marten#6003: the slice of a parked identity's events above its resume point, whose side effects fire
+        // The slice of events whose side effects the bound batch owes
         public EventSlice<TDoc, TId>? SideEffectSlice { get; init; }
 
         // marten#6003: the events a discard dropped

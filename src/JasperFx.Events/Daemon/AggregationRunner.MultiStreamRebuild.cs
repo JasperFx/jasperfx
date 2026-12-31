@@ -124,10 +124,9 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
     // In the bound batch, floor F, the identity's slice of the page in pageEvents
     private async Task<RefoldResult> refoldIdentityAsync(PendingRebuild entry, TOperations operations,
         IProjectionStorage<TDoc, TId> storage, long floor, IReadOnlyList<IEvent> pageEvents, ParkedIdentity? parked,
-        bool skipFailing, CancellationToken cancellation)
+        long? silentThrough, bool skipFailing, CancellationToken cancellation)
     {
         long after;
-        long? silentThrough;
 
         // jasperfx#1321: an identity that a rebuild by identity parked was never folded by it. Whatever document it has
         // is the one from before the rebuild, or none at all, and its resume point is the rebuild's ceiling. A resume
@@ -143,7 +142,6 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             // The stored document is exactly the identity's events up to the resume point. Read again for every
             // attempt, because a fold that failed may have changed the instance it was given.
             after = parked.ResumeAfter;
-            silentThrough = null;
             start = async () =>
             {
                 var stored = await storage.LoadManyAsync([entry.Id], cancellation).ConfigureAwait(false);
@@ -156,13 +154,11 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                  (parked == null || prefold.Position <= parked.ResumeAfter))
         {
             after = prefold.Position;
-            silentThrough = parked?.ResumeAfter;
             start = () => Task.FromResult((prefold.Snapshot, prefold.LastEvent, true));
         }
         else
         {
             after = 0;
-            silentThrough = parked?.ResumeAfter;
             start = () => Task.FromResult((default(TDoc), (IEvent?)null, false));
         }
 

@@ -34,6 +34,15 @@ public partial class ScoreboardProjection : MultiStreamProjection<Scoreboard, Gu
         Options.UseSliceIndex(SliceIndexRetention.Full);
     }
 
+    public ConcurrentQueue<(Guid Identity, long Sequence)> RaisedSequences { get; } = new();
+
+    public override ValueTask RaiseSideEffects(IInMemoryDocumentSession operations, Guid id,
+        IEventSlice<Scoreboard> slice)
+    {
+        foreach (var e in slice.Events()) RaisedSequences.Enqueue((id, e.Sequence));
+        return ValueTask.CompletedTask;
+    }
+
     public void Apply(IEvent<Scored> e, Scoreboard board) => board.Sequences.Add(e.Sequence);
 
     public void Apply(IEvent<ScoredPoison> e, Scoreboard board)
@@ -52,6 +61,7 @@ public partial class ScoreboardProjection : MultiStreamProjection<Scoreboard, Gu
 public class multi_stream_parking_internals : IAsyncLifetime
 {
     private readonly InMemoryDocumentStore theStore = new();
+    private readonly ScoreboardProjection theProjection = new();
     private ISubscriptionExecution theExecution = null!;
     private IParkedIdentityHost theHost = null!;
     private IIdentityRebuilder theRebuilder = null!;
@@ -66,7 +76,7 @@ public class multi_stream_parking_internals : IAsyncLifetime
     {
         theStore.Events.AddEventType(typeof(Scored));
         theStore.Events.AddEventType(typeof(ScoredPoison));
-        theStore.Projections.Add(new ScoreboardProjection(), ProjectionLifecycle.Async);
+        theStore.Projections.Add(theProjection, ProjectionLifecycle.Async);
         theStore.Projections.Errors.ApplyErrors = ProjectionErrorAction.Park;
         theShard = theStore.AllShards().Single();
         theShard.Options.BatchSize = 5;
@@ -229,6 +239,8 @@ public class multi_stream_parking_internals : IAsyncLifetime
         theHost.ParkedCount.ShouldBe(0);
 
         (await loadAsync(board))!.Sequences.ShouldBe(expected);
+        theProjection.RaisedSequences.Where(x => x.Identity == board).Select(x => x.Sequence)
+            .ShouldBe(expected);
     }
 
     [Fact]
@@ -246,6 +258,8 @@ public class multi_stream_parking_internals : IAsyncLifetime
 
         (await ticket.Task.WaitAsync(TimeSpan.FromSeconds(5))).Action.ShouldBe(ActionType.Store);
         (await loadAsync(board))!.Sequences.ShouldBe(expected);
+        theProjection.RaisedSequences.Where(x => x.Identity == board).Select(x => x.Sequence)
+            .ShouldBe(expected);
 
         // Seven events is more than a batch, so they were pre-folded off the loop
         ((AggregationRunner<Scoreboard, Guid, IInMemoryDocumentSession, IInMemoryQuerySession>)theRebuilder)

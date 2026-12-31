@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using JasperFx;
 using JasperFx.Events;
 using JasperFx.Events.Daemon;
 using JasperFx.Events.InMemory;
+using JasperFx.Events.InMemory.Projections;
 using JasperFx.Events.Projections;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -24,6 +26,17 @@ public partial class RebuildTally
     }
 }
 
+public sealed class RebuildTallyProjection : SingleStreamProjection<RebuildTally, Guid>
+{
+    public ConcurrentQueue<long> RaisedSequences { get; } = new();
+
+    public override ValueTask RaiseSideEffects(IInMemoryDocumentSession operations, IEventSlice<RebuildTally> slice)
+    {
+        foreach (var e in slice.Events()) RaisedSequences.Enqueue(e.Sequence);
+        return ValueTask.CompletedTask;
+    }
+}
+
 /// <summary>
 /// jasperfx#1201: the orderings the compliance suite cannot time on a real database, pinned by driving one shard's
 /// execution page by page against the in-memory store.
@@ -31,6 +44,8 @@ public partial class RebuildTally
 public class identity_rebuild_ordering : IAsyncLifetime
 {
     private readonly InMemoryDocumentStore theStore = new();
+    private readonly RebuildTallyProjection theProjection = new();
+
     private ISubscriptionExecution theExecution = null!;
     private IIdentityRebuilder theRebuilder = null!;
     private AsyncShard<IInMemoryDocumentSession, IInMemoryQuerySession> theShard = null!;
@@ -41,7 +56,7 @@ public class identity_rebuild_ordering : IAsyncLifetime
     public ValueTask InitializeAsync()
     {
         theStore.Events.AddEventType(typeof(Tallied));
-        theStore.Projections.Snapshot<RebuildTally>(SnapshotLifecycle.Async);
+        theStore.Projections.Add(theProjection, ProjectionLifecycle.Async);
         theShard = theStore.AllShards().Single();
         theShard.Options.BatchSize = 5;
 
@@ -124,7 +139,7 @@ public class identity_rebuild_ordering : IAsyncLifetime
         await session.SaveChangesAsync();
     }
 
-    private async Task theTallyMatchesItsStreamAsync(Guid id)
+    private async Task theTallyMatchesItsStreamAsync(Guid id, bool checkSideEffects = false)
     {
         await using var session = theStore.QuerySession();
         var expected = (await session.Events.FetchStreamAsync(id)).Select(x => x.Sequence).ToList();
@@ -133,6 +148,7 @@ public class identity_rebuild_ordering : IAsyncLifetime
         tally.ShouldNotBeNull();
         tally.Sequences.ShouldBe(expected);
         tally.Count.ShouldBe(expected.Count);
+        if (checkSideEffects) theProjection.RaisedSequences.ToArray().ShouldBe(expected);
     }
 
     private async Task processEverythingAsync()
@@ -171,7 +187,7 @@ public class identity_rebuild_ordering : IAsyncLifetime
         }
 
         await processEverythingAsync();
-        await theTallyMatchesItsStreamAsync(id);
+        await theTallyMatchesItsStreamAsync(id, checkSideEffects: true);
     }
 
     [Fact]
@@ -190,7 +206,7 @@ public class identity_rebuild_ordering : IAsyncLifetime
         (await ticket.Task.WaitAsync(TimeSpan.FromSeconds(5))).BoundCeiling.ShouldBe(position);
         theRebuilder.HasUnboundRequests.ShouldBeFalse();
         (await theStore.AllDatabases()).Single().ProjectionProgressFor(theShard.Name).Result.ShouldBe(position);
-        await theTallyMatchesItsStreamAsync(id);
+        await theTallyMatchesItsStreamAsync(id, checkSideEffects: true);
     }
 
     [Fact]
@@ -228,7 +244,7 @@ public class identity_rebuild_ordering : IAsyncLifetime
         ((AggregationRunner<RebuildTally, Guid, IInMemoryDocumentSession, IInMemoryQuerySession>)
             runnerOf(theExecution)).IdentityRebuildPrefolds.ShouldBe(1);
 
-        await theTallyMatchesItsStreamAsync(id);
+        await theTallyMatchesItsStreamAsync(id, checkSideEffects: true);
     }
 
     [Fact]
@@ -243,6 +259,23 @@ public class identity_rebuild_ordering : IAsyncLifetime
 
         ((AggregationRunner<RebuildTally, Guid, IInMemoryDocumentSession, IInMemoryQuerySession>)
             runnerOf(theExecution)).IdentityRebuildPrefolds.ShouldBe(0);
+        await theTallyMatchesItsStreamAsync(id);
+    }
+
+    [Fact]
+    public async Task a_rebuild_during_side_effect_suppression_applies_the_new_events_silently()
+    {
+        var id = await appendAsync(null, 3);
+        await processEverythingAsync();
+        var previouslyRaised = theProjection.RaisedSequences.ToArray();
+
+        theAgent.SideEffectsSuppressed.Returns(true);
+        var ticket = await submitAsync(id);
+        await appendAsync(id, 2);
+        await processNextPageAsync();
+
+        (await ticket.Task.WaitAsync(TimeSpan.FromSeconds(5))).Action.ShouldBe(ActionType.Store);
+        theProjection.RaisedSequences.ToArray().ShouldBe(previouslyRaised);
         await theTallyMatchesItsStreamAsync(id);
     }
 
