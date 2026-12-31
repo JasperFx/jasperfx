@@ -179,6 +179,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
 
     public ErrorHandlingOptions ErrorOptions { get; private set; } = new();
 
+    /// <inheritdoc />
+    public long StorageGeneration { get; internal set; }
+
     public async Task ReportCriticalFailureAsync(Exception ex, long lastProcessed)
     {
         await ReportCriticalFailureAsync(ex).ConfigureAwait(false);
@@ -214,12 +217,21 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
             // row, while an external supervisor (Wolverine's EventSubscriptionAgent) polls the live agent.
             // PauseReason keeps carrying the full exception text it always did.
             var failure = ShardFailure.For(ex, _timeProvider.GetUtcNow(), wasStopping);
+
+            // jasperfx#1572: the store refuses the batch of an agent that missed a switch of the projection's tables the
+            // way it refuses a second agent's. Only the first is nobody's mistake, and the daemon starts it again.
+            if (failure.Category == ShardFailureCategory.ProgressionOutOfOrder &&
+                await _runtime.WasStorageSwitchedAsync(Name, StorageGeneration).ConfigureAwait(false))
+            {
+                failure = failure with { Category = ShardFailureCategory.StorageSwitched };
+            }
+
             Failure = failure;
 
             // jasperfx#1501: decided by the classified category rather than the exception's type, so a progression
             // conflict that reaches here wrapped, or as a store's duplicate key on the progression row's first insert,
             // stops the shard as a bare ProgressionProgressOutOfOrderException always has
-            if (failure.Category == ShardFailureCategory.ProgressionOutOfOrder)
+            if (failure.Category is ShardFailureCategory.ProgressionOutOfOrder or ShardFailureCategory.StorageSwitched)
             {
                 PausedTime = null;
                 Status = AgentStatus.Stopped;
@@ -368,6 +380,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         _execution.Mode = request.Mode;
         ErrorOptions = request.ErrorHandling;
         _runtime = request.Runtime;
+        StorageGeneration = request.StorageGeneration;
         bindLoadGovernor();
 
         // jasperfx#565: a fresh start supersedes whatever paused this agent last. Clearing it here (rather
@@ -463,6 +476,9 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
     // jasperfx#1321: only set, and only published, while this agent replays
     private RebuildStrategyDecision? _rebuildStrategy;
     private volatile RebuildByIdentityStatus? _rebuildProgress;
+
+    // jasperfx#1572: for the report on a copy that is built by identity, whose tracker nobody reads
+    internal RebuildByIdentityStatus? RebuildProgress => _rebuildProgress;
 
     public async ValueTask MarkRebuildProgressAsync(RebuildByIdentityStatus progress)
     {
@@ -584,6 +600,7 @@ public partial class SubscriptionAgent : ISubscriptionAgent, IAsyncDisposable
         _execution.Mode = ShardExecutionMode.Rebuild;
         ErrorOptions = request.ErrorHandling;
         _runtime = request.Runtime;
+        StorageGeneration = request.StorageGeneration;
         bindLoadGovernor();
         Failure = null; // jasperfx#565: see StartAsync
         LastCommitted = request.Floor; // Force it to start here!

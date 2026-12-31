@@ -104,4 +104,20 @@ public class ErrorHandlingOptions
     /// (marten#6003). The default is 10.
     /// </summary>
     public int ParkedReplayBatchSize { get; set; } = 10;
+
+    /// <summary>
+    /// jasperfx#1572: these settings for a copy of the projection's tables. A copy skips what the live shard skips, or it
+    /// would stop for good at an event the live shard went past. It has nowhere to park an identity, so
+    /// <see cref="ProjectionErrorAction.Park" /> is <see cref="ProjectionErrorAction.Pause" />.
+    /// </summary>
+    public ErrorHandlingOptions ForCopy()
+        => new()
+        {
+            ApplyErrors = forCopy(ApplyErrors),
+            SerializationErrors = forCopy(SerializationErrors),
+            SkipUnknownEvents = SkipUnknownEvents
+        };
+
+    private static ProjectionErrorAction forCopy(ProjectionErrorAction action)
+        => action == ProjectionErrorAction.Park ? ProjectionErrorAction.Pause : action;
 }

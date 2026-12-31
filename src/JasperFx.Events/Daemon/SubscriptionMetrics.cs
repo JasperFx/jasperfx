@@ -34,7 +34,9 @@ public class SubscriptionMetrics: ISubscriptionMetrics
         _meter = store.Meter;
         Name = name;
 
-        var identifier = $"{store.MetricsPrefix}.{name.Name.ToLowerInvariant()}.{name.ShardKey.ToLowerInvariant()}";
+        // jasperfx#1572: OpenTelemetry doesn't take the '~' of a copy's name
+        var projection = name.IsCopy ? $"{name.ForLive().Name}.copy" : name.Name;
+        var identifier = $"{store.MetricsPrefix}.{projection.ToLowerInvariant()}.{name.ShardKey.ToLowerInvariant()}";
         
         _processed = _meter.CreateCounter<long>(
             $"{identifier}.processed");

@@ -56,6 +56,21 @@ public abstract partial class ProjectionGraph<TProjection, TOperations, TQuerySe
             static (_, n) => new TenantBatchQueue(n.ForTenant(null).Identity), name);
     }
 
+    // jasperfx#1572: the databases of this store in which this node is building copies. See MaxDatabasesBuildingSwitchovers.
+    private int _databasesBuildingCopies;
+
+    internal bool TryBeginBuildingCopies()
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref _databasesBuildingCopies);
+            if (current >= Math.Max(1, MaxDatabasesBuildingSwitchovers)) return false;
+            if (Interlocked.CompareExchange(ref _databasesBuildingCopies, current + 1, current) == current) return true;
+        }
+    }
+
+    internal void EndBuildingCopies() => Interlocked.Decrement(ref _databasesBuildingCopies);
+
     private readonly object _tenantLoadGovernorLock = new();
     private TenantLoadGovernor? _tenantLoadGovernor;
 

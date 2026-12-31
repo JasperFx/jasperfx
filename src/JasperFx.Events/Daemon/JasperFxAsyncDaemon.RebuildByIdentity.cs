@@ -168,7 +168,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
     // right now, is no refusal, and what is recorded for it may be older.
     private void throwIfRefused(ShardName name)
     {
-        if (_agents.TryFind(name.Identity, out _) || IsRebuilding(name)) return;
+        if (_agents.TryFind(name.Identity, out _)) return;
+        if (isHeldForSwitch(name)) throw switchingRefusal(name);
+        if (IsRebuilding(name)) return;
         if (!_lastStartFailures.TryFind(name.Identity, out var cause) ||
             cause is not ShardStartException { WasReportedByDaemon: true } refusal)
         {
@@ -179,6 +181,12 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         if (refusal.InnerException is ProjectionDefinitionChangedException changed)
         {
             throw new ShardStartException(name.Identity, changed.Message, refusal.Reason, changed);
+        }
+
+        // jasperfx#1572
+        if (refusal.Reason is ShardStartFailureReason.Switching or ShardStartFailureReason.DefinitionChanged)
+        {
+            throw new ShardStartException(name.Identity, refusal.Description, refusal.Reason);
         }
 
         if (_reportedLayoutRefusals.TryGetValue(name.Identity, out var layout) && layout == refusal.Description)
@@ -224,6 +232,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         var source = findProjectionForRebuild(projectionName);
         await assertReleasedAsync(source, token).ConfigureAwait(false);
 
+        await assertNoCopyIsBuiltAsync(source.Name, source.Version, token).ConfigureAwait(false);
         using var claim = claimRebuild(source.Name, tenantId);
 
         var unfinished = await findUnfinishedRebuildsAsync(source, tenantId, token).ConfigureAwait(false);

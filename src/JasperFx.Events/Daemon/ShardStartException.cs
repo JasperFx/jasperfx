@@ -68,10 +68,11 @@ public class ShardStartException: Exception
     /// </summary>
     public bool IsTransient =>
         Reason is ShardStartFailureReason.HighWaterNotRunning or ShardStartFailureReason.StartRace
-            or ShardStartFailureReason.Rebuilding;
+            or ShardStartFailureReason.Rebuilding or ShardStartFailureReason.Switching;
 
     // The daemon keeps the shard stopped on purpose, and has logged that once for the state it found. Whoever asks for
     // the shard on every pass has nothing to add.
     internal bool WasReportedByDaemon => Reason is ShardStartFailureReason.RebuildIncomplete
-        or ShardStartFailureReason.DefinitionChanged or ShardStartFailureReason.ShardCountChanged;
+        or ShardStartFailureReason.DefinitionChanged or ShardStartFailureReason.ShardCountChanged
+        or ShardStartFailureReason.Switching;
 }

@@ -62,6 +62,15 @@ public class EventRange
     public bool WritesProgression { get; init; } = true;
 
     /// <summary>
+    /// jasperfx#1572: the storage generation the shard's agent read when it started, 0 for a store without projection
+    /// copies and for a shard of a copy. A store with <see cref="IEventStore.SupportsProjectionSwitchovers" /> commits the
+    /// batch built for this range only when the shard's progression is still at <see cref="SequenceFloor" /> AND its
+    /// generation is still this one. The floor is not enough: a switch happens at exactly the live position, so an
+    /// agent that missed it finds the position it expects, and has aggregates in its cache that were folded before it.
+    /// </summary>
+    public long StorageGeneration => Agent?.StorageGeneration ?? 0;
+
+    /// <summary>
     /// When running a projection as a composite, you need to create clean
     /// clones of the initial EventRange
     /// </summary>

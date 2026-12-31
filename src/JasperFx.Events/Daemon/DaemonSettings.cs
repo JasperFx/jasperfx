@@ -434,6 +434,19 @@ public class DaemonSettings: IReadOnlyDaemonSettings
     public int? MaxConcurrentRebuildsPerDatabase { get; set; }
 
     /// <summary>
+    /// jasperfx#1572: how often a daemon looks for switchovers of its projections. Only on a store with
+    /// <see cref="IEventStore.SupportsProjectionSwitchovers" />.
+    /// </summary>
+    public Projections.Switchovers.SwitchoverPolling SwitchoverPolling { get; } = new();
+
+    /// <summary>
+    /// jasperfx#1572: in how many databases of one store this node builds the new tables of a switchover at the same time. Default 4.
+    /// Building reads every event of the projection. A database counts until the shards on this node are no further behind
+    /// than <see cref="Projections.Switchovers.SwitchoverOptions.MaxGap" />; after that the new tables only follow.
+    /// </summary>
+    public int MaxDatabasesBuildingSwitchovers { get; set; } = 4;
+
+    /// <summary>
     /// jasperfx#1321: how a projection that doesn't set <see cref="Projections.AsyncOptions.RebuildStrategy" /> is
     /// rebuilt. The default is <see cref="Projections.RebuildStrategy.BySequence" />. A store answers it from
     /// <see cref="IEventStore.DefaultRebuildStrategy" />.

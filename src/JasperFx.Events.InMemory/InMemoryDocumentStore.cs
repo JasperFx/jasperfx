@@ -39,8 +39,7 @@ namespace JasperFx.Events.InMemory;
 /// </remarks>
 public partial class InMemoryDocumentStore : IDocumentSessionFactory<InMemoryDocumentSession, InMemoryDocumentSession>
 {
-    private readonly ConcurrentDictionary<(Type Type, string Tenant), ConcurrentDictionary<object, object>>
-        _documents = new();
+    private readonly InMemoryRows<(Type Type, string Tenant), ConcurrentDictionary<object, object>> _documents = new();
 
     /// <summary>
     /// The post-commit listeners this store raises — the reference implementation of jasperfx#679.
@@ -130,6 +129,10 @@ public partial class InMemoryDocumentStore : IDocumentSessionFactory<InMemoryDoc
         _streams.Clear();
         _events.Clear();
         _progression.Clear();
+
+        // jasperfx#1572
+        _generations.Clear();
+        _copies.Clear();
 
         // marten#6003
         _parked.Clear();

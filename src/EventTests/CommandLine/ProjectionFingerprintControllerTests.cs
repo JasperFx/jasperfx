@@ -245,9 +245,21 @@ public class ProjectionFingerprintControllerTests : IDisposable
         var input = parse("fingerprint", "--accept", "orders", "--database", "db1", "--yes");
 
         input.Action.ShouldBe(ProjectionAction.fingerprint);
-        input.AcceptFlag.ShouldBe("orders");
+        input.AcceptFlag.ShouldBeTrue();
+        input.ProjectionFlag.ShouldBe("orders");
         input.DatabaseFlag.ShouldBe("db1");
         input.YesFlag.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task accept_needs_the_name_of_a_projection()
+    {
+        var store = theStore();
+
+        executeAgainst([store], "fingerprint", "--accept", "--yes").ShouldBeFalse();
+
+        theView.Errors.Single().ShouldBe("Name the projection whose definition to accept.");
+        await store.DidNotReceiveWithAnyArgs().AcceptProjectionDefinitionAsync(default!, default, default);
     }
 
     [Fact]

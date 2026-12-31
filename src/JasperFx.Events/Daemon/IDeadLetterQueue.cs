@@ -17,6 +17,12 @@ public interface IDaemonRuntime
     SemaphoreSlim? BatchWriteThrottle => null;
 
     /// <summary>
+    /// jasperfx#1572: was a batch of this shard refused because its projection's tables were switched since the agent
+    /// started, rather than because another agent moved the shard's progression?
+    /// </summary>
+    Task<bool> WasStorageSwitchedAsync(ShardName shard, long generation) => Task.FromResult(false);
+
+    /// <summary>
     /// jasperfx#598/#610: the daemon-owned governor bounding how many shards may be inside the
     /// blue/green side-effect gate's warm-up window AND actively loading at the same time. Null =
     /// unbounded, which is the default. See

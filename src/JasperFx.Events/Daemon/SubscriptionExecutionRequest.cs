@@ -26,6 +26,11 @@ public record SubscriptionExecutionRequest(
     public bool DisableOptimizedReplay { get; init; }
 
     /// <summary>
+    /// jasperfx#1572: see <see cref="ISubscriptionAgent.StorageGeneration" />.
+    /// </summary>
+    public long StorageGeneration { get; init; }
+
+    /// <summary>
     /// jasperfx#598/#610: the blue/green side-effect gate mark (jasperfx#480) — the highest PRIOR
     /// version's persisted progression. When this is above <see cref="Floor"/> on a Continuous start,
     /// the agent starts immediately but suppresses side effects, clamps its loading ceiling to this

@@ -277,6 +277,14 @@ public sealed class ComplianceStoreConfig
     public bool HasJobHost { get; set; }
 
     /// <summary>
+    /// jasperfx#1572: let a projection be built a second time beside its live tables and switched to. A plain property the
+    /// fixture resolves, for the same reason as <see cref="StreamIdentity" />: every store has its own option for it, off
+    /// by default. Only <see cref="ProjectionSwitchoverCompliance{TFixture,TOperations,TQuerySession}" /> sets it, gated by
+    /// <c>SupportsProjectionSwitchovers</c>.
+    /// </summary>
+    public bool ProjectionSwitchovers { get; set; }
+
+    /// <summary>
     /// jasperfx#1472: let events be marked as skipped, so reads leave them out — Marten's
     /// <c>Events.EnableEventSkippingInProjectionsOrSubscriptions</c>. A plain property the fixture resolves, for the
     /// same reason as <see cref="StreamIdentity" />. Only <c>EventSkippingCompliance</c> sets it, gated by
