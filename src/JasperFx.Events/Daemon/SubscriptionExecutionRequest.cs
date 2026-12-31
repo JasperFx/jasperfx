@@ -17,7 +17,8 @@ public record SubscriptionExecutionRequest(
 
     /// <summary>
     /// Force the plain event-loader replay path even when the store's execution can build an
-    /// optimized IReplayExecutor. Store-implemented replay executors are not guaranteed to honor a
+    /// optimized IReplayExecutor. A Continuous start honors it too (marten#6538).
+    /// Store-implemented replay executors are not guaranteed to honor a
     /// CUSTOM ceiling — they typically replay to their own detected high-water — so any caller that
     /// needs <see cref="ISubscriptionAgent.ReplayAsync"/> to stop at a bounded mark must set this.
     /// Default false keeps today's behavior everywhere else.
@@ -50,4 +51,10 @@ public record SubscriptionExecutionRequest(
     /// be cancelled and resumed.
     /// </summary>
     public CancellationToken Cancellation { get; init; }
+
+    /// <summary>
+    /// marten#6538: set by the daemon for a shard that started before the store had events and has not finished a page.
+    /// The agent marks it with the first page it finishes.
+    /// </summary>
+    internal LiveStart? LiveStart { get; init; }
 }
