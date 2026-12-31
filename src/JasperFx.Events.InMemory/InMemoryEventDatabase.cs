@@ -213,6 +213,16 @@ public sealed class InMemoryEventDatabase : IEventDatabase
         => Task.FromResult<IReadOnlyList<RebuildByIdentityStatus>>(
             _store.RebuildPlansFor(shard).Select(x => x.Status).ToArray());
 
+    /// <inheritdoc />
+    public Task<IReadOnlyList<RebuildByIdentityStatus>> ReadUnfinishedRebuildsByIdentityAsync(
+        CancellationToken token = default)
+        => Task.FromResult(_store.UnfinishedRebuildPlans());
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<JasperFx.Events.Projections.Definitions.RecordedProjectionDefinition>> ReadRecordedProjectionDefinitionsAsync(
+        CancellationToken token = default)
+        => Task.FromResult(_store.RecordedDefinitionsIn(Identifier));
+
     // ---- marten#6003: parked identities ----
 
     /// <inheritdoc />

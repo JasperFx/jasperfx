@@ -5,7 +5,7 @@ using Spectre.Console;
 namespace JasperFx.Events.CommandLine;
 
 /// <summary>
-/// What the fingerprint action writes to the operator. Split out so the action can be tested.
+/// What the definitions action writes to the operator. Split out so the action can be tested.
 /// </summary>
 public interface IProjectionFingerprintView
 {
@@ -19,7 +19,7 @@ public interface IProjectionFingerprintView
 }
 
 /// <summary>
-/// <c>projections fingerprint</c> (jasperfx#1575): print the definition of every projection in the application,
+/// <c>projections definitions</c>, or by its earlier name <c>projections fingerprint</c> (jasperfx#1575): print the definition of every projection in the application,
 /// write them to a lock file with <c>--write</c>, or compare the build with a lock file with <c>--check</c> and
 /// fail when they differ. For these it asks each event store for <see cref="IEventStore.ProjectionDefinitions" />
 /// and nothing else: no database is opened, no daemon is started and the host is never started.
@@ -219,7 +219,7 @@ public class ProjectionFingerprintController
             if (failed)
             {
                 _view.WriteMessage(
-                    $"When the change is intended, bump the version of the projection where the answer asks for it, then write the lock file again: projections fingerprint --write {input.CheckFlag}");
+                    $"When the change is intended, bump the version of the projection where the answer asks for it, then write the lock file again: projections definitions --write {input.CheckFlag}");
             }
 
             return !failed;

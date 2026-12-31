@@ -816,4 +816,26 @@ public interface IEventDatabase
     async Task<IReadOnlyList<RebuildByIdentityStatus>> ReadRebuildByIdentityPlansAsync(ShardName shard,
         CancellationToken token = default)
         => await ReadRebuildByIdentityStatusAsync(shard, token).ConfigureAwait(false) is { } status ? [status] : [];
+
+    /// <summary>
+    ///     jasperfx#1569: every shard of this database with a rebuild by identity that is not completed, each as one
+    ///     status by the rules of <see cref="RebuildByIdentityStatus.RollUp" />, as
+    ///     <see cref="ReadRebuildByIdentityStatusAsync" /> answers for one shard. Abandoned rebuilds are included. One read
+    ///     of the stored plans, for a monitoring tool. Empty when there are none.
+    /// </summary>
+    /// <exception cref="NotSupportedException">From the default implementation, on a database without rebuilds by identity.</exception>
+    Task<IReadOnlyList<RebuildByIdentityStatus>> ReadUnfinishedRebuildsByIdentityAsync(CancellationToken token = default)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not rebuild projections by identity (jasperfx#1569).");
+
+    /// <summary>
+    ///     jasperfx#1569: every projection definition this database has recorded, each name and version once, without
+    ///     <see cref="Projections.Definitions.RecordedProjectionDefinition.Members" />, which
+    ///     <see cref="IEventStore.FetchRecordedProjectionDefinitionsAsync" /> fills in. Empty when there are none.
+    /// </summary>
+    /// <exception cref="NotSupportedException">From the default implementation, on a database that records no definitions.</exception>
+    Task<IReadOnlyList<Projections.Definitions.RecordedProjectionDefinition>> ReadRecordedProjectionDefinitionsAsync(
+        CancellationToken token = default)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not record projection definitions (jasperfx#1569).");
 }

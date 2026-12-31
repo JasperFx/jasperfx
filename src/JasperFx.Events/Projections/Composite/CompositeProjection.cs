@@ -8,10 +8,14 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace JasperFx.Events.Projections.Composite;
 
-public partial class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, IJasperFxProjection<TOperations>, IProjectionSource<TOperations, TQuerySession>, ISubscriptionFactory<TOperations, TQuerySession>, IHasIdentityAccess, IHasProjectionMembers, Definitions.IProjectionDefinitionSource where TOperations : TQuerySession, IStorageOperations
+public partial class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, IJasperFxProjection<TOperations>, IProjectionSource<TOperations, TQuerySession>, ISubscriptionFactory<TOperations, TQuerySession>, IHasIdentityAccess, IHasProjectionMembers, Definitions.IProjectionDefinitionSource, Definitions.ICompositeWithMembers where TOperations : TQuerySession, IStorageOperations
 {
     IEnumerable<(string Name, AsyncOptions Options)> IHasProjectionMembers.MemberOptions()
         => AllChildren().Select(x => (x.Name, x.Options));
+
+    IEnumerable<(int Stage, ISubscriptionSource Source, AsyncOptions Options)> Definitions.ICompositeWithMembers.
+        MembersByStage()
+        => Stages.SelectMany(stage => stage.Projections.Select(x => (stage.Order, (ISubscriptionSource)x, x.Options)));
 
     /// <summary>
     /// marten#6003: a composite projection does not park in this version. A parked upstream document would feed stale
@@ -55,6 +59,12 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
     /// <see cref="KeepUnchangedMembers" /> is on and this composite has the single stage it needs.
     /// </summary>
     internal bool KeepsUnchangedMembers => KeepUnchangedMembers && Stages.Count(x => x.Projections.Count > 0) <= 1;
+
+    /// <summary>
+    /// jasperfx#1569: <see cref="KeepUnchangedMembers" /> is on and applies, because this composite has a single stage.
+    /// For a store's <see cref="IEventStore.KeepsUnchangedMembersOf" />, on a store whose rebuilds keep such members.
+    /// </summary>
+    public bool KeepUnchangedMembersApplies => KeepsUnchangedMembers;
 
     /// <summary>
     /// jasperfx#684: the members a rebuild of this composite has to tear down, documents and progression rows both. That
@@ -252,8 +262,8 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
     }
 
     /// <summary>
-    /// jasperfx#1575: the stages with the names of their members, and one definition per member. A composite has
-    /// one version for all of its members, so they are recorded and compared with it.
+    /// jasperfx#1575: the stages with the names of their members, the event types the composite is limited to, and one
+    /// definition per member. A composite has one version for all of its members, so they are recorded and compared with it.
     /// </summary>
     void Definitions.IProjectionDefinitionSource.DescribeDefinition(Definitions.ProjectionDefinitionBuilder builder)
     {
@@ -269,6 +279,12 @@ public partial class CompositeProjection<TOperations, TQuerySession> : Projectio
                 builder.Member(Definitions.ProjectionDefinition.For(member));
             }
         }
+
+        // Always, also when it isn't limited: a definition without it was recorded before this was part of one
+        builder.Set(Definitions.DefinitionKeys.EventTypeFilter, IncludedEventTypes.Count == 0
+            ? Definitions.DefinitionKeys.EveryEventType
+            : string.Join(",", IncludedEventTypes.Select(Definitions.DefinitionTypeNames.For).Distinct()
+                .OrderBy(x => x, StringComparer.Ordinal)));
 
         builder.CodeOfProjection(GetType());
     }

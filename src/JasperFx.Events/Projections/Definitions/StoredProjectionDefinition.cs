@@ -12,7 +12,10 @@ public enum ProjectionDefinitionFinding
     /// <summary>Nothing was stored for this projection and version. The running definition is recorded as clean.</summary>
     FirstSeen,
 
-    /// <summary>The running definition is the stored one, and the documents were built under it.</summary>
+    /// <summary>
+    /// The running definition is the stored one, and the documents were built under it. There is something to store all
+    /// the same when the stored one was recorded before all of today's components were part of a definition.
+    /// </summary>
     Unchanged,
 
     /// <summary>
@@ -23,7 +26,9 @@ public enum ProjectionDefinitionFinding
 
     /// <summary>
     /// The running definition differs from the stored one, with the same version. From now on the stored
-    /// documents are a mix of two definitions.
+    /// documents are a mix of two definitions. Not when the comparison answers
+    /// <see cref="ProjectionChangeAnswer.Unknown" />: nothing says that they are, so the running definition is stored as
+    /// the clean one. Report that once, and don't refuse the projection for it.
     /// </summary>
     Changed,
 
@@ -38,7 +43,11 @@ public enum ProjectionDefinitionFinding
 /// The result of <see cref="StoredProjectionDefinition.Evaluate" />.
 /// </summary>
 /// <param name="Finding">What was found.</param>
-/// <param name="ToStore">The state to write, or null when the stored state stands.</param>
+/// <param name="ToStore">
+/// The state to write, or null when the stored state stands. With <see cref="ProjectionDefinitionFinding.Unchanged" /> it is
+/// the same definition with the components that the stored one was recorded without. Nothing changed, and nothing has to be
+/// reported. Until it is written, a change to those components goes unnoticed.
+/// </param>
 /// <param name="AgainstClean">
 /// The running definition compared with the one the documents were last fully built under. Null for
 /// <see cref="ProjectionDefinitionFinding.FirstSeen" /> and <see cref="ProjectionDefinitionFinding.Unchanged" />.
@@ -89,7 +98,7 @@ public sealed class StoredProjectionDefinition
     public IReadOnlyList<ProjectionDefinition> History { get; }
 
     /// <summary>Are the stored documents a mix of two definitions?</summary>
-    public bool IsMixed => !Clean.Equals(Current);
+    public bool IsMixed => !Clean.IsSameAs(Current);
 
     /// <summary>
     /// Compare the definition a node is about to run with the stored state.
@@ -106,28 +115,53 @@ public sealed class StoredProjectionDefinition
                 new StoredProjectionDefinition(running, running), null);
         }
 
-        if (running.Equals(stored.Current))
+        if (running.IsSameAs(stored.Current))
         {
-            return stored.IsMixed
-                ? new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.StillMixed, null,
-                    ProjectionDefinitionComparison.Compare(stored.Clean, running))
-                : new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.Unchanged, null, null);
+            if (stored.IsMixed)
+            {
+                return new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.StillMixed, null,
+                    ProjectionDefinitionComparison.Compare(stored.Clean, running));
+            }
+
+            // marten#5247: recorded before all of today's components were part of a definition. Written again once, so
+            // that a change to them is seen from now on. The earlier one goes to the history, because a node of the
+            // version that recorded it may still run
+            return new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.Unchanged,
+                running.Equals(stored.Current) ? null : new StoredProjectionDefinition(running, running, historyWithCurrent()),
+                null);
+        }
+
+        // Older code than another node has already run. That includes going back to the clean definition: the
+        // documents written in between are still there.
+        if (stored.History.Any(x => running.Equals(x) || (running.IsSameAs(x) && !stored.Current.IsSameAs(x))))
+        {
+            return new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.Superseded, null,
+                ProjectionDefinitionComparison.Compare(stored.Clean, running));
+        }
+
+        // The documents are a mix already, and an upgrade of JasperFx.Events must not make that unclear: what is recorded
+        // says what changed, and this build's definition can't be compared with it. A rebuild settles both.
+        if (stored.IsMixed && ProjectionDefinitionComparison.Compare(stored.Current, running).OnlyTheFormatDiffers)
+        {
+            return new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.StillMixed, null,
+                ProjectionDefinitionComparison.Compare(stored.Clean, stored.Current));
         }
 
         var againstClean = ProjectionDefinitionComparison.Compare(stored.Clean, running);
 
-        // Older code than another node has already run. That includes going back to the clean definition: the
-        // documents written in between are still there.
-        if (stored.History.Any(running.Equals))
-        {
-            return new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.Superseded, null, againstClean);
-        }
-
-        var history = stored.History.Append(stored.Current).ToList();
-        if (history.Count > MaxHistory) history.RemoveRange(0, history.Count - MaxHistory);
+        // Whether anything changed can't be told: a renamed class, or a definition that an earlier version recorded in
+        // another format or without seeing the code (marten#6532). That is no reason to call the documents a mix.
+        var clean = againstClean.Answer == ProjectionChangeAnswer.Unknown && !stored.IsMixed ? running : stored.Clean;
 
         return new ProjectionDefinitionEvaluation(ProjectionDefinitionFinding.Changed,
-            new StoredProjectionDefinition(stored.Clean, running, history), againstClean);
+            new StoredProjectionDefinition(clean, running, historyWithCurrent()), againstClean);
+
+        List<ProjectionDefinition> historyWithCurrent()
+        {
+            var history = stored.History.Append(stored.Current).ToList();
+            if (history.Count > MaxHistory) history.RemoveRange(0, history.Count - MaxHistory);
+            return history;
+        }
     }
 
     /// <summary>
