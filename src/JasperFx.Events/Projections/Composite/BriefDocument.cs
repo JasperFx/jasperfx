@@ -12,3 +12,12 @@ internal sealed record BriefDocument(ICanWrapEvent Deletion, object Identity, lo
 
 /// <summary>The deletion of a <see cref="BriefDocument" /> on its way to the later stages.</summary>
 internal sealed record BriefDeletion(IEvent Event, long Position, Type Document);
+
+/// <summary>
+/// marten#6552: a document of a composite's member that was deleted and made again within one page. The later stages get
+/// <paramref name="Deletion" /> where the event that deleted it stands, and the update of the document right behind that
+/// event.
+/// </summary>
+/// <param name="Stored">A document that was never stored has its deletion handed on like a <see cref="BriefDocument" /></param>
+internal sealed record DocumentThatCameBack(ICanWrapEvent Deletion, string TenantId, object Identity, long Position, bool Stored,
+    Type Document);

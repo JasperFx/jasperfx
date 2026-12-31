@@ -590,17 +590,20 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
         (await loadAsync<BdTotals>("all")).ShouldNotBeNull().Deletions.ShouldBe(1);
     }
 
+    // marten#6552: it exists after the page, but it went in between. The later stages hear of it as they would if a page had
+    // ended between the deletion and the new registration.
     [Fact]
-    public async Task there_is_none_when_the_document_exists_after_the_page()
+    public async Task a_document_that_exists_after_the_page_but_went_in_between_is_deleted_and_updated()
     {
         useParcels((new BdTotalsProjection(), 2));
 
         await pageAsync(new BdRegistered("1"), new BdScanned("Austin"), new BdVoided(), new BdRegistered("2"));
 
         (await loadAsync<BdParcel>()).ShouldNotBeNull();
-        (await loadAsync<BdDetails>()).ShouldNotBeNull().Address.ShouldBe("2");
-        theDetails.Told.ShouldBeEmpty();
-        (await loadAsync<BdTotals>("all")).ShouldNotBeNull().Deletions.ShouldBe(0);
+        var details = (await loadAsync<BdDetails>()).ShouldNotBeNull();
+        (details.Address, details.Depot).ShouldBe(("2", ""));
+        theDetails.Told.ShouldBe([theParcel]);
+        (await loadAsync<BdTotals>("all")).ShouldNotBeNull().Deletions.ShouldBe(1);
     }
 
     // jasperfx#886
@@ -832,12 +835,11 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
         await shouldEndAsItDoesAsync(story, story == "cancelled last" || rebuild == Pages.RebuiltByIdentity);
     }
 
-    // The one difference that is left: details that go and come back in one page are only updated for the notes behind them,
-    // so notes from before the deletion stay. A rebuild by identity tells of every deletion.
-    private async Task shouldEndAsItDoesAsync(string story, bool theNotesHearOfIt)
+    // marten#6552: details that go and come back in one page are deleted too, so the notes hear of it wherever the pages end.
+    // Before, the notes from before the deletion stayed then.
+    private async Task shouldEndAsItDoesAsync(string story, bool _)
     {
         var (events, address, depot, city, notes) = Stories[story];
-        if (!theNotesHearOfIt) notes = events.Count(x => x is BdNoted);
         (await loadAsync<BdParcel>(Parcel))?.Address.ShouldBe(address);
         (await loadAsync<BdParcel>(Parcel) == null).ShouldBe(address == null);
         (await loadAsync<BdDetails>(Parcel))?.Address.ShouldBe("");
@@ -867,9 +869,10 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
         ]);
     }
 
-    // The update stays in front of the page with the final state, so a deletion behind it would take away what exists
+    // marten#6552: the deletion where its event stands, and the update with the final state behind it. Before, a page that
+    // held both gave only the update, and the details kept what they had from before the deletion.
     [Fact]
-    public async Task a_stored_document_that_goes_and_comes_back_in_a_page_is_an_update()
+    public async Task a_stored_document_that_goes_and_comes_back_in_a_page_is_deleted_and_updated()
     {
         useParcels((new BdDiaryProjection(), 2));
         await pageAsync(new BdRegistered("Main Street 1"));
@@ -877,10 +880,58 @@ public class documents_that_come_and_go_within_a_page : IAsyncLifetime
         await pageAsync(new BdScanned("Austin"), new BdVoided(), new BdRegistered("Elm Street 2"));
 
         (await loadAsync<BdDiary>("all")).ShouldNotBeNull().Told.ShouldBe([
-            "parcel to Main Street 1", "parcel to Elm Street 2", "scanned in Austin"
+            "parcel to Main Street 1", "scanned in Austin", "parcel gone", "parcel to Elm Street 2"
         ]);
-        (await loadAsync<BdDetails>()).ShouldNotBeNull().Address.ShouldBe("Elm Street 2");
-        theDetails.Told.ShouldBeEmpty();
+        var details = (await loadAsync<BdDetails>()).ShouldNotBeNull();
+        (details.Address, details.Depot).ShouldBe(("Elm Street 2", ""));
+        theDetails.Told.ShouldBe([theParcel]);
+    }
+
+    // Every way to cut a story of a parcel that is cancelled and registered again into pages, with or without a page that
+    // stored the parcel before. A bit for each event, set when a page ends behind it.
+    public static TheoryData<int> EveryCutOfAComeBack => [.. Enumerable.Range(0, 1 << 4)];
+
+    [Theory]
+    [MemberData(nameof(EveryCutOfAComeBack))]
+    public async Task a_document_that_comes_back_ends_the_same_wherever_the_pages_end(int cut)
+    {
+        useParcels((new BdTombstoneProjection(), 2), (new BdNoteProjection(), 3));
+
+        object[] events =
+            [new BdRegistered("Main Street 1"), new BdScanned("Austin"), new BdNoted(theParcel), new BdVoided(), new BdRegistered("Elm Street 2")];
+        for (var i = 0; i < events.Length; i++)
+        {
+            await appendAsync(events[i]);
+            if (i == events.Length - 1 || (cut & (1 << i)) != 0) await pageAsync();
+        }
+
+        (await loadAsync<BdParcel>()).ShouldNotBeNull().Address.ShouldBe("Elm Street 2");
+        var details = (await loadAsync<BdDetails>()).ShouldNotBeNull();
+        (details.Address, details.Depot).ShouldBe(("Elm Street 2", ""));
+        (await loadAsync<BdNote>()).ShouldBeNull();
+
+        // As marten#6544 decided: a parcel that was never stored makes no tombstone, the deletion alone never makes a
+        // document. Stored, it is a deletion like any other.
+        var stored = (cut & 0b111) != 0;
+        (await loadAsync<BdTombstone>())?.Deletions.ShouldBe(1);
+        (await loadAsync<BdTombstone>() != null).ShouldBe(stored);
+    }
+
+    [Theory]
+    [InlineData(Pages.RebuiltBySequence)]
+    [InlineData(Pages.RebuiltByIdentity)]
+    public async Task and_a_rebuild_gives_the_same(Pages rebuild)
+    {
+        // A tombstone can't say what it needs in a rebuild by identity, so it isn't in here
+        useParcels((new BdNoteProjection(), 3));
+
+        await runAsync(rebuild, new BdRegistered("Main Street 1"), new BdScanned("Austin"), new BdNoted(theParcel),
+            new BdVoided(), new BdRegistered("Elm Street 2"));
+
+        (await loadAsync<BdParcel>()).ShouldNotBeNull().Address.ShouldBe("Elm Street 2");
+        var details = (await loadAsync<BdDetails>()).ShouldNotBeNull();
+        (details.Address, details.Depot).ShouldBe(("Elm Street 2", ""));
+        (await loadAsync<BdNote>()).ShouldBeNull();
     }
 
     [Fact]

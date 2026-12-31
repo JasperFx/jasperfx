@@ -91,6 +91,11 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
         {
             if (recorded == null) continue;
 
+            // marten#6552: deleted and made again within the page
+            var cameBack = recorded.CameBack.Count == 0
+                ? null
+                : recorded.CameBack.ToDictionary(x => (x.TenantId, x.Identity));
+
             var actions = recorded.AllRecordedActions();
             for (var i = 0; i < actions.Count; i++)
             {
@@ -102,6 +107,19 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
                     recorded.DeletedAt.TryGetValue((@event.TenantId, identity), out var position))
                 {
                     deletions.Add((@event, position));
+                }
+                else if (actions[i] is IUpdatedEntity && cameBack != null &&
+                         cameBack.TryGetValue((@event.TenantId, identity), out var back))
+                {
+                    // The deletion where its event stands, and the update with the final state right behind that event. One
+                    // that was never stored is handed on as a brief document's (marten#6544): only what has something to lose
+                    // hears of it.
+                    var deletion = range.CompositeBuild?.ForLaterStages(execution.ShardName, back.Deletion, identity) ??
+                                   back.Deletion.ToEvent();
+                    if (back.Stored) deletions.Add((deletion, back.Position));
+                    else brief.Add(new BriefDeletion(deletion, back.Position, back.Document));
+
+                    deletions.Add((@event, back.Position + 1));
                 }
                 else
                 {

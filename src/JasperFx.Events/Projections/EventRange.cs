@@ -245,15 +245,24 @@ public class EventRange
     // marten#6550: the same for the documents that this member deleted
     internal Dictionary<(string TenantId, object Identity), long> DeletedAt { get; } = new();
 
+    // marten#6552: the documents of this member that were deleted and made again within this page, with the deletion and
+    // where it stands. The later stages get it there, and the document's update behind it.
+    internal List<Composite.DocumentThatCameBack> CameBack { get; } = [];
+
     // Each one goes in front of the first event at or behind its position. One pass, since a page can hold thousands of them.
     // Returns how many ended up behind every event.
-    internal static int Place(List<IEvent> events, IEnumerable<(IEvent Event, long Position)> placed)
+    // An event without a sequence that was placed before stands where it was placed (marten#6552).
+    internal static int Place(List<IEvent> events, IEnumerable<(IEvent Event, long Position)> placed,
+        IReadOnlyDictionary<IEvent, long>? placedBefore = null)
     {
         var waiting = new Queue<(IEvent Event, long Position)>(placed.OrderBy(x => x.Position));
         var all = new List<IEvent>(events.Count + waiting.Count);
         foreach (var @event in events)
         {
-            while (waiting.TryPeek(out var next) && next.Position <= @event.Sequence) all.Add(waiting.Dequeue().Event);
+            var at = @event.Sequence == 0 && placedBefore != null && placedBefore.TryGetValue(@event, out var place)
+                ? place
+                : @event.Sequence;
+            while (waiting.TryPeek(out var next) && next.Position <= at) all.Add(waiting.Dequeue().Event);
             all.Add(@event);
         }
 
