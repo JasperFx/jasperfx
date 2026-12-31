@@ -68,6 +68,12 @@ public sealed record ProjectionSwitchAttempt
     public DateTimeOffset RequestedAt { get; init; }
     public DateTimeOffset EndedAt { get; init; }
 
+    /// <summary>
+    ///     Who asked for it: the caller's name, or the machine and process of a caller that gave none. For a switch that
+    ///     a node began by itself, that node. Null in an attempt that an older version wrote.
+    /// </summary>
+    public string? RequestedBy { get; init; }
+
     /// <summary>The switch went through. False when it was refused, given up or ran out of time.</summary>
     public required bool Switched { get; init; }
 
@@ -149,6 +155,22 @@ public sealed record ProjectionCopyRecord
     public DateTimeOffset? SwitchRequestedAt { get; init; }
     public string? SwitchRequestedBy { get; init; }
     public DateTimeOffset? SwitchedAt { get; init; }
+
+    /// <summary>Who asked for the last switch that went through. A node, when the switch began by itself.</summary>
+    public string? SwitchedBy { get; init; }
+
+    /// <summary>Who set <see cref="SwitchMode" /> last, with the start, a change or going back.</summary>
+    public string? SwitchModeSetBy { get; init; }
+
+    public DateTimeOffset? SwitchModeSetAt { get; init; }
+
+    /// <summary>
+    ///     With <see cref="ProjectionSwitchMode.WhenReady" />: the nodes begin a switch by themselves only before this time,
+    ///     by the database's clock. After it a node sets the mode to <see cref="ProjectionSwitchMode.Held" />, and this
+    ///     stays to say why. A switch that began before it goes on. Null for no limit.
+    /// </summary>
+    public DateTimeOffset? WhenReadyUntil { get; init; }
+
     public ProjectionSwitchAttempt? LastAttempt { get; init; }
     public ProjectionCopyComparison? LastComparison { get; init; }
 
@@ -198,6 +220,10 @@ public sealed record ProjectionCopyRecord
     /// <summary>The names and versions that have progression rows: the projection, and a composite's members.</summary>
     internal IEnumerable<ProjectionCopyMember> WithMembers()
         => Members.Prepend(new ProjectionCopyMember(ProjectionName, Version));
+
+    /// <summary>Do the nodes begin a switch by themselves at this time?</summary>
+    internal bool SwitchesByItselfAt(DateTimeOffset now)
+        => SwitchMode == ProjectionSwitchMode.WhenReady && !(WhenReadyUntil <= now);
 
     internal bool NeedsComparison(DateTimeOffset now)
         => LastComparison == null || now - LastComparison.ComparedAt > CompareDocumentsAge;
@@ -376,6 +402,7 @@ public static class ProjectionCopyCodes
     public const string DocumentsNotCompared = "documents-not-compared";
     public const string OwnSessions = "own-sessions";
     public const string NeedsPerson = "needs-person";
+    public const string DeadlinePassed = "deadline-passed";
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true,

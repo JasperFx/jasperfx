@@ -18,6 +18,12 @@ public sealed class SwitchoverOptions
     public ProjectionSwitchMode SwitchMode { get; set; } = ProjectionSwitchMode.Held;
 
     /// <summary>
+    ///     Who starts the switchover, for the status and for tools that show who did what. The machine and process
+    ///     when null.
+    /// </summary>
+    public string? Caller { get; set; }
+
+    /// <summary>
     ///     The most events a shard of the copy may be behind its live shard when a switch begins. Counts events, not
     ///     time. Default 1,000.
     /// </summary>
@@ -48,10 +54,11 @@ public sealed class SwitchoverOptions
     public TimeSpan CompareDocumentsTimeout { get; set; } = DefaultCompareDocumentsTimeout;
 
     // A store may hand out its own instance as the default
-    internal SwitchoverOptions With(ProjectionSwitchMode mode)
+    internal SwitchoverOptions With(ProjectionSwitchMode mode, string? caller = null)
     {
         var options = (SwitchoverOptions)MemberwiseClone();
         options.SwitchMode = mode;
+        if (caller != null) options.Caller = caller;
         return options;
     }
 

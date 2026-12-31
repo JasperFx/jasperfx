@@ -26,6 +26,9 @@ public partial class InMemoryDocumentStore
     // On the store that a copy's agents run on
     private readonly bool _isCopy;
 
+    // The live store, on that of a copy
+    private readonly InMemoryDocumentStore? _live;
+
     private sealed class CopyRow(ProjectionCopyRecord record, InMemoryDocumentStore documents)
     {
         public ProjectionCopyRecord Record { get; set; } = record;
@@ -40,6 +43,7 @@ public partial class InMemoryDocumentStore
     private InMemoryDocumentStore(InMemoryDocumentStore live, IReadOnlySet<Type> ownRoots, bool isCopy = true)
     {
         _isCopy = isCopy;
+        if (isCopy) _live = live;
 
         _documents = new(live._documents, x => ownRoots.Contains(x.Type));
         _metadata = new(live._metadata, x => ownRoots.Contains(x.Root));
@@ -123,6 +127,20 @@ public partial class InMemoryDocumentStore
     /// </summary>
     internal InMemoryDocumentStore ForOlderVersion()
         => new(this, new HashSet<Type>(), false) { MessageOutbox = MessageOutbox };
+
+    /// <summary>
+    /// For tests: awaited when a switch begins, before the store looks at anything and outside its lock, so the hook can
+    /// change the record as another caller would.
+    /// </summary>
+    internal Func<ProjectionSwitchRequest, Task>? BeforeProjectionSwitch { get; set; }
+
+    /// <summary>
+    /// For tests, on the live store: awaited after a batch of a copy's agent committed, outside the store's lock. A hook
+    /// that waits holds the copy where it is, while the live shards go on.
+    /// </summary>
+    internal Func<Task>? CopyBatchCommitted { get; set; }
+
+    internal Func<Task>? CopyBatchCommittedHook => _live?.CopyBatchCommitted;
 
     /// <summary>For tests: awaited after the switch committed, before the caller hears of it.</summary>
     internal Func<ProjectionSwitchRequest, Task>? AfterProjectionSwitch { get; set; }
@@ -405,6 +423,8 @@ public partial class InMemoryDocumentStore
 
         public async Task<ProjectionSwitchResult> SwitchAsync(ProjectionSwitchRequest request, CancellationToken token)
         {
+            if (store.BeforeProjectionSwitch is { } first) await first(request).ConfigureAwait(false);
+
             var problems = check(request.Record.ProjectionName, request.Record.Version).ToList();
             if (problems.Count > 0) return ProjectionSwitchResult.Refused(problems.ToArray());
 

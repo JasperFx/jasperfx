@@ -54,6 +54,8 @@ dotnet run -- projections switchover Trip --drop-old
 | `--back` | Goes back to the old tables, and waits for the outcome | `SwitchBackAsync()` |
 | `--when-ready` | The nodes switch by themselves as soon as the copy is ready. With `--start`, or by itself later | `SetSwitchModeAsync()` |
 | `--hold` | The switch waits for `--switch`. With `--start`, or by itself later | `SetSwitchModeAsync()` |
+| `--until <time>` | With `--when-ready`, without `--start`: the nodes switch by themselves only until then | `SetSwitchModeAsync(until:)` |
+| `--caller <name>` | Who asks, for the status. With any action that changes something | `caller:`, `SwitchoverOptions.Caller` |
 | `--compare` | Compares the documents of the copy with the live ones | `CompareDocumentsAsync()` |
 | `--accept` | Goes on with the code of this build | `AcceptDefinitionAsync()` |
 | `--abandon` | Gives up, and drops the copy. Asks first | `AbandonAsync()` |
@@ -62,6 +64,7 @@ dotnet run -- projections switchover Trip --drop-old
 
 - `--database` names one database, `--version` one version of the projection, and `--store` one event store. `--tenant` is refused, because the tenants of a database are switched together.
 - `--status` also says for each database whether it is protected from older nodes (`ReadProtectionAsync()`).
+- `--until` takes a time with its offset, such as `2027-01-04T06:00-06:00`. Without the offset it is the time zone of the machine that runs the command.
 - `--yes` skips the question of `--abandon`, `--drop-old` and `--remove-protection`. A script needs it.
 - `--json <file>` writes the status or the results to a file. The file has an empty array when the call was refused before it got to a database, for example because no projection has that name.
 - The exit code is not 0 when anything was refused in any of the databases, so a script can stop there.
@@ -80,6 +83,29 @@ await switchovers.StartAsync("Trip", new SwitchoverOptions { SwitchMode = Projec
 ```
 
 Use it when no person has to look at the result first, for example in a test environment or when many databases are switched. It still waits for a person when there is something to decide: the copy skipped events, or it has documents that the live tables don't have. After a switch that was refused it waits a minute before the next try. `SetSwitchModeAsync()` changes it later.
+
+### Only until a certain time
+
+To let the nodes switch during a quiet night, but not in the morning when people work, give the switch by itself an end:
+
+```cs
+await switchovers.SetSwitchModeAsync("Trip", ProjectionSwitchMode.WhenReady,
+    until: new DateTimeOffset(2027, 1, 4, 6, 0, 0, TimeSpan.FromHours(-6)));
+```
+
+```bash
+dotnet run -- projections switchover Trip --when-ready --until 2027-01-04T06:00-06:00
+```
+
+The time is compared with the database's clock, not with the clock of the machine, right before a node begins the switch. After it the nodes set the mode back to `Held`, and the status still shows the time, so you can see why nothing happened. A switch that began before the time goes on. A time that has passed already is refused with `deadline-passed`, and only `WhenReady` takes a time.
+
+### Changing it during a switch
+
+`SetSwitchModeAsync()` doesn't stop a switch that is under way, and `--hold` doesn't either. The new mode is for the next switch, for example going back. To stop a switch that waits too long, let it run out of time (`CatchUpTimeout`).
+
+### Who did what
+
+The status says who started the switchover (`StartedBy`), who set the mode last and when (`SwitchModeSetBy`, `SwitchModeSetAt`), and who asked for the last switch (`SwitchedBy`, and `RequestedBy` in `LastAttempt`). Give a name with `SwitchoverOptions.Caller`, with `caller:` on `SwitchAsync()`, `SwitchBackAsync()` and `SetSwitchModeAsync()`, or with `--caller`. Without one it is the machine and the process. When the nodes switch by themselves, `SwitchedBy` is the node that began it.
 
 ## Side effects
 
@@ -121,6 +147,7 @@ These are on `SwitchoverOptions`, which `StartAsync()` takes.
 | Setting | Default | What it does |
 |---|---|---|
 | `SwitchMode` | `Held` | Who switches, see above |
+| `Caller` | the machine and process | Who starts the switchover, for the status |
 | `MaxGap` | 1,000 | The most **events** (not seconds) a shard of the copy may be behind when a switch begins |
 | `CatchUpTimeout` | 30 seconds | How long the live projection may be held until the copy has caught up |
 | `SwitchTimeout` | 60 seconds | How long the store's part of the switch may take after that |
@@ -151,7 +178,7 @@ A copy that isn't ready, and a switch that is refused, say why. Each reason has 
 
 | Code | What to do |
 |---|---|
-| `behind` | Usually wait. After five minutes the message says how far behind the copy was then, and whether it is catching up. If it isn't, and the live shard is far behind the last event itself, there is no time to spare for the copy: wait for a quieter time, or run the projection on a node with more room |
+| `behind` | Usually wait. After five minutes the message says how far behind the copy was then, and whether it is catching up. If it isn't, and the live shard is far behind the last event itself, there is no time to spare for the copy: wait for a quieter time, or run the projection on a node with more room The status has the same in `IsCatchingUp`, `EarlierGap` and `LiveGap` for each shard |
 | `not-reported`, `copy-not-running` | Usually wait. If it stays, look at the reported problem and at the nodes. A copy that failed only a moment ago can still look ready, and the switch is given up then |
 | `parked-identities` | [Parked identities](/events/parked-identities) have to be replayed or discarded first. Their events have had no side effects yet, and the copy has them already. The copy is ready again by itself after the last one |
 | `definition-differs` | A node runs other code than the one the copy was started with. Finish the deployment. If you changed the code since then, abandon the switchover and start a new one |

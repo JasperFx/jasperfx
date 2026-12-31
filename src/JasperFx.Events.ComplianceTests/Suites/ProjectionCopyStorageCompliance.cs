@@ -377,6 +377,35 @@ public abstract class ProjectionCopyStorageCompliance<TFixture, TOperations, TQu
         (await theDatabase.ProjectionProgressFor(theShard, Cancellation)).ShouldBe(live);
     }
 
+    /// <summary>
+    ///     A person changes the mode while the record is <see cref="ProjectionCopyState.Switching" />. The node's request
+    ///     is from the revision before, so nothing changes, and the node asks again with the record as it is now. The
+    ///     change is kept, and the switch isn't stopped.
+    /// </summary>
+    [Fact]
+    public async Task a_switch_from_an_older_revision_does_nothing_and_the_next_one_keeps_the_change()
+    {
+        await startAsync();
+        var record = await createAsync();
+        await putAtAsync(theShard, 9);
+        await putAtAsync(theShard.ForCopy(), 9);
+        var switching = await askForSwitchAsync(record);
+        var changed = await changeAsync(switching with
+        {
+            SwitchMode = ProjectionSwitchMode.WhenReady, SwitchModeSetBy = "compliance"
+        });
+
+        (await switchAsync(switching, 9)).Outcome.ShouldBe(ProjectionSwitchOutcome.NotSwitching);
+        (await recordAsync()).Revision.ShouldBe(changed.Revision);
+        (await theStorage.ReadGenerationAsync(theShard, Cancellation)).ShouldBe(0);
+
+        (await switchAsync(changed, 9)).Outcome.ShouldBe(ProjectionSwitchOutcome.Switched);
+        var switched = await recordAsync();
+        switched.State.ShouldBe(ProjectionCopyState.Switched);
+        switched.SwitchMode.ShouldBe(ProjectionSwitchMode.WhenReady);
+        switched.SwitchModeSetBy.ShouldBe("compliance");
+    }
+
     [Fact]
     public async Task a_switch_that_was_given_up_meanwhile_does_nothing()
     {

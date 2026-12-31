@@ -35,6 +35,12 @@ public sealed record ProjectionCopyShardStatus
 
     public DateTimeOffset? EarlierGapAt { get; init; }
 
+    /// <summary>
+    ///     Is the copy less far behind than at <see cref="EarlierGapAt" />? Worked out from what the node that runs it
+    ///     saw, then and now. Null when there is no <see cref="EarlierGap" />.
+    /// </summary>
+    public bool? IsCatchingUp { get; init; }
+
     /// <summary>Null when no node takes part in the copy for this shard, or not any more.</summary>
     public ProjectionCopyStage? Stage { get; init; }
 
@@ -101,6 +107,18 @@ public sealed record ProjectionSwitchoverStatus
     public DateTimeOffset StartedAt { get; init; }
     public string? StartedBy { get; init; }
     public DateTimeOffset? SwitchedAt { get; init; }
+
+    /// <summary>See <see cref="ProjectionCopyRecord.SwitchedBy" />.</summary>
+    public string? SwitchedBy { get; init; }
+
+    /// <summary>Who set <see cref="SwitchMode" /> last.</summary>
+    public string? SwitchModeSetBy { get; init; }
+
+    public DateTimeOffset? SwitchModeSetAt { get; init; }
+
+    /// <summary>See <see cref="ProjectionCopyRecord.WhenReadyUntil" />.</summary>
+    public DateTimeOffset? WhenReadyUntil { get; init; }
+
     public ProjectionSwitchAttempt? LastAttempt { get; init; }
 
     /// <summary>How the documents of the copy differed from the live ones, the last time they were compared.</summary>
@@ -179,13 +197,18 @@ internal static class ProjectionCopyReadiness
         {
             var isReported = reports.TryGetValue(identity, out var report) && report!.IsValidAt(snapshot.Now);
             ShardName.TryParse(identity, out var name);
+            var livePosition = positions.GetValueOrDefault(identity)?.Sequence ?? 0;
+            var copyPosition = copies.GetValueOrDefault(identity);
+
+            // A report from before the copy caught up can still say how far behind it was
+            var isBehind = livePosition - copyPosition > record.MaxGap;
 
             statuses.Add(new ProjectionCopyShardStatus
             {
                 Shard = identity,
                 Tenant = name?.TenantId,
-                LivePosition = positions.GetValueOrDefault(identity)?.Sequence ?? 0,
-                CopyPosition = copies.GetValueOrDefault(identity),
+                LivePosition = livePosition,
+                CopyPosition = copyPosition,
                 Stage = isReported ? report!.Stage : null,
                 Node = report?.Node,
                 ReportedAt = report?.ReportedAt,
@@ -194,8 +217,11 @@ internal static class ProjectionCopyReadiness
                 NextTry = report?.NextTry,
                 LiveProblem = report?.LiveProblem,
                 LiveGap = isReported ? report!.LiveGap : null,
-                EarlierGap = isReported ? report!.EarlierGap : null,
-                EarlierGapAt = isReported ? report!.EarlierGapAt : null,
+                EarlierGap = isReported && isBehind ? report!.EarlierGap : null,
+                EarlierGapAt = isReported && isBehind ? report!.EarlierGapAt : null,
+                IsCatchingUp = isReported && isBehind && report!.EarlierGap is { } earlier
+                    ? report.LivePosition - report.CopyPosition < earlier
+                    : null,
                 IdentitiesDone = report?.IdentitiesDone,
                 IdentitiesTotal = report?.IdentitiesTotal
             });
@@ -338,7 +364,7 @@ internal static class ProjectionCopyReadiness
 
         if (shard is { EarlierGap: { } earlier, EarlierGapAt: { } at })
         {
-            isCatchingUp = shard.Gap < earlier;
+            isCatchingUp = shard.IsCatchingUp ?? shard.Gap < earlier;
             message += $" It was {earlier} events behind {(int)Math.Round((now - at).TotalMinutes)} minutes ago";
             message += isCatchingUp ? "." : ", so it isn't catching up.";
         }

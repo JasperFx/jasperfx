@@ -165,7 +165,7 @@ public abstract class CopiedTrips : IAsyncLifetime
         return ValueTask.CompletedTask;
     }
 
-    public async ValueTask DisposeAsync()
+    public virtual async ValueTask DisposeAsync()
     {
         foreach (var node in _nodes.ToArray()) await StopNodeAsync(node);
     }

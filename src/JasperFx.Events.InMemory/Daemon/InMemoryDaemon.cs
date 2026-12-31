@@ -186,15 +186,17 @@ internal sealed class InMemoryProjectionBatch : ProjectionBatchBase<InMemoryDocu
     }
 
     // jasperfx#1258: the store's after-commit hooks, which this store only has for tests
-    protected override Task AfterCommitAsync()
+    protected override async Task AfterCommitAsync()
     {
+        if (_store.CopyBatchCommittedHook is { } copy) await copy().ConfigureAwait(false);
+
         var hook = _store.ProjectionBatchCommitted;
-        if (hook == null) return Task.CompletedTask;
+        if (hook == null) return;
 
         ParkedIdentity[] parks;
         lock (_parks) parks = _parks.ToArray();
 
-        return hook(parks);
+        await hook(parks).ConfigureAwait(false);
     }
 
     private sealed class NoOutbox : IMessageOutbox
