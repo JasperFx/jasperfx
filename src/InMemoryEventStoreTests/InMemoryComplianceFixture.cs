@@ -352,7 +352,10 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
         private sealed class CompositeBuilder(InMemoryComposite composite) : IComplianceCompositeBuilder
         {
-            public void Snapshot<TDoc>(int stageNumber) where TDoc : notnull => throw new NotSupportedException();
+            // jasperfx#1572's switchover suite: lost in the merge of both sides at 62f8d1ec
+            public void Snapshot<TDoc>(int stageNumber) where TDoc : notnull
+                => composite.With((ProjectionBase)InMemoryAggregateIdentity.CreateLiveProjection<TDoc>(
+                    InMemoryAggregateIdentity.ResolveIdType(typeof(TDoc), StreamIdentity.AsGuid)), stageNumber);
 
             public void Add(ProjectionBase projection, int stageNumber) => composite.With(projection, stageNumber);
 
