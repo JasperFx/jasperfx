@@ -115,7 +115,9 @@ public class EventDeserializationFailureException : Exception, IEventFailureCont
             ExceptionMessage = Message,
             ExceptionType = GetType().FullNameInCode(),
             ProjectionName = name.Name,
-            ShardName = name.ShardKey
+            ShardName = name.ShardKey,
+            // marten#6541: so a rebuild or rewind of one version leaves the dead letters of the others alone
+            ProjectionVersion = DeadLetterEvent.VersionOf(name)
         };
     }
 }

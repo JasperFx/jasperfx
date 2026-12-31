@@ -23,6 +23,7 @@ public class DeadLetterEvent
 
         ProjectionName = shardName.Name;
         ShardName = shardName.ShardKey;
+        ProjectionVersion = VersionOf(shardName);
         Timestamp = DateTimeOffset.UtcNow;
         ExceptionMessage = ex.Message;
 
@@ -51,6 +52,20 @@ public class DeadLetterEvent
     public string? TenantId { get; set; }
 
     /// <summary>
+    /// marten#6541: the version of the projection whose shard skipped the event, 1 for a projection that never
+    /// set one. Two versions of a projection can run side by side under the same <see cref="ProjectionName" />,
+    /// and a store uses this to rebuild or rewind one version without deleting what the other versions skipped.
+    /// Null on a dead letter written before the version was recorded, which belongs to no version in particular.
+    /// </summary>
+    public int? ProjectionVersion { get; set; }
+
+    /// <summary>
+    /// marten#6541: the value of <see cref="ProjectionVersion" /> for a dead letter of <paramref name="shardName" />.
+    /// Versions 0 and 1 are the same version.
+    /// </summary>
+    public static int VersionOf(ShardName shardName) => (int)Math.Max(1, shardName.Version);
+
+    /// <summary>
     /// jasperfx#565: does this dead letter describe the same failing event as <paramref name="failure" />
     /// on the shard named by <paramref name="shardName" />?
     ///
@@ -73,6 +88,9 @@ public class DeadLetterEvent
         return ProjectionName == shardName.Name
                && ShardName == shardName.ShardKey
                && EventSequence == failure.Event.Sequence
+               // marten#6541: another version of the projection is another shard. A dead letter from before the
+               // version was recorded doesn't know it, and the rest of the match decides.
+               && (ProjectionVersion == null || ProjectionVersion == VersionOf(shardName))
                // A failure detected before the event materialized may not know its tenant; don't let that
                // veto a match the sequence already established.
                && (failure.Event.TenantId == null || TenantId == null || TenantId == failure.Event.TenantId);

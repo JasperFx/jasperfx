@@ -96,6 +96,10 @@ public class LiftedStoreExceptionTests
         deadLetter.ExceptionType.ShouldBe("JasperFx.Events.EventDeserializationFailureException");
         deadLetter.ProjectionName.ShouldBe("Trip");
         deadLetter.ShardName.ShouldBe("All");
+
+        // marten#6541: the version, so a store can rebuild one version without deleting the other's dead letters
+        deadLetter.ProjectionVersion.ShouldBe(2);
+        ex.ToDeadLetterEvent(new ShardName("Trip")).ProjectionVersion.ShouldBe(1);
     }
 
     [Fact]

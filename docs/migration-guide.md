@@ -20,6 +20,7 @@ Changing a projection gets cheaper ([jasperfx#1569](https://github.com/JasperFx/
 ### For event stores
 
 * **All new members have defaults.** Rebuilding by identity is `IEventStore.SupportsRebuildByIdentity`, `SupportsRebuildByIdentityFor()` and `RebuildByIdentitySourceFor()`. Definitions are the hooks `BeforeShardStartAsync`, `AfterProjectionRebuiltAsync` and `AcceptProjectionDefinitionAsync`. Shard counts are `ProjectionGraph.ShardCountRefusal`, which refuses every count but 1 until you override it.
+* **A dead letter records the version of its projection** ([marten#6541](https://github.com/JasperFx/marten/issues/6541)). `DeadLetterEvent.ProjectionVersion` is 1 for a projection that never set a version, and null on a dead letter written before. `DeadLetterEvent.VersionOf(ShardName)` gives the value for a shard. A store that deletes dead letters on a rebuild or a rewind can now leave those of the projection's other versions alone, and delete the ones without a version as before. `DescribesSameFailureAs` no longer matches a dead letter of another version.
 * **New compliance suites:** `RebuildByIdentityCompliance`, `RebuildByIdentityFromTagCompliance` and `ShardCountCompliance`, each behind a fixture flag that is off by default. A store that runs `ComplianceSuiteInventory.AssertEnrolled` has to enroll or excuse them.
 
 ## Key Changes in 3.43.2
