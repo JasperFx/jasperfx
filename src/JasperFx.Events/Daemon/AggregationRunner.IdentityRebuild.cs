@@ -290,7 +290,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
                     : await refoldAsync(entries[0], operations, storage, ceiling, silentThrough,
                         skipFailing, cancellation).ConfigureAwait(false);
 
-                if (firesSideEffects && refold.SideEffectSlice is { } raising)
+                if (parkedRow != null && firesSideEffects && refold.SideEffectSlice is { } raising)
                 {
                     await Projection.RaiseSideEffects(operations, id, raising).ConfigureAwait(false);
                 }
@@ -328,6 +328,13 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession>
             }
 
             if (survivors.Count == 0) continue;
+
+            // A rejected rebuild leaves side effects to the page. For an accepted rebuild, a hook failure
+            // aborts the batch and discards the writes queued by its callbacks.
+            if (parkedRow == null && firesSideEffects && refold.SideEffectSlice is { } ordinaryEffects)
+            {
+                await Projection.RaiseSideEffects(operations, id, ordinaryEffects).ConfigureAwait(false);
+            }
 
             // The re-fold already holds every event of this page for the identity, so the page must not apply them
             // a second time

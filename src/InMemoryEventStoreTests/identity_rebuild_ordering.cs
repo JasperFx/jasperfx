@@ -13,6 +13,8 @@ namespace InMemoryEventStoreTests;
 
 public record Tallied;
 
+public sealed record RebuildSideEffect(Guid Id, Guid StreamId, long Sequence);
+
 public partial class RebuildTally
 {
     public Guid Id { get; set; }
@@ -29,10 +31,22 @@ public partial class RebuildTally
 public sealed class RebuildTallyProjection : SingleStreamProjection<RebuildTally, Guid>
 {
     public ConcurrentQueue<long> RaisedSequences { get; } = new();
+    public Exception? NextSideEffectFailure { get; set; }
 
     public override ValueTask RaiseSideEffects(IInMemoryDocumentSession operations, IEventSlice<RebuildTally> slice)
     {
-        foreach (var e in slice.Events()) RaisedSequences.Enqueue(e.Sequence);
+        foreach (var e in slice.Events())
+        {
+            operations.Store(new RebuildSideEffect(Guid.NewGuid(), e.StreamId, e.Sequence));
+            RaisedSequences.Enqueue(e.Sequence);
+        }
+
+        if (NextSideEffectFailure is { } failure)
+        {
+            NextSideEffectFailure = null;
+            return ValueTask.FromException(failure);
+        }
+
         return ValueTask.CompletedTask;
     }
 }
@@ -116,10 +130,11 @@ public class identity_rebuild_ordering : IAsyncLifetime
         return processAsync(page);
     }
 
-    private async Task<IdentityRebuildTicket> submitAsync(Guid id)
+    private async Task<IdentityRebuildTicket> submitAsync(Guid id,
+        Func<IProjectionBatch, ValueTask>? inSameBatch = null)
     {
-        var ticket = new IdentityRebuildTicket(theShard.Name.Name,
-            new IdentityRebuildRequest(StorageConstants.DefaultTenantId, id));
+        var request = new IdentityRebuildRequest(StorageConstants.DefaultTenantId, id) { InSameBatch = inSameBatch };
+        var ticket = new IdentityRebuildTicket(theShard.Name.Name, request);
 
         var ready = new TaskCompletionSource();
         theRebuilder.Submit(ticket, theCommitted, () =>
@@ -148,7 +163,12 @@ public class identity_rebuild_ordering : IAsyncLifetime
         tally.ShouldNotBeNull();
         tally.Sequences.ShouldBe(expected);
         tally.Count.ShouldBe(expected.Count);
-        if (checkSideEffects) theProjection.RaisedSequences.ToArray().ShouldBe(expected);
+        if (checkSideEffects)
+        {
+            var storedEffects = session.Query<RebuildSideEffect>().Where(x => x.StreamId == id).ToList();
+            storedEffects.Select(x => x.Sequence).Order().ShouldBe(expected);
+            theProjection.RaisedSequences.ToArray().ShouldBe(expected);
+        }
     }
 
     private async Task processEverythingAsync()
@@ -188,6 +208,83 @@ public class identity_rebuild_ordering : IAsyncLifetime
 
         await processEverythingAsync();
         await theTallyMatchesItsStreamAsync(id, checkSideEffects: true);
+    }
+
+    [Fact]
+    public async Task a_failed_same_batch_callback_leaves_the_page_to_raise_each_effect_once()
+    {
+        var id = await appendAsync(null, 3);
+        await processEverythingAsync();
+        var failure = new InvalidOperationException("The same-batch callback failed.");
+        var ticket = await submitAsync(id, _ => ValueTask.FromException(failure));
+        await appendAsync(id, 2);
+
+        await processNextPageAsync();
+
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+            ticket.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)))
+            .ShouldBeSameAs(failure);
+        await theTallyMatchesItsStreamAsync(id, checkSideEffects: true);
+    }
+
+    [Fact]
+    public async Task a_surviving_same_batch_callback_runs_before_the_current_page_effects()
+    {
+        var id = await appendAsync(null, 3);
+        await processEverythingAsync();
+        var historicalEffects = theProjection.RaisedSequences.ToArray();
+        await corruptAsync(id);
+        var failure = new InvalidOperationException("The first same-batch callback failed.");
+        var rejected = await submitAsync(id, _ => ValueTask.FromException(failure));
+        long[]? effectsSeenByCallback = null;
+        var accepted = await submitAsync(id, _ =>
+        {
+            effectsSeenByCallback = theProjection.RaisedSequences.ToArray();
+            return ValueTask.CompletedTask;
+        });
+        await appendAsync(id, 2);
+
+        var ceiling = await processNextPageAsync();
+
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+            rejected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)))
+            .ShouldBeSameAs(failure);
+        var result = await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        result.BoundCeiling.ShouldBe(ceiling);
+        result.Action.ShouldBe(ActionType.Store);
+        effectsSeenByCallback.ShouldBe(historicalEffects);
+        await theTallyMatchesItsStreamAsync(id, checkSideEffects: true);
+    }
+
+    [Fact]
+    public async Task an_effect_failure_rolls_back_a_successful_same_batch_callback()
+    {
+        var id = await appendAsync(null, 3);
+        await processEverythingAsync();
+        var marker = Guid.NewGuid();
+        var callbackRan = false;
+        var ticket = await submitAsync(id, batch =>
+        {
+            callbackRan = true;
+            var operations = ((IProjectionBatch<IInMemoryDocumentSession, IInMemoryQuerySession>)batch)
+                .SessionForTenant(StorageConstants.DefaultTenantId);
+            operations.Store(new RebuildSideEffect(marker, id, 0));
+            return ValueTask.CompletedTask;
+        });
+        await appendAsync(id, 2);
+        var failure = new InvalidOperationException("The side effect failed.");
+        theProjection.NextSideEffectFailure = failure;
+
+        await processNextPageAsync();
+
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+            ticket.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)))
+            .ShouldBeSameAs(failure);
+        callbackRan.ShouldBeTrue();
+        await using var session = theStore.QuerySession();
+        (await session.LoadAsync<RebuildSideEffect>(marker)).ShouldBeNull();
+        session.Query<RebuildSideEffect>().Count().ShouldBe(3);
+        (await session.LoadAsync<RebuildTally>(id))!.Count.ShouldBe(3);
     }
 
     [Fact]
