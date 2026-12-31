@@ -96,6 +96,26 @@ public class LiftedStoreExceptionTests
         deadLetter.ExceptionType.ShouldBe("JasperFx.Events.EventDeserializationFailureException");
         deadLetter.ProjectionName.ShouldBe("Trip");
         deadLetter.ShardName.ShouldBe("All");
+
+        // marten#6541: the version, so a store can rebuild one version without deleting the other's dead letters
+        deadLetter.ProjectionVersion.ShouldBe(2);
+        ex.ToDeadLetterEvent(new ShardName("Trip")).ProjectionVersion.ShouldBe(1);
+    }
+
+    [Fact]
+    public void event_deserialization_failure_records_the_tenant_on_its_dead_letter()
+    {
+        // As the ApplyEventException path does: the tenant the store read from the row that failed
+        var ex = new EventDeserializationFailureException(42, "trip_started", new Exception("boom"))
+        {
+            TenantId = "tenant2"
+        };
+
+        ex.ToDeadLetterEvent(new ShardName("Trip")).TenantId.ShouldBe("tenant2");
+
+        // A store that didn't read the tenant leaves it unknown
+        new EventDeserializationFailureException(42, "trip_started", new Exception("boom"))
+            .ToDeadLetterEvent(new ShardName("Trip")).TenantId.ShouldBeNull();
     }
 
     [Fact]
