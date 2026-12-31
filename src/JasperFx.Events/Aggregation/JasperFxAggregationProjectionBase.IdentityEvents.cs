@@ -14,6 +14,26 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
 {
     IdentitySourcePlan IHasIdentitySources.IdentitySources => IdentitySources;
 
+    bool IHasIdentitySources.CanKeepSliceIndex => Scope == AggregationScope.MultiStream;
+
+    bool IHasIdentitySources.RerunsCustomGrouping => RerunsCustomGrouping;
+
+    internal virtual bool RerunsCustomGrouping => false;
+
+    bool IHasIdentitySources.TryGetGroupingCode(out long hash, out string reason)
+        => TryGetGroupingCode(out hash, out reason);
+
+    /// <summary>
+    /// jasperfx#1571: a hash of everything that decides which identities an event goes to, or why there is none. A slice
+    /// index is only as good as a new grouping while the hash is the same.
+    /// </summary>
+    internal virtual bool TryGetGroupingCode(out long hash, out string reason)
+    {
+        hash = 0;
+        reason = "it is not a multi-stream projection";
+        return false;
+    }
+
     /// <summary>How this projection finds one identity's events.</summary>
     internal virtual IdentitySourcePlan IdentitySources => Scope == AggregationScope.SingleStream
         ? IdentitySourcePlan.ForStream(IdentityAccess)
@@ -33,9 +53,11 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
     /// </summary>
     internal async Task<IdentityEventChunk> ReadIdentityChunkAsync(IEventStore<TOperations, TQuerySession> store,
         IEventDatabase database, TQuerySession session, string tenantId, TId id, long after, long ceiling, int limit,
-        bool skipSerializationErrors, bool scan, CancellationToken token)
+        bool skipSerializationErrors, bool scan, CancellationToken token, IdentitySourcePlan? sources = null,
+        EventFilterable? filter = null)
     {
-        var plan = IdentitySources;
+        // A member of a composite has a plan and a filter of its own there
+        var plan = sources ?? IdentitySources;
         limit = Math.Max(limit, 1);
 
         var reads = new List<IdentityEventLoadRequest>();
@@ -44,10 +66,11 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
             => new(source, tenant, identity, after, ceiling, limit)
             {
                 TagType = tagType,
-                EventTypes = identityEventTypes(),
-                IncludeArchivedEvents = IncludeArchivedEvents,
+                EventTypes = filter == null ? identityEventTypes() : filter.IncludedEventTypes.ToArray(),
+                IncludeArchivedEvents = filter?.IncludeArchivedEvents ?? IncludeArchivedEvents,
+                StreamType = filter == null ? StreamType : filter.StreamType,
                 SkipSerializationErrors = skipSerializationErrors,
-                IncludeTags = IncludeEventTags || tagType != null,
+                IncludeTags = IncludeEventTags || filter is { IncludeEventTags: true } || tagType != null,
                 ProjectionName = Name,
                 ProjectionVersion = Version
             };
@@ -136,8 +159,10 @@ public abstract partial class JasperFxAggregationProjectionBase<TDoc, TId, TOper
         var exact = !scan;
         if (plan.SliceIndex && !scan)
         {
-            var mark = await database.FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(Name, Version), null, token)
-                .ConfigureAwait(false);
+            // A tenant with a shard of its own has a mark of its own
+            var key = SliceIndexMarks.KeyFor(Name, Version);
+            var mark = await database.FetchEventRangeMarkAsync(key, null, token).ConfigureAwait(false)
+                       ?? await database.FetchEventRangeMarkAsync(key, tenantId, token).ConfigureAwait(false);
 
             // Every row above the mark is there; below it the index may be missing rows
             exact = mark is { } start && request.AfterSequence >= start;

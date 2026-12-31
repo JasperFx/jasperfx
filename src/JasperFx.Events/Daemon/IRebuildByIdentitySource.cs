@@ -23,6 +23,12 @@ namespace JasperFx.Events.Daemon;
 /// each of them.
 /// </para>
 /// <para>
+/// For a slice index (<see cref="IdentityAccessClass.SliceIndex" />, jasperfx#1571), an identity is one the index of
+/// <see cref="RebuildByIdentityRequest.SliceIndexOf" /> has a row for, in the tenant of the row, and its events are the
+/// ones those rows name, whatever tenant they are in themselves. The daemon has written the rows of every event up to
+/// the ceiling before it calls <see cref="PrepareAsync" />.
+/// </para>
+/// <para>
 /// A rebuild of a shard is stored as one plan per tenant. A plan has its own queue, numbered from 1, its own counts,
 /// and one tenant's identities: every ticket of a plan has the plan's
 /// <see cref="RebuildByIdentityPlan.TenantId" />. With conjoined tenancy one shard reads the events of every tenant,
@@ -49,7 +55,7 @@ namespace JasperFx.Events.Daemon;
 /// into the rebuild that replaced it.
 /// </para>
 /// </remarks>
-public interface IRebuildByIdentitySource
+public partial interface IRebuildByIdentitySource
 {
     /// <summary>
     /// The plans of the shard's unfinished rebuild exactly as they are stored, or new ones: one for each tenant, in
@@ -220,6 +226,12 @@ public sealed record RebuildByIdentityRequest(ShardName Shard, long Ceiling, Ide
     /// </summary>
     public IReadOnlyList<Type> TagTypes { get; init; } = [];
 
+    /// <summary>
+    /// jasperfx#1571: for <see cref="IdentityAccessClass.SliceIndex" />, the projection whose index to read, by
+    /// <see cref="ShardName.Name" /> and <see cref="ShardName.Version" />. The shard itself unless it says otherwise.
+    /// </summary>
+    public ShardName SliceIndexOf { get; init; } = Shard;
+
     /// <summary>The event types the projection reads. Empty means all of them.</summary>
     public IReadOnlyList<Type> EventTypes { get; init; } = [];
 
@@ -228,6 +240,25 @@ public sealed record RebuildByIdentityRequest(ShardName Shard, long Ceiling, Ide
     /// (<c>FilterIncomingEventsOnStreamType()</c>). Apply it the way the store's event loader does.
     /// </summary>
     public Type? StreamType { get; init; }
+
+    /// <summary>
+    /// jasperfx#1573: the event types that put an identity in the queue, when they are fewer than
+    /// <see cref="EventTypes" />. A composite gives each member all of its events, and only the ones a member has a use
+    /// for make a document. Empty means the same as <see cref="EventTypes" />.
+    /// </summary>
+    public IReadOnlyList<Type> QueuedEventTypes { get; init; } = [];
+
+    /// <summary>
+    /// jasperfx#1573: queue the identities that <see cref="IRebuildByIdentitySource.AddInputsAsync" /> stored for the
+    /// shard as well, each once, by the later of its last event and the last <see cref="RebuildOutput.Position" />.
+    /// </summary>
+    public bool QueuesInputs { get; init; }
+
+    /// <summary>
+    /// jasperfx#1573: false for a member that is only given documents of earlier stages. It has no stored events, so
+    /// only its inputs are queued and <see cref="IRebuildByIdentitySource.LoadEventsAsync" /> isn't called.
+    /// </summary>
+    public bool ReadsStoredEvents { get; init; } = true;
 
     /// <summary>The projection reads archived events too.</summary>
     public bool IncludeArchivedEvents { get; init; }

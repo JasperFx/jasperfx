@@ -93,6 +93,36 @@ internal sealed class InMemoryRebuildByIdentitySource(InMemoryDocumentStore stor
             };
         }, token);
 
+    public bool KeepsDeletedBefore => store.KeepsDeletedBefore;
+
+    public void EnlistOutputs(IProjectionBatch batch, RebuildByIdentityPlan plan, IReadOnlyList<RebuildOutput> outputs)
+        => ((InMemoryProjectionBatch)batch).WriteRebuildOutputs(plan, outputs);
+
+    public Task<IReadOnlyList<RebuildOutput>> ReadOutputsAsync(ShardName member, RebuildOutput? after, int count,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return Task.FromResult(store.RebuildOutputsOf(member, after, count));
+    }
+
+    public Task AddInputsAsync(ShardName reader, IReadOnlyList<RebuildInput> inputs, CancellationToken token)
+        => store.AddRebuildInputsAsync(reader, inputs, token);
+
+    public Task<IReadOnlyList<RebuildInput>> LoadInputsAsync(RebuildByIdentityPlan plan,
+        IReadOnlyList<RebuildIdentityTicket> page, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return Task.FromResult(store.RebuildInputsFor(plan, page));
+    }
+
+    public Task DeleteInputsAndOutputsAsync(IReadOnlyList<ShardName> outputsOf, IReadOnlyList<ShardName> inputsOf,
+        CancellationToken token)
+        => store.DeleteRebuildInputsAndOutputsAsync(outputsOf, inputsOf, token);
+
+    public Task CompleteCompositeAsync(ShardName composite,
+        IReadOnlyList<IReadOnlyList<RebuildByIdentityPlan>> members, CancellationToken token)
+        => store.CompleteCompositeRebuildAsync(composite, members, token);
+
     public Task CompleteAsync(IReadOnlyList<RebuildByIdentityPlan> plans, CancellationToken token)
         => store.CompleteRebuildAsync(plans, token);
 

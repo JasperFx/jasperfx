@@ -112,6 +112,7 @@ public class ProjectionExecution<TOperations, TQuerySession> : ISubscriptionExec
         finally
         {
             await _cancellation.CancelAsync().ConfigureAwait(false);
+            onStopped();
         }
     }
 
@@ -119,6 +120,20 @@ public class ProjectionExecution<TOperations, TQuerySession> : ISubscriptionExec
     {
         await _cancellation.CancelAsync().ConfigureAwait(false);
         _building.Complete();
+        onStopped();
+    }
+
+    // jasperfx#1573: a batch may carry requests that somebody waits for
+    private protected virtual void onCommitted(EventRange range)
+    {
+    }
+
+    private protected virtual void onFailed(Exception exception)
+    {
+    }
+
+    private protected virtual void onStopped()
+    {
     }
 
     public ShardExecutionMode Mode { get; set; }
@@ -203,6 +218,7 @@ public class ProjectionExecution<TOperations, TQuerySession> : ISubscriptionExec
             _logger.LogError(e,
                 "Error trying to build and apply changes to event subscription {Name} from {Floor} to {Ceiling}",
                 _shardName.Identity, range.SequenceFloor, range.SequenceCeiling);
+            onFailed(e);
             await range.Agent.ReportCriticalFailureAsync(e).ConfigureAwait(false);
         }
         finally
@@ -267,6 +283,7 @@ public class ProjectionExecution<TOperations, TQuerySession> : ISubscriptionExec
             // Polly is already around the basic retry here, so anything that gets past this
             // probably deserves a full circuit break
             await batch.ExecuteAsync(_cancellation.Token).ConfigureAwait(false);
+            onCommitted(range);
 
             // A timed-out drain or a hard stop already reported the shard stopped; a late page must not undo that
             if (_cancellation.IsCancellationRequested)

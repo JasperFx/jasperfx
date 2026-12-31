@@ -926,6 +926,14 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     /// </remarks>
     public virtual bool SupportsKeepingUnchangedCompositeMembers => false;
 
+    /// <summary>
+    /// True in a store that keeps a slice index for each member of a composite that turns one on: it creates their
+    /// storage, and a teardown or rewind of the composite takes their rows along (jasperfx#1571). Also needs
+    /// <see cref="IComplianceCompositeBuilder.Add"/>. Gates
+    /// <see cref="CompositeSliceIndexCompliance{TFixture,TOperations,TQuerySession}"/>.
+    /// </summary>
+    public virtual bool SupportsSliceIndexOnCompositeMembers => false;
+
     /// True in a store whose <see cref="IEventDatabase.AllProjectionProgress(System.Threading.CancellationToken)" />
     /// populates <see cref="Projections.ShardState.LastUpdated" /> from the progression row's own
     /// <c>last_updated</c> column. Gates the two liveness facts of
@@ -1309,6 +1317,34 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     /// <see cref="RebuildByIdentityFromTagCompliance{TFixture,TOperations,TQuerySession}" />.
     /// </summary>
     public virtual bool SupportsRebuildByIdentityFromTags => false;
+
+    /// <summary>
+    /// True in a store that also rebuilds a projection with <c>UseSliceIndex(SliceIndexRetention.Full)</c> one identity
+    /// at a time from that index (jasperfx#1571): it answers true for
+    /// <see cref="IdentityAccessClass.SliceIndex" /> in <see cref="IEventStore.SupportsRebuildByIdentityFor" />, reads
+    /// <see cref="IdentityEventSource.MissingFromSliceIndex" /> and implements <c>TeardownKeepingSliceIndexAsync</c>.
+    /// Needs <see cref="SupportsRebuildByIdentity" />. Gates
+    /// <see cref="RebuildByIdentityFromSliceIndexCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsRebuildByIdentityFromSliceIndex => false;
+
+    /// <summary>
+    /// True in a store that rebuilds a whole composite projection by identity (jasperfx#1573): it answers true for
+    /// <see cref="IEventStore.SupportsRebuildByIdentityOfComposites" /> and calls <c>EventRange.ReadGuard</c>. Its
+    /// <see cref="IComplianceCompositeBuilder" /> implements <c>Options</c> and <c>Add</c>. Needs
+    /// <see cref="SupportsRebuildByIdentityFromSliceIndex" />. Gates
+    /// <see cref="CompositeRebuildByIdentityCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsRebuildByIdentityOfComposites => false;
+
+    /// <summary>
+    /// True in a store that rebuilds one document of a composite's member while the composite runs (jasperfx#1573): it
+    /// answers true for <c>IEventStore&lt;,&gt;.SupportsIdentityRebuildInComposites</c>. Its
+    /// <see cref="IComplianceCompositeBuilder" /> implements <c>Add</c>. Needs <see cref="SupportsIdentityRebuild" />
+    /// and <see cref="SupportsSliceIndexOnCompositeMembers" />. Gates
+    /// <see cref="CompositeIdentityRebuildCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsIdentityRebuildInComposites => false;
 
     /// <summary>
     /// True in a store that can run one projection as several shards, each with a range of the streams

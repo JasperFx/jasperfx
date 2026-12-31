@@ -366,6 +366,39 @@ public class EventSlice<TDoc, TId>: IComparer<IEvent>, IEventSlice<TDoc>
         _events.AddRange(events);
     }
 
+    // marten#6550: a grouping puts events without a sequence first
+    internal void PlaceDeletions(IReadOnlyDictionary<Guid, long> places)
+    {
+        var deletions = new List<(IEvent Event, long Position)>();
+        foreach (var @event in _events)
+        {
+            if (@event.Data is ProjectionDeleted && places.TryGetValue(@event.Id, out var position))
+                deletions.Add((@event, position));
+        }
+
+        if (deletions.Count == 0) return;
+
+        var moved = deletions.Select(x => x.Event).ToHashSet(ReferenceEqualityComparer.Instance);
+        _events.RemoveAll(moved.Contains);
+        PlaceUpstreamEvents(deletions);
+    }
+
+    // marten#6544: in front of the event at its position, the place it would have in a page of that event alone
+    internal void PlaceUpstreamEvents(IEnumerable<(IEvent Event, long Position)> placed)
+        => _upstreamEventsAtTheEnd += EventRange.Place(_events, placed);
+
+    private int _upstreamEventsAtTheEnd;
+
+    // A document's revision and version come from the last event, and a stand-in event has none. What it was inserted
+    // behind goes last here.
+    internal IReadOnlyList<IEvent> EventsForMetadata()
+    {
+        if (_upstreamEventsAtTheEnd == 0) return _events;
+
+        var last = _events.FindLastIndex(x => x.Sequence > 0);
+        return last < 0 ? _events : [.. _events[..last], .. _events[(last + 1)..], _events[last]];
+    }
+
     /// <summary>
     ///     Iterate through just the event data
     /// </summary>
@@ -534,8 +567,31 @@ public class EventSlice<TDoc, TId>: IComparer<IEvent>, IEventSlice<TDoc>
     /// <typeparam name="T"></typeparam>
     public void Reference<T>(T entity)
     {
-        var @event = Event.For(new References<T>(entity));
-        _events.Add(@event);
+        _events.Insert(placeForReference(), Event.For(new References<T>(entity)));
+    }
+
+    // The event that is being enriched at the moment, when that is known
+    internal IEvent? EnrichedEvent { get; set; }
+
+    // References go last, so that the projection has a document to put them in. In a composite, the deletion of a
+    // document of an earlier stage can stand among the events of the slice (marten#6544), and what was made before it may
+    // be gone after it. There a reference belongs to what comes before the deletion that follows its event.
+    private int placeForReference()
+    {
+        var firstStored = _events.FindIndex(x => x.Sequence > 0);
+        if (firstStored < 0) return _events.Count;
+
+        // Deletions in front of all stored events are those of a whole page, and nothing was made before them
+        var source = EnrichedEvent == null ? -1 : _events.IndexOf(EnrichedEvent);
+        if (source >= 0)
+        {
+            var next = _events.FindIndex(source + 1, x => x.Data is ProjectionDeleted);
+            return next > firstStored ? next : _events.Count;
+        }
+
+        var index = _events.Count;
+        while (index > firstStored + 1 && _events[index - 1].Data is ProjectionDeleted) index--;
+        return index;
     }
 
     public ActionType ResultingAction { get; private set; } = Daemon.ActionType.Nothing;

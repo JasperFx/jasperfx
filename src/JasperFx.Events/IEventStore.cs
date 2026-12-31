@@ -159,11 +159,20 @@ public interface IEventStore
     ///     <see cref="Projections.IdentityAccessClass.Stream" />), and false for everything else. A store whose
     ///     <see cref="RebuildByIdentitySourceFor" /> also queues tag values answers true for
     ///     <see cref="Projections.IdentityAccessClass.Tag" />. A projection whose class the store doesn't support is
-    ///     rebuilt by sequence, with the reason on <see cref="Projections.RebuildStrategyDecision.Reason" />. The
-    ///     other classes are rebuilt by sequence in this version, whatever a store answers for them.
+    ///     rebuilt by sequence, with the reason on <see cref="Projections.RebuildStrategyDecision.Reason" />. A store that
+    ///     answers true for <see cref="Projections.IdentityAccessClass.SliceIndex" /> (jasperfx#1571) queues the
+    ///     identities its slice index lists, reads <see cref="Projections.IdentityEventSource.MissingFromSliceIndex" />,
+    ///     and implements <c>TeardownKeepingSliceIndexAsync</c>.
     /// </summary>
     bool SupportsRebuildByIdentityFor(IdentityAccessClass access)
         => SupportsRebuildByIdentity && access is IdentityAccessClass.SingleStream or IdentityAccessClass.Stream;
+
+    /// <summary>
+    ///     jasperfx#1573: can this store rebuild a whole composite projection by identity? Its
+    ///     <see cref="RebuildByIdentitySourceFor" /> then implements the composite part of
+    ///     <see cref="Daemon.IRebuildByIdentitySource" />. False by default, which rebuilds every composite by sequence.
+    /// </summary>
+    bool SupportsRebuildByIdentityOfComposites => false;
 
     /// <summary>
     ///     jasperfx#1321: the strategy of a projection that sets none. A store that supports rebuilding by identity
@@ -1647,6 +1656,22 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
         CancellationToken token);
     
     /// <summary>
+    /// jasperfx#1571: what happens before a rebuild, <see cref="TeardownExistingProjectionStateAsync" /> or for one
+    /// tenant <see cref="DeleteProjectionProgressAsync(IEventDatabase,string,string?,CancellationToken)" />, except that
+    /// the projection's slice index stays: the rebuild that follows reads the identities and their events from it.
+    /// Called only for a store that answers true to <see cref="IEventStore.SupportsRebuildByIdentityFor" /> for
+    /// <see cref="IdentityAccessClass.SliceIndex" />.
+    /// </summary>
+    /// <param name="database"></param>
+    /// <param name="subscriptionName"></param>
+    /// <param name="tenantId">The tenant whose shards are rebuilt, or null for all of the projection</param>
+    /// <param name="token"></param>
+    Task TeardownKeepingSliceIndexAsync(IEventDatabase database, string subscriptionName, string? tenantId,
+        CancellationToken token)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} does not rebuild a projection from its slice index (jasperfx#1571).");
+
+    /// <summary>
     /// Delete *only* any persisted projection progress data
     /// </summary>
     /// <param name="database"></param>
@@ -1725,6 +1750,13 @@ public interface IEventStore<TOperations, TQuerySession> : IEventStore where TOp
     /// progression for an empty range <c>(C, C]</c>, which is how an idle shard carries a rebuild.
     /// </summary>
     bool SupportsIdentityRebuild => false;
+
+    /// <summary>
+    /// jasperfx#1573: can this store rebuild one document of a composite's member while the composite runs? It then
+    /// implements everything <see cref="SupportsIdentityRebuild" /> asks for in the batch of a composite too, and reads a
+    /// member's events with <see cref="LoadEventsForIdentityAsync" />. False by default, which refuses the request.
+    /// </summary>
+    bool SupportsIdentityRebuildInComposites => false;
 
     /// <summary>
     /// marten#6003: can this store park a failing identity of an async projection? A store that answers true

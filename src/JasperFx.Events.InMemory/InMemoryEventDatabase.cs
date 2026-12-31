@@ -162,6 +162,10 @@ public sealed class InMemoryEventDatabase : IEventDatabase
         => Task.FromResult(_marks.GetOrAdd(markKey(key, tenantId), mark));
 
     /// <inheritdoc />
+    public Task DeleteProjectionProgressByShardNameAsync(string shardIdentity, CancellationToken token = default)
+        => _store.DeleteProgressionRowAsync(shardIdentity, token);
+
+    /// <inheritdoc />
     public Task SetEventRangeMarkAsync(string key, string? tenantId, long? mark, CancellationToken token = default)
     {
         if (mark is { } value)

@@ -20,7 +20,14 @@ public enum IdentityEventSource
     /// Every event of the projection's types in a range, sliced to find the identity's. The only way for a projection
     /// whose grouping can't be inverted, and not exact unless the range starts at zero.
     /// </summary>
-    Scan
+    Scan,
+
+    /// <summary>
+    /// jasperfx#1571: every event of the projection's types in a range that its slice index has no row for. Not one
+    /// identity's events: the daemon groups them and writes the rows that are missing before it rebuilds a projection
+    /// from its slice index.
+    /// </summary>
+    MissingFromSliceIndex
 }
 
 /// <summary>
@@ -42,6 +49,11 @@ public enum IdentityEventSource
 /// tombstoned) is ignored.</item>
 /// <item><see cref="IdentityEventSource.Scan" />: every event in the range, in <see cref="TenantId" /> unless it is null.
 /// <see cref="Identity" /> is not used.</item>
+/// <item><see cref="IdentityEventSource.MissingFromSliceIndex" />: every event in the range, in
+/// <see cref="TenantId" /> unless it is null, whose sequence the slice index of
+/// <see cref="ProjectionName" />/<see cref="ProjectionVersion" /> lists for no identity at all, and of streams of
+/// <see cref="StreamType" /> when that is set. <see cref="Identity" /> is not used. The daemon reads until a page is
+/// empty, so a page that is short because events were skipped must still have an event when there are more.</item>
 /// </list>
 /// Events come back with their tags when <see cref="IncludeTags" /> is set, and always for
 /// <see cref="IdentityEventSource.Tag" />, because the projection slices by them.
@@ -62,7 +74,10 @@ public sealed class IdentityEventLoadRequest
 
     public IdentityEventSource Source { get; }
 
-    /// <summary>The tenant. Null only for a <see cref="IdentityEventSource.Scan" /> across every tenant.</summary>
+    /// <summary>
+    /// The tenant. Null only for a <see cref="IdentityEventSource.Scan" /> or a
+    /// <see cref="IdentityEventSource.MissingFromSliceIndex" /> across every tenant.
+    /// </summary>
     public string? TenantId { get; }
 
     /// <summary>
@@ -86,10 +101,16 @@ public sealed class IdentityEventLoadRequest
     /// <summary>For <see cref="IdentityEventSource.Tag" />: the registered tag type.</summary>
     public Type? TagType { get; init; }
 
-    /// <summary>For <see cref="IdentityEventSource.SliceIndex" />: the projection whose index to read.</summary>
+    /// <summary>
+    /// Only events of streams of this aggregate type, for a projection with <c>FilterIncomingEventsOnStreamType()</c>.
+    /// Null means every stream. Apply it the way the store's event loader does, whatever the source.
+    /// </summary>
+    public Type? StreamType { get; init; }
+
+    /// <summary>For the slice index sources: the projection whose index to read.</summary>
     public string? ProjectionName { get; init; }
 
-    /// <summary>For <see cref="IdentityEventSource.SliceIndex" />: the projection version whose index to read.</summary>
+    /// <summary>For the slice index sources: the projection version whose index to read.</summary>
     public uint ProjectionVersion { get; init; } = 1;
 
     /// <summary>The event types the projection handles. Empty means every type.</summary>

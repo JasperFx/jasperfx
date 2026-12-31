@@ -42,7 +42,7 @@ internal class CompositeMemberApplyException : Exception
 /// The state of building one range of a composite, over however many attempts it takes: what the stages added to the
 /// range, and the events each member skips.
 /// </summary>
-internal class CompositeBuild(IReadOnlyList<ExecutionStage> stages)
+internal class CompositeBuild(IReadOnlyList<ExecutionStage> stages, IReadOnlySet<string>? deletionsTaken = null)
 {
     private readonly Dictionary<string, HashSet<EventKey>> _skipped = new();
     private readonly Dictionary<IEvent, EventKey> _upstream = new(ReferenceEqualityComparer.Instance);
@@ -63,6 +63,7 @@ internal class CompositeBuild(IReadOnlyList<ExecutionStage> stages)
         if (_attempted)
         {
             range.Events.RemoveAll(_upstream.ContainsKey);
+            range.BriefDeletions = range.BriefDeletions.Where(x => !_upstream.ContainsKey(x.Event)).ToArray();
             range.Upstream.Clear();
 
             foreach (var execution in stages.SelectMany(x => x.Executions))
@@ -109,8 +110,17 @@ internal class CompositeBuild(IReadOnlyList<ExecutionStage> stages)
     {
         if (!_skipped.TryGetValue(member.Identity, out var skipped)) return events;
 
-        return events.Where(x => !skipped.Contains(_upstream.TryGetValue(x, out var key)
-            ? key
-            : new EventKey(x.Sequence, null, null, null))).ToList();
+        return events.Where(x => !skipped.Contains(keyOf(x))).ToList();
     }
+
+    /// <summary>Does the member skip this event?</summary>
+    public bool Skips(ShardName member, IEvent @event)
+        => _skipped.TryGetValue(member.Identity, out var skipped) && skipped.Contains(keyOf(@event));
+
+    private EventKey keyOf(IEvent @event) => _upstream.TryGetValue(@event, out var key)
+        ? key
+        : new EventKey(@event.Sequence, null, null, null);
+
+    /// <summary>marten#6544: does a later stage take the deletions of this member's documents?</summary>
+    public bool TakesDeletionsOf(ShardName member) => deletionsTaken?.Contains(member.Identity) == true;
 }

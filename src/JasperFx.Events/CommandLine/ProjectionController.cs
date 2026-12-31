@@ -40,6 +40,13 @@ public class ProjectionController
             return false;
         }
 
+        if (input.Action == ProjectionAction.slice_index)
+        {
+            // ProjectionsCommand hands this to SliceIndexController; it never starts a shard
+            AnsiConsole.MarkupLine("[red]The slice-index action is run by SliceIndexController[/]");
+            return false;
+        }
+
         TimeSpan? shardTimeout = null;
         try
         {

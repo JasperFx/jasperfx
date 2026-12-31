@@ -44,6 +44,11 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
                     cloned.Events = range.CompositeBuild.EventsFor(execution.ShardName, cloned.Events);
                 }
 
+                // marten#6544
+                cloned.TellsOfBriefDocuments = range.CompositeBuild?.TakesDeletionsOf(execution.ShardName) ?? false;
+                cloned.BriefDeletions = range.BriefDeletions.Where(x =>
+                    x.Position > keptTo && range.CompositeBuild?.Skips(execution.ShardName, x.Event) != true).ToArray();
+
                 // #4751 guard: a composite member MUST record its progress and accumulate its read-model
                 // writes into the SAME ProjectionBatch as the parent composite, so that the member's
                 // progression and its writes commit atomically together with the composite shard's own
@@ -80,6 +85,8 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
 
         // This propagates changes from upstream to downstream stages
         var updates = new List<IEvent>();
+        var brief = new List<BriefDeletion>();
+        var deletions = new List<(IEvent Event, long Position)>();
         foreach (var (execution, recorded) in results)
         {
             if (recorded == null) continue;
@@ -87,11 +94,43 @@ public record ExecutionStage(ISubscriptionExecution[] Executions)
             var actions = recorded.AllRecordedActions();
             for (var i = 0; i < actions.Count; i++)
             {
-                updates.Add(range.CompositeBuild?.ForLaterStages(execution.ShardName, actions[i],
-                    recorded.RecordedIdentities[i]) ?? actions[i].ToEvent());
+                var identity = recorded.RecordedIdentities[i];
+                var @event = range.CompositeBuild?.ForLaterStages(execution.ShardName, actions[i], identity) ??
+                             actions[i].ToEvent();
+
+                if (actions[i] is ProjectionDeleted &&
+                    recorded.DeletedAt.TryGetValue((@event.TenantId, identity), out var position))
+                {
+                    deletions.Add((@event, position));
+                }
+                else
+                {
+                    updates.Add(@event);
+                }
             }
         }
 
+        foreach (var (execution, recorded) in results)
+        {
+            if (recorded == null) continue;
+
+            brief.AddRange(recorded.BriefDocuments.Select(x => new BriefDeletion(
+                range.CompositeBuild?.ForLaterStages(execution.ShardName, x.Deletion, x.Identity) ??
+                x.Deletion.ToEvent(), x.Position, x.Document)));
+        }
+
         range.Events.InsertRange(0, updates);
+
+        // marten#6550: an update carries the final state of its document and goes first. A deletion takes effect where
+        // its event stands, or what came before it would make the later documents again.
+        if (deletions.Count > 0)
+        {
+            var places = range.DeletionPlaces.ToDictionary();
+            foreach (var (@event, position) in deletions) places[@event.Id] = position;
+            range.DeletionPlaces = places;
+            EventRange.Place(range.Events, deletions);
+        }
+
+        if (brief.Count > 0) range.BriefDeletions = [.. range.BriefDeletions, .. brief];
     }
 }

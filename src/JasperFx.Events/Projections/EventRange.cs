@@ -62,6 +62,13 @@ public class EventRange
     public bool WritesProgression { get; init; } = true;
 
     /// <summary>
+    /// jasperfx#1573: set while a composite is rebuilt by identity, for a page of a member that may only read documents
+    /// that are finished. A store calls it with the type of every document that the sessions of the batch built for this
+    /// range load or query, before they do. It throws when the documents of that type aren't there yet.
+    /// </summary>
+    public Action<Type>? ReadGuard { get; init; }
+
+    /// <summary>
     /// jasperfx#1572: the storage generation the shard's agent read when it started, 0 for a store without projection
     /// copies and for a shard of a copy. A store with <see cref="IEventStore.SupportsProjectionSwitchovers" /> commits the
     /// batch built for this range only when the shard's progression is still at <see cref="SequenceFloor" /> AND its
@@ -84,7 +91,10 @@ public class EventRange
             BatchBehavior = BatchBehavior,
             ActiveBatch = ActiveBatch,
             Upstream = Upstream,
-            WritesProgression = WritesProgression
+            BriefDeletions = BriefDeletions,
+            DeletionPlaces = DeletionPlaces,
+            WritesProgression = WritesProgression,
+            Repair = Repair
         };
     }
     
@@ -221,6 +231,43 @@ public class EventRange
 
     internal List<ISubscriptionExecution> Upstream { get; set; } = [];
 
+    // marten#6544: the deletions of documents that came and went within this page, of the stages before
+    internal IReadOnlyList<Composite.BriefDeletion> BriefDeletions { get; set; } = [];
+
+    // marten#6544: the documents of this member that came and went, when a later stage takes their deletions
+    internal List<Composite.BriefDocument> BriefDocuments { get; } = [];
+    internal bool TellsOfBriefDocuments { get; set; }
+
+    // marten#6550: where the event stands that deleted a stored document, for the deletions that earlier stages handed on,
+    // by the id of the event that tells of it. One that isn't in here stays in front of the page.
+    internal IReadOnlyDictionary<Guid, long> DeletionPlaces { get; set; } = new Dictionary<Guid, long>();
+
+    // marten#6550: the same for the documents that this member deleted
+    internal Dictionary<(string TenantId, object Identity), long> DeletedAt { get; } = new();
+
+    // Each one goes in front of the first event at or behind its position. One pass, since a page can hold thousands of them.
+    // Returns how many ended up behind every event.
+    internal static int Place(List<IEvent> events, IEnumerable<(IEvent Event, long Position)> placed)
+    {
+        var waiting = new Queue<(IEvent Event, long Position)>(placed.OrderBy(x => x.Position));
+        var all = new List<IEvent>(events.Count + waiting.Count);
+        foreach (var @event in events)
+        {
+            while (waiting.TryPeek(out var next) && next.Position <= @event.Sequence) all.Add(waiting.Dequeue().Event);
+            all.Add(@event);
+        }
+
+        all.AddRange(waiting.Select(x => x.Event));
+        events.Clear();
+        events.AddRange(all);
+        return waiting.Count;
+    }
+
+    internal void AddGroup(object group) => _groups.Add(group);
+
     // On the range of a composite, not on its members' clones
     internal Composite.CompositeBuild? CompositeBuild { get; set; }
+
+    // jasperfx#1573: the rebuild of one document that a composite's batch carries, for all of its members
+    internal Composite.CompositeRepair? Repair { get; set; }
 }

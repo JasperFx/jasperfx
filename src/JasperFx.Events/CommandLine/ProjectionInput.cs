@@ -40,7 +40,12 @@ public enum ProjectionAction
     /// <summary>
     /// Build a projection's tables a second time beside the live ones and switch over to them (jasperfx#1572)
     /// </summary>
-    switchover
+    switchover,
+
+    /// <summary>
+    /// slice-index: show what a projection's slice index is good for, or fill it for old events (jasperfx#1571)
+    /// </summary>
+    slice_index
 }
 
 public class ProjectionInput: NetCoreInput
@@ -186,6 +191,10 @@ public class ProjectionInput: NetCoreInput
     [Description("With the switchover action: write the status or the results to this file as JSON")]
     [FlagAlias("json", longAliasOnly: true)]
     public string? JsonFlag { get; set; }
+
+    [Description("With the slice-index action: write the rows of the events from before the index was turned on. The projection keeps running, and no document is touched")]
+    [FlagAlias("fill", longAliasOnly: true)]
+    public bool FillFlag { get; set; }
 
     [Description("Maximum number of projections to rebuild concurrently within a single database. Caps the per-database rebuild fan-out for one-off operational rebuilds. Default is unbounded.")]
     [FlagAlias("max-concurrent", longAliasOnly: true)]

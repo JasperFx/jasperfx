@@ -40,6 +40,9 @@ public sealed record IdentityRebuildRequest(string TenantId, object Identity)
     internal bool ByScan { get; init; }
 
     internal IProgress<Projections.IdentityScanProgress>? ScanProgress { get; init; }
+
+    // jasperfx#1573: the member of a composite that the identity belongs to
+    internal string? Member { get; init; }
 }
 
 /// <summary>
@@ -67,8 +70,8 @@ public sealed record IdentityRebuildResult(long BoundCeiling, ActionType Action)
 public enum IdentityRebuildRefusal
 {
     /// <summary>
-    /// The projection is not an aggregation, or is a member of a composite. (Before marten#6003, also any multi-stream
-    /// projection.)
+    /// The projection is not an aggregation, or it is a member of a composite and the event store doesn't rebuild one
+    /// document of those (jasperfx#1573). (Before marten#6003, also any multi-stream projection.)
     /// </summary>
     NotASingleStreamProjection,
 
@@ -107,7 +110,14 @@ public enum IdentityRebuildRefusal
     /// <see cref="Projections.SliceIndexRetention.Full" />, or replay a parked identity instead, which only needs the
     /// rows after its resume point.
     /// </summary>
-    SliceIndexIncomplete
+    SliceIndexIncomplete,
+
+    /// <summary>
+    /// jasperfx#1573: the projection is a member of a composite, and this document can't be rebuilt together with
+    /// everything in later stages that is made from it. The message names the member that is in the way and what it could
+    /// declare. Rebuilding the whole composite always works.
+    /// </summary>
+    NotPossibleInComposite
 }
 
 /// <summary>
@@ -148,6 +158,8 @@ public class IdentityRebuildRefusedException : Exception
                 "the projection's grouping can't be inverted to find one identity's events; rebuild it by scan, or declare IdentityFromStream/IdentityFromTag or UseSliceIndex()",
             IdentityRebuildRefusal.SliceIndexIncomplete =>
                 "the projection's slice index does not reach back to the start; rebuild the projection or keep the index with SliceIndexRetention.Full",
+            IdentityRebuildRefusal.NotPossibleInComposite =>
+                "the projection is a member of a composite, and this document can't be rebuilt together with everything that is made from it",
             _ => reason.ToString()
         };
 

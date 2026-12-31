@@ -481,7 +481,11 @@ public sealed class ProjectionDefinitionComparison
     {
         if (DefinitionKeys.IsCode(key)) return ProjectionChangeAnswer.Refold;
 
-        if (key is DefinitionKeys.Lifecycle or DefinitionKeys.IdentityAccess) return ProjectionChangeAnswer.Nothing;
+        if (key is DefinitionKeys.Lifecycle or DefinitionKeys.IdentityAccess or DefinitionKeys.UpstreamStateIsEnough
+            or DefinitionKeys.ReadsDocumentsOf)
+        {
+            return ProjectionChangeAnswer.Nothing;
+        }
 
         if (key is DefinitionKeys.Kind or DefinitionKeys.Document or DefinitionKeys.Identity
             or DefinitionKeys.StreamTypeFilter)

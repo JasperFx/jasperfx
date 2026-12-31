@@ -391,13 +391,13 @@ public sealed class InputParserGenerator : IIncrementalGenerator
             var innerType = type.TrimEnd('?');
             if (member.IsEnum)
             {
-                return $"s => (s == \"NULL\" ? ({type})null : ({type})global::System.Enum.Parse(typeof({innerType}), s))";
+                return $"s => (s == \"NULL\" ? ({type})null : ({type}){convertEnum(innerType)})";
             }
         }
 
         if (member.IsEnum)
         {
-            return $"s => ({type})global::System.Enum.Parse(typeof({type}), s)";
+            return $"s => ({type}){convertEnum(type)}";
         }
 
         // Known primitive types
@@ -421,6 +421,11 @@ public sealed class InputParserGenerator : IIncrementalGenerator
         };
     }
 
+    // The same conversion as without a generated parser: any case, a dash for an underscore, and an error that lists the
+    // values
+    private static string convertEnum(string type)
+        => $"new global::JasperFx.CommandLine.Internal.Conversion.Conversions().FindConverter(typeof({type}))!(s)!";
+
     private static string GetElementConverterExpression(string elementType)
     {
         return elementType switch
@@ -429,7 +434,6 @@ public sealed class InputParserGenerator : IIncrementalGenerator
             "int" or "global::System.Int32" => "s => int.Parse(s, global::System.Globalization.CultureInfo.InvariantCulture)",
             "long" or "global::System.Int64" => "s => long.Parse(s, global::System.Globalization.CultureInfo.InvariantCulture)",
             "global::System.Guid" => "s => global::System.Guid.Parse(s)",
-            _ when elementType.Contains("Enum") => $"s => ({elementType})global::System.Enum.Parse(typeof({elementType}), s)",
             _ => $"s => ({elementType})new global::JasperFx.CommandLine.Internal.Conversion.Conversions().FindConverter(typeof({elementType}))!(s)",
         };
     }

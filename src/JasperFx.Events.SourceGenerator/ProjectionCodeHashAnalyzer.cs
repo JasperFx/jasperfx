@@ -58,13 +58,18 @@ internal static class ProjectionCodeHashAnalyzer
     private static readonly HashSet<string> ProjectionHandlerNames = new(StringComparer.Ordinal)
     {
         "Apply", "Create", "ShouldDelete", "Project", "Transform", "Evolve", "EvolveAsync", "DetermineAction",
-        "DetermineActionAsync", "ApplyAsync"
+        "DetermineActionAsync", "ApplyAsync",
+
+        // Not handlers, but they run after the grouping too, and a change to one is worth its own name (jasperfx#1571)
+        "EnrichEventsAsync", "RaiseSideEffects"
     };
 
     private static readonly HashSet<string> AggregateHandlerNames = new(StringComparer.Ordinal)
     {
         "Apply", "Create", "ShouldDelete", "Evolve", "EvolveAsync"
     };
+
+    private static readonly HashSet<string> NoHandlerNames = new(StringComparer.Ordinal);
 
     private static readonly SymbolDisplayFormat ShortTypeFormat = new(
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
@@ -124,9 +129,11 @@ internal static class ProjectionCodeHashAnalyzer
         if (type.IsValueType || type.TypeKind is not TypeKind.Class) return null;
 
         var isProjection = InheritsProjectionBase(type);
-        if (!isProjection && !DeclaresAggregateHandler(type)) return null;
+        var isGrouping = !isProjection && ImplementsGrouping(type);
+        if (!isProjection && !isGrouping && !DeclaresAggregateHandler(type)) return null;
 
-        var handlerNames = isProjection ? ProjectionHandlerNames : AggregateHandlerNames;
+        // A grouping has no handlers: all of it decides who gets an event
+        var handlerNames = isProjection ? ProjectionHandlerNames : isGrouping ? NoHandlerNames : AggregateHandlerNames;
 
         var handlers = new List<IMethodSymbol>();
         foreach (var member in type.GetMembers())
@@ -223,6 +230,24 @@ internal static class ProjectionCodeHashAnalyzer
         {
             if (current.Name == "ProjectionBase"
                 && current.ContainingNamespace?.ToDisplayString() == "JasperFx.Events.Projections")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// A custom grouping or slicer of a multi-stream projection (jasperfx#1571). Its code decides which identities an
+    /// event goes to, so a slice index that an older version of it wrote can't stand for the current one.
+    /// </summary>
+    private static bool ImplementsGrouping(INamedTypeSymbol type)
+    {
+        foreach (var implemented in type.AllInterfaces)
+        {
+            if (implemented.Name is "IJasperFxAggregateGrouper" or "IEventSlicer"
+                && implemented.ContainingNamespace?.ToDisplayString() == "JasperFx.Events.Grouping")
             {
                 return true;
             }

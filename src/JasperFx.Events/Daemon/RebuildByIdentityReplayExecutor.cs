@@ -2,6 +2,7 @@ using System.Runtime.ExceptionServices;
 using JasperFx.Events.Aggregation;
 using JasperFx.Events.Grouping;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -20,6 +21,13 @@ internal interface IHasIdleTimeout
     TimeSpan IdleTimeout { get; set; }
 }
 
+// jasperfx#1571: what a projection's options and code say about a rebuild by identity isn't all. The daemon also looks at
+// what is stored, and when that rules it out this is what runs instead: null for one page of events after the other.
+internal interface IRebuildsByIdentity
+{
+    IReplayExecutor? BySequence { get; }
+}
+
 /// <summary>
 /// jasperfx#1321: rebuilds an aggregation projection one identity at a time over a store's
 /// <see cref="IRebuildByIdentitySource" />: take a page of queued identities, load their events up to the plan's
@@ -30,9 +38,12 @@ internal interface IHasIdleTimeout
 /// It knows identities only as the source's tickets. Whether an identity is a stream is between the source and the
 /// projection's own grouping, which the runner applies to what the source loaded.
 /// </remarks>
-internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySession> : IReplayExecutor, IUsesLogger,
-    IHasIdleTimeout where TOperations : TQuerySession, IStorageOperations where TId : notnull where TDoc : notnull
+internal partial class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySession> : IReplayExecutor, IUsesLogger,
+    IHasIdleTimeout, IRebuildsByIdentity
+    where TOperations : TQuerySession, IStorageOperations where TId : notnull where TDoc : notnull
 {
+    IReplayExecutor? IRebuildsByIdentity.BySequence => null;
+
     private readonly IEventDatabase _database;
     private readonly JasperFxAggregationProjectionBase<TDoc, TId, TOperations, TQuerySession> _projection;
     private readonly IEventStore<TOperations, TQuerySession> _store;
@@ -119,25 +130,93 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
         CancellationToken stopping, CancellationTokenSource idle)
     {
         var source = _store.RebuildByIdentitySourceFor(_database);
+        var (plans, progress) = await rebuildDocumentsAsync(source, request, ceiling, agent, null,
+            x => agent.MarkRebuildProgressAsync(x).AsTask(), stopping, idle, IdleTimeout).ConfigureAwait(false);
+        var first = plans[0];
+
+        // Every tenant's queue is empty. Only now does the shard's progression move, once, for all of them.
+        await source.CompleteAsync(plans, idle.Token).ConfigureAwait(false);
+        idle.CancelAfter(Timeout.InfiniteTimeSpan);
+
+        progress = progress with { State = RebuildByIdentityState.Completed };
+        await agent.MarkRebuildProgressAsync(progress).ConfigureAwait(false);
+        await agent.MarkSuccessAsync(first.Ceiling).ConfigureAwait(false);
+
+        if (progress.Failed > 0)
+        {
+            // The rebuild is done and the caller is told so, but these identities are not
+            Logger.LogWarning(
+                "Finished the rebuild by identity of {Shard} at sequence {Ceiling} with {Failed} identities parked: they have no document until they are replayed or discarded. {Completed} identities were rebuilt",
+                agent.Name.Identity, first.Ceiling, progress.Failed, progress.Completed);
+        }
+        else
+        {
+            Logger.LogInformation(
+                "Finished the rebuild by identity of {Shard} at sequence {Ceiling}: {Completed} identities rebuilt",
+                agent.Name.Identity, first.Ceiling, progress.Completed);
+        }
+    }
+
+    // Everything but the end, which a composite has once for all of its members (jasperfx#1573)
+    private async Task<(IReadOnlyList<RebuildByIdentityPlan> Plans, RebuildByIdentityStatus Progress)>
+        rebuildDocumentsAsync(IRebuildByIdentitySource source, SubscriptionExecutionRequest request, long ceiling,
+            ISubscriptionAgent agent, CompositeMemberContext<TOperations, TQuerySession>? member,
+            Func<RebuildByIdentityStatus, Task> onProgress, CancellationToken stopping, CancellationTokenSource idle,
+            TimeSpan idleTimeout)
+    {
+        var shard = member?.Shard ?? agent.Name;
+        EventFilterable filter = member?.Filter ?? _projection;
+        var identities = member == null ? CompositeMemberSources.Stored(_projection.IdentitySources) : member.Sources;
+
+        await using var runner = new AggregationRunner<TDoc, TId, TOperations, TQuerySession>(_store, _database,
+            _projection, SliceBehavior.None, new NulloEventSlicer(), Logger) { CompositeMember = member };
+
+        var stored = await _database.ReadRebuildByIdentityStatusAsync(shard, stopping).ConfigureAwait(false);
+        var resumes = stored is { State: RebuildByIdentityState.Rebuilding };
+
+        // jasperfx#1571: a slice index is the list of identities, so it has to be whole before the queue is filled. A
+        // rebuild that is resumed has its queue.
+        if (!resumes && identities.Plan is { SliceIndex: true })
+        {
+            var filled = await runner.FillSliceIndexAsync(agent, shard, filter, ceiling, request.ErrorHandling, stopping)
+                .ConfigureAwait(false);
+            if (filled > 0)
+            {
+                Logger.LogInformation(
+                    "The slice index of {Shard} had no row for {Count} events up to sequence {Ceiling}, which were grouped before the rebuild",
+                    shard.Identity, filled, ceiling);
+            }
+        }
+
+        // What the finished stages hand to this member is worked out before its queue is filled, for the same reason
+        if (!resumes && member is { ReadsInputs: true })
+        {
+            await findInputsAsync(source, member, agent, ceiling, stopping).ConfigureAwait(false);
+        }
 
         // One plan for each tenant with identities to rebuild. That is a single plan everywhere but under conjoined
         // tenancy, where this one shard reads every tenant's events.
-        var identities = _projection.IdentitySources;
-        var plans = await source.PrepareAsync(new RebuildByIdentityRequest(agent.Name, ceiling, identities.Access)
+        var plans = await source.PrepareAsync(new RebuildByIdentityRequest(shard, ceiling, identities.Access)
         {
             IdentityType = typeof(TId),
-            TagTypes = identities.TagTypes,
-            EventTypes = _projection.IncludedEventTypes.ToArray(),
-            StreamType = _projection.StreamType,
-            IncludeArchivedEvents = _projection.IncludeArchivedEvents,
-            IncludeEventTags = _projection.IncludeEventTags || identities.TagTypes.Count > 0,
-            ErrorHandling = request.ErrorHandling
+            TagTypes = identities.Plan?.TagTypes ?? [],
+            EventTypes = filter.IncludedEventTypes.ToArray(),
+            StreamType = filter.StreamType,
+            IncludeArchivedEvents = filter.IncludeArchivedEvents,
+            IncludeEventTags = filter.IncludeEventTags || _projection.IncludeEventTags ||
+                               identities.Plan is { TagTypes.Count: > 0 },
+            ErrorHandling = request.ErrorHandling,
+            QueuedEventTypes = member != null && identities.Plan is { SliceIndex: false }
+                ? _projection.OwnStoredEventTypes()
+                : [],
+            QueuesInputs = member is { ReadsInputs: true },
+            ReadsStoredEvents = identities.Plan != null
         }, stopping).ConfigureAwait(false);
 
         if (plans.Count == 0)
         {
             throw new InvalidOperationException(
-                $"{source.GetType().FullName} prepared no plan for the rebuild by identity of '{agent.Name.Identity}'. A rebuild with nothing to do still has one, with an empty queue.");
+                $"{source.GetType().FullName} prepared no plan for the rebuild by identity of '{shard.Identity}'. A rebuild with nothing to do still has one, with an empty queue.");
         }
 
         // They are finished together, by moving the shard's one progression to the one ceiling they share
@@ -145,27 +224,24 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
         if (plans.FirstOrDefault(x => x.Ceiling != first.Ceiling || x.Resumed != first.Resumed) is { } odd)
         {
             throw new InvalidOperationException(
-                $"{source.GetType().FullName} prepared plans for the rebuild by identity of '{agent.Name.Identity}' that are not one rebuild: tenant '{first.TenantId}' up to sequence {first.Ceiling} ({(first.Resumed ? "resumed" : "new")}) and tenant '{odd.TenantId}' up to sequence {odd.Ceiling} ({(odd.Resumed ? "resumed" : "new")}).");
+                $"{source.GetType().FullName} prepared plans for the rebuild by identity of '{shard.Identity}' that are not one rebuild: tenant '{first.TenantId}' up to sequence {first.Ceiling} ({(first.Resumed ? "resumed" : "new")}) and tenant '{odd.TenantId}' up to sequence {odd.Ceiling} ({(odd.Resumed ? "resumed" : "new")}).");
         }
 
         // From here on a page has to be committed every so often
-        idle.CancelAfter(IdleTimeout);
+        idle.CancelAfter(idleTimeout);
         var cancellation = idle.Token;
 
         // What is published is the shard's rebuild: its plans taken together. A store that keeps no count of the
         // events answers null. New plans have applied none yet, so this run can count them all the same. What resumed
         // ones applied before isn't known.
-        var progress = RebuildByIdentityStatus.RollUp(agent.Name, plans.Select(x => x.Status).ToArray())!;
+        var progress = RebuildByIdentityStatus.RollUp(shard, plans.Select(x => x.Status).ToArray())!;
         if (!first.Resumed && progress.EventsApplied == null) progress = progress with { EventsApplied = 0 };
 
         Logger.LogInformation(
             "{Action} the rebuild by identity of {Shard} up to sequence {Ceiling}: {Remaining} of {Total} identities to do, in {Plans} tenant plan(s)",
-            first.Resumed ? "Resuming" : "Starting", agent.Name.Identity, first.Ceiling, progress.Remaining,
+            first.Resumed ? "Resuming" : "Starting", shard.Identity, first.Ceiling, progress.Remaining,
             progress.Total, plans.Count);
-        await agent.MarkRebuildProgressAsync(progress).ConfigureAwait(false);
-
-        await using var runner = new AggregationRunner<TDoc, TId, TOperations, TQuerySession>(_store, _database,
-            _projection, SliceBehavior.None, new NulloEventSlicer(), Logger);
+        await onProgress(progress).ConfigureAwait(false);
 
         var pageSize = _projection.Options.RebuildByIdentityPageSize;
 
@@ -215,34 +291,14 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
                 };
 
                 agent.Metrics.UpdateProcessed(applied);
-                await agent.MarkRebuildProgressAsync(progress).ConfigureAwait(false);
+                await onProgress(progress).ConfigureAwait(false);
 
                 // A page is done: the idle clock starts again
-                idle.CancelAfter(IdleTimeout);
+                idle.CancelAfter(idleTimeout);
             }
         }
 
-        // Every tenant's queue is empty. Only now does the shard's progression move, once, for all of them.
-        await source.CompleteAsync(plans, cancellation).ConfigureAwait(false);
-        idle.CancelAfter(Timeout.InfiniteTimeSpan);
-
-        progress = progress with { State = RebuildByIdentityState.Completed };
-        await agent.MarkRebuildProgressAsync(progress).ConfigureAwait(false);
-        await agent.MarkSuccessAsync(first.Ceiling).ConfigureAwait(false);
-
-        if (progress.Failed > 0)
-        {
-            // The rebuild is done and the caller is told so, but these identities are not
-            Logger.LogWarning(
-                "Finished the rebuild by identity of {Shard} at sequence {Ceiling} with {Failed} identities parked: they have no document until they are replayed or discarded. {Completed} identities were rebuilt",
-                agent.Name.Identity, first.Ceiling, progress.Failed, progress.Completed);
-        }
-        else
-        {
-            Logger.LogInformation(
-                "Finished the rebuild by identity of {Shard} at sequence {Ceiling}: {Completed} identities rebuilt",
-                agent.Name.Identity, first.Ceiling, progress.Completed);
-        }
+        return (plans, progress);
     }
 
     private static bool isSameIdentity(RebuildIdentityTicket one, RebuildIdentityTicket other)
@@ -265,7 +321,10 @@ internal class RebuildByIdentityReplayExecutor<TDoc, TId, TOperations, TQuerySes
 
         try
         {
-            var page = await source.LoadEventsAsync(plan, tickets, cancellation).ConfigureAwait(false);
+            // A member that is only handed documents of earlier stages has no stored events to load
+            var page = plan.Request.ReadsStoredEvents
+                ? await source.LoadEventsAsync(plan, tickets, cancellation).ConfigureAwait(false)
+                : tickets.Select(x => new RebuildIdentityEvents(x, [])).ToList();
             if (page.Count == 0)
             {
                 throw new InvalidOperationException(

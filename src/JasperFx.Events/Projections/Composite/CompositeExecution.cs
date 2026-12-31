@@ -5,17 +5,26 @@ using Microsoft.Extensions.Logging;
 
 namespace JasperFx.Events.Projections.Composite;
 
-public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecution<TOperations, TQuerySession>
+public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecution<TOperations, TQuerySession>,
+    ISubscriptionExecution
     where TOperations : TQuerySession, IStorageOperations
 {
     private readonly IReadOnlyList<ExecutionStage> _inners;
     private readonly EventFilterable _filtering;
     private readonly bool _replayEligible;
+    private readonly CompositeProjection<TOperations, TQuerySession>? _composite;
+    private readonly CompositeIdentityRebuilds<TOperations, TQuerySession>? _identityRebuilds;
 
     public CompositeExecution(ShardName shardName, AsyncOptions options, IEventStore<TOperations, TQuerySession> store, IEventDatabase database, IJasperFxProjection<TOperations> projection, ILogger logger, IReadOnlyList<ExecutionStage> inners, bool replayEligible = true) : base(shardName, options, store, database, projection, logger)
     {
         _inners = inners;
         _replayEligible = replayEligible;
+        _composite = projection as CompositeProjection<TOperations, TQuerySession>;
+        if (_composite != null)
+        {
+            _identityRebuilds = new CompositeIdentityRebuilds<TOperations, TQuerySession>(_composite, store, database,
+                shardName, logger);
+        }
 
         // The composite projection is itself an EventFilterable; the replay loader uses it to scope the
         // single pass the same way the continuous shard does.
@@ -27,6 +36,8 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
     /// the composite when it builds this execution.
     /// </summary>
     internal bool KeepsUnchangedMembers { get; init; }
+
+    private IReadOnlySet<string>? _deletionsTaken;
 
     // The position each kept member skips to, read from the members' own progression rows before the first range.
     // Null until then, and always null when members are not kept.
@@ -65,27 +76,64 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
 
     public override bool TryBuildReplayExecutor([NotNullWhen(true)] out IReplayExecutor? executor)
     {
-        executor = null;
-        if (!_replayEligible)
+        // jasperfx#1573: only for a rebuild. A continuous shard that starts at 0 asks too.
+        if (Mode == ShardExecutionMode.Rebuild &&
+            _composite is { } composite &&
+            RebuildStrategyDecision.For(composite.Options, composite, _store).Effective == RebuildStrategy.ByIdentity)
         {
-            return false;
+            executor = new CompositeByIdentityReplayExecutor<TOperations, TQuerySession>(composite, _store, _database,
+                _logger, buildSinglePass);
+            return true;
         }
 
-        var loader = _store.BuildEventLoader(_database, _logger, _filtering, _options, _shardName);
-        executor = new CompositeReplayExecutor(_shardName, loader, this, _database, _options, _logger);
-        return true;
+        executor = buildSinglePass();
+        return executor != null;
     }
+
+    private IReplayExecutor? buildSinglePass()
+    {
+        if (!_replayEligible) return null;
+
+        var loader = _store.BuildEventLoader(_database, _logger, _filtering, _options, _shardName);
+        return new CompositeReplayExecutor(_shardName, loader, this, _database, _options, _logger);
+    }
+
+    void ISubscriptionExecution.AbandonBuild()
+    {
+        foreach (var execution in _inners.SelectMany(x => x.Executions)) execution.AbandonBuild();
+    }
+
+    // jasperfx#1571: the members move in lockstep with the composite, so what it committed is what they did
+    async Task ISubscriptionExecution.MaintainSliceIndexAsync(long committed, CancellationToken token)
+    {
+        foreach (var execution in _inners.SelectMany(x => x.Executions))
+        {
+            await execution.MaintainSliceIndexAsync(committed, token).ConfigureAwait(false);
+        }
+    }
+
+    // jasperfx#1573
+    bool ISubscriptionExecution.TryGetIdentityRebuilder([NotNullWhen(true)] out IIdentityRebuilder? rebuilder)
+    {
+        rebuilder = _identityRebuilds;
+        return rebuilder != null;
+    }
+
+    private protected override void onCommitted(EventRange range)
+    {
+        if (range.Repair != null) _identityRebuilds?.Complete(range.Repair, range.SequenceCeiling);
+    }
+
+    private protected override void onFailed(Exception exception) => _identityRebuilds?.FaultBound(exception);
+
+    private protected override void onStopped() => _identityRebuilds?.AbandonAll();
 
     // Members that skip failing events don't build again by themselves: what they wrote, and what it led to in later
     // stages, is in the one batch of the composite. So that batch is thrown away and all of it is built again, with the
-    // event left out for the member that failed on it.
+    // event left out for the member that failed on it. The same goes for the rebuild of one document that fails: it is
+    // left out, and the rest of the batch carries on.
     protected override async Task<IProjectionBatch> buildBatchAsync(EventRange range)
     {
-        if (!_store.ErrorHandlingOptions(Mode).SkipApplyErrors)
-        {
-            return await base.buildBatchAsync(range).ConfigureAwait(false);
-        }
-
         while (true)
         {
             _cancellation.Token.ThrowIfCancellationRequested();
@@ -95,6 +143,14 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
             try
             {
                 return await buildBatchResilientlyAsync(range, _cancellation.Token).ConfigureAwait(false);
+            }
+            catch (CompositeRepairException e)
+            {
+                _logger.LogWarning(e.InnerException,
+                    "The rebuild of {Identity} in {Projection} failed; {Shard} carries on without it",
+                    range.Repair?.Request.Identity, range.Repair?.Request.Member, _shardName.Identity);
+                _identityRebuilds!.FaultBound(e.InnerException!);
+                continue;
             }
             catch (CompositeMemberApplyException e)
             {
@@ -124,7 +180,7 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
     protected override async Task<IProjectionBatch> buildBatchWithNoSkippingAsync(EventRange range, CancellationToken cancellationToken)
     {
         // The store's resilience pipeline builds a range again too
-        range.CompositeBuild ??= new CompositeBuild(_inners);
+        range.CompositeBuild ??= new CompositeBuild(_inners, _deletionsTaken ??= _composite?.MembersWhoseDeletionsAreTaken(_shardName));
         range.CompositeBuild.StartAttempt(range);
 
         IProjectionBatch<TOperations, TQuerySession>? batch = null;
@@ -135,6 +191,9 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
             range.ActiveBatch = batch;
 
             var keptThrough = await keptThroughAsync(range, cancellationToken).ConfigureAwait(false);
+
+            // jasperfx#1573: not while some members skip the range. The request waits for a batch that all of them build.
+            range.Repair = keptThrough == null && Mode != ShardExecutionMode.Rebuild ? _identityRebuilds?.Take() : null;
 
             foreach (var stage in _inners)
             {
@@ -150,6 +209,18 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
                 }
 
                 await stage.ExecuteDownstreamAsync(range, keptThrough);
+            }
+
+            if (range.Repair?.Request.InSameBatch is { } inSameBatch)
+            {
+                try
+                {
+                    await inSameBatch(batch).ConfigureAwait(false);
+                }
+                catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new CompositeRepairException(e);
+                }
             }
 
             // Compact each child execution's aggregate caches now that every stage has run.
@@ -168,9 +239,13 @@ public class CompositeExecution<TOperations, TQuerySession> : ProjectionExecutio
         }
         catch (Exception e)
         {
-            _logger.LogError(e,
-                "Subscription {Name} failed while creating a SQL batch for updates for events from {Floor} to {Ceiling}",
-                _shardName.Identity, range.SequenceFloor, range.SequenceCeiling);
+            // The caller says what became of a rebuild that failed
+            if (e is not CompositeRepairException)
+            {
+                _logger.LogError(e,
+                    "Subscription {Name} failed while creating a SQL batch for updates for events from {Floor} to {Ceiling}",
+                    _shardName.Identity, range.SequenceFloor, range.SequenceCeiling);
+            }
 
             if (batch != null)
             {

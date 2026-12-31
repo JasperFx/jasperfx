@@ -331,6 +331,19 @@ public static class DefinitionKeys
     public const string CompositeStage = "composite.stage:";
 
     /// <summary>
+    /// The document types of other members that the projection says it reads
+    /// (<see cref="AsyncOptions.ReadsDocumentsOf{T}" />), or <c>none</c>
+    /// (<see cref="AsyncOptions.ReadsNoOtherMember" />). Not there when it says nothing.
+    /// </summary>
+    public const string ReadsDocumentsOf = "composite.reads";
+
+    /// <summary>
+    /// The projection says that the finished documents of earlier stages are enough for it
+    /// (<see cref="AsyncOptions.UpstreamStateIsEnough" />). Not there when it doesn't.
+    /// </summary>
+    public const string UpstreamStateIsEnough = "composite.upstreamStateIsEnough";
+
+    /// <summary>
     /// <c>code:{type}:{component}</c> to a hash from the source generator. The component is a handler, such as
     /// <c>Apply(OrderPlaced)</c>, or <c>class</c> for the rest of the class.
     /// </summary>

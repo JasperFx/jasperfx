@@ -174,4 +174,42 @@ public static class SliceIndexMarks
 
     /// <summary>The event-range mark key of the slice index a shard writes.</summary>
     public static string KeyFor(ShardName shard) => KeyFor(shard.Name, shard.Version);
+
+    /// <summary>
+    /// jasperfx#1571: the event-range mark key of the grouping that wrote one projection version's slice index. Its mark
+    /// is a hash and not a sequence, and 0 for an index whose rows are not all known to come from one grouping. A rebuild
+    /// by identity only trusts an index that the projection's current grouping wrote.
+    /// </summary>
+    public static string GroupingKeyFor(string projectionName, uint version)
+        => $"slice-index-grouping:{projectionName}:{version}";
+
+    /// <summary>The event-range mark key of the grouping that wrote a shard's slice index.</summary>
+    public static string GroupingKeyFor(ShardName shard) => GroupingKeyFor(shard.Name, shard.Version);
+
+    /// <summary>
+    /// jasperfx#1571: the start of an index that stopped being written, because the projection ran without
+    /// <see cref="AsyncOptions.UseSliceIndex()" />. No row stands for anything any more.
+    /// </summary>
+    public const long Interrupted = long.MaxValue;
+
+    /// <summary>
+    /// The projection runs or is rebuilt without writing its slice index. If it had one before, there are events without
+    /// rows from here on, whatever the index holds.
+    /// </summary>
+    internal static async Task InterruptAsync(IEventDatabase database, ShardName shard, CancellationToken token)
+    {
+        var key = KeyFor(shard);
+        try
+        {
+            var start = await database.FetchEventRangeMarkAsync(key, shard.TenantId, token).ConfigureAwait(false);
+            if (start is null or Interrupted) return;
+        }
+        catch (NotSupportedException)
+        {
+            // A store without event-range marks can't have started an index, and nobody asked for one
+            return;
+        }
+
+        await database.SetEventRangeMarkAsync(key, shard.TenantId, Interrupted, token).ConfigureAwait(false);
+    }
 }

@@ -15,7 +15,7 @@ public record ComplianceMoneyDeposited(Guid AccountId, int Amount);
 
 public record ComplianceAccountFrozen(Guid AccountId);
 
-public class ComplianceBalance
+public partial class ComplianceBalance
 {
     public Guid Id { get; set; }
     public int Amount { get; set; }

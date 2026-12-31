@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace JasperFx.Events.Projections.Composite;
 
-public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, IJasperFxProjection<TOperations>, IProjectionSource<TOperations, TQuerySession>, ISubscriptionFactory<TOperations, TQuerySession>, IHasIdentityAccess, IHasProjectionMembers, Definitions.IProjectionDefinitionSource where TOperations : TQuerySession, IStorageOperations
+public partial class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, IJasperFxProjection<TOperations>, IProjectionSource<TOperations, TQuerySession>, ISubscriptionFactory<TOperations, TQuerySession>, IHasIdentityAccess, IHasProjectionMembers, Definitions.IProjectionDefinitionSource where TOperations : TQuerySession, IStorageOperations
 {
     IEnumerable<(string Name, AsyncOptions Options)> IHasProjectionMembers.MemberOptions()
         => AllChildren().Select(x => (x.Name, x.Options));
@@ -127,6 +127,67 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
         return names;
     }
 
+    /// <summary>
+    /// marten#6544, marten#6550: the shards of the members whose deletions a later stage may take, by identity.
+    /// </summary>
+    internal IReadOnlySet<string> MembersWhoseDeletionsAreTaken(ShardName parent)
+    {
+        var taken = new HashSet<string>();
+        var stages = Stages.ToArray();
+        for (var i = 0; i < stages.Length; i++)
+        {
+            var later = stages.Skip(i + 1).SelectMany(x => x.Projections).ToArray();
+            foreach (var projection in stages[i].Projections)
+            {
+                if (later.Any(x => mayTakeDeletions(x, projection as ICompositeMember)))
+                {
+                    taken.Add(stages[i].MemberShardName(projection, parent).Identity);
+                }
+            }
+        }
+
+        return taken;
+    }
+
+    // Yes, when in doubt: that costs a second look at a few documents, and the reader's own grouping decides anyway
+    private static bool mayTakeDeletions(IProjectionSource<TOperations, TQuerySession> reader, ICompositeMember? producer)
+        => reader switch
+        {
+            CompositeProjection<TOperations, TQuerySession> nested => nested.Stages.SelectMany(x => x.Projections)
+                .Any(x => mayTakeDeletions(x, producer)),
+            ICompositeMember member => producer == null || member.GroupsByItself || member.TakesDeletionsOf(producer),
+            Aggregation.IAggregateProjection aggregation => aggregation.Scope == AggregationScope.MultiStream,
+
+            // marten#6550: an event projection or a custom one. It hears of the deletions of stored documents.
+            _ => true
+        };
+
+    /// <summary>
+    /// The members that aren't composites themselves, a nested composite's included, with the shard name each runs under.
+    /// </summary>
+    internal IReadOnlyList<(ShardName Name, IProjectionSource<TOperations, TQuerySession> Member)> ConstituentMembers(
+        ShardName parent)
+    {
+        var members = new List<(ShardName, IProjectionSource<TOperations, TQuerySession>)>();
+        foreach (var stage in Stages)
+        {
+            foreach (var projection in stage.Projections)
+            {
+                var name = stage.MemberShardName(projection, parent);
+                if (projection is CompositeProjection<TOperations, TQuerySession> nested)
+                {
+                    members.AddRange(nested.ConstituentMembers(name));
+                }
+                else
+                {
+                    members.Add((name, projection));
+                }
+            }
+        }
+
+        return members;
+    }
+
     protected internal List<ProjectionStage<TOperations, TQuerySession>> Stages { get; } = new();
 
     protected internal ProjectionStage<TOperations, TQuerySession> StageFor(int stageNumber)
@@ -140,6 +201,9 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
         var stage = Stages.FirstOrDefault(x => x.Order == stageNumber);
         if (stage == null)
         {
+            // The stages run in the order of this list, so in the order of registration. That is not the order of their
+            // numbers when a higher one was registered first, and an application may count on it. It stays that way until
+            // the next major version, with a warning (jasperfx#1573).
             stage = new ProjectionStage<TOperations, TQuerySession>(stageNumber);
             Stages.Add(stage);
         }
@@ -270,9 +334,22 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
 
     private int _ignoredMemberSettingsReported;
 
+    /// <summary>
+    /// The numbers of the stages that have members, in the order they run in, when that isn't the order of the numbers.
+    /// Null for a composite whose stages were registered in order.
+    /// </summary>
+    internal IReadOnlyList<int>? StagesRunOutOfOrder()
+    {
+        var numbers = Stages.Where(x => x.Projections.Count > 0).Select(x => x.Order).ToArray();
+        return numbers.SequenceEqual(numbers.Order()) ? null : numbers;
+    }
+
     // Once per composite, not per shard: a composite runs one shard per tenant and database.
     private void reportIgnoredMemberSettings(ILogger logger)
     {
+        // Nobody would read it, and it is only said once
+        if (logger is NullLogger) return;
+
         if (Interlocked.Exchange(ref _ignoredMemberSettingsReported, 1) == 1) return;
 
         if (KeepUnchangedMembers && !KeepsUnchangedMembers)
@@ -280,6 +357,13 @@ public class CompositeProjection<TOperations, TQuerySession> : ProjectionBase, I
             logger.LogWarning(
                 "Composite projection '{Composite}' has KeepUnchangedMembers turned on, but it has more than one stage, so every member replays when it does. A member in a later stage reads the output of the stages before it as they replay, which a member that kept its progress would not produce",
                 Name);
+        }
+
+        if (StagesRunOutOfOrder() is { } stages)
+        {
+            logger.LogWarning(
+                "Composite projection '{Composite}' runs its stages in the order they were registered in, {Running}, and not in the order of their numbers, {Numbers}. Register the stages in the order of their numbers, and then rebuild the composite if the documents of a member depend on the order. The next major version runs them in the order of their numbers",
+                Name, string.Join(", ", stages), string.Join(", ", stages.Order()));
         }
 
         foreach (var (member, settings) in MembersWithIgnoredShardSettings())

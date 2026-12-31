@@ -6,6 +6,7 @@ using JasperFx.Core;
 using JasperFx.Core.Reflection;
 using JasperFx.Events.Daemon.HighWater;
 using JasperFx.Events.Projections;
+using JasperFx.Events.Projections.Composite;
 using JasperFx.Events.Projections.Definitions;
 using JasperFx.Events.Subscriptions;
 using Microsoft.Extensions.Logging;
@@ -643,7 +644,7 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             }
 
             // marten#6003: teardown cleared the projection's slice index, and this rebuild writes it again from here
-            await markSliceIndexStartAsync(agent, floor).ConfigureAwait(false);
+            await markSliceIndexStartAsync(agent, floor, strategy).ConfigureAwait(false);
 
             var request = new SubscriptionExecutionRequest(floor, ShardExecutionMode.Rebuild, errorOptions, this)
             {
@@ -1541,10 +1542,18 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             .ToArray();
         agents = ownersOf(agents, request.Identity);
 
+        // jasperfx#1573: a member of a composite has no shard to itself
+        if (agents.Length == 0 && compositesWith(projectionName, request.TenantId) is { Length: > 0 } composites)
+        {
+            agents = composites;
+            request = request with { Member = projectionName };
+        }
+
         var agent = agents.FirstOrDefault(x => x.Status == AgentStatus.Running);
         if (agent != null) return agent.RebuildIdentityAsync(request, token);
 
-        var shard = ShardName.Compose(projectionName, tenantId: request.TenantId);
+        var shard = ShardName.Compose(request.Member == null ? projectionName : agents[0].Name.Name,
+            tenantId: request.TenantId);
         var reason = IsRebuilding(shard)
             ? IdentityRebuildRefusal.ShardIsRebuilding
             : agents.Length > 0
@@ -1555,23 +1564,81 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
             new IdentityRebuildRefusedException(projectionName, request.Identity, reason));
     }
 
+    private SubscriptionAgent[] compositesWith(string member, string tenantId)
+        => _agents.Enumerate()
+            .Select(x => x.Value)
+            .OfType<SubscriptionAgent>()
+            .Where(x => !x.Name.IsCopy && (x.Name.TenantId == null || x.Name.TenantId == tenantId) &&
+                        _projections.TryFindProjection(x.Name.Name, out var source) &&
+                        source is CompositeProjection<TOperations, TQuerySession> composite &&
+                        composite.AllProjections().Any(m => m.Name == member))
+            .ToArray();
+
     // marten#6003: a rebuild writes the slice index again from its floor, so the index starts there
-    private async Task markSliceIndexStartAsync(ISubscriptionAgent agent, long floor)
+    private async Task markSliceIndexStartAsync(ISubscriptionAgent agent, long floor,
+        RebuildStrategyDecision? strategy = null)
     {
-        if (agent.Options.SliceIndex == null || !_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex))
+        if (agent.Name.IsCopy || !_store.SupportsIdentityEventSource(IdentityEventSource.SliceIndex)) return;
+
+        if (!_projections.TryFindProjection(agent.Name.Name, out var source)) return;
+
+        // jasperfx#1571: a composite's members have an index of their own
+        if (source is not CompositeProjection<TOperations, TQuerySession> composite)
         {
+            await markSliceIndexStartAsync(agent.Name, source, floor).ConfigureAwait(false);
             return;
         }
 
-        try
+        foreach (var (name, member) in composite.ConstituentMembers(agent.Name))
         {
-            await Database.SetEventRangeMarkAsync(SliceIndexMarks.KeyFor(agent.Name), agent.Name.TenantId, floor,
-                _cancellation.Token).ConfigureAwait(false);
+            // The teardown leaves a member that is kept (jasperfx#684) its progress, and with it its index
+            if (composite.KeepsUnchangedMembers &&
+                await Database.ProjectionProgressFor(name, _cancellation.Token).ConfigureAwait(false) > floor)
+            {
+                continue;
+            }
+
+            // jasperfx#1573: a composite's rebuild by identity reads the index of the members that go by it, and adds what
+            // is missing there. It writes none for a member that finds its documents in another way.
+            if (strategy is { Effective: RebuildStrategy.ByIdentity })
+            {
+                if (member is not ICompositeMember { SourcesInComposite.Plan.SliceIndex: true })
+                {
+                    await interruptSliceIndexAsync(name, member).ConfigureAwait(false);
+                }
+
+                continue;
+            }
+
+            await markSliceIndexStartAsync(name, member, floor).ConfigureAwait(false);
         }
-        catch (Exception e)
+    }
+
+    // The rebuild writes no rows, so an index from before it is worth nothing afterwards
+    private async Task interruptSliceIndexAsync(ShardName shard, object projection)
+    {
+        if (projection is not IHasIdentitySources { CanKeepSliceIndex: true }) return;
+
+        await SliceIndexMarks.InterruptAsync(Database, shard, _cancellation.Token).ConfigureAwait(false);
+    }
+
+    // A rebuild that can't write this fails, because the marks of an earlier run would vouch for rows that are gone
+    private async Task markSliceIndexStartAsync(ShardName shard, object projection, long floor)
+    {
+        if (projection is not IHasIdentitySources { CanKeepSliceIndex: true } grouped) return;
+
+        var key = SliceIndexMarks.KeyFor(shard);
+        var token = _cancellation.Token;
+
+        if (!grouped.IdentitySources.SliceIndex)
         {
-            Logger.LogWarning(e, "Could not mark where the slice index of {ShardName} starts", agent.Name.Identity);
+            await interruptSliceIndexAsync(shard, projection).ConfigureAwait(false);
+            return;
         }
+
+        await Database.SetEventRangeMarkAsync(SliceIndexMarks.GroupingKeyFor(shard), shard.TenantId,
+            grouped.TryGetGroupingCode(out var hash, out _) ? hash : 0, token).ConfigureAwait(false);
+        await Database.SetEventRangeMarkAsync(key, shard.TenantId, floor, token).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -2391,7 +2458,10 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
         // Tear down the current state
         var strategies = await resetForRebuildAsync(source, agents,
-            () => _store.TeardownExistingProjectionStateAsync(Database, subscriptionName, token), token)
+            keepIndex => keepIndex
+                ? _store.TeardownKeepingSliceIndexAsync(Database, subscriptionName, null, token)
+                : _store.TeardownExistingProjectionStateAsync(Database, subscriptionName, token),
+            Tracker.HighWaterMark, token)
             .ConfigureAwait(false);
 
         if (token.IsCancellationRequested)
@@ -2482,7 +2552,9 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         // NOT call the store-global TeardownExistingProjectionStateAsync here — that would wipe every
         // other tenant's data.
         var strategies = await resetForRebuildAsync(source, agents,
-            () => _store.DeleteProjectionProgressAsync(Database, subscriptionName, tenantId, token), token)
+            keepIndex => keepIndex
+                ? _store.TeardownKeepingSliceIndexAsync(Database, subscriptionName, tenantId, token)
+                : _store.DeleteProjectionProgressAsync(Database, subscriptionName, tenantId, token), ceiling, token)
             .ConfigureAwait(false);
 
         if (token.IsCancellationRequested) return false;

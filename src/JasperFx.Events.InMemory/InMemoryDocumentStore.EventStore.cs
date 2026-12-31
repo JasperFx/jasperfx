@@ -231,7 +231,14 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
     /// <inheritdoc />
     public Task TeardownExistingProjectionStateAsync(IEventDatabase database, string subscriptionName,
         CancellationToken token)
-        => TeardownProjectionAsync(subscriptionName, token);
+        => TeardownProjectionAsync(database, subscriptionName, token);
+
+    /// <inheritdoc />
+    public Task TeardownKeepingSliceIndexAsync(IEventDatabase database, string subscriptionName, string? tenantId,
+        CancellationToken token)
+        => tenantId == null
+            ? TeardownProjectionAsync(database, subscriptionName, token, true)
+            : throw new NotSupportedException("The in-memory store has no shards of a single tenant.");
 
     /// <inheritdoc />
     public Task DeleteProjectionProgressAsync(IEventDatabase database, string subscriptionName,
@@ -252,7 +259,7 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
                 nameof(range));
         }
 
-        var batch = new Daemon.InMemoryProjectionBatch(this, mode);
+        var batch = new Daemon.InMemoryProjectionBatch(this, mode, range.ReadGuard);
         await batch.RecordProgress(range).ConfigureAwait(false);
         return batch;
     }
@@ -264,6 +271,9 @@ public partial class InMemoryDocumentStore : IEventStore<IInMemoryDocumentSessio
 
     /// <summary>jasperfx#1201: the store implements the per-identity rebuild seams.</summary>
     public bool SupportsIdentityRebuild => true;
+
+    /// <inheritdoc />
+    public bool SupportsIdentityRebuildInComposites => true;
 
     /// <inheritdoc />
     public Task<IReadOnlyList<IEvent>> LoadEventsForIdentityRebuildAsync(IEventDatabase database,

@@ -161,6 +161,7 @@ public class EventSlicer<TDoc, TId, TQuerySession>: IEventSlicer<TDoc, TId, TQue
     {
         _groupers.Add((events, grouping) => grouping.AddEvents(identityFunc, events));
         _rules.Delegate("Identity", typeof(TEvent));
+        _rules.WrittenIn(identityFunc);
         return this;
     }
 
@@ -168,6 +169,7 @@ public class EventSlicer<TDoc, TId, TQuerySession>: IEventSlicer<TDoc, TId, TQue
     {
         _groupers.Add((events, grouping) => grouping.AddEvents(identitiesFunc, events));
         _rules.Delegate("Identities", typeof(TEvent));
+        _rules.WrittenIn(identitiesFunc);
         return this;
     }
 
@@ -217,6 +219,7 @@ public class EventSlicer<TDoc, TId, TQuerySession>: IEventSlicer<TDoc, TId, TQue
     {
         _lookupGroupers.Add(new LambdaAggregateGrouper<TId, TQuerySession>(func));
         _rules.CustomGrouping("custom grouping");
+        _rules.WrittenIn(func);
 
         return this;
     }
@@ -233,6 +236,7 @@ public class EventSlicer<TDoc, TId, TQuerySession>: IEventSlicer<TDoc, TId, TQue
     public EventSlicer<TDoc, TId, TQuerySession> FanOut<TEvent, TChild>(Func<TEvent, IEnumerable<TChild>> fanOutFunc,
         FanoutMode mode = FanoutMode.AfterGrouping) where TEvent : notnull where TChild : notnull
     {
+        _rules.WrittenIn(fanOutFunc);
         return FanOut(new FanOutEventDataOperator<TEvent, TChild>(fanOutFunc) { Mode = mode }, mode);
     }
 
@@ -247,6 +251,7 @@ public class EventSlicer<TDoc, TId, TQuerySession>: IEventSlicer<TDoc, TId, TQue
     /// <typeparam name="TChild"></typeparam>
     public EventSlicer<TDoc, TId, TQuerySession> FanOut<TEvent, TChild>(Func<IEvent<TEvent>, IEnumerable<TChild>> fanOutFunc, FanoutMode mode = FanoutMode.AfterGrouping) where TEvent : notnull where TChild : notnull
     {
+        _rules.WrittenIn(fanOutFunc);
         return FanOut(new FanOutEventOperator<TEvent, TChild>(fanOutFunc) { Mode = mode }, mode);
     }
 

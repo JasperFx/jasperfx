@@ -130,6 +130,8 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     public override bool SupportsProjectionFloors => true;
 
+    public override bool SupportsSliceIndexOnCompositeMembers => true;
+
     public override bool SupportsPendingEventAges => true;
 
     public override bool SupportsEventRangeCounts => true;
@@ -229,6 +231,12 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
     // jasperfx#1570: and for tag values
     public override bool SupportsRebuildByIdentityFromTags => true;
+
+    public override bool SupportsRebuildByIdentityFromSliceIndex => true;
+
+    public override bool SupportsRebuildByIdentityOfComposites => true;
+
+    public override bool SupportsIdentityRebuildInComposites => true;
 
     // marten#6005: and for a projection in several shards
     public override bool SupportsShardCount => true;
@@ -336,6 +344,33 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
         public void Snapshot<TDoc>(SnapshotLifecycle lifecycle) where TDoc : notnull
             => store.Projections.Snapshot<TDoc>(lifecycle);
 
+        // jasperfx#1571. The store has no composite class of its own, so the shared one is all there is
+        public void AddCompositeProjection(string name, Action<IComplianceCompositeBuilder> configure)
+        {
+            var composite = new InMemoryComposite(name);
+            configure(new CompositeBuilder(composite));
+            store.Projections.Add(composite, ProjectionLifecycle.Async);
+        }
+
+        private sealed class CompositeBuilder(InMemoryComposite composite) : IComplianceCompositeBuilder
+        {
+            // marten#6538
+            public void Snapshot<TDoc>(int stageNumber) where TDoc : notnull
+            {
+                var projection = (ProjectionBase)InMemoryAggregateIdentity.CreateLiveProjection<TDoc>(
+                    InMemoryAggregateIdentity.ResolveIdType(typeof(TDoc), StreamIdentity.AsGuid));
+                projection.Lifecycle = ProjectionLifecycle.Async;
+                composite.StageFor(stageNumber)
+                    .Add((IProjectionSource<IInMemoryDocumentSession, IInMemoryQuerySession>)projection);
+            }
+
+            public void Add(ProjectionBase projection, int stageNumber) => composite.With(projection, stageNumber);
+
+            public AsyncOptions Options => composite.Options;
+
+            public void KeepUnchangedMembers() => composite.KeepUnchangedMembers = true;
+        }
+
         // jasperfx#1420: the store's own class, bare, so the document folds itself
         public void AddSingleTagProjection<TDoc, TTag, TId>(ProjectionLifecycle lifecycle)
             where TDoc : notnull where TTag : notnull where TId : notnull
@@ -364,33 +399,11 @@ public class InMemoryComplianceFixture : EventStoreComplianceFixture<IInMemoryDo
 
         public void UseMessageOutbox(RecordingMessageOutbox outbox) => store.MessageOutbox = outbox;
 
-        public void AddCompositeProjection(string name, Action<IComplianceCompositeBuilder> configure)
-        {
-            var composite = new CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession>(name);
-            configure(new CompositeBuilder(composite));
-            store.Projections.Add(composite, ProjectionLifecycle.Async);
-        }
-
         public void Subscribe(ComplianceSubscription subscription) => throw notSupported("Subscriptions");
 
         public void AddRewriteTransform<TEvent>(string name, Func<TEvent, TEvent> transform) where TEvent : class
             => store.Events.AddRewriteTransform(name, transform);
 
         public void SoftDeleted<TDoc>() where TDoc : notnull => store.SoftDeletedTypes.Add(typeof(TDoc));
-    }
-
-    private sealed class CompositeBuilder(CompositeProjection<IInMemoryDocumentSession, IInMemoryQuerySession> composite)
-        : IComplianceCompositeBuilder
-    {
-        public void Snapshot<TDoc>(int stageNumber) where TDoc : notnull
-            => Add((ProjectionBase)InMemoryAggregateIdentity.CreateLiveProjection<TDoc>(
-                InMemoryAggregateIdentity.ResolveIdType(typeof(TDoc), StreamIdentity.AsGuid)), stageNumber);
-
-        public void Add(ProjectionBase projection, int stageNumber)
-        {
-            projection.Lifecycle = ProjectionLifecycle.Async;
-            composite.StageFor(stageNumber)
-                .Add((IProjectionSource<IInMemoryDocumentSession, IInMemoryQuerySession>)projection);
-        }
     }
 }

@@ -147,6 +147,18 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
             await range.SliceAsync(Slicer);
         }
 
+        // marten#6550
+        if (range.DeletionPlaces.Count > 0)
+        {
+            foreach (var slice in range.Groups.OfType<SliceGroup<TDoc, TId>>().SelectMany(x => x.Slices))
+            {
+                slice.PlaceDeletions(range.DeletionPlaces);
+            }
+        }
+
+        // marten#6544
+        await addBriefDeletionsAsync(range, batch, cancellation).ConfigureAwait(false);
+
         // Kept for AbandonBuild, whatever leaves the grouping below
         _lastBuild = range.Groups.OfType<SliceGroup<TDoc, TId>>()
             .Select(x => (x.TenantId, (IReadOnlyList<TId>)x.Slices.Select(slice => slice.Id).ToArray())).ToArray();
@@ -219,6 +231,12 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         // unreadable events into parks, and drops every slice of a parked identity.
         applyParkedFilter(range);
 
+        // jasperfx#1573: a composite's batch may carry the rebuild of one document
+        if (range.Repair is { } repair)
+        {
+            await repairDocumentsAsync(repair, range, batch, applyMode, cancellation).ConfigureAwait(false);
+        }
+
         var groups = range.Groups.OfType<SliceGroup<TDoc, TId>>().ToArray();
         var identitiesInBatch = _parkingThisBuild ? groups.Sum(x => x.Slices.Count) + _pendingParks.Count : 0;
         foreach (var group in groups)
@@ -244,6 +262,9 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
         {
             throw new AggregateException(exceptions);
         }
+
+        // marten#6544, marten#6550
+        await findDeletionsAsync(range, groups, batch, cancellation).ConfigureAwait(false);
 
         // marten#6003: the parked rows and the slice index ride this batch, so they commit with its progression or not
         // at all
@@ -569,7 +590,7 @@ public partial class AggregationRunner<TDoc, TId, TOperations, TQuerySession> : 
             return;
         }
 
-        (var lastEvent, snapshot) = Projection.TryApplyMetadata(slice.Events(), snapshot, slice.Id, storage);
+        (var lastEvent, snapshot) = Projection.TryApplyMetadata(slice.EventsForMetadata(), snapshot, slice.Id, storage);
 
         // jasperfx#1214: a slice that ends with its Compacted<T> marker (a stream compacted with nothing appended
         // since) has no event left after the fast-forward. The marker is still the slice's last event, so a store
