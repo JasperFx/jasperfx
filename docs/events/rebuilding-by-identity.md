@@ -81,7 +81,36 @@ dotnet run -- projections slice-index Trip --fill
 
 It reads all old events of the projection once and runs only the grouping. It throws a `SliceIndexFillRefusedException` with the reason when the rows couldn't be trusted, above all for a projection with a custom grouping, because that would give today's answer for old events.
 
-What the daemon can't see: events that were rewritten in place, changed upcasters, and a grouping helper in another class whose code changed. Rebuild by sequence after such a change.
+#### Taking the index along to a new version
+
+Every version of a projection has an index of its own. So the first rebuild of a new version goes by sequence, and writes the index again. A new version that only changes what is in the documents, and not who gets which event, can take the index of the version before along instead:
+
+```cs
+opts.Projections.Add<TripProjection>(ProjectionLifecycle.Async, o =>
+{
+    o.RebuildStrategy = RebuildStrategy.ByIdentity;
+    o.UseSliceIndex(SliceIndexRetention.Full).CarryOverFromPreviousVersion();
+});
+```
+
+The same line works in the projection's constructor, on `Options`. A composite takes the indexes of its members along only together: turn it on for every member that has a slice index and a new version.
+
+It's off by default. The rows are copied when the new version's first rebuild by identity starts, and not when the application starts, so nobody has to wait for a copy at startup. The old version can go on running. A copy that was interrupted carries on where it stopped.
+
+The rebuild goes by sequence instead, and says why in the log, when:
+
+- The old version's index isn't complete, or no older version ran in this database.
+- Anything that decides who gets an event is different: the identity rules, the event types, the filters, or the code of the projection class outside its handlers.
+- The projection class reads its own `Version`, or nothing can tell that it doesn't.
+- The new version has already started an index of its own.
+
+There is nothing to do then. That rebuild writes all of the new index, and the next one can go by identity.
+
+Don't turn it on for a version that changes a grouping helper in another class. The daemon can't see that change, and the rows would still be the old helper's answers.
+
+#### What the daemon can't see
+
+The index is wrong, and nothing notices, after these changes: events that were rewritten in place, changed upcasters, and a grouping helper in another class whose code changed. Rebuild by sequence after such a change.
 
 ## Composite projections
 
@@ -321,6 +350,10 @@ It is the same source and not a second one: the plans, the queues, the completio
 - Load the events that carry the value in the plan's tenant, with *all* their tags. `IncludeEventTags` is always set. The projection groups the loaded events by their tags, and an event without them belongs to nobody. An event with several values is returned for each of them that is on the page.
 
 `RebuildByIdentityFromTagCompliance` checks it, behind the fixture flag `SupportsRebuildByIdentityFromTags`.
+
+### Copying a slice index
+
+A store that keeps slice indexes can let a new version [take the old one along](#taking-the-index-along-to-a-new-version). It answers true for `IEventDatabase.SupportsCopyingSliceIndex` and implements `CopySliceIndexAsync()`, which copies the next rows and answers how far it got. Three things have to be right: all rows of an event are copied together, a row that's already there stays, and the old version's grouping mark is read in the same snapshot as its rows. `SliceIndexCarryOverCompliance` checks it, behind the fixture flag `SupportsCarryingOverSliceIndexes`.
 
 ### Composites
 

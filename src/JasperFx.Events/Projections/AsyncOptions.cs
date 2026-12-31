@@ -300,6 +300,19 @@ public class AsyncOptions
     }
 
     /// <summary>
+    /// marten#6003: keep a slice index for this multi-stream projection, with these settings. See
+    /// <see cref="UseSliceIndex()" />.
+    /// </summary>
+    public SliceIndexOptions UseSliceIndex(Action<SliceIndexOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+
+        var options = UseSliceIndex();
+        configure(options);
+        return options;
+    }
+
+    /// <summary>
     /// marten#6420: whether this version waits for a release before it starts. See <see cref="StartWhenReleased" />.
     /// </summary>
     public bool WaitsForRelease { get; private set; }

@@ -128,7 +128,8 @@ public partial class InMemoryDocumentStore
     internal Task DeleteProgressionAsync(string subscriptionName, CancellationToken token)
         => CommitAtomicallyAsync(_ =>
         {
-            removeProgressionRowsFor(subscriptionName);
+            removeProgressionRowsFor(subscriptionName,
+                Projections.TryFindProjection(subscriptionName, out var source) ? source!.Version : null);
             return Task.CompletedTask;
         }, new InMemoryChangeSet(), token);
 
@@ -161,7 +162,7 @@ public partial class InMemoryDocumentStore
 
         await CommitAtomicallyAsync(_ =>
         {
-            removeProgressionRowsFor(projectionName);
+            removeProgressionRowsFor(projectionName, version);
 
             // marten#6003: a rebuild re-folds every identity, so nothing stays parked, and it writes the slice index
             // again from its start
@@ -170,7 +171,7 @@ public partial class InMemoryDocumentStore
 
             foreach (var member in members)
             {
-                removeProgressionRowsFor(member.Name);
+                removeProgressionRowsFor(member.Name, member.Version);
                 if (!keepSliceIndex) removeSliceIndexFor(member.Name, member.Version);
             }
 
@@ -192,13 +193,15 @@ public partial class InMemoryDocumentStore
         }, new InMemoryChangeSet(), token).ConfigureAwait(false);
     }
 
-    private void removeProgressionRowsFor(string name)
+    // Another version may run beside this one, and a rebuild leaves its progress alone (jasperfx#1571)
+    private void removeProgressionRowsFor(string name, uint? version)
     {
-        foreach (var key in _progression.Keys.Where(x => x == name || x.StartsWith(name + ":", StringComparison.Ordinal))
-                     .ToArray())
-        {
-            _progression.Remove(key);
-        }
+        foreach (var key in _progression.Keys.Where(isOne).ToArray()) _progression.Remove(key);
+
+        bool isOne(string key)
+            => ShardName.TryParse(key, out var shard) && shard!.Name == name
+                ? version == null || isSameVersion(shard.Version, version.Value)
+                : key == name || key.StartsWith(name + ":", StringComparison.Ordinal);
     }
 
     internal IReadOnlyList<IEvent> EventsForShard(long floor, long ceiling, int limit, EventFilterable filtering,

@@ -10,6 +10,7 @@ namespace JasperFx.Events.Aggregation;
 public abstract partial class JasperFxMultiStreamProjectionBase<TDoc, TId, TOperations, TQuerySession>
 {
     private (bool Known, long Hash, string Reason)? _groupingCode;
+    private bool _groupingMayReadVersion = true;
 
     internal override bool RerunsCustomGrouping
         => (_customSlicer != null || _defaultSlicer.HasLookupGrouping) &&
@@ -26,9 +27,12 @@ public abstract partial class JasperFxMultiStreamProjectionBase<TDoc, TId, TOper
         return known;
     }
 
+    internal override bool GroupingMayReadVersion => !TryGetGroupingCode(out _, out _) || _groupingMayReadVersion;
+
     private (bool, long, string) computeGroupingCode()
     {
         var definition = DescribeGrouping();
+        _groupingMayReadVersion = definition.ReadsVersion != false;
         return definition.Code == ProjectionCodeVisibility.Visible
             ? (true, GroupingCode.HashOf(definition), string.Empty)
             : (false, 0, string.Join("; ", definition.CodeNotes));

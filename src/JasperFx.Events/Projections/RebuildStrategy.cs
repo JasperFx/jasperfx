@@ -29,6 +29,12 @@ internal interface IHasIdentitySources
     /// jasperfx#1571: a hash of everything that decides which identities an event goes to, or why there is none.
     /// </summary>
     bool TryGetGroupingCode(out long hash, out string reason);
+
+    /// <summary>
+    /// jasperfx#1571: can the grouping depend on the projection's version? Two versions with the same hash may then group
+    /// differently. True unless the source generator saw that the code never reads the version.
+    /// </summary>
+    bool GroupingMayReadVersion { get; }
 }
 
 /// <summary>
@@ -237,17 +243,35 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
     /// </summary>
     internal bool FromSliceIndex { get; init; }
 
+    /// <summary>
+    /// jasperfx#1571: the shards whose slice index was taken from the version before for this rebuild. Their marks are
+    /// only set when the rebuild starts.
+    /// </summary>
+    internal IReadOnlyList<ShardName> CarriedOver { get; init; } = [];
+
     // A slice index is only good for a rebuild when it is whole and every row in it is what the grouping of today would
     // answer. Whole means that recording began with the first event: the odd event without a row is grouped before the
     // rebuild, but an index that began in the middle of history would have most of it grouped first and read again after.
     internal static async Task<RebuildStrategyDecision> AgainstSliceIndexAsync(RebuildStrategyDecision decision,
-        IHasIdentitySources projection, ShardName shard, IEventDatabase database, CancellationToken token)
+        IHasIdentitySources projection, ShardName shard, IEventDatabase database, CancellationToken token,
+        SliceIndexCarryOver? carryOver = null)
     {
         // Its rows are in the default tenant, together with those of every other tenant
         if (shard.TenantId != null && projection.IdentitySources is { AcrossTenants: true })
         {
             return fallBack(
                 "The projection groups across tenants, so the slice index can't tell which rows belong to one tenant's rebuild.");
+        }
+
+        if (carryOver is { Done: true })
+        {
+            return decision with { FromSliceIndex = true, CarriedOver = [..decision.CarriedOver, shard] };
+        }
+
+        if (carryOver != null)
+        {
+            return fallBack(
+                $"The slice index of the version before can't be taken along: {carryOver.Reason} This rebuild writes the new version's index from the first event, so the next one can go by identity.");
         }
 
         var start = await database.FetchEventRangeMarkAsync(SliceIndexMarks.KeyFor(shard), shard.TenantId, token)
@@ -279,4 +303,12 @@ public sealed record RebuildStrategyDecision(RebuildStrategy Requested, RebuildS
         RebuildStrategyDecision fallBack(string reason)
             => new(decision.Requested, RebuildStrategy.BySequence, reason);
     }
+}
+
+/// <summary>jasperfx#1571: what came of taking the slice index of the version before along.</summary>
+internal sealed record SliceIndexCarryOver(bool Done, string Reason)
+{
+    public static SliceIndexCarryOver Complete { get; } = new(true, string.Empty);
+
+    public static SliceIndexCarryOver Refused(string reason) => new(false, reason);
 }

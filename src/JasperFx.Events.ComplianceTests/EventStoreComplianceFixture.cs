@@ -1329,6 +1329,15 @@ public abstract partial class EventStoreComplianceFixture<TOperations, TQuerySes
     public virtual bool SupportsRebuildByIdentityFromSliceIndex => false;
 
     /// <summary>
+    /// True in a store where a new version of a projection can take the slice index of the version before it along
+    /// (jasperfx#1571): <see cref="IEventDatabase.SupportsCopyingSliceIndex" /> and
+    /// <see cref="IEventDatabase.CopySliceIndexAsync" />. Its data outlives the store object, because the suite deploys
+    /// the new version as a second store configuration. Needs <see cref="SupportsRebuildByIdentityFromSliceIndex" />.
+    /// Gates <see cref="SliceIndexCarryOverCompliance{TFixture,TOperations,TQuerySession}" />.
+    /// </summary>
+    public virtual bool SupportsCarryingOverSliceIndexes => false;
+
+    /// <summary>
     /// True in a store that rebuilds a whole composite projection by identity (jasperfx#1573): it answers true for
     /// <see cref="IEventStore.SupportsRebuildByIdentityOfComposites" /> and calls <c>EventRange.ReadGuard</c>. Its
     /// <see cref="IComplianceCompositeBuilder" /> implements <c>Options</c> and <c>Add</c>. Needs

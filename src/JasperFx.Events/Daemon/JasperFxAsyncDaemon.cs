@@ -1600,7 +1600,8 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
 
             // jasperfx#1573: a composite's rebuild by identity reads the index of the members that go by it, and adds what
             // is missing there. It writes none for a member that finds its documents in another way.
-            if (strategy is { Effective: RebuildStrategy.ByIdentity })
+            // One that was taken from the version before is only trusted from here on (jasperfx#1571).
+            if (strategy is { Effective: RebuildStrategy.ByIdentity } && !strategy.CarriedOver.Contains(name))
             {
                 if (member is not ICompositeMember { SourcesInComposite.Plan.SliceIndex: true })
                 {
@@ -1639,6 +1640,13 @@ public partial class JasperFxAsyncDaemon<TOperations, TQuerySession, TProjection
         await Database.SetEventRangeMarkAsync(SliceIndexMarks.GroupingKeyFor(shard), shard.TenantId,
             grouped.TryGetGroupingCode(out var hash, out _) ? hash : 0, token).ConfigureAwait(false);
         await Database.SetEventRangeMarkAsync(key, shard.TenantId, floor, token).ConfigureAwait(false);
+
+        if (((IProjectionSource<TOperations, TQuerySession>)projection).Options.SliceIndex is
+            { CarriesOverFromPreviousVersion: true })
+        {
+            await Database.SetEventRangeMarkAsync(SliceIndexMarks.CarryOverKeyFor(shard), shard.TenantId, null, token)
+                .ConfigureAwait(false);
+        }
     }
 
     /// <inheritdoc />

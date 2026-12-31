@@ -100,6 +100,8 @@ Options.UseSliceIndex(SliceIndexRetention.ForParking(TimeSpan.FromDays(30)));
 
 When you turn the index on for a projection that has already run, the index starts where the shard is. Parking works from then on, because every park after that point has its rows. Rebuilding one identity from nothing is refused with `IdentityRebuildRefusal.SliceIndexIncomplete` until the index reaches back to the start: rebuild the projection once, which writes the whole index again. A full rebuild always rewrites the index, a rewind deletes the rows above the new floor, and removing a tenant or a retired projection version removes its rows. If you turn the index off and on again later, rebuild the projection, because the index can't know what it missed in between.
 
+A new version of the projection starts an index of its own. It can [take the old version's index along](/events/rebuilding-by-identity#taking-the-index-along-to-a-new-version) for its first rebuild by identity.
+
 ### Custom grouping and the slice index
 
 A custom grouping (an `IJasperFxAggregateGrouper` or a custom slicer) can look things up while it groups, and the answer can change after the event was applied. By default a replay uses the index **as recorded**: the identity gets exactly the events the index says it got, and the custom grouping doesn't run again. Fan-out rules that run after grouping still run.
