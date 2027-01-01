@@ -1,5 +1,9 @@
 # Migration Guide
 
+## Key Changes in 3.45.0
+
+* **A composite can run its stages in the order of their numbers** ([#1580](https://github.com/JasperFx/jasperfx/issues/1580)). With `composite.RunStagesInNumberOrder = true`, stage 2 runs before stage 3 whatever order they were registered in. It's off by default, so nothing changes until you turn it on, and **in the next major version this becomes the default**. With it on, a composite registered out of order logs no warning and can be rebuilt by identity again. Turning it on changes the results of a composite with three or more stages where a higher number was registered before a lower one, and the definition of the projection says so, so `projections definitions --check` reports the change: rebuild the composite then. For a composite registered in the order of its numbers it changes nothing, not even its definition.
+
 ## Key Changes in 3.44.0
 
 Changing a projection gets cheaper ([jasperfx#1569](https://github.com/JasperFx/jasperfx/issues/1569)). Everything here is opt-in, and each store takes it up on its own, so check your store's release notes for what it supports.
